@@ -139,8 +139,15 @@ gets newer pictures.
 
 The ↻ beside **MB checked** reads the artist from MusicBrainz again and fills in
 a biography or picture that is missing, so one linked on MusicBrainz since
-arrives without identifying the artist again. It writes nothing else
-MusicBrainz has changed. An identified NFO has the same finder
+arrives without identifying the artist again. Anything else MusicBrainz now says
+that the file doesn't is shown under it as an update: each field that would
+change, ranked on the same scale as an album's
+([keeping tags up to date](#keeping-tags-up-to-date)), with **Apply updates**
+to write it. A name or type changing is **Identity**, the same name spelled
+differently **Cosmetic**, and the rest **Enrichment**. An artist MusicBrainz has
+merged into another is written as the artist it became, as a merged release
+is. The Artists page's **Updates** filter lists the artists with one, as of
+when each was last read. An identified NFO has the same finder
 behind the edit button beside its MusicBrainz artist, with its own ID already
 filled in: for an artist that turns out to be the wrong one, or to fill in what
 the file lacks. Where an artist has two NFOs, each is identified on its own.

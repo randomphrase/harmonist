@@ -46,6 +46,7 @@ it would leave a review the user could no longer be shown the basis for.
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -282,12 +283,17 @@ def fetch_artist(mbid: str) -> dict[str, Any]:
     biography, and is the baseline step 2's updater will compare against.
     Failures propagate and store nothing.
 
-    Kept under the ID the answer carries, which is the one Identify writes into
-    the file: MusicBrainz answers a merged artist's old ID with the artist it
-    became, and a page keyed by the new ID has to find what was read.
+    Kept under the ID the answer carries and the one asked about (`artist_keys`).
+    MusicBrainz answers a merged artist's old ID with the artist it became, so
+    the two differ, and both pages need it: the one keyed by the new ID once
+    the file names it, and until then the one keyed by the ID the file still
+    carries, where the merge is shown (#1054). A release is kept under its new ID
+    only, because an album page fetches when it finds no row for its release; an
+    artist page never fetches when it's drawn.
     """
     artist = _live_artist(mbid)
-    activity_store.store_artist(str(artist.get("id") or mbid), artist)
+    for key in artist_keys(mbid, artist):
+        activity_store.store_artist(key, artist)
     return artist
 
 
@@ -298,8 +304,16 @@ async def fetch_artist_async(mbid: str, workers: Workers, store: ArtistStore) ->
     is free before SQLite waits or writes, and a failure never becomes a cache row.
     """
     artist = await workers.run(lambda: _live_artist(mbid))
-    await store.store_artist(str(artist.get("id") or mbid), artist)
+    for key in artist_keys(mbid, artist):
+        await store.store_artist(key, artist)
     return artist
+
+
+def artist_keys(asked: str, artist: Mapping[str, Any]) -> tuple[str, ...]:
+    """The IDs an answer about the artist `asked` is kept under: the one it
+    carries, and the one asked about where a merge makes them differ."""
+    answered = str(artist.get("id") or asked)
+    return (answered,) if answered == asked else (answered, asked)
 
 
 def _live_artist(mbid: str) -> dict[str, Any]:

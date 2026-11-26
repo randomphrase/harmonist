@@ -135,11 +135,20 @@ def plan(data: bytes, wanted: Mapping[str, str | None]) -> dict[str, tuple[str |
     repeats an element the write decides, or holds other elements inside one,
     since keeping one of them or flattening it would be a guess.
     """
-    now = _values(_parse(data), wanted)
+    return changes(_values(_parse(data), wanted), wanted)
+
+
+def changes(
+    now: Mapping[str, str | None], wanted: Mapping[str, str | None]
+) -> dict[str, tuple[str | None, str | None]]:
+    """The fields that differ between what a file holds `now`, as `values`
+    reads it, and `wanted`, as {field: (before, after)} in the order the
+    elements are written. `plan`'s comparison, shared with the update an artist
+    page shows (#1054), so the two can't disagree about what a write would do."""
     return {
-        field: (now[field], wanted[field])
+        field: (now.get(field), wanted[field])
         for field in ELEMENTS
-        if field in wanted and now[field] != wanted[field]
+        if field in wanted and now.get(field) != wanted[field]
     }
 
 

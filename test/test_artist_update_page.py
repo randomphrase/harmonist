@@ -1,0 +1,171 @@
+"""An identified artist's update from MusicBrainz on its page, with Apply,
+and the Artists page's filter for it (#1054)."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+from bs4 import BeautifulSoup
+
+from harmonist import activity_store, id_registry
+from harmonist.formats.owned import Significance
+from test.test_artist_identify import CAROL, CAROL_MB, history, identify
+from test.test_artist_web import artist_client
+
+__all__ = ["artist_client", "identify"]
+
+DAVE = "88888888-8888-4888-8888-888888888888"
+# What writing CAROL_MB leaves in a file: nothing for an update to change.
+AGREES = (
+    f"<artist><name>Carol</name><musicbrainzartistid>{CAROL}</musicbrainzartistid>"
+    "<sortname>Carol, The</sortname><type>Group</type><formed>1999</formed>"
+    "<style>Kept</style></artist>"
+)
+
+
+@pytest.fixture
+def carol(identify):
+    """Carol's identified NFO, saying what MusicBrainz said when it was read."""
+    client, path, _key, lookup = identify
+    path.write_text(AGREES)
+    activity_store.store_artist(CAROL, CAROL_MB)
+    return client, path, id_registry.get_or_mint(path), lookup
+
+
+def finding(page):
+    return BeautifulSoup(page.text, "html.parser").select_one("#artist-info .artist-update")
+
+
+def apply(client, file_key, token):
+    return client.post(f"/artist/{CAROL}/update", data={"file": file_key, "token": token})
+
+
+def test_a_file_that_says_what_musicbrainz_says_shows_no_update(carol):
+    client, _path, _file_key, _lookup = carol
+    page = client.get(f"/artist/{CAROL}")
+    assert page.context["nfo_updates"] == {}
+    assert finding(page) is None
+
+
+def test_the_page_shows_what_the_stored_answer_says_that_the_file_doesn_t(carol):
+    client, path, file_key, lookup = carol
+    activity_store.store_artist(CAROL, {**CAROL_MB, "name": "Caroline", "disambiguation": "UK"})
+    page = client.get(f"/artist/{CAROL}")
+    update = page.context["nfo_updates"][file_key]
+    assert update.significance is Significance.IDENTITY
+    shown = finding(page)
+    assert "2 of 8 fields differ" in shown.get_text(" ", strip=True)
+    assert "Identity" in shown.select_one(".sev").get_text()
+    rows = {
+        dt.get_text(strip=True): dd.get_text(" ", strip=True)
+        for dt, dd in zip(shown.select("dl dt"), shown.select("dl dd"), strict=True)
+    }
+    assert rows == {"Name": "Carol → Caroline", "Disambiguation": "UK"}
+    form = shown.select_one("form[hx-post]")
+    assert form["hx-post"] == f"/artist/{CAROL}/update"
+    assert form.select_one('[name="token"]')["value"] == update.token
+    # Drawing the page asks MusicBrainz nothing, and writes nothing.
+    lookup.assert_not_called()
+    assert path.read_text() == AGREES
+
+
+def test_apply_writes_what_was_shown_with_history_and_undo(carol):
+    client, path, file_key, lookup = carol
+    activity_store.store_artist(CAROL, {**CAROL_MB, "name": "Caroline", "disambiguation": "UK"})
+    token = client.get(f"/artist/{CAROL}").context["nfo_updates"][file_key].token
+    response = apply(client, file_key, token)
+    assert response.headers["HX-Redirect"] == f"/artist/{CAROL}"
+    status = json.loads(response.headers["HX-Trigger"])["harmonist-status"]
+    assert status["verb"] == "Updated" and status["level"] == "info"
+    text = path.read_text()
+    assert "<name>Caroline</name>" in text and "<disambiguation>UK</disambiguation>" in text
+    assert "<style>Kept</style>" in text
+    lookup.assert_not_called()
+    page, events, writes = history(client, CAROL)
+    assert page.context["nfo_updates"] == {}
+    updated = writes[next(e.id for e in events if e.message.startswith("Updated"))]
+    assert updated.undoable
+    client.post(f"/artist/{CAROL}/undo", data={"event_id": updated.event_id})
+    assert path.read_text() == AGREES
+
+
+def test_applying_twice_writes_and_records_once(carol):
+    client, path, file_key, _lookup = carol
+    activity_store.store_artist(CAROL, {**CAROL_MB, "name": "Caroline"})
+    token = client.get(f"/artist/{CAROL}").context["nfo_updates"][file_key].token
+    apply(client, file_key, token)
+    written = path.read_text()
+    again = apply(client, file_key, token)
+    assert json.loads(again.headers["HX-Trigger"])["harmonist-status"]["verb"] == "Not updated"
+    assert path.read_text() == written
+    _page, events, _writes = history(client, CAROL)
+    assert len([e for e in events if e.message.startswith("Updated")]) == 1
+
+
+def test_apply_writes_nothing_when_the_answer_has_moved_since(carol):
+    client, path, file_key, _lookup = carol
+    activity_store.store_artist(CAROL, {**CAROL_MB, "name": "Caroline"})
+    token = client.get(f"/artist/{CAROL}").context["nfo_updates"][file_key].token
+    activity_store.store_artist(CAROL, {**CAROL_MB, "name": "Carolyn"})
+    response = apply(client, file_key, token)
+    status = json.loads(response.headers["HX-Trigger"])["harmonist-status"]
+    assert status["verb"] == "Not updated" and status["level"] == "warning"
+    assert response.headers["HX-Redirect"] == f"/artist/{CAROL}"
+    assert path.read_text() == AGREES
+    _page, events, _writes = history(client, CAROL)
+    assert not [e for e in events if e.message.startswith("Updated")]
+
+
+def test_apply_writes_nothing_when_the_file_has_moved_since(carol):
+    client, path, file_key, _lookup = carol
+    activity_store.store_artist(CAROL, {**CAROL_MB, "name": "Caroline"})
+    token = client.get(f"/artist/{CAROL}").context["nfo_updates"][file_key].token
+    edited = AGREES.replace("<style>Kept</style>", "<gender>Female</gender>")
+    path.write_text(edited)
+    response = apply(client, file_key, token)
+    assert json.loads(response.headers["HX-Trigger"])["harmonist-status"]["verb"] == "Not updated"
+    assert path.read_text() == edited
+
+
+def test_a_merge_is_written_with_the_rest_and_moves_the_page(carol):
+    """MusicBrainz answers the file's ID with the artist it was merged into;
+    the merge doesn't raise the level, and is written by Apply (#268)."""
+    client, path, file_key, _lookup = carol
+    activity_store.store_artist(CAROL, {**CAROL_MB, "id": DAVE, "name": "Dave"})
+    page = client.get(f"/artist/{CAROL}")
+    update = page.context["nfo_updates"][file_key]
+    assert update.merged_to == DAVE and update.significance is Significance.IDENTITY
+    legend = finding(page).select_one(".album-update__legend")
+    assert "MusicBrainz merged this artist into" in legend.get_text(" ", strip=True)
+    assert legend.select_one(f'a[href="https://musicbrainz.org/artist/{DAVE}"]') is not None
+    response = apply(client, file_key, update.token)
+    assert response.headers["HX-Redirect"] == f"/artist/{DAVE}"
+    status = json.loads(response.headers["HX-Trigger"])["harmonist-status"]
+    assert "merged on MusicBrainz into Dave" in status["details"]
+    assert f"<musicbrainzartistid>{DAVE}</musicbrainzartistid>" in path.read_text()
+    # The page under the old ID leads to the new one.
+    moved = client.get(f"/artist/{CAROL}", follow_redirects=False)
+    assert moved.status_code == 307 and moved.headers["location"].startswith(f"/artist/{DAVE}")
+
+
+def test_the_artists_page_filters_and_marks_artists_with_an_update(carol):
+    client, _path, _file_key, _lookup = carol
+    activity_store.store_artist(CAROL, {**CAROL_MB, "sort-name": "Carol, A"})
+    listed = client.get("/artists?updates=any").context["artists_view"]
+    assert [a.key for a in listed["rows"]] == [CAROL]
+    assert listed["update_levels"] == {CAROL: Significance.ENRICHMENT}
+    counts = {
+        o["value"]: o["count"]
+        for f in listed["facets"]
+        if f["key"] == "updates"
+        for o in f["choices"]
+    }
+    assert counts == {"any": 1, "identity": 0, "enrichment": 1, "cosmetic": 0}
+    assert client.get("/artists?updates=identity").context["artists_view"]["rows"] == []
+    card = BeautifulSoup(client.get("/artists?updates=any").text, "html.parser")
+    assert "Enrichment" in card.select_one(".artist-card .sev").get_text()
+    # The filter rides along to the artist page and back.
+    detail = listed["detail_urls"][CAROL]
+    assert "artist_updates=any" in detail
+    assert "updates=any" in client.get(detail).context["artist_back_url"]

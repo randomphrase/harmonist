@@ -101,7 +101,14 @@ difference is the only notice of a merge there is.
   meant for re-tagging in Picard (#268).
 - **A merge is always applied, never held for review**, even by an unattended
   pass. It has already happened on MusicBrainz, and there's no old release left
-  to stay on. It's recorded in the album's history by name, with both IDs.
+  to stay on. It's recorded in the album's history by name, with both IDs. An
+  artist's merge is too ([artist NFOs](tagging.md#artist-nfos)).
+- **An artist's answer is kept under both IDs** (#1054), the one it carries and
+  the one asked about. A release's is kept under its new ID only, because an
+  album page fetches when it finds no row for its release. An artist page never
+  fetches when it's drawn, so a file still naming the old ID would find nothing:
+  no update to show, no date for MB checked, and a check ordered by when each
+  artist was read would ask about it every time.
 
 A **deletion** is a 404. It's an answer, not a failure: the album page says the
 release is gone and offers to find another, and nothing is written. Treating it

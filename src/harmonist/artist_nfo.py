@@ -24,7 +24,7 @@ from threading import Lock
 from typing import Literal
 from xml.etree import ElementTree as ET
 
-from . import id_registry
+from . import id_registry, nfo_writer
 from .artists import mbid
 from .models import Album
 
@@ -141,6 +141,11 @@ class Profile:
     # Include missing preferred files and symlink entries. Canonical strings
     # keep the invalidation index compact even with many missing pictures.
     image_candidates: frozenset[str] = frozenset()
+    #: What the file holds in each element a write may change, as the writer
+    #: reads it, so an update can be judged without reading the file again
+    #: (#1054). None where the writer couldn't write the file: an element it
+    #: decides is repeated, or holds others.
+    held: tuple[tuple[str, str | None], ...] | None = None
 
     @property
     def key(self) -> str:
@@ -336,7 +341,16 @@ def _read(path: Path, modified_ns: int, size: int, _ctime_ns: int, _inode: int) 
         next(iter(values("thumb")), ""),
         modified_ns,
         genres=values("genre"),
+        held=_held(data),
     )
+
+
+def _held(data: bytes) -> tuple[tuple[str, str | None], ...] | None:
+    """What a write would find in each element it may change (`Profile.held`)."""
+    try:
+        return tuple(nfo_writer.values(data, dict.fromkeys(nfo_writer.ELEMENTS)).items())
+    except nfo_writer.NfoWriteError:
+        return None
 
 
 def _blank(data: bytes) -> bool:

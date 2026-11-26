@@ -1,0 +1,63 @@
+{% from 'macros.html' import severity_chip, release_name %}
+{# What MusicBrainz's stored answer says that one NFO doesn't (#1054), as an
+   album's update finding is drawn (`_album_update.html`): how many fields
+   differ, how far that reaches, and **Apply updates**; then each element the
+   write would change, through the partials the album's tag differences use
+   (`_value_pair.html`, `_mb_value.html`), so a difference looks the same on
+   both pages.
+
+   A merge is said in the legend rather than as a finding of its own, since
+   it's written with the rest and never waits for review (#268). Its ID row
+   names the artist MusicBrainz now serves, as an album's ID rows do.
+
+   The form carries the update's token, so Apply writes what is shown here or
+   nothing. `#artist-detail` disinherits, hence the full set of attributes.
+
+   Expects `artist`, `update` and `file_key`. #}
+<div class="artist-update space-y-2">
+    <div class="album-finding">
+        <span class="album-update__key">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="var(--color-mb-orange)" aria-hidden="true">
+                <path d="M12 2L21 7L21 17L12 22L3 17L3 7Z"/>
+            </svg>
+        </span>
+        <h3 class="album-update__legend">
+            {{ update.changes | length }} of {{ update.compared }} fields differ
+            {% if update.merged_to %}
+            <span class="block text-xs font-normal text-muted">
+                MusicBrainz merged this artist into
+                <a href="https://musicbrainz.org/artist/{{ update.merged_to }}" target="_blank" rel="noopener noreferrer"
+                   title="View this artist on MusicBrainz · {{ update.merged_to }}"
+                   class="font-semibold text-mb-purple hover:underline">{{ release_name(update.name, update.disambiguation) }} <span aria-hidden="true">↗</span></a>
+            </span>
+            {% endif %}
+        </h3>
+        {% if update.significance %}{{ severity_chip(update.significance) }}{% endif %}
+        <form hx-post="/artist/{{ artist.key }}/update" hx-swap="none" hx-disabled-elt="find button"
+              class="album-finding__act-form">
+            <input type="hidden" name="file" value="{{ file_key }}">
+            <input type="hidden" name="token" value="{{ update.token }}">
+            <button type="submit" class="album-finding__act"
+                    title="Write what MusicBrainz says into this NFO">Apply updates</button>
+        </form>
+    </div>
+    {# Artist info's own grid, so each value starts where the rows below it
+       do; the pair's own classes carry its look. #}
+    <dl class="album-identity__fields artist-info__fields">
+        {% for change in update.changes %}
+        <dt>{{ change.label }}</dt>
+        <dd>
+            {% with mb_names = {update.merged_to: update.name} if update.merged_to else {},
+                    entity = 'artist' if change.field == 'musicbrainzartistid' else none,
+                    kind = 'id' if change.field == 'musicbrainzartistid' else 'scalar',
+                    runs = none, mb_runs = none, credit = false %}
+            {% if change.before is none %}
+            {% with value = change.after, why = "Not in the NFO — this is MusicBrainz's value" %}{% include 'partials/_mb_value.html' %}{% endwith %}
+            {% else %}
+            {% with value = change.before, mb = change.after, why = "MusicBrainz's value" %}{% include 'partials/_value_pair.html' %}{% endwith %}
+            {% endif %}
+            {% endwith %}
+        </dd>
+        {% endfor %}
+    </dl>
+</div>

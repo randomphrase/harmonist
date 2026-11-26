@@ -40,6 +40,7 @@
         {% if artists_view.nfo %}<input type="hidden" name="nfo" value="{{ artists_view.nfo }}">{% endif %}
         {% if artists_view.artwork %}<input type="hidden" name="artwork" value="{{ artists_view.artwork }}">{% endif %}
         {% if artists_view.albums %}<input type="hidden" name="albums" value="{{ artists_view.albums }}">{% endif %}
+        {% if artists_view.updates %}<input type="hidden" name="updates" value="{{ artists_view.updates }}">{% endif %}
         {% if not artists_view.new %}<input type="hidden" name="new" value="true">{% endif %}
         <button type="submit" aria-pressed="{{ 'true' if artists_view.new else 'false' }}" title="At least one album added in the last 7 days"
                 class="{{ chip_on if artists_view.new else chip_off }}"{% if not artists_view.new_count and not artists_view.new %} disabled{% endif %}>

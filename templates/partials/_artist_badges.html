@@ -1,8 +1,19 @@
+{% from 'macros.html' import severity_chip %}
 {% if show_new | default(true) and artist.key in artists_view.new_ids %}
 <span class="px-1.5 py-0.5 text-2xs font-bold uppercase tracking-widest rounded bg-bc-teal text-white shadow-sm"
       title="At least one album added in the last 7 days">New</span>
 {% endif %}
 {% if show_warnings | default(true) %}
+{# The same chip an album's tile carries for its update (#1054), and, as
+   there, a positive claim only: no chip means nothing found or not read yet.
+   A merge alone has no level, and says Update. #}
+{% if artist.key in artists_view.update_levels %}
+{% set level = artists_view.update_levels[artist.key] %}
+{% if level %}{{ severity_chip(level) }}{% else %}
+<span class="px-1.5 py-0.5 text-2xs font-bold rounded bg-mb-purple-soft text-mb-purple border border-mb-purple/40"
+      title="An update is available — open the artist to review it">Update</span>
+{% endif %}
+{% endif %}
 {% for label in artists_view.badges[artist.key] %}
 <span class="album-warning__badge">{{ label }}</span>
 {% endfor %}

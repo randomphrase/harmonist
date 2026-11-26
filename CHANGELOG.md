@@ -10,6 +10,9 @@ versions follow [semantic versioning](https://semver.org).
 
 - **Identifying an artist fills in their picture**, from fanart.tv or Commons,
   where the folder has none; a fanart.tv key in Settings is optional (#1020, #1038).
+- **An artist's page shows what MusicBrainz now says that its NFO doesn't**,
+  ranked like an album's update, with **Apply updates**; the Artists page can
+  filter by it (#1054).
 
 ### Changed
 

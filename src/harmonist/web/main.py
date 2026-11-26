@@ -51,6 +51,7 @@ from harmonist import (
     archive,
     artist_fill,
     artist_nfo,
+    artist_updates,
     artists,
     artwork,
     artwork_store,
@@ -3490,6 +3491,38 @@ def _artist_inputs(
         )
 
 
+def _file_updates(
+    files: Sequence[tuple[str, artist_nfo.Profile]], stored: activity_store.CachedArtist | None
+) -> dict[str, artist_updates.Update]:
+    """What `stored` says that each of a page's files doesn't (#1054), by the
+    handle a request names the file with: the dry run of the write, by file,
+    since each is written on its own. Every file on an identified page carries
+    the page's ID, so one answer serves them all."""
+    return {
+        file_key: update
+        for file_key, profile in files
+        if (update := artist_updates.for_profile(profile, stored)) is not None
+    }
+
+
+def _update_inputs(
+    request: Request, artist_key: str, file: str
+) -> tuple[artist_nfo.Profile, bytes, artist_updates.Update | None]:
+    """What Apply writes (#1054): the update judged again, now, from the file's
+    bytes and the stored answer, for the route to hold against what was shown.
+    The write checks the file still holds these bytes."""
+    profile = _nfo_file(_nfo_inventory(request), artist_key, file)
+    if profile.mbid is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "this NFO isn't identified")
+    with nfo_history.serialized(profile.path):
+        data = profile.path.read_bytes()
+    if nfo_history.page_key(profile.path, data) != profile.key:
+        raise nfo_writer.NfoChangedError("the file has just changed, so nothing was written")
+    held = nfo_writer.values(data, dict.fromkeys(nfo_writer.ELEMENTS))
+    stored = mb_cache.stored_artist(profile.mbid)
+    return profile, data, artist_updates.judge(profile.mbid, held, stored)
+
+
 async def _gather_artist(
     request: Request,
     work: artist_work.ArtistWork,
@@ -3617,18 +3650,31 @@ def _artists_view(
     nfo: str | None = None,
     artwork: str | None = None,
     album_filter: str | None = None,
+    updates: str | None = None,
     new: bool = False,
     view: str = "list",
 ) -> dict[str, object]:
+    inventory = _nfo_inventory(request)
+    # Each identified artist's update (#1054), judged from the stored answers
+    # read in one go. Unreadable answers leave the filter unavailable, never
+    # empty: "no updates" would be a claim nobody checked (#104).
+    update_levels: dict[str, owned.Significance | None] | None
+    try:
+        stored = activity_store.cached_artists(p.mbid for p in inventory.profiles if p.mbid)
+        update_levels = artist_updates.by_artist(inventory.profiles, stored)
+    except activity_store.StoreUnavailableError:
+        update_levels = None
     return artists.page_vars(
         [a for a in albums if a.state in _TERMINAL_STATES],
         page,
         q,
-        inventory=_nfo_inventory(request),
+        inventory=inventory,
         stored=mb_cache.stored_release,
         nfo=nfo,
         artwork=artwork,
         album_filter=album_filter,
+        updates=updates,
+        update_levels=update_levels,
         new=new,
         view=view,
     )
@@ -4974,6 +5020,7 @@ def _album_location(request: Request, album_id: str, *, edit_assignments: bool =
             "artist_nfo",
             "artist_artwork",
             "artist_albums",
+            "artist_updates",
             "artist_new",
             "artist_view",
         }
@@ -5224,6 +5271,7 @@ def _register_routes(app: FastAPI) -> None:
         nfo: str | None = None,
         artwork: str | None = None,
         album_filter: Annotated[str | None, Query(alias="albums")] = None,
+        updates: str | None = None,
         new: bool = False,
         view: str | None = None,
         remember_view: bool = False,
@@ -5237,6 +5285,7 @@ def _register_routes(app: FastAPI) -> None:
             nfo=nfo,
             artwork=artwork,
             album_filter=album_filter,
+            updates=updates,
             new=new,
             view=_artists_layout(request, view),
         )
@@ -5284,6 +5333,7 @@ def _register_routes(app: FastAPI) -> None:
         artist_nfo: str | None = None,
         artist_artwork: str | None = None,
         artist_albums: str | None = None,
+        artist_updates: str | None = None,
         artist_new: bool = False,
         artist_view: str | None = None,
         find: str | None = None,
@@ -5337,6 +5387,8 @@ def _register_routes(app: FastAPI) -> None:
             query["artist_artwork"] = artist_artwork
         if artist_albums:
             query["artist_albums"] = artist_albums
+        if artist_updates:
+            query["artist_updates"] = artist_updates
         if artist_new:
             query["artist_new"] = "true"
 
@@ -5349,6 +5401,7 @@ def _register_routes(app: FastAPI) -> None:
                 artist_nfo=artist_nfo,
                 artist_artwork=artist_artwork,
                 artist_albums=artist_albums,
+                artist_updates=artist_updates,
                 artist_new=artist_new,
                 artist_view=layout,
                 find=finder,
@@ -5374,6 +5427,7 @@ def _register_routes(app: FastAPI) -> None:
                 checked = mb_cache.stored_artist(result.profile.mbid)
             except activity_store.StoreUnavailableError:
                 checked_unavailable = True
+        updates = _file_updates(files, checked)
 
         return _templates(request).TemplateResponse(
             request,
@@ -5413,6 +5467,7 @@ def _register_routes(app: FastAPI) -> None:
                 ),
                 artist_checked=checked,
                 artist_checked_unavailable=checked_unavailable,
+                nfo_updates=updates,
                 biography_note=artist_fill.note(checked),
                 biography_unlinked=artist_fill.unlinked(checked),
                 artist_image=image is not None,
@@ -5428,6 +5483,7 @@ def _register_routes(app: FastAPI) -> None:
                     nfo=artist_nfo,
                     artwork=artist_artwork,
                     albums=artist_albums,
+                    updates=artist_updates,
                     new=artist_new,
                     view=layout,
                 ),
@@ -5523,9 +5579,7 @@ def _register_routes(app: FastAPI) -> None:
                         profile.path,
                         lambda: _identify_complete(request, profile, data, answer, filled),
                     ),
-                    prepare=lambda: filled.keep(
-                        str(answer.get("id") or profile.mbid or ""), work.store
-                    ),
+                    prepare=lambda: filled.keep(mb_cache.artist_keys(mbid, answer), work.store),
                 )
             except _NoArtist as exc:
                 return _identify_problem(str(exc))
@@ -5618,7 +5672,9 @@ def _register_routes(app: FastAPI) -> None:
                         profile.path,
                         lambda: _refresh_complete(request, profile, data, _answer, filled),
                     ),
-                    prepare=lambda: filled.keep(str(_answer.get("id") or profile.mbid), work.store),
+                    prepare=lambda: filled.keep(
+                        mb_cache.artist_keys(profile.mbid or "", _answer), work.store
+                    ),
                 )
             except artist_work.Stopping:
                 return _flash_response(
@@ -5719,6 +5775,124 @@ def _register_routes(app: FastAPI) -> None:
         else:
             response = _quiet_response(tasks_changed=False)
         return _close_finder(request, response, profile.key)
+
+    @app.post("/artist/{artist_key}/update", response_class=HTMLResponse)
+    async def artist_update(
+        request: Request, artist_key: str, file: str = Form(...), token: str = Form(...)
+    ) -> Response:
+        """Write the update an identified NFO's page showed (#1054): what
+        MusicBrainz's stored answer says that the file doesn't, as an album's
+        **Apply updates** writes its stored release.
+
+        It writes what was shown, or nothing. `token` names the update the page
+        was drawn with, and the update is judged again from the file and the
+        stored answer as they are now; if either has moved, the page is drawn
+        again to show what there is now. A merge in it is written with the rest,
+        as a release's is (#268)."""
+        request.state.skip_rescan = True
+        async with _artist_runtime(request) as work:
+            try:
+                profile, data, update = await work.lookup(
+                    lambda: work.io.run(lambda: _update_inputs(request, artist_key, file))
+                )
+                if update is None or update.token != token:
+                    return await work.io.run(
+                        lambda: _close_finder(
+                            request,
+                            _flash_response(
+                                "Not updated",
+                                "the file or MusicBrainz's answer has changed since the page "
+                                "was drawn",
+                                level=Level.WARNING,
+                                tasks_changed=False,
+                                record_activity=False,
+                            ),
+                            profile.key,
+                        )
+                    )
+                return await work.write(
+                    profile.path,
+                    lambda: _serialized_artist(
+                        profile.path, lambda: _update_complete(request, profile, data, update)
+                    ),
+                )
+            except artist_work.Stopping:
+                return _flash_response(
+                    "Not updated",
+                    "Harmonist is stopping; nothing was written",
+                    level=Level.WARNING,
+                    tasks_changed=False,
+                    record_activity=False,
+                )
+            except (OSError, nfo_writer.NfoWriteError, activity_store.StoreUnavailableError) as exc:
+                details = (
+                    "the stored answer can't be read right now"
+                    if isinstance(exc, activity_store.StoreUnavailableError)
+                    else f"couldn't read the file: {exc.strerror}"
+                    if isinstance(exc, OSError)
+                    else str(exc)
+                )
+                return await work.io.run(
+                    lambda: _flash_response(
+                        "Not updated", details, level=Level.WARNING, tasks_changed=False
+                    )
+                )
+
+    def _update_complete(
+        request: Request,
+        profile: artist_nfo.Profile,
+        data: bytes,
+        update: artist_updates.Update,
+    ) -> Response:
+        """Write `update` into the NFO that held `data`, and record it as an
+        Identify's write is, with History and Undo."""
+        root = request.app.state.cfg.paths.music_dir
+        artist = (profile.key, profile.name or profile.path.parent.name)
+        try:
+            written = nfo_history.write(
+                profile.path, root=root, expected=data, wanted=update.wanted
+            )
+        except OSError as exc:
+            return _flash_response(
+                "Not updated",
+                f"couldn't write the file or read its folder: {exc.strerror}",
+                level=Level.ERROR,
+                tasks_changed=False,
+                artist=artist,
+            )
+        except nfo_writer.NfoChangedError:
+            return _flash_response(
+                "Not updated",
+                "the file has just changed, so nothing was written",
+                level=Level.WARNING,
+                tasks_changed=False,
+                artist=artist,
+            )
+        except nfo_writer.NfoWriteError as exc:
+            return _flash_response(
+                "Couldn't write the artist NFO",
+                str(exc),
+                level=Level.ERROR,
+                tasks_changed=False,
+                artist=artist,
+            )
+        if written is None:
+            # The bytes were checked under the same lock a moment ago, so only
+            # a write that changes nothing gets here; there's nothing to say.
+            return _close_finder(request, _quiet_response(tasks_changed=False), profile.key)
+        details = [_relative_path(profile.path, root)]
+        if update.merged_to:
+            details.append(f"merged on MusicBrainz into {update.name or update.merged_to}")
+        if written.history_error:
+            details.append(written.history_error)
+        return _artist_written(
+            request,
+            written,
+            profile.path,
+            "Updated",
+            "; ".join(details),
+            level=Level.WARNING if written.history_error else Level.INFO,
+        )
 
     @app.post("/artist/{artist_key}/undo", response_class=HTMLResponse)
     async def artist_nfo_undo(
@@ -6590,6 +6764,7 @@ def _register_routes(app: FastAPI) -> None:
         artist_nfo: str | None = None,
         artist_artwork: str | None = None,
         artist_albums: str | None = None,
+        artist_updates: str | None = None,
         artist_new: bool = False,
         artist_view: str | None = None,
         edit_assignments: bool = False,
@@ -6641,6 +6816,7 @@ def _register_routes(app: FastAPI) -> None:
                     artist_nfo=artist_nfo,
                     artist_artwork=artist_artwork,
                     artist_albums=artist_albums,
+                    artist_updates=artist_updates,
                     artist_new=artist_new,
                     artist_view=_artists_layout(request, artist_view),
                 )

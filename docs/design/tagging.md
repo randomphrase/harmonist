@@ -536,8 +536,8 @@ artist is. Reading the artist from MusicBrainz again fills in one that is
 missing, with the ↻ beside **MB checked** on the artist page (#1022), as does
 identifying it again. That's how a biography arrives once someone adds the
 Wikidata link on MusicBrainz, the correction belonging there. The ↻ fills in
-and nothing else: an album's re-read doesn't re-tag either, and a mapped field
-MusicBrainz has since changed is step 2's update, with its review. Why a file
+and writes nothing else: an album's re-read doesn't re-tag either, and a mapped
+field MusicBrainz has since changed is an update, below. Why a file
 has no biography is said on its Biography row rather than in the answer to a
 click, which is gone once read; the row takes it from what the last read found,
 and the page asks nobody when it is drawn.
@@ -589,6 +589,27 @@ click and no fact. A release's confirmation has tracks to assign and an artist's
 has nothing, while History lists each field once it's written, with an Undo for
 the wrong click. With no review behind it, the write uses what MusicBrainz says
 at that moment.
+
+**What MusicBrainz says later is an update** (#1034, #1054), worked out as an
+album's is ([staying current](staying-current.md#what-decides-update-available)):
+a dry run of writing the stored answer's mapped fields into the file, through
+the writer's own comparison, so the page and the write can't disagree. It
+compares the file with MusicBrainz, never one answer with another, and is
+judged from the stored answer, so drawing a page asks nobody. Each change is
+ranked on the albums' scale, so one pair of thresholds means the same for both:
+the name and the type are Identity, the type because it is what the artist is,
+as a release type is, and because it decides which dates apply. A name or sort
+name spelled differently is Cosmetic, and the rest is Enrichment. There's no
+Settings level, since no spelling setting reaches an NFO, and no Structure, since
+an artist has no tracklist. **Apply** writes what was shown or nothing: the
+update is judged again when it's pressed, and if the file or the answer has
+moved since the page was drawn, the page is drawn again instead.
+
+**A merge is written with the rest, never reviewed**, as a release's is (see
+[external services](external-services.md#merges-and-deletions)): it has already
+happened on MusicBrainz, and nothing is left for the user to decide. So the ID
+moving gives an update no level of its own; the fields that change with it keep
+theirs.
 
 **Dates follow the type, as Kodi's own MusicBrainz scraper places them.** A
 person's or character's life span goes in `born` and `died`, a group's,

@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -63,13 +63,17 @@ class Filled:
     biography_lookup: Mapping[str, Any] | None = None
     picture_lookup: Mapping[str, Any] | None = None
 
-    async def keep(self, mbid: str, store: ArtistStore) -> None:
-        """Publish lookup observations through SQLite with the accepted completion.
+    async def keep(self, mbids: Iterable[str], store: ArtistStore) -> None:
+        """Publish lookup observations through SQLite with the accepted completion,
+        beside each copy of the answer they were made for (`mb_cache.artist_keys`).
 
         Gathering inputs has a deadline; recording their explanation must not
         make a completed optional result disappear when that deadline expires.
         """
-        await store.keep_lookups(mbid, biography=self.biography_lookup, picture=self.picture_lookup)
+        for mbid in mbids:
+            await store.keep_lookups(
+                mbid, biography=self.biography_lookup, picture=self.picture_lookup
+            )
 
     @property
     def wanted(self) -> dict[str, str]:

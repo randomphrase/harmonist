@@ -71,7 +71,9 @@ def test_artist_connections_share_the_initialized_store(tmp_path, monkeypatch, d
         assert saved is not None and saved.payload == {"name": "Sync writer"}
 
 
-def test_async_artist_fetch_is_live_and_stores_the_returned_id(tmp_path, monkeypatch):
+def test_async_artist_fetch_is_live_and_stores_under_both_ids(tmp_path, monkeypatch):
+    """A merged artist's answer is kept under the ID it carries, and under the
+    one asked about, where a file still naming it finds it (#1054)."""
     activity_store.init(tmp_path / "activity.db")
     activity_store.store_artist("old", {"id": "old", "name": "Stale"})
     read = Mock(return_value={"id": "merged", "name": "Live"})
@@ -85,7 +87,7 @@ def test_async_artist_fetch_is_live_and_stores_the_returned_id(tmp_path, monkeyp
             merged = activity_store.cached_artist("merged")
             assert merged is not None and merged.payload == read.return_value
             previous = activity_store.cached_artist("old")
-            assert previous is not None and previous.payload["name"] == "Stale"
+            assert previous is not None and previous.payload == read.return_value
             read.side_effect = mb_lookup.MBError("unavailable")
             with pytest.raises(mb_lookup.MBError, match="unavailable"):
                 await mb_cache.fetch_artist_async("missing", workers, store)

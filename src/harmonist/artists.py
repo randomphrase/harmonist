@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode
 
+from .formats.owned import Significance
 from .formats.types import ScanFields
 from .models import Album, AlbumArtist, AlbumState
 
@@ -31,6 +32,9 @@ _MBID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE
 _PATH_KEY = re.compile(r"[0-9a-f]{32}")
 VIEWS = ("list", "cards")
 NOT_IDENTIFIED = "Not identified"
+#: The levels an artist's update can reach, furthest first (#1054): no
+#: spelling setting reaches an NFO, and an artist has no tracklist.
+UPDATE_LEVELS = (Significance.IDENTITY, Significance.ENRICHMENT, Significance.COSMETIC)
 
 # Official special-purpose artists, identified by MBID rather than display name.
 # https://musicbrainz.org/doc/Style/Unknown_and_untitled/Special_purpose_artist
@@ -435,6 +439,7 @@ def index_url(
     nfo: str | None = None,
     artwork: str | None = None,
     albums: str | None = None,
+    updates: str | None = None,
     new: bool = False,
     view: str | None = None,
 ) -> str:
@@ -445,6 +450,8 @@ def index_url(
         params["artwork"] = artwork
     if albums:
         params["albums"] = albums
+    if updates:
+        params["updates"] = updates
     if new:
         params["new"] = "true"
     if view is not None and view in VIEWS:
@@ -461,6 +468,7 @@ def detail_url(
     artist_nfo: str | None = None,
     artist_artwork: str | None = None,
     artist_albums: str | None = None,
+    artist_updates: str | None = None,
     artist_new: bool = False,
     artist_view: str | None = None,
     find: str | None = None,
@@ -474,6 +482,8 @@ def detail_url(
         params["artist_artwork"] = artist_artwork
     if artist_albums:
         params["artist_albums"] = artist_albums
+    if artist_updates:
+        params["artist_updates"] = artist_updates
     if artist_new:
         params["artist_new"] = "true"
     if artist_view is not None and artist_view in VIEWS:
@@ -493,10 +503,16 @@ def page_vars(
     nfo: str | None = None,
     artwork: str | None = None,
     album_filter: str | None = None,
+    updates: str | None = None,
+    update_levels: Mapping[str, Significance | None] | None = None,
     new: bool = False,
     now: datetime | None = None,
     view: str = "list",
 ) -> dict[str, object]:
+    """The Artists page. `update_levels` holds each artist with an update and
+    how far it reaches (`artist_updates.by_artist`, #1054), or None when the
+    stored answers couldn't be read, which leaves that filter unavailable
+    rather than empty."""
     # Across the whole library, not the page: a filter showing one Air still
     # shows an artist another Air shares a name with.
     all_artists = disambiguate(build_index(albums, inventory), stored, inventory)
@@ -513,6 +529,10 @@ def page_vars(
     nfo = nfo if nfo in {"with", "missing", "conflict", "unidentified"} else None
     artwork = artwork if artwork in {"with", "missing"} else None
     album_filter = album_filter if album_filter in {"with", "none"} else None
+    leveled = {} if update_levels is None else update_levels
+    updates = updates if updates in {"any", *(s.value for s in UPDATE_LEVELS)} else None
+    if update_levels is None:
+        updates = None
     now = now or datetime.now(UTC)
     recent = {
         a.key
@@ -532,13 +552,21 @@ def page_vars(
         nfo = None
     if artwork == "missing" and not complete_artwork:
         artwork = None
-    selected = {"nfo": nfo, "artwork": artwork, "albums": album_filter}
+    selected = {"nfo": nfo, "artwork": artwork, "albums": album_filter, "updates": updates}
     query = (q or "").strip()[:100]
     searched = [a for a in all_artists if alphabetical(query) in alphabetical(a.name)]
 
+    def updated(a: Artist, wanted: str | None) -> bool:
+        if not wanted:
+            return True
+        if a.key not in leveled:
+            return False
+        level = leveled[a.key]
+        return wanted == "any" or (level is not None and level.value == wanted)
+
     def matches(a: Artist, chosen: dict[str, str | None], fresh: bool) -> bool:
         nf, art, owned = chosen["nfo"], chosen["artwork"], chosen["albums"]
-        return (
+        return updated(a, chosen["updates"]) and (
             (
                 not nf
                 or (nf == "with" and bool(a.nfo_paths))
@@ -568,13 +596,16 @@ def page_vars(
             nfo=chosen["nfo"],
             artwork=chosen["artwork"],
             albums=chosen["albums"],
+            updates=chosen["updates"],
             new=fresh,
             view=view,
         )
 
     def unavailable(key: str, value: str) -> bool:
-        return (key == "nfo" and value in {"missing", "conflict"} and not complete_inventory) or (
-            key == "artwork" and value == "missing" and not complete_artwork
+        return (
+            (key == "nfo" and value in {"missing", "conflict"} and not complete_inventory)
+            or (key == "artwork" and value == "missing" and not complete_artwork)
+            or (key == "updates" and update_levels is None)
         )
 
     def partial(key: str, value: str) -> bool:
@@ -631,6 +662,17 @@ def page_vars(
                 "With or without albums",
                 (("with", "With albums"), ("none", "No albums")),
             ),
+            # As the Library's updates menu: all of them, then by how far
+            # they reach, furthest first.
+            (
+                "updates",
+                "Updates",
+                "Any update status",
+                (
+                    ("any", "All updates"),
+                    *((level.value, level.value.capitalize()) for level in UPDATE_LEVELS),
+                ),
+            ),
         )
     ]
     return {
@@ -648,21 +690,25 @@ def page_vars(
                 nfo=nfo,
                 artwork=artwork,
                 albums=album_filter,
+                updates=updates,
                 new=new,
                 view=choice,
             )
             for choice in VIEWS
         },
         "badges": {artist.key: badges(artist) for artist in all_artists},
+        # The update's chip on a card, as an album's tile carries one (#1054).
+        "update_levels": leveled,
         "nfo": nfo,
         "artwork": artwork,
         "albums": album_filter,
+        "updates": updates,
         "new": new,
         "facets": facets,
         "new_count": sum(matches(a, selected, True) for a in searched),
         "new_url": location(fresh=not new),
         "clear_url": index_url(1, query, view=view),
-        "filtered": bool(nfo or artwork or album_filter or new),
+        "filtered": bool(nfo or artwork or album_filter or updates or new),
         "new_ids": recent,
         "detail_urls": {
             a.key: detail_url(
@@ -672,6 +718,7 @@ def page_vars(
                 artist_nfo=nfo,
                 artist_artwork=artwork,
                 artist_albums=album_filter,
+                artist_updates=updates,
                 artist_new=new,
                 artist_view=view,
             )

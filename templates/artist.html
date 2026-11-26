@@ -122,8 +122,8 @@
 
     {# Everything else the NFO says about the artist, as the file gives it:
        who they are on the left, what they sound like on the right, and the
-       biography at the foot. Nothing here is compared with MusicBrainz; the
-       MB artist row above is where a difference shows.
+       biography at the foot. The rows are the file's; where MusicBrainz now
+       says something else, the update above them says what (#1054).
 
        An identified NFO's section always shows, headed by when MusicBrainz
        was last read and the ↻ that reads it again, as an album's comparison
@@ -148,6 +148,15 @@
             <h2 id="artist-info-heading" class="text-sm font-bold text-ink uppercase tracking-widest">Artist info</h2>
             {% if profile.mbid %}{% with file_key = nfo_files[0][0] %}{% include 'partials/_artist_checked.html' %}{% endwith %}{% endif %}
         </div>
+        {# What MusicBrainz now says that the file doesn't (#1054), under the
+           date it was read, as an album's update sits beside its MB checked.
+           Each file is written on its own, so each has its own. #}
+        {% for file_key, file_profile in nfo_files if nfo_updates.get(file_key) %}
+        {% if nfo_files | length > 1 %}
+        <p class="text-xs text-muted break-words" title="{{ file_profile.path }}">{{ rel_path(file_profile.path, cfg.paths.music_dir) }}</p>
+        {% endif %}
+        {% with update = nfo_updates[file_key] %}{% include 'partials/_artist_update.html' %}{% endwith %}
+        {% endfor %}
         {# One rhythm for every row: the gap above Biography is the rows' own
            row gap (.5rem), not the section's, which set it apart (#1025). #}
         <div class="space-y-2">

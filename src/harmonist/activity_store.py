@@ -26,7 +26,7 @@ import logging
 import sqlite3
 import threading
 import uuid
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -1747,8 +1747,35 @@ def cached_artist(mbid: str) -> CachedArtist | None:
     except sqlite3.Error as exc:
         log.exception("activity_store cached_artist(%s) failed", mbid, extra=_QUIET_MIRROR)
         raise StoreUnavailableError("could not read the stored artist") from exc
-    if row is None:
-        return None
+    return None if row is None else _cached_artist(mbid, row)
+
+
+def cached_artists(mbids: Iterable[str]) -> dict[str, CachedArtist]:
+    """The stored answers for each of `mbids` that was ever read, in one read,
+    for a page judging every identified artist at once (#1054). Raises
+    `StoreUnavailableError` as `cached_artist` does."""
+    wanted = sorted(set(mbids))
+    found: dict[str, CachedArtist] = {}
+    try:
+        with _LOCK:
+            conn = _ensure()
+            for start in range(0, len(wanted), 500):
+                chunk = wanted[start : start + 500]
+                rows = conn.execute(
+                    "SELECT mbid, payload, fetched_at, biography, picture FROM mb_artist_cache "
+                    f"WHERE mbid IN ({', '.join('?' * len(chunk))})",
+                    chunk,
+                ).fetchall()
+                for mbid, *row in rows:
+                    if (cached := _cached_artist(mbid, row)) is not None:
+                        found[mbid] = cached
+    except sqlite3.Error as exc:
+        log.exception("activity_store cached_artists failed", extra=_QUIET_MIRROR)
+        raise StoreUnavailableError("could not read the stored artists") from exc
+    return found
+
+
+def _cached_artist(mbid: str, row: Sequence[Any]) -> CachedArtist | None:
     blob, stamp, lookup, pictured = row
     try:
         payload = json.loads(blob)
