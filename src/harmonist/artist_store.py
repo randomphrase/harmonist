@@ -29,6 +29,7 @@ class ArtistStore:
 
     def __init__(self) -> None:
         self._connection: aiosqlite.Connection | None = None
+        self._generation: int | None = None
         self._opening = asyncio.Lock()
         self._closed = False
 
@@ -36,12 +37,21 @@ class ArtistStore:
         async with self._opening:
             if self._closed:
                 raise RuntimeError("artist store is closed")
+            # Read before connecting: a store replaced in between leaves a
+            # mismatch, so the next call reconnects rather than trusting this one.
+            generation = activity_store.generation()
+            if self._connection is not None and generation != self._generation:
+                # Reset demo replaced the store under this runtime; answers
+                # written to the old one would land where no page reads them.
+                stale, self._connection = self._connection, None
+                await stale.close()
             if self._connection is None:
                 # The public constructor runs this connector on its own worker,
                 # including any lazy in-memory initialization, never on the loop.
                 self._connection = await aiosqlite.Connection(
                     activity_store.open_artist_connection, iter_chunk_size=64
                 )
+                self._generation = generation
             return self._connection
 
     async def store_artist(self, mbid: str, payload: Mapping[str, Any]) -> None:

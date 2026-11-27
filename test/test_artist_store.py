@@ -71,6 +71,41 @@ def test_artist_connections_share_the_initialized_store(tmp_path, monkeypatch, d
         assert saved is not None and saved.payload == {"name": "Sync writer"}
 
 
+@pytest.mark.parametrize("database", ["memory", "same-path"])
+def test_artist_writes_follow_the_store_after_a_demo_reset(tmp_path, database):
+    """Reset demo replaces the store under a live runtime: later answers must
+    land where the pages read, not in the orphaned one. With history kept, the
+    replacement is a new file at the old one's path, as the demo's folder is
+    deleted and seeded again."""
+    path = tmp_path / ".demo-activity.db"
+
+    def replace():
+        if database == "memory":
+            activity_store.init_memory()
+        else:
+            for old in tmp_path.glob(".demo-activity.db*"):
+                old.unlink()
+            activity_store.init(path)
+
+    replace()
+
+    async def run():
+        store = ArtistStore()
+        try:
+            await store.store_artist("artist", {"name": "Before reset"})
+            replace()
+            assert activity_store.cached_artist("artist") is None
+            await store.store_artist("artist", {"name": "After reset"})
+            await store.keep_lookups("artist", biography={"status": "missing"}, picture=None)
+        finally:
+            await store.close()
+
+    asyncio.run(run())
+    saved = activity_store.cached_artist("artist")
+    assert saved is not None and saved.payload == {"name": "After reset"}
+    assert saved.biography == {"status": "missing"}
+
+
 def test_async_artist_fetch_is_live_and_stores_under_both_ids(tmp_path, monkeypatch):
     """A merged artist's answer is kept under the ID it carries, and under the
     one asked about, where a file still naming it finds it (#1054)."""
