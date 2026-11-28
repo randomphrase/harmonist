@@ -5390,9 +5390,17 @@ def _register_routes(app: FastAPI) -> None:
         TTL, as `?check=1` is an album comparison's (#387, #1054). It goes
         through the TTL, so it asks only while the answer is still due, and the
         page it draws never asks again. It reads MusicBrainz and nothing else:
-        filling an NFO in is ↻'s, which the user presses."""
+        filling an NFO in is ↻'s, which the user presses.
+
+        Only a visit reads behind itself. The page's own swaps of
+        `#artist-detail` (its refresh on `tasks-changed`, the finder opening
+        and closing, the album pages) draw what's stored: a read that failed
+        stores nothing, so the answer is still due, and every refresh, which
+        nobody asked for, would read MusicBrainz again. A write sends the
+        browser to the page, which is a visit."""
         failed = await _check_artist(request, artist_key) if check else None
-        return await run_in_threadpool(
+        swapped = request.headers.get("HX-Target") == "artist-detail"
+        response = await run_in_threadpool(
             _draw_artist_page,
             request,
             artist_key,
@@ -5406,9 +5414,12 @@ def _register_routes(app: FastAPI) -> None:
             artist_new=artist_new,
             artist_view=artist_view,
             find=find,
-            asked=check,
+            may_read=not (check or swapped),
             check_failed=failed,
         )
+        # The address is the same either way, and only a visit carries the read.
+        response.headers.add_vary_header("HX-Target")
+        return response
 
     def _draw_artist_page(
         request: Request,
@@ -5424,7 +5435,7 @@ def _register_routes(app: FastAPI) -> None:
         artist_new: bool,
         artist_view: str | None,
         find: str | None,
-        asked: bool,
+        may_read: bool,
         check_failed: str | None,
     ) -> Response:
         inventory = _nfo_inventory(request)
@@ -5509,15 +5520,15 @@ def _register_routes(app: FastAPI) -> None:
         # When MusicBrainz was last read for the NFO's artist, and why the file
         # has no biography if it has none (#1022), both from the stored answer:
         # drawing the page asks nobody. "Couldn't read" is not "not yet". An
-        # answer that's missing or past the TTL is read again behind the page,
-        # unless this is the page that read drew (#1054).
+        # answer that's missing or past the TTL is read again behind a visit
+        # (#1054), never behind the page that read drew or the page's own swaps.
         checked: activity_store.CachedArtist | None = None
         checked_unavailable = False
         due = False
         if result.profile and result.profile.mbid:
             try:
                 checked = mb_cache.stored_artist(result.profile.mbid)
-                due = not asked and mb_cache.artist_due(result.profile.mbid)
+                due = may_read and mb_cache.artist_due(result.profile.mbid)
             except activity_store.StoreUnavailableError:
                 checked_unavailable = True
         updates = _file_updates(files, checked)

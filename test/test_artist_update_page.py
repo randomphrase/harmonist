@@ -118,6 +118,28 @@ def test_a_failed_read_keeps_the_answer_and_says_so(carol):
     assert check(checked) is None
 
 
+def test_the_page_s_own_redraws_dont_read_again_after_a_failed_read(carol):
+    """A failed read stores nothing, so the answer stays due. The page's own
+    redraw, which `tasks-changed` asks for and the user doesn't, draws what's
+    stored without reading again; only a visit reads behind itself (#1054)."""
+    client, _path, _file_key, lookup = carol
+    activity_store.store_artist(CAROL, {**CAROL_MB, "name": "Caroline"})
+    stale(CAROL)
+    page = client.get(f"/artist/{CAROL}")
+    lookup.side_effect = mb_lookup.MBError("unavailable")
+    client.get(check(page)["hx-get"])
+    assert lookup.call_count == 1
+    # What htmx sends for the container's own refresh: its address, aimed at it.
+    detail = BeautifulSoup(page.text, "html.parser").select_one("#artist-detail")
+    assert detail is not None
+    refresh = str(detail["hx-get"])
+    redrawn = client.get(refresh, headers={"HX-Target": "artist-detail"})
+    assert check(redrawn) is None
+    # The same address visited reads behind itself, so a cache mustn't mix them.
+    assert check(client.get(refresh)) is not None
+    assert "HX-Target" in redrawn.headers["vary"]
+
+
 def test_a_file_that_says_what_musicbrainz_says_shows_no_update(carol):
     client, _path, _file_key, _lookup = carol
     page = client.get(f"/artist/{CAROL}")

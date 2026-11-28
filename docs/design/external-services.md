@@ -53,7 +53,11 @@ same request either way, spent behind a finished page rather than in front of a
 blank one. While that request is outstanding, the actions that write from the
 release are held, since the release on screen may not be the one that answers.
 An artist page does the same with its artist, reading MusicBrainz alone: filling
-in a biography or picture is ↻'s, which the user presses.
+in a biography or picture is ↻'s, which the user presses. It asks once per
+visit. The page also redraws itself in place whenever background work finishes,
+and those redraws only draw what's stored: a failed read stores nothing, so the
+answer would still be past the TTL, and each redraw would spend a request nobody
+asked for.
 
 **Who is served a stored answer:**
 

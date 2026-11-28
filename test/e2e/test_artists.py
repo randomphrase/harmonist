@@ -559,11 +559,19 @@ def test_declared_thumb_and_profile_fallbacks_refresh_without_an_nfo_edit(
     page.context.close()
 
 
+def _page_redraw(response):
+    """ALICE's page redrawn in place, not the read behind it."""
+    return f"/artist/{ALICE}" in response.url and "check=1" not in response.url and response.ok
+
+
 @pytest.mark.parametrize("engine,width", [("chromium", 1280), ("webkit", 390)])
 def test_artist_identity_panel_and_title(browser_factory, artist_identity_server, engine, width):
     page = browser_factory(engine).new_page(viewport={"width": width, "height": 900})
     try:
         page.goto(artist_identity_server + f"/artist/{ALICE}")
+        # The read behind the page (#1054) draws Artist info again when it
+        # answers; nothing below may hold an element it's about to replace.
+        pw.expect(page.locator("#artist-check")).to_have_count(0)
         panel = page.locator("#artist-identity")
         pw.expect(page).to_have_title("Local Álice — Harmonist")
         pw.expect(panel.get_by_role("heading", name="Local Álice", exact=True)).to_be_visible()
@@ -590,7 +598,7 @@ def test_artist_identity_panel_and_title(browser_factory, artist_identity_server
         pw.expect(biography).to_have_js_property("open", True)
         detail = page.locator("#artist-detail")
         detail.evaluate("e => e.dataset.beforeRefresh = 'yes'")
-        with page.expect_response(lambda r: f"/artist/{ALICE}" in r.url and r.ok):
+        with page.expect_response(_page_redraw):
             page.evaluate("htmx.trigger(document.body, 'tasks-changed')")
         pw.expect(detail).not_to_have_attribute("data-before-refresh", "yes")
         pw.expect(biography).to_have_js_property("open", True)
@@ -656,5 +664,32 @@ def test_the_read_behind_the_page_keeps_an_opened_biography_open(
         held[0].continue_()
         pw.expect(page.locator("#artist-check")).to_have_count(0)
         pw.expect(biography).to_have_js_property("open", True)
+    finally:
+        page.context.close()
+
+
+def test_the_page_s_own_redraw_doesnt_read_the_artist_again(
+    browser_factory, artist_identity_server
+):
+    """A read behind the page that fails, as it does here since the demo's
+    MusicBrainz has no such artist, stores nothing, so the answer stays due.
+    The page's own redraw on `tasks-changed` draws what's stored and doesn't
+    read again, which would cost a request nobody asked for (#1054)."""
+    page = browser_factory("chromium").new_page(viewport={"width": 1280, "height": 900})
+    reads: list[str] = []
+    page.on("request", lambda r: reads.append(r.url) if "check=1" in r.url else None)
+    try:
+        page.goto(artist_identity_server + f"/artist/{ALICE}")
+        pw.expect(page.locator("#artist-check-failed")).to_be_visible()
+        assert len(reads) == 1
+        detail = page.locator("#artist-detail")
+        detail.evaluate("e => e.dataset.beforeRefresh = 'yes'")
+        with page.expect_response(_page_redraw):
+            page.evaluate("htmx.trigger(document.body, 'tasks-changed')")
+        pw.expect(detail).not_to_have_attribute("data-before-refresh", "yes")
+        # The redrawn page carries no read; one it did carry would have fired
+        # and answered before this passes.
+        pw.expect(page.locator("#artist-check")).to_have_count(0)
+        assert len(reads) == 1, reads
     finally:
         page.context.close()
