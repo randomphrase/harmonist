@@ -11,6 +11,9 @@ and review substantial changes.**
   always need review.
 - [Tag all your music](docs/how-it-works.md#musicbrainz-is-the-source-of-truth),
   from CD rips to store downloads, with Picard-compatible metadata.
+- [Distinguish editions in your library](docs/configuration.md#tagging) by adding
+  MusicBrainz disambiguation to album titles only when you own multiple releases
+  from the same release group.
 - [Keep your own folders and formats](docs/how-it-works.md#what-harmonist-changes-and-what-it-never-touches):
   FLAC, MP3, AAC, ALAC, Ogg Vorbis or Opus.
 - [Link your albums to MusicBrainz](docs/getting-started.md#matching-whats-in-the-inbox)
