@@ -73,12 +73,16 @@ def test_primary_action_honours_the_reviewed_artwork_scope(
     )
     _settle(page)
     assert inclusion.is_checked() is included
-    with page.expect_response(lambda r: r.url.endswith("/retag/" + aid)) as response:
+    # Apply returns when the background write is accepted. Observe its completed
+    # reload before checking either changed artwork or an unchanged exclusion.
+    with (
+        page.expect_navigation(url=f"{demo_server}/album/{aid}", wait_until="domcontentloaded"),
+        page.expect_response(lambda r: r.url.endswith("/retag/" + aid)) as response,
+    ):
         findings.get_by_role("button", name="Apply updates", exact=True).click()
     assert (
         parse_qs(response.value.request.post_data)["include_artwork"][-1] == str(included).lower()
     )
-    page.wait_for_load_state("networkidle")
     page.wait_for_selector("#album-artwork .art-row")
     _settle(page)
     assert (_covers(page) != before) is included
