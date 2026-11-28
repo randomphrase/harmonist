@@ -107,6 +107,19 @@ def reset_artwork_store():
 
 
 @pytest.fixture(autouse=True)
+def reset_cover_art_cache():
+    """The archive's candidate cache is a module global too. A test that left
+    it pointing at its tmp_path, holding an image for its release, handed that
+    image to a LATER test asking about the same id: the tagger's fixtures all
+    use `rel-aaa`, so a plan test that ran after an archive test on the same
+    worker reported artwork it was never given. Unconfigured is the start."""
+    from harmonist import cover_art
+
+    yield
+    cover_art.configure_cache(None)
+
+
+@pytest.fixture(autouse=True)
 def reset_gardener_settings():
     """`create_app` hands the gardener a reader of its live config (#685). Left
     in place, a test that built an app would have a LATER pure-logic test judge
