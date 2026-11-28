@@ -30,13 +30,14 @@ cache is a layer above the MusicBrainz client, not inside it. That keeps the
 client a plain API wrapper, and lets demo mode replace the client's functions
 while everything above it still works.
 
-An artist is kept but never served (#1022). Each lookup is the user asking now,
-and the one that writes needs the current answer, so nothing reads a stored
-artist in place of asking. What each lookup answered is kept anyway, with when:
-it's what the artist page's **MB checked** dates, what says why an NFO has no
-biography, and the baseline step 2's updater will compare a fresh read against.
-#981 first stored artists for a review step, and dropped the store with it;
-this one has those readers instead. Searching artists by name isn't stored, as
+An artist's answer is kept as a release's is (#1022, #1054), and the same rules
+below decide who is served it. Identify and the artist page's ↻ are the user
+asking now, so they always ask, and Identify writes what comes back. Everything
+else reads the stored answer: the artist page's **MB checked** date, why an NFO
+has no biography, and the update an NFO is judged to have, which **Apply
+updates** writes as a reviewed write. #981 first stored artists for a review
+step, and dropped the store with it; this one has those readers instead.
+Searching artists by name isn't stored, as
 searching releases isn't. A lookup asks for the artist's links too, in the same
 request: one of them is the Wikidata item a biography is found through (#1018).
 
@@ -51,6 +52,8 @@ if that's past the TTL, fetches a fresh one after the page is up. The cost is th
 same request either way, spent behind a finished page rather than in front of a
 blank one. While that request is outstanding, the actions that write from the
 release are held, since the release on screen may not be the one that answers.
+An artist page does the same with its artist, reading MusicBrainz alone: filling
+in a biography or picture is ↻'s, which the user presses.
 
 **Who is served a stored answer:**
 
@@ -105,10 +108,11 @@ difference is the only notice of a merge there is.
   artist's merge is too ([artist NFOs](tagging.md#artist-nfos)).
 - **An artist's answer is kept under both IDs** (#1054), the one it carries and
   the one asked about. A release's is kept under its new ID only, because an
-  album page fetches when it finds no row for its release. An artist page never
-  fetches when it's drawn, so a file still naming the old ID would find nothing:
-  no update to show, no date for MB checked, and a check ordered by when each
-  artist was read would ask about it every time.
+  album page draws a merge from the fetch that found it. An artist page draws
+  from the answer stored under its file's ID, so without that row a file still
+  naming the old ID would show no update and no date for MB checked, and its
+  page, like a check ordered by when each artist was read, would ask about it
+  every time.
 
 A **deletion** is a 404. It's an answer, not a failure: the album page says the
 release is gone and offers to find another, and nothing is written. Treating it

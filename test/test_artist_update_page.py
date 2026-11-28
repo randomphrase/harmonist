@@ -4,11 +4,12 @@ and the Artists page's filter for it (#1054)."""
 from __future__ import annotations
 
 import json
+from datetime import datetime, timedelta
 
 import pytest
 from bs4 import BeautifulSoup
 
-from harmonist import activity_store, id_registry
+from harmonist import activity_store, id_registry, mb_lookup
 from harmonist.formats.owned import Significance
 from test.test_artist_identify import CAROL, CAROL_MB, history, identify
 from test.test_artist_web import artist_client
@@ -39,6 +40,82 @@ def finding(page):
 
 def apply(client, file_key, token):
     return client.post(f"/artist/{CAROL}/update", data={"file": file_key, "token": token})
+
+
+def check(page):
+    """The read behind a page drawn from a stale answer, if it has one."""
+    return BeautifulSoup(page.text, "html.parser").select_one("#artist-check")
+
+
+def stale(mbid, by=timedelta(hours=2)):
+    """Move the stored answer's date back, as the clock would."""
+    conn = activity_store._ensure()
+    (stamp,) = conn.execute(
+        "SELECT fetched_at FROM mb_artist_cache WHERE mbid = ?", (mbid,)
+    ).fetchone()
+    conn.execute(
+        "UPDATE mb_artist_cache SET fetched_at = ? WHERE mbid = ?",
+        ((datetime.fromisoformat(stamp) - by).isoformat(), mbid),
+    )
+
+
+def test_an_answer_inside_its_ttl_is_drawn_without_reading_it_again(carol):
+    client, _path, _file_key, lookup = carol
+    page = client.get(f"/artist/{CAROL}")
+    assert check(page) is None
+    lookup.assert_not_called()
+
+
+def test_a_stale_answer_is_drawn_then_read_again_behind_the_page(carol):
+    """Past its TTL the stored answer is drawn at once, with no request, and
+    read again behind the page with Apply held until it answers, as an album's
+    comparison is (#387)."""
+    client, path, file_key, lookup = carol
+    activity_store.store_artist(CAROL, {**CAROL_MB, "name": "Caroline"})
+    stale(CAROL)
+    page = client.get(f"/artist/{CAROL}")
+    assert [c.after for c in page.context["nfo_updates"][file_key].changes] == ["Caroline"]
+    lookup.assert_not_called()
+    behind = check(page)
+    assert behind["hx-trigger"] == "load"
+    assert "#artist-info .artist-update button" in behind["hx-disabled-elt"]
+    url = behind["hx-get"]
+    assert url.startswith(f"/artist/{CAROL}?") and "check=1" in url
+    # One request, and the page it draws is judged from that answer.
+    lookup.side_effect = lambda mbid: {**CAROL_MB, "name": "Carolyn"}
+    checked = client.get(url)
+    assert lookup.call_count == 1
+    assert [c.after for c in checked.context["nfo_updates"][file_key].changes] == ["Carolyn"]
+    assert check(checked) is None
+    # Inside the TTL again, the same read asks nobody, and nothing was written.
+    client.get(url)
+    assert lookup.call_count == 1
+    assert path.read_text() == AGREES
+
+
+def test_an_artist_never_read_is_read_behind_its_page(identify):
+    client, path, _key, lookup = identify
+    path.write_text(AGREES)
+    page = client.get(f"/artist/{CAROL}")
+    lookup.assert_not_called()
+    client.get(check(page)["hx-get"])
+    assert lookup.call_count == 1
+    assert activity_store.cached_artist(CAROL) is not None
+
+
+def test_a_failed_read_keeps_the_answer_and_says_so(carol):
+    client, _path, file_key, lookup = carol
+    activity_store.store_artist(CAROL, {**CAROL_MB, "name": "Caroline"})
+    stale(CAROL)
+    url = check(client.get(f"/artist/{CAROL}"))["hx-get"]
+    lookup.side_effect = mb_lookup.MBError("unavailable")
+    checked = client.get(url)
+    assert lookup.call_count == 1
+    assert [c.after for c in checked.context["nfo_updates"][file_key].changes] == ["Caroline"]
+    # It says what the page is showing, and doesn't go round again.
+    note = BeautifulSoup(checked.text, "html.parser").select_one("#artist-check-failed")
+    assert "Couldn't read MusicBrainz again just now" in note.get_text(" ", strip=True)
+    assert check(checked) is None
 
 
 def test_a_file_that_says_what_musicbrainz_says_shows_no_update(carol):

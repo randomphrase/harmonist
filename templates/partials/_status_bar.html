@@ -124,9 +124,10 @@
         // 'activity-feed' included so the per-entry "what changed" disclosures
         // (#84) survive the feed's 2s re-poll — otherwise reading one is a race.
         // Artist biographies and NFO discographies follow the same local
-        // disclosure state when the watcher refreshes their page.
+        // disclosure state when the watcher refreshes their page, and when
+        // the read behind a stale page redraws its Artist info (#1054).
         if (tid !== 'task-list' && tid !== 'pending-section' && tid !== 'activity-feed'
-                && tid !== 'artist-detail') return;
+                && tid !== 'artist-detail' && tid !== 'artist-info') return;
         _openGroups.forEach(function (id) {
             const d = document.getElementById(id);
             if (d) d.open = true;

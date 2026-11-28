@@ -595,15 +595,18 @@ album's is ([staying current](staying-current.md#what-decides-update-available))
 a dry run of writing the stored answer's mapped fields into the file, through
 the writer's own comparison, so the page and the write can't disagree. It
 compares the file with MusicBrainz, never one answer with another, and is
-judged from the stored answer, so drawing a page asks nobody. Each change is
+judged from the stored answer, which the page reads again behind itself once
+it's past the TTL, as an album page reads its release
+([external services](external-services.md#the-cache)). Each change is
 ranked on the albums' scale, so one pair of thresholds means the same for both:
 the name and the type are Identity, the type because it is what the artist is,
 as a release type is, and because it decides which dates apply. A name or sort
 name spelled differently is Cosmetic, and the rest is Enrichment. There's no
 Settings level, since no spelling setting reaches an NFO, and no Structure, since
-an artist has no tracklist. **Apply** writes what was shown or nothing: the
-update is judged again when it's pressed, and if the file or the answer has
-moved since the page was drawn, the page is drawn again instead.
+an artist has no tracklist. **Apply** writes what was shown or nothing, as any
+reviewed write does: the update is judged again when it's pressed, and if the
+file or the answer has moved since the page was drawn, the page is drawn again
+instead.
 
 **A merge is written with the rest, never reviewed**, as a release's is (see
 [external services](external-services.md#merges-and-deletions)): it has already

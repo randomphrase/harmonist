@@ -46,23 +46,24 @@ def test_an_empty_nfo_is_found_identified_and_undone(browser_factory, reset_publ
     page.context.close()
 
 
-def test_an_update_read_from_musicbrainz_is_applied_from_the_page(
+def test_an_update_read_behind_the_page_is_applied_from_it(
     browser_factory, reset_public_demo_server
 ):
-    """↻ reads the artist, the page shows what MusicBrainz says that the file
-    doesn't, and Apply writes it (#1054). The rung pytest can't reach: that
-    Apply posts at all from inside the page's refresh container, whose own
-    attributes aren't inherited."""
+    """An identified artist never read is read behind its page, which then
+    shows what MusicBrainz says that the file doesn't, and Apply writes it
+    (#1054). The rung pytest can't reach: that the read fires on its own and
+    draws the section again, and that Apply posts at all from inside the
+    page's refresh container, whose own attributes aren't inherited."""
     base = reset_public_demo_server
     barry = demo.MB_RELEASES["demo-rel-barryjive"]["artist-credit"][0]["artist"]["id"]
     page = browser_factory("chromium").new_page(viewport={"width": 1280, "height": 900})
     page.goto(f"{base}/artist/{barry}")
     info = page.locator("#artist-info")
     update = info.locator(".artist-update")
-    pw.expect(update).to_have_count(0)
 
-    info.get_by_role("button", name="Read this artist from MusicBrainz again").click()
     pw.expect(update).to_contain_text("4 of 8 fields differ")
+    pw.expect(info.locator("#artist-checked")).to_contain_text("just now")
+    pw.expect(page.locator("#artist-check")).to_have_count(0)
     pw.expect(update.locator(".sev")).to_contain_text("Identity")
 
     update.get_by_role("button", name="Apply updates").click()

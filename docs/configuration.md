@@ -35,7 +35,7 @@ tagged, so Harmonist doesn't offer them and won't start with either configured
 | Key | Env | Default | |
 |---|---|---|---|
 | `user_agent` | | `"Harmonist/1.x ( … )"` | Identifies you to MusicBrainz, in the form `Name/Version ( your-email )`. On the Settings page. |
-| `cache_ttl_seconds` | | `3600` | How long a release fetched from MusicBrainz is reused before asking again. Each album's page has a refresh button to ask now. |
+| `cache_ttl_seconds` | | `3600` | How long a release or artist fetched from MusicBrainz is reused before asking again. Album and artist pages each have a refresh button to ask now. |
 
 ## `[cover_art]`
 

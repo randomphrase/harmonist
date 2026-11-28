@@ -630,3 +630,31 @@ def test_artist_identity_panel_and_title(browser_factory, artist_identity_server
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     finally:
         page.context.close()
+
+
+def test_the_read_behind_the_page_keeps_an_opened_biography_open(
+    browser_factory, artist_identity_server
+):
+    """The read behind a page whose answer is missing or stale (#1054) draws
+    Artist info again, and a biography opened before it answers stays open,
+    as it does through the page's own redraws. The read is held until the
+    biography is open, so the order isn't left to timing."""
+    page = browser_factory("chromium").new_page(viewport={"width": 1280, "height": 900})
+    held: list = []
+    page.route(re.compile(r"[?&]check=1"), lambda route: held.append(route))
+    try:
+        page.goto(artist_identity_server + f"/artist/{ALICE}")
+        for _ in range(50):
+            if held:
+                break
+            page.wait_for_timeout(100)
+        assert held, "the page didn't read the artist behind itself"
+        biography = page.locator("#artist-info #artist-biography details.artist-bio__more")
+        biography.locator("summary").click()
+        pw.expect(biography).to_have_js_property("open", True)
+
+        held[0].continue_()
+        pw.expect(page.locator("#artist-check")).to_have_count(0)
+        pw.expect(biography).to_have_js_property("open", True)
+    finally:
+        page.context.close()

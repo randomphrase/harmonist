@@ -115,7 +115,9 @@ def _key(includes: tuple[str, ...]) -> str:
     return "+".join(sorted(includes))
 
 
-def _fresh(cached: activity_store.CachedRelease, max_age: timedelta) -> bool:
+def _fresh(
+    cached: activity_store.CachedRelease | activity_store.CachedArtist, max_age: timedelta
+) -> bool:
     if max_age <= timedelta(0):
         return False
     age = datetime.now(UTC) - cached.fetched_at
@@ -277,19 +279,21 @@ def stored_release_group_editions(release_group_mbid: str) -> tuple[list[Release
 def fetch_artist(mbid: str) -> dict[str, Any]:
     """Read an artist from MusicBrainz, always live, and keep the answer (#1022).
 
-    Never served from the store: every caller is the user asking now (#981),
-    Identify writes what it gets, and the artist page's ↻ exists to look again.
-    What is kept dates the page's "MB checked" and explains a missing
-    biography, and is the baseline step 2's updater will compare against.
-    Failures propagate and store nothing.
+    Never served from the store: every caller is asking now. Identify writes
+    what it gets (#981), the artist page's ↻ exists to look again, and the read
+    behind a page drawn from a stale answer asks only once `artist_due` says
+    so. What is kept is what an artist page draws: its "MB checked", why an NFO
+    has no biography, and the update each NFO is judged to have, which Apply
+    writes (#1054). Failures propagate and store nothing.
 
     Kept under the ID the answer carries and the one asked about (`artist_keys`).
     MusicBrainz answers a merged artist's old ID with the artist it became, so
     the two differ, and both pages need it: the one keyed by the new ID once
     the file names it, and until then the one keyed by the ID the file still
     carries, where the merge is shown (#1054). A release is kept under its new ID
-    only, because an album page fetches when it finds no row for its release; an
-    artist page never fetches when it's drawn.
+    only, because an album page draws a merge from the fetch that found it. An
+    artist page draws from the answer stored under its file's ID, and without
+    that row it would show no update and read the artist again on every visit.
     """
     artist = _live_artist(mbid)
     for key in artist_keys(mbid, artist):
@@ -325,6 +329,15 @@ def stored_artist(mbid: str) -> activity_store.CachedArtist | None:
     """The artist's last stored answer; never fetches. Raises
     `activity_store.StoreUnavailableError` when the store can't be read."""
     return activity_store.cached_artist(mbid)
+
+
+def artist_due(mbid: str) -> bool:
+    """Whether an artist page drawn from the stored answer should read the
+    artist again behind it, as `due` asks for an album's release (#1054):
+    nothing stored, or the answer past the TTL. Raises
+    `activity_store.StoreUnavailableError` when the store can't be read."""
+    cached = activity_store.cached_artist(mbid)
+    return cached is None or not _fresh(cached, _ttl)
 
 
 def fetched_at(mbid: str) -> datetime | None:

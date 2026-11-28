@@ -139,7 +139,10 @@ gets newer pictures.
 
 The ↻ beside **MB checked** reads the artist from MusicBrainz again and fills in
 a biography or picture that is missing, so one linked on MusicBrainz since
-arrives without identifying the artist again. Anything else MusicBrainz now says
+arrives without identifying the artist again. A page whose artist was last read
+longer ago than the [MusicBrainz cache time](configuration.md#musicbrainz) reads
+it again by itself once it's open, as an album page does, filling nothing in.
+Anything else MusicBrainz now says
 that the file doesn't is shown under it as an update: each field that would
 change, ranked on the same scale as an album's
 ([keeping tags up to date](#keeping-tags-up-to-date)), with **Apply updates**

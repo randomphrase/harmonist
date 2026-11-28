@@ -12,7 +12,8 @@ versions follow [semantic versioning](https://semver.org).
   where the folder has none; a fanart.tv key in Settings is optional (#1020, #1038).
 - **An artist's page shows what MusicBrainz now says that its NFO doesn't**,
   ranked like an album's update, with **Apply updates**; the Artists page can
-  filter by it (#1054).
+  filter by it. An artist page last read over an hour ago reads MusicBrainz
+  again once it's open, as an album page does (#1054).
 
 ### Changed
 

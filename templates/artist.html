@@ -148,6 +148,24 @@
             <h2 id="artist-info-heading" class="text-sm font-bold text-ink uppercase tracking-widest">Artist info</h2>
             {% if profile.mbid %}{% with file_key = nfo_files[0][0] %}{% include 'partials/_artist_checked.html' %}{% endwith %}{% endif %}
         </div>
+        {# The read behind a page drawn from an answer that's missing or past
+           the TTL (#1054), as an album's comparison has (#387). It draws this
+           section again from what it reads, and Apply is held until then,
+           since the update shown may not be the one that answers. Only this
+           section: it's all a MusicBrainz answer changes, and a finder opened
+           meanwhile mustn't be swapped away. The element leads its own
+           `hx-disabled-elt`, so the list always matches something. #}
+        {% if artist_check_url %}
+        <div id="artist-check" hx-get="{{ artist_check_url }}" hx-trigger="load"
+             hx-target="#artist-info" hx-select="#artist-info" hx-swap="outerHTML"
+             hx-indicator="#artist-refreshing"
+             hx-disabled-elt="#artist-check, #artist-info .artist-update button"></div>
+        {% endif %}
+        {% if artist_check_failed %}
+        <p id="artist-check-failed" class="text-2xs text-amber-700">
+            Couldn't read MusicBrainz again just now ({{ artist_check_failed }}){% if artist_checked %} — this is the answer from {{ ago(artist_checked.fetched_at) }}{% endif %}.
+        </p>
+        {% endif %}
         {# What MusicBrainz now says that the file doesn't (#1054), under the
            date it was read, as an album's update sits beside its MB checked.
            Each file is written on its own, so each has its own. #}

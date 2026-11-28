@@ -40,6 +40,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import ValidationError as PydanticValidationError
+from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.types import ASGIApp, Receive, Scope, Send
 
@@ -3523,6 +3524,50 @@ def _update_inputs(
     return profile, data, artist_updates.judge(profile.mbid, held, stored)
 
 
+def _artist_due(request: Request, artist_key: str) -> str | None:
+    """The ID an artist page's read behind it should ask about (#1054): the
+    page's identified artist, while its stored answer is missing or past the
+    TTL. None once it isn't, so a second read inside the TTL asks nobody, and
+    None where the store can't say, as the page then has no date to judge."""
+    profile = _nfo_inventory(request).for_artist(artists.page_key(artist_key)).profile
+    if profile is None or profile.mbid is None:
+        return None
+    try:
+        return profile.mbid if mb_cache.artist_due(profile.mbid) else None
+    except activity_store.StoreUnavailableError:
+        return None
+
+
+async def _check_artist(request: Request, artist_key: str) -> str | None:
+    """Read an artist again behind its page, as an album comparison's
+    `?check=1` does (#387, #1054), and return why it couldn't, for the page to
+    say beside the answer it still shows. A failure stores nothing."""
+    mbid: str | None = None
+    async with _artist_runtime(request) as work:
+        try:
+            mbid = await work.io.run(lambda: _artist_due(request, artist_key))
+            if mbid is None:
+                return None
+            asked = mbid
+
+            async def read() -> None:
+                async with asyncio.timeout(artist_work.LOOKUP_SECONDS):
+                    await mb_cache.fetch_artist_async(asked, work.musicbrainz, work.store)
+
+            await work.lookup(read)
+        except artist_work.Stopping:
+            return "Harmonist is stopping"
+        except TimeoutError:
+            log.warning("MusicBrainz didn't answer for artist %s within 30 seconds", mbid)
+            return "MusicBrainz didn't answer within 30 seconds"
+        except mb_lookup.MBError as exc:
+            # As an album's failed refresh is (#387): the page keeps the answer
+            # it had, and says what it is.
+            log.warning("could not refresh artist %s: %s", mbid, exc)
+            return str(exc)
+    return None
+
+
 async def _gather_artist(
     request: Request,
     work: artist_work.ArtistWork,
@@ -5324,7 +5369,7 @@ def _register_routes(app: FastAPI) -> None:
         return response
 
     @app.get("/artist/{artist_key}", response_class=HTMLResponse)
-    def artist_page(
+    async def artist_page(
         request: Request,
         artist_key: str,
         page: int = 1,
@@ -5337,6 +5382,50 @@ def _register_routes(app: FastAPI) -> None:
         artist_new: bool = False,
         artist_view: str | None = None,
         find: str | None = None,
+        check: bool = False,
+    ) -> Response:
+        """An artist's page, drawn from the stored answer whatever its age.
+
+        `check` is the read behind a page whose answer is missing or past the
+        TTL, as `?check=1` is an album comparison's (#387, #1054). It goes
+        through the TTL, so it asks only while the answer is still due, and the
+        page it draws never asks again. It reads MusicBrainz and nothing else:
+        filling an NFO in is ↻'s, which the user presses."""
+        failed = await _check_artist(request, artist_key) if check else None
+        return await run_in_threadpool(
+            _draw_artist_page,
+            request,
+            artist_key,
+            page=page,
+            artist_page=artist_page,
+            artist_q=artist_q,
+            artist_nfo=artist_nfo,
+            artist_artwork=artist_artwork,
+            artist_albums=artist_albums,
+            artist_updates=artist_updates,
+            artist_new=artist_new,
+            artist_view=artist_view,
+            find=find,
+            asked=check,
+            check_failed=failed,
+        )
+
+    def _draw_artist_page(
+        request: Request,
+        artist_key: str,
+        *,
+        page: int,
+        artist_page: int,
+        artist_q: str,
+        artist_nfo: str | None,
+        artist_artwork: str | None,
+        artist_albums: str | None,
+        artist_updates: str | None,
+        artist_new: bool,
+        artist_view: str | None,
+        find: str | None,
+        asked: bool,
+        check_failed: str | None,
     ) -> Response:
         inventory = _nfo_inventory(request)
         listed = _artist_index(request, inventory)
@@ -5419,12 +5508,16 @@ def _register_routes(app: FastAPI) -> None:
 
         # When MusicBrainz was last read for the NFO's artist, and why the file
         # has no biography if it has none (#1022), both from the stored answer:
-        # drawing the page asks nobody. "Couldn't read" is not "not yet".
+        # drawing the page asks nobody. "Couldn't read" is not "not yet". An
+        # answer that's missing or past the TTL is read again behind the page,
+        # unless this is the page that read drew (#1054).
         checked: activity_store.CachedArtist | None = None
         checked_unavailable = False
+        due = False
         if result.profile and result.profile.mbid:
             try:
                 checked = mb_cache.stored_artist(result.profile.mbid)
+                due = not asked and mb_cache.artist_due(result.profile.mbid)
             except activity_store.StoreUnavailableError:
                 checked_unavailable = True
         updates = _file_updates(files, checked)
@@ -5467,6 +5560,8 @@ def _register_routes(app: FastAPI) -> None:
                 ),
                 artist_checked=checked,
                 artist_checked_unavailable=checked_unavailable,
+                artist_check_url=f"{location(grid['page'])}&check=1" if due else None,
+                artist_check_failed=check_failed,
                 nfo_updates=updates,
                 biography_note=artist_fill.note(checked),
                 biography_unlinked=artist_fill.unlinked(checked),
@@ -5781,12 +5876,13 @@ def _register_routes(app: FastAPI) -> None:
         request: Request, artist_key: str, file: str = Form(...), token: str = Form(...)
     ) -> Response:
         """Write the update an identified NFO's page showed (#1054): what
-        MusicBrainz's stored answer says that the file doesn't, as an album's
-        **Apply updates** writes its stored release.
+        MusicBrainz's stored answer says that the file doesn't.
 
-        It writes what was shown, or nothing. `token` names the update the page
-        was drawn with, and the update is judged again from the file and the
-        stored answer as they are now; if either has moved, the page is drawn
+        It writes what was shown, or nothing, as a reviewed write does (#532),
+        so it asks MusicBrainz nothing: a page whose answer was past the TTL
+        read the artist again before Apply could be pressed. `token` names the
+        update the page was drawn with, and the update is judged again from the
+        file and the stored answer as they are now; if either has moved, the page is drawn
         again to show what there is now. A merge in it is written with the rest,
         as a release's is (#268)."""
         request.state.skip_rescan = True
