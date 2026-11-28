@@ -88,9 +88,8 @@
            does (#493). The artwork's row, or the folder cover's file name
            where a rename kept its image and so has no artwork row (#907). #}
         {% if restorable and anchor_id in restorable and c is sameas undo_row %}
-        {# hx-swap="none": the response is a flash delivered by HX-Trigger, and
-           the album-retagged event reloads the page so every stale region —
-           the cover, the comparison, this very row — comes back correct. #}
+        {# Acceptance starts the album page's completion watch; the cover,
+           comparison and History reload once the write has finished. #}
         <button hx-post="/artwork/restore/{{ album.id }}"
                 hx-vals='{"event_id": "{{ anchor_id }}"}'
                 hx-swap="none" hx-disabled-elt="this"

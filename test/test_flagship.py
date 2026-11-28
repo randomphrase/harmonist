@@ -33,6 +33,7 @@ from harmonist.config import (
 from harmonist.models import AlbumState
 from harmonist.tagger import ATOM_MB_ALBUM_ID, ATOM_MB_RELEASE_GROUP_ID, ATOM_MB_TRACK_ID
 from harmonist.web.main import create_app
+from test.helpers import finish_writes, finished_message
 
 
 @pytest.fixture(autouse=True)
@@ -114,8 +115,10 @@ def test_flagship_sync_then_retag_then_done(demo_client, tmp_path):
 
     # --- 2. Click Re-tag on the new album ---
     r = demo_client.post(f"/retag/{new_album.id}")
+    finish_writes(demo_client.app)
     assert r.status_code == 200, r.text
-    assert "tagged" in r.text.lower()
+    assert "album-write-accepted" in r.headers["HX-Trigger"]
+    assert "Re-tagged" in finished_message()
 
     # --- 3. Verify final state ---
     final = _album_by_title(music_dir, "Straight Outta Lowcash")
@@ -229,6 +232,7 @@ def test_demo_redownload_tagging_has_one_album_wide_undo(demo_client, tmp_path, 
     assert page.text.count('aria-label="Undo this tagging\'s tag changes"') == 1
 
     response = demo_client.post(f"/tags/restore/{album.id}", data={"event_id": anchor})
+    finish_writes(demo_client.app)
     assert response.status_code == 200
     assert all(not formats.read_owned(p)["mb_album_id"] for p in files)
     assert _album_by_title(music_dir, album.title).state == AlbumState.NEEDS_MBID

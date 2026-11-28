@@ -14,6 +14,7 @@ from mutagen.mp4 import MP4
 from harmonist import formats, library_index, live_counts, nfo_writer, scanner
 from harmonist.web.dir_watcher import watch_music_dir
 from harmonist.web.scan_runner import ScanRunner
+from test.helpers import finish_writes
 from test.test_auto_apply import _cfg, _flagged, _no_musicbrainz
 from test.test_gardener import _release
 from test.test_scan_runner import _album
@@ -53,8 +54,9 @@ def test_retag_refreshes_only_its_album(client, cfg, monkeypatch):
     monkeypatch.setattr(scanner, "iter_album_dirs", walk)
     monkeypatch.setattr(runner, "request_scan", lambda: requested.append(True))
     response = client.post(f"/retag/{album.id}")
+    finish_writes(client.app)
 
-    assert "album-retagged" in response.headers.get("HX-Trigger", "")
+    assert "album-write-accepted" in response.headers.get("HX-Trigger", "")
     current = next(album for album in runner.albums() if album.path == album_dir)
     assert current.title == "Title"
     assert live_counts.to_status()["library"] == 2
@@ -183,6 +185,7 @@ def test_confirmation_updates_state_and_counts_without_full_scan(client, cfg, mo
     monkeypatch.setattr("harmonist.cover_art.front_image", lambda *args, **kwargs: None)
     album_id = runner.albums()[0].id
     client.post(f"/retag/{album_id}")
+    finish_writes(client.app)
     editor = client.get(f"/assignments/{album_id}?album_tracks=true&on_album_page=true")
     fields = _confirmation_fields(editor.text)
     walks = []

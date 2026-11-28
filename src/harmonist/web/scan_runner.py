@@ -109,6 +109,7 @@ class ScanRunner:
         self._albums: list[Album] = []
         self._positions: dict[tuple[str, tuple[Path, ...]], int] = {}
         self.jobs = background.Jobs()
+        self.jobs.writes.on_completed = self._publish_write
         self._rechecks: dict[tuple[str, tuple[Path, ...]], Album] = {}
         self._recheck_lock = threading.Lock()
         self._stopping = False
@@ -196,6 +197,18 @@ class ScanRunner:
         """True once the background runner is driving scans (lifespan ran).
         When False, callers should scan synchronously themselves."""
         return self._loop is not None
+
+    def _publish_write(self, folders: frozenset[Path]) -> None:
+        if not self.has_completed():
+            return  # no inventory exists yet; the initial scan will read it
+        try:
+            if self.refresh_album(tuple(folders), notify=True):
+                return
+        except Exception:
+            # Publication is incidental to the completed mutation. Keep its
+            # outcome, report the fault, and let the next scan recover it.
+            log.exception("Could not refresh written album folders %s", folders)
+        self.request_scan()
 
     # ----- reads (called from request handlers / threadpool) -----
 

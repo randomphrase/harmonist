@@ -19,8 +19,10 @@ import zoneinfo
 from collections import Counter
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from functools import wraps
+from inspect import signature
 from pathlib import Path
 from typing import Annotated, Any, Literal, Protocol, get_args
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit
@@ -1175,6 +1177,12 @@ def create_app(
         ):
             request.app.state.scan_runner.request_scan()
         return response
+
+    @app.middleware("http")
+    async def _write_owner(request: Request, call_next: Any) -> Response:
+        with album_writes.using(scan_runner.jobs.writes):
+            response: Response = await call_next(request)
+            return response
 
     _install_security_middleware(app, cfg)
     # Outermost, so a request counts as in flight for everything the server does
@@ -2486,7 +2494,7 @@ def _link_unmatched_by_release_urls(
     if len(unmatched) > _MISTAG_DETECTION_MAX_ALBUMS:
         return  # the mis-tag step reports the over-cap warning; don't double-report
 
-    for i, a in enumerate(unmatched, 1):
+    for i, a in enumerate(background.items(unmatched), 1):
         if progress:
             progress(f"checking matches on MusicBrainz (~1/sec)… linking {i}/{len(unmatched)}")
         assert a.sidecar is not None  # guaranteed by the comprehension filter
@@ -2500,13 +2508,19 @@ def _link_unmatched_by_release_urls(
         if len(matches) != 1:
             continue  # 0 = no owned purchase for this release; ≥2 = ambiguous
         item_id, purchase_url = next(iter(matches.values()))
-        _link_album_to_purchase(a.path, a.sidecar, item_id=item_id, store_url=purchase_url)
-        # Don't let a second album claim the same purchase this pass.
-        owned = {s: v for s, v in owned.items() if v[0] != item_id}
-        activity.record(
-            f"{a.artist} — {a.title}: Needs Linking → Library "
-            f"(linked to Bandcamp purchase {item_id} via the release's MB URL)"
-        )
+        reservation = background.reserve(a)
+        if reservation is None:
+            continue
+        with reservation.executing(), activity_store.action():
+            if sidecar_mod.read(a.path) != a.sidecar:
+                continue  # Another action superseded the identity this lookup used.
+            _link_album_to_purchase(a.path, a.sidecar, item_id=item_id, store_url=purchase_url)
+            # Don't let a second album claim the same purchase this pass.
+            owned = {s: v for s, v in owned.items() if v[0] != item_id}
+            activity.record(
+                f"{a.artist} — {a.title}: Needs Linking → Library "
+                f"(linked to Bandcamp purchase {item_id} via the release's MB URL)"
+            )
 
 
 def _detect_mistags_after_sync(
@@ -2625,22 +2639,22 @@ def _detect_mistags_after_sync(
             candidate.mistag_tagged_disambig = tagged_disambig
             candidate.mistag_release_group_mbid = rg
             candidate.found_by = FoundBy.STORE_URL  # the purchase's URL, on its sibling
-        _demote_to_needs_mbid(album.path, album.sidecar, candidate=candidate)
-        # Claim the purchase out of the potential-downloads list: it's now
-        # represented by this mis-tag card (confirming re-tags + links it), so it
-        # must NOT also show as a potential download. `replace_all` already ran
-        # during the sync, so remove the now-claimed id.
-        pending_downloads.remove(owned_item_id)
-        # Id read back AFTER _demote_to_needs_mbid rewrote the sidecar — that
-        # write clears the MBID, so a pre-demote id is already dead (#65).
-        mistag_id, mistag_label = _live_album_ref(album)
-        activity.warning(
-            f"Possible mis-tag. You own “{label}” on Bandcamp ({url}) — the same "
-            f"release group but a different release than it's tagged as. Moved to "
-            f"Needs MBID with {owned_mbid} suggested; confirm to re-tag.",
-            album_id=mistag_id,
-            album_label=mistag_label,
-        )
+        reservation = background.reserve(album)
+        if reservation is None:
+            continue
+        with reservation.executing(), activity_store.action():
+            if sidecar_mod.read(album.path) != album.sidecar:
+                continue  # The lookup's input has been superseded.
+            _demote_to_needs_mbid(album.path, album.sidecar, candidate=candidate)
+            pending_downloads.remove(owned_item_id)
+            mistag_id, mistag_label = _live_album_ref(album)
+            activity.warning(
+                f"Possible mis-tag. You own “{label}” on Bandcamp ({url}) — the same "
+                f"release group but a different release than it's tagged as. Moved to "
+                f"Needs MBID with {owned_mbid} suggested; confirm to re-tag.",
+                album_id=mistag_id,
+                album_label=mistag_label,
+            )
 
 
 def _report_unmatched_after_sync(
@@ -2702,7 +2716,7 @@ def _report_unmatched_after_sync(
 
     # Full sync: surrender — the whole collection was paged and these still have
     # no matching purchase. Drop each back to NEEDS_MBID for manual resolution.
-    for a in unmatched:
+    for a in background.items(unmatched):
         sc = a.sidecar
         if sc is None or not sc.mb_release_id:
             continue  # nothing to keep as a suggestion
@@ -2714,19 +2728,25 @@ def _report_unmatched_after_sync(
             track_count=a.track_count,
             unmatched_purchase=True,
         )
-        _demote_to_needs_mbid(a.path, sc, candidate=candidate)
-        activity.warning(
-            f"No Bandcamp purchase matched {a.artist} — {a.title} — kept its tags, moved "
-            "to Needs MBID. Add its Bandcamp URL to the MusicBrainz release (or match it "
-            "manually) so it links instead of risking a duplicate download."
-        )
-        if twins:
+        reservation = background.reserve(a)
+        if reservation is None:
+            continue
+        with reservation.executing(), activity_store.action():
+            if sidecar_mod.read(a.path) != sc:
+                continue  # A link or match completed after the scan.
+            _demote_to_needs_mbid(a.path, sc, candidate=candidate)
             activity.warning(
-                f"Heads up: {a.artist} — {a.title} is tagged as the same MusicBrainz "
-                f"release as “{twins[0].title}” ({twins[0].path.name}), which already "
-                f"linked to a purchase — possibly a duplicate copy, or a release split "
-                f"across directories."
+                f"No Bandcamp purchase matched {a.artist} — {a.title} — kept its tags, moved "
+                "to Needs MBID. Add its Bandcamp URL to the MusicBrainz release (or match it "
+                "manually) so it links instead of risking a duplicate download."
             )
+            if twins:
+                activity.warning(
+                    f"Heads up: {a.artist} — {a.title} is tagged as the same MusicBrainz "
+                    f"release as “{twins[0].title}” ({twins[0].path.name}), which already "
+                    f"linked to a purchase — possibly a duplicate copy, or a release split "
+                    f"across directories."
+                )
 
 
 def _artwork_plan(album: Album, event_id: int) -> tuple[tag_history.ArtworkRevert, ...]:
@@ -3261,6 +3281,22 @@ def _tagging(request: Request, album: Album) -> TaggingChoices:
 
 
 def _settle_own_front(album: Album, mbid: str) -> bool:
+    reservation = background.reserve(album)
+    if reservation is None:
+        return False  # The current write will publish; a later check can settle it.
+    with reservation.executing(), activity_store.action():
+        changed = _settle_own_front_complete(album, mbid)
+        if changed:
+            album_id, label = _live_album_ref(album)
+            activity.info(
+                "Artwork was previously borrowed, but now updated to match the release's own",
+                album_id=album_id,
+                album_label=label,
+            )
+        return changed
+
+
+def _settle_own_front_complete(album: Album, mbid: str) -> bool:
     """Drop the stand-ins the release's own front turned out to be (#663), and
     say whether any were.
 
@@ -3552,9 +3588,12 @@ async def _check_artist(request: Request, artist_key: str) -> str | None:
 
             async def read() -> None:
                 async with asyncio.timeout(artist_work.LOOKUP_SECONDS):
-                    await mb_cache.fetch_artist_async(asked, work.musicbrainz, work.store)
+                    # Recheck after admission: another reader may have finished
+                    # between this page's initial due check and the shared task.
+                    if await work.io.run(lambda: mb_cache.artist_due(asked)):
+                        await mb_cache.fetch_artist_async(asked, work.musicbrainz, work.store)
 
-            await work.lookup(read)
+            await work.refresh(asked, read)
         except artist_work.Stopping:
             return "Harmonist is stopping"
         except TimeoutError:
@@ -3928,7 +3967,7 @@ def _auto_apply_if_idle(
                 app.state.cfg,
                 app.state.tagger,
                 _ignored_updates(),
-                on_processed=_refresher(scan_runner),
+                on_processed=_publish_processed,
             )
         except Exception:
             # Boundary catch: the pass holds the albums it cannot write, so
@@ -3941,19 +3980,9 @@ def _auto_apply_if_idle(
     return None
 
 
-def _refresher(scan_runner: ScanRunner) -> Callable[[Album], None]:
-    """What an apply pass calls after each album it attempts."""
-
-    def refresh(album: Album) -> None:
-        """Publish even partially written albums, including on network mounts."""
-        try:
-            if scan_runner.refresh_album(album.folders, notify=True):
-                return
-        except Exception:
-            log.exception("Could not refresh tagged album %s", album.path)
-        scan_runner.request_scan()
-
-    return refresh
+def _publish_processed(album: Album) -> None:
+    """Publish even partially written albums, including on network mounts."""
+    album_writes.publish()
 
 
 def _start_bulk_apply(app: FastAPI, chosen: Mapping[str, str | None]) -> str | None:
@@ -3972,7 +4001,8 @@ def _start_bulk_apply(app: FastAPI, chosen: Mapping[str, str | None]) -> str | N
     scan_runner = state.scan_runner
     # Claimed here rather than in the thread, so the Inbox this response
     # refreshes already shows the selection queued.
-    todo = auto_apply.claim(scan_runner.albums(), chosen)
+    with album_writes.using(scan_runner.jobs.writes):
+        todo = auto_apply.claim(scan_runner.albums(), chosen)
     if todo is None:
         return "Updates are already being applied"
 
@@ -3984,17 +4014,14 @@ def _start_bulk_apply(app: FastAPI, chosen: Mapping[str, str | None]) -> str | N
                 state.cfg,
                 state.tagger,
                 _ignored_updates(),
-                on_processed=_refresher(scan_runner),
+                on_processed=_publish_processed,
             )
         except Exception:
             # Boundary catch: the pass reports the albums it cannot write, so
             # anything arriving here is a defect.
             log.exception("bulk apply pass failed")
 
-    if not scan_runner.jobs.start("bulk-apply", _run):
-        auto_apply.release_claim()
-        return "the application is stopping"
-    return None
+    return _submit_apply_pass(scan_runner.jobs, "bulk-apply", _run, auto_apply.release_claim)
 
 
 def _start_bulk_artwork_apply(app: FastAPI, chosen: Mapping[str, str]) -> str | None:
@@ -4009,24 +4036,46 @@ def _start_bulk_artwork_apply(app: FastAPI, chosen: Mapping[str, str]) -> str | 
     scan_runner = state.scan_runner
     # Claimed here rather than in the thread, so the Inbox this response
     # refreshes already shows the selection queued.
-    todo = auto_apply.claim_artwork(scan_runner.albums(), chosen)
+    with album_writes.using(scan_runner.jobs.writes):
+        todo = auto_apply.claim_artwork(scan_runner.albums(), chosen)
     if todo is None:
         return "Updates are already being applied"
 
     def _run() -> None:
         try:
             auto_apply.write_claimed_artwork(
-                todo, chosen, state.cfg, on_processed=_refresher(scan_runner)
+                todo, chosen, state.cfg, on_processed=_publish_processed
             )
         except Exception:
             # Boundary catch: the pass reports the albums it cannot write, so
             # anything arriving here is a defect.
             log.exception("bulk artwork apply pass failed")
 
-    if not scan_runner.jobs.start("bulk-artwork-apply", _run):
-        auto_apply.release_artwork_claim()
-        return "the application is stopping"
-    return None
+    return _submit_apply_pass(
+        scan_runner.jobs, "bulk-artwork-apply", _run, auto_apply.release_artwork_claim
+    )
+
+
+def _submit_apply_pass(
+    jobs: background.Jobs,
+    name: str,
+    fn: Callable[[], None],
+    release: Callable[[], None],
+) -> str | None:
+    action_id = activity_store.current_action()
+
+    def run() -> None:
+        with activity_store.continued(action_id):
+            fn()
+
+    accepted = False
+    try:
+        accepted = jobs.start(name, run)
+        return None if accepted else "the application is stopping or its job queue is full"
+    finally:
+        if not accepted:
+            with album_writes.using(jobs.writes):
+                release()
 
 
 def _start_confirm_write(
@@ -4053,28 +4102,16 @@ def _start_confirm_write(
     Holds every folder it writes (`album_writes`), so a second confirm of the
     album, or of a folder the review added to it, is refused until it ends.
     """
-    if not album_writes.hold(folders):
-        return "This album is already being written"
     action_id = activity_store.current_action()
     _, label = _live_album_ref(album)
 
     def _run() -> None:
-        try:
-            with activity_store.continued(action_id), progress.job("Matching", total=1) as job:
-                job.item = label
-                _write_confirmed(app, album, folders, added, write, job, mbid=mbid, how=how)
-        finally:
-            # Held until the album has been read again and the outcome recorded,
-            # so a page that asks is never told the write is over while the
-            # album is still at its old address.
-            album_writes.release(folders)
-            album_writes.finished()
+        with activity_store.continued(action_id), progress.job("Matching", total=1) as job:
+            job.item = label
+            _write_confirmed(app, album, folders, added, write, job, mbid=mbid, how=how)
 
-    if not app.state.scan_runner.jobs.start(f"confirm:{album.path}", _run):
-        album_writes.release(folders)
-        album_writes.finished()
-        return "Harmonist is stopping"
-    return None
+    jobs: background.Jobs = app.state.scan_runner.jobs
+    return jobs.start_write(folders, _run)
 
 
 def _write_confirmed(
@@ -4105,7 +4142,7 @@ def _write_confirmed(
         log.exception("confirmation tagging failed", extra=_LOG_ONLY)
         failure = ("Tagging failed", str(e), Level.ERROR)
     # Refreshed whatever happened: a failure can leave some files written.
-    current = _refreshed_album(app, album, folders)
+    current = _refreshed_album(app, album)
     album_id, label = _live_album_ref(album)
     if failure is None:
         assert outcome is not None
@@ -4129,19 +4166,143 @@ def _write_confirmed(
     job.advance()
 
 
-def _refreshed_album(app: FastAPI, album: Album, folders: Sequence[Path]) -> Album | None:
+def _refreshed_album(app: FastAPI, album: Album) -> Album | None:
     """`album` as its folders read now, with the snapshot and the open pages
-    told, as `_refresher` tells them after each album an apply pass writes."""
-    runner: ScanRunner = app.state.scan_runner
-    if runner.is_engaged():
-        try:
-            if not runner.refresh_album(folders, notify=True):
-                runner.request_scan()
-        except Exception:
-            # Incidental to the write, which is done: the next scan publishes it.
-            log.exception("Could not refresh confirmed album %s", album.path)
-            runner.request_scan()
+    told, as `_publish_processed` tells them after each album a pass writes."""
+    album_writes.publish()
     return next((a for a in _library_albums(app) if album.path in a.folders), None)
+
+
+@dataclass(frozen=True)
+class _AlbumOutcome:
+    verb: str
+    details: str | None = None
+    level: Level = Level.INFO
+    record: bool = True
+
+
+def _accept_album_write(
+    request: Request,
+    album: Album,
+    label: str,
+    write: Callable[[], _AlbumOutcome],
+) -> Response:
+    """Own completion independently of the response and the requesting page."""
+    app = request.app
+    action_id = activity_store.current_action()
+
+    def complete() -> None:
+        with (
+            activity_store.continued(action_id),
+            progress.job(label, total=1, foreground=True) as job,
+        ):
+            job.item = album.label
+            try:
+                outcome = write()
+            except (
+                retag_mod.ConfirmationChanged,
+                track_assignment.AssignmentChanged,
+                tagger_mod.ArtworkChangedError,
+            ) as error:
+                log.warning("album write refused: %s", error, extra=_LOG_ONLY)
+                outcome = _AlbumOutcome("Not applied", str(error), Level.WARNING)
+            except Exception as error:
+                # Accepted-operation boundary: report even if the page vanished.
+                log.exception("album write failed", extra=_LOG_ONLY)
+                outcome = _AlbumOutcome("Write failed", str(error), Level.ERROR)
+            _refreshed_album(app, album)
+            album_id, current_label = _live_album_ref(album)
+            if outcome.record:
+                message = outcome.verb
+                if outcome.details:
+                    message += f" — {outcome.details}"
+                activity.record(
+                    message, outcome.level, album_id=album_id, album_label=current_label
+                )
+            job.closing_verb = outcome.verb
+            job.closing = (
+                f"{current_label} — {outcome.details}" if outcome.details else current_label
+            )
+            job.closing_level = outcome.level
+            job.advance()
+
+    reason = app.state.scan_runner.jobs.start_write(album.folders, complete)
+    request.state.skip_rescan = True
+    if reason is not None:
+        return _flash_response(
+            "Not started",
+            reason,
+            level=Level.WARNING,
+            tasks_changed=False,
+            album=album,
+            record_activity=False,
+        )
+    return _flash_response(
+        label,
+        tasks_changed=False,
+        album=album,
+        record_activity=False,
+        extra_triggers={"album-write-accepted": {"album_id": album.id}},
+    )
+
+
+def _album_mutation(fn: Callable[..., Response]) -> Callable[..., Response]:
+    """Reserve a synchronous album action from its first read to publication."""
+    parameters = signature(fn)
+
+    @wraps(fn)
+    def guarded(*args: Any, **kwargs: Any) -> Response:
+        values = parameters.bind(*args, **kwargs).arguments
+        request: Request = values["request"]
+        album = _find_album(request, values["album_id"]) if "album_id" in values else None
+        folders = album.folders if album is not None else [request.app.state.cfg.paths.music_dir]
+
+        def complete() -> Response:
+            try:
+                return fn(*args, **kwargs)
+            finally:
+                album_writes.publish()
+
+        try:
+            return album_writes.run(folders, complete)
+        except album_writes.Busy as error:
+            request.state.skip_rescan = True
+            return _flash_response(
+                "Not started",
+                str(error),
+                level=Level.WARNING,
+                tasks_changed=False,
+                album=album,
+                record_activity=False,
+            )
+
+    return guarded
+
+
+def _retag_details(outcome: tagger_mod.TaggingOutcome, accept_short: bool) -> str | None:
+    art = outcome.artwork
+    parts = [
+        *(["now listed as incomplete"] if accept_short else []),
+        *(
+            ["could not prepare artwork — images left alone; check file permissions and retry"]
+            if outcome.artwork_unavailable
+            else []
+        ),
+        *(
+            ["artwork left alone — it changed after the page showed it"]
+            if outcome.artwork_withheld
+            else []
+        ),
+        *(
+            [f"artwork written to {art.changed} file{'s' if art.changed != 1 else ''}"]
+            if art.changed
+            else []
+        ),
+        *([f"left alone, changed since: {', '.join(art.stale)}"] if art.stale else []),
+        *([f"not replaced, no copy could be kept: {', '.join(art.unkept)}"] if art.unkept else []),
+        *([f"could not be written: {', '.join(art.failed)}"] if art.failed else []),
+    ]
+    return ", ".join(parts) or None
 
 
 def _confirmed_details(mbid: str, how: str | None, outcome: tagger_mod.TaggingOutcome) -> str:
@@ -5147,6 +5308,7 @@ def _tag_as_redownloaded(
     return "tagged"
 
 
+@album_writes.protect("album_path")
 def _resolve_by_store_url(album_path: Path, cfg: config_mod.Config, tagger: Tagger) -> str:
     """Auto-resolve a sidecar's store_url against MusicBrainz.
 
@@ -5956,8 +6118,36 @@ def _register_routes(app: FastAPI) -> None:
         root = request.app.state.cfg.paths.music_dir
         artist = (profile.key, profile.name or profile.path.parent.name)
         try:
+            # The write lock/capacity can have kept this proposal waiting while
+            # a refresh replaced its answer. Check after that wait, under the
+            # same serialization as the final file check and mutation (#1054).
+            latest = artist_updates.judge(
+                profile.mbid,
+                nfo_writer.values(data, dict.fromkeys(nfo_writer.ELEMENTS)),
+                mb_cache.stored_artist(profile.mbid) if profile.mbid else None,
+            )
+            if latest is None or latest.token != update.token:
+                return _close_finder(
+                    request,
+                    _flash_response(
+                        "Not updated",
+                        "MusicBrainz's answer has changed since the page was drawn",
+                        level=Level.WARNING,
+                        tasks_changed=False,
+                        record_activity=False,
+                    ),
+                    profile.key,
+                )
             written = nfo_history.write(
                 profile.path, root=root, expected=data, wanted=update.wanted
+            )
+        except activity_store.StoreUnavailableError:
+            return _flash_response(
+                "Not updated",
+                "the stored answer can't be read right now",
+                level=Level.WARNING,
+                tasks_changed=False,
+                artist=artist,
             )
         except OSError as exc:
             return _flash_response(
@@ -6187,6 +6377,7 @@ def _register_routes(app: FastAPI) -> None:
         )
 
     @app.post("/pending/{item_id}/match", response_class=HTMLResponse)
+    @_album_mutation
     def pending_match_link(request: Request, item_id: int, album_id: str = Form(...)) -> Response:
         cfg: config_mod.Config = request.app.state.cfg
         p = pending_downloads.get(item_id)
@@ -6376,6 +6567,7 @@ def _register_routes(app: FastAPI) -> None:
         )
 
     @app.post("/settings/erase-sidecars", response_class=HTMLResponse)
+    @_album_mutation
     def erase_sidecars(request: Request) -> Response:
         cfg: config_mod.Config = request.app.state.cfg
         removed = sidecar_mod.delete_all(cfg.paths.music_dir)
@@ -7158,6 +7350,7 @@ def _register_routes(app: FastAPI) -> None:
         )
 
     @app.post("/library/{album_id}/origin", response_class=HTMLResponse)
+    @_album_mutation
     def set_origin(request: Request, album_id: str, origin: str = Form(...)) -> Response:
         if origin != "automatic" and origin not in {o.value for o in provenance.Origin}:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "Unknown origin choice")
@@ -7209,6 +7402,7 @@ def _register_routes(app: FastAPI) -> None:
         )
 
     @app.post("/library/{album_id}/release-accepted", response_class=HTMLResponse)
+    @_album_mutation
     def set_release_accepted(
         request: Request,
         album_id: str,
@@ -7683,6 +7877,7 @@ def _register_routes(app: FastAPI) -> None:
         return _templates(request).TemplateResponse(request, "partials/library_compare.html", ctx)
 
     @app.post("/library/{album_id}/unlink", response_class=HTMLResponse)
+    @_album_mutation
     def library_unlink(request: Request, album_id: str, forget_url: bool = Form(False)) -> Response:
         """Undo a Bandcamp link. Two modes:
 
@@ -7720,6 +7915,7 @@ def _register_routes(app: FastAPI) -> None:
         return _flash_response("Unlinked", f"now {dest}", album=album)
 
     @app.post("/library/{album_id}/rematch", response_class=HTMLResponse)
+    @_album_mutation
     def library_rematch(
         request: Request, album_id: str, on_album_page: bool = Form(False)
     ) -> Response:
@@ -7781,6 +7977,7 @@ def _register_routes(app: FastAPI) -> None:
         return response
 
     @app.post("/library/{album_id}/rematch/undo", response_class=HTMLResponse)
+    @_album_mutation
     def undo_rematch(request: Request, album_id: str) -> Response:
         """Put back the release the "wrong match" pencil cleared (#639).
 
@@ -7906,11 +8103,10 @@ def _register_routes(app: FastAPI) -> None:
                 status.HTTP_400_BAD_REQUEST, "no mb_release_id on sidecar to re-tag from"
             )
         try:
-            outcome = retag_mod.tag_with_release(
-                album.path,
-                sc.mb_release_id,
+            inputs = album_writes.snapshot(album.folders)
+            fingerprint = retag_mod.prepare_apply(
+                album,
                 request.app.state.cfg,
-                request.app.state.tagger,
                 # An album already known to be missing tracks has to be
                 # re-tagged in incomplete mode, or the tagger's file-count guard
                 # refuses it and re-tagging is impossible for exactly the albums
@@ -7935,18 +8131,6 @@ def _register_routes(app: FastAPI) -> None:
                 incomplete=accept_short
                 or album.state == AlbumState.INCOMPLETE
                 or bool(album.included_pregap_count),
-                overwrite_art=overwrite_art,
-                paths=album.folders,
-                expected_artwork=art_plan or None,
-                artwork_included=artwork_included,
-                # An unknown value is the ordinary scope, never an error: it can
-                # only come from a hand-made request, and a tagging that fills
-                # gaps is the safe reading of one (#482).
-                scope=(artwork.Scope.ALL if artwork_scope == "all" else artwork.Scope.ADDITIONS),
-                # …and a choice nobody's page drew is no choice at all, for the
-                # same reason — `parse_choices` is the one spelling the
-                # section's render and this share (#472, #659).
-                choices=artwork.parse_choices(use),
                 expected_release=release_fingerprint or None,
             )
         except retag_mod.ConfirmationChanged:
@@ -8023,63 +8207,35 @@ def _register_routes(app: FastAPI) -> None:
             return _flash_response(
                 "Re-tag failed", str(e), level=Level.ERROR, tasks_changed=False, album=album
             )
-        # Say what the re-tag DID, not only that it ran. A short re-tag has just
-        # written a longer tracklist's totals into the files, so the album derives
-        # INCOMPLETE from here and starts showing a shortfall badge — a
-        # visible change to how it is listed, which the entry should name rather
-        # than leave to be discovered. It stays in the Library either way.
-        #
-        # The artwork half says what HAPPENED, not what was asked for (#482).
-        # It used to read `"artwork replaced" if overwrite_art`, which describes
-        # the request: an override that turned out to write nothing still
-        # claimed the images had been replaced, and — worse — a re-tag whose
-        # artwork was withheld because the page no longer matched said nothing
-        # at all. That reason reached the user only if they went and read the
-        # feed, which is not where someone who just pressed a button is looking.
-        art = outcome.artwork
-        detail_parts = [
-            *(["now listed as incomplete"] if accept_short else []),
-            *(
-                ["could not prepare artwork — images left alone; check file permissions and retry"]
-                if outcome.artwork_unavailable
-                else []
-            ),
-            *(
-                ["artwork left alone — it changed after the page showed it"]
-                if outcome.artwork_withheld
-                else []
-            ),
-            *(
-                [f"artwork written to {art.changed} file{'s' if art.changed != 1 else ''}"]
-                if art.changed
-                else []
-            ),
-            # Named rather than counted, for the reason `/artwork/update` names
-            # them: the remedy differs per file, and a bare count reads as
-            # Harmonist having done less than it said (#470).
-            *([f"left alone, changed since: {', '.join(art.stale)}"] if art.stale else []),
-            *(
-                [f"not replaced, no copy could be kept: {', '.join(art.unkept)}"]
-                if art.unkept
-                else []
-            ),
-            *([f"could not be written: {', '.join(art.failed)}"] if art.failed else []),
-        ]
-        details = ", ".join(detail_parts) or None
-        # A re-tag can move the album's state — the totals it just wrote are what
-        # COMPLETE/INCOMPLETE is derived from (#195) — and the album page reloads
-        # itself on `album-retagged`. Refresh the snapshot in this request, or that
-        # reload races the async rescan and re-renders the state the re-tag has
-        # just replaced: a short album accepted as incomplete comes back still
-        # claiming to be complete (#252).
-        runner = request.app.state.scan_runner
-        if runner.is_engaged():
-            request.state.skip_rescan = runner.refresh_album(album.folders, notify=True)
-        # Reload the open detail modal so its disk-vs-MB comparison + metadata
-        # reflect the just-written tags (tasks-changed only refreshes the tiles).
-        return _flash_response(
-            "Re-tagged", details, extra_triggers=_retagged_trigger(album), album=album
-        )
+        app = request.app
+        tagger = app.state.tagger
+        mbid = sc.mb_release_id
+
+        def write() -> _AlbumOutcome:
+            if album_writes.snapshot(album.folders) != inputs:
+                raise retag_mod.ConfirmationChanged(
+                    "The album's files changed before Apply started"
+                )
+            outcome = retag_mod.tag_with_release(
+                album.path,
+                mbid,
+                app.state.cfg,
+                tagger,
+                incomplete=accept_short
+                or album.state == AlbumState.INCOMPLETE
+                or bool(album.included_pregap_count),
+                overwrite_art=overwrite_art,
+                paths=album.folders,
+                expected_artwork=art_plan or None,
+                artwork_included=artwork_included,
+                scope=artwork.Scope.ALL if artwork_scope == "all" else artwork.Scope.ADDITIONS,
+                choices=artwork.parse_choices(use),
+                expected_release=fingerprint,
+                read_unreviewed_artwork=not release_fingerprint,
+            )
+            return _AlbumOutcome("Re-tagged", _retag_details(outcome, accept_short))
+
+        return _accept_album_write(request, album, "Applying updates", write)
 
     @app.post("/artwork/restore/{album_id}", response_class=HTMLResponse)
     def restore_artwork(request: Request, album_id: str, event_id: int = Form(...)) -> Response:
@@ -8106,48 +8262,36 @@ def _register_routes(app: FastAPI) -> None:
             raise HTTPException(
                 status.HTTP_404_NOT_FOUND, "no artwork change to undo on that history entry"
             )
-        try:
-            outcome = tagger_mod.restore_artwork(album.path, plan, paths=album.folders)
-        except tagger_mod.ArtworkUnavailableError as e:
-            # Expected, not exceptional: the store evicts oldest-first, so an
-            # old enough change is genuinely unrevertable and saying so plainly
-            # beats a stack trace.
-            return _flash_response(
-                "Couldn't undo", str(e), level=Level.ERROR, tasks_changed=False, album=album
+
+        def write() -> _AlbumOutcome:
+            try:
+                outcome = tagger_mod.restore_artwork(album.path, plan, paths=album.folders)
+            except tagger_mod.ArtworkUnavailableError as error:
+                log.warning("artwork undo unavailable: %s", error, extra=_LOG_ONLY)
+                return _AlbumOutcome("Couldn't undo", str(error), Level.ERROR)
+            left = (
+                f"left alone, changed since: {', '.join(outcome.stale)}" if outcome.stale else None
             )
-        except Exception as e:
-            log.exception("artwork restore failed", extra=_LOG_ONLY)
-            return _flash_response(
-                "Couldn't undo", str(e), level=Level.ERROR, tasks_changed=False, album=album
-            )
-        # A file changed since this change is left as it is, and named: the
-        # undo reaching past this change into someone else's would be the
-        # confident lie the tag Undo refuses too (#471).
-        left = f"left alone, changed since: {', '.join(outcome.stale)}" if outcome.stale else None
-        if not outcome.changed:
-            return _flash_response(
-                "Nothing undone" if outcome.stale else "Nothing to undo",
-                left or "the artwork already matches",
-                level=Level.WARNING if outcome.stale else Level.INFO,
-                tasks_changed=False,
-                album=album,
+            if not outcome.changed:
+                return _AlbumOutcome(
+                    "Nothing undone" if outcome.stale else "Nothing to undo",
+                    left or "the artwork already matches",
+                    Level.WARNING if outcome.stale else Level.INFO,
+                )
+
+            def files(n: int) -> str:
+                return f"{n} file{'s' if n != 1 else ''}"
+
+            done = [
+                *([f"{files(outcome.restored)} put back"] if outcome.restored else []),
+                *([f"{files(outcome.removed)} taken back off"] if outcome.removed else []),
+                *([left] if left else []),
+            ]
+            return _AlbumOutcome(
+                "Artwork restored", "; ".join(done), Level.WARNING if outcome.stale else Level.INFO
             )
 
-        def files(n: int) -> str:
-            return f"{n} file{'s' if n != 1 else ''}"
-
-        done = [
-            *([f"{files(outcome.restored)} put back"] if outcome.restored else []),
-            *([f"{files(outcome.removed)} taken back off"] if outcome.removed else []),
-            *([left] if left else []),
-        ]
-        return _flash_response(
-            "Artwork restored",
-            "; ".join(done),
-            level=Level.WARNING if outcome.stale else Level.INFO,
-            extra_triggers=_retagged_trigger(album),
-            album=album,
-        )
+        return _accept_album_write(request, album, "Undoing artwork", write)
 
     @app.post("/tags/restore/{album_id}", response_class=HTMLResponse)
     def restore_tags(request: Request, album_id: str, event_id: int = Form(...)) -> Response:
@@ -8175,45 +8319,28 @@ def _register_routes(app: FastAPI) -> None:
             raise HTTPException(
                 status.HTTP_404_NOT_FOUND, "no tag change to undo on that history entry"
             )
-        try:
-            outcome = tagger_mod.revert_tags(album.path, plan, paths=album.folders)
-        except tagger_mod.RevertUnavailableError as e:
-            # Expected, not exceptional: files get renamed and deleted, and
-            # saying so plainly beats a stack trace.
-            return _flash_response(
-                "Couldn't undo", str(e), level=Level.ERROR, tasks_changed=False, album=album
-            )
-        except Exception as e:
-            log.exception("tag revert failed", extra=_LOG_ONLY)
-            return _flash_response(
-                "Couldn't undo", str(e), level=Level.ERROR, tasks_changed=False, album=album
-            )
-        if not outcome.changed:
-            return _flash_response(
-                "Nothing to undo",
-                "these tags have changed since that tagging"
-                if outcome.stale
-                else "these tags are already back",
-                tasks_changed=False,
-                album=album,
-                # A no-op writes no history line — the same "silence is the
-                # feature" rule a re-tag that changed nothing follows (#86).
-                # Without this, undoing twice leaves a permanent entry whose
-                # whole content is that nothing happened, and it does it by
-                # reciting every field in the album.
-                record_activity=False,
-            )
-        unlinked = _unlink_after_revert(album, outcome)
-        if unlinked:
-            request.app.state.scan_runner.request_scan()
-        return _flash_response(
-            "Tags put back",
-            _revert_detail(outcome, unlinked=unlinked),
-            extra_triggers=_retagged_trigger(album),
-            album=album,
-        )
+
+        def write() -> _AlbumOutcome:
+            try:
+                outcome = tagger_mod.revert_tags(album.path, plan, paths=album.folders)
+            except tagger_mod.RevertUnavailableError as error:
+                log.warning("tag undo unavailable: %s", error, extra=_LOG_ONLY)
+                return _AlbumOutcome("Couldn't undo", str(error), Level.ERROR)
+            if not outcome.changed:
+                return _AlbumOutcome(
+                    "Nothing to undo",
+                    "these tags have changed since that tagging"
+                    if outcome.stale
+                    else "these tags are already back",
+                    record=False,
+                )
+            unlinked = _unlink_after_revert(album, outcome)
+            return _AlbumOutcome("Tags put back", _revert_detail(outcome, unlinked=unlinked))
+
+        return _accept_album_write(request, album, "Undoing tags", write)
 
     @app.post("/library/{album_id}/redownload", response_class=HTMLResponse)
+    @_album_mutation
     def redownload(request: Request, album_id: str) -> Response:
         """Archive the album's files off disk and let the next sync fetch it again
         (#132) — a format upgrade, or a release the artist has since added to.
@@ -8365,6 +8492,7 @@ def _register_routes(app: FastAPI) -> None:
         )
 
     @app.post("/forget/{album_id}", response_class=HTMLResponse)
+    @_album_mutation
     def forget(request: Request, album_id: str) -> Response:
         """Delete the sidecar — album reverts to NEW. Files are not touched.
 
@@ -8434,6 +8562,7 @@ def _register_routes(app: FastAPI) -> None:
         return JSONResponse(payload)
 
     @app.post("/album/{album_id}/artwork/watch", response_class=HTMLResponse)
+    @_album_mutation
     def album_artwork_watch(
         request: Request,
         album_id: str,
@@ -8504,6 +8633,7 @@ def _register_routes(app: FastAPI) -> None:
         return response
 
     @app.post("/album/{album_id}/artwork/suggestion/{image_id}", response_class=HTMLResponse)
+    @_album_mutation
     def artwork_suggestion(
         request: Request,
         album_id: str,
@@ -8678,14 +8808,6 @@ def _register_routes(app: FastAPI) -> None:
                 and _settle_own_front(album, mbid)
             ):
                 album = _refreshed_from_disk(request, _find_album(request, album_id))
-                # The sidecar write is audited; this is the album's History,
-                # where the borrowed note the user saw is accounted for.
-                album_id_now, label = _live_album_ref(album)
-                activity.info(
-                    "Artwork was previously borrowed, but now updated to match the release's own",
-                    album_id=album_id_now,
-                    album_label=label,
-                )
         caa = caa_cache.stored(mbid) if mbid else None
         archive = album_artwork_mod.archive_image(mbid)
         choices = artwork.parse_choices(use)
@@ -8888,18 +9010,44 @@ def _register_routes(app: FastAPI) -> None:
         if view.plan is None or plan != view.fingerprint:
             log.info("artwork for %s changed since the page was drawn; not applying", album.path)
             return section(changed_since=True)
-        try:
-            album_artwork_mod.apply(album, view.plan, view.choices)
-        except tagger_mod.ArtworkChangedError:
-            log.info("the winning image for %s moved before it was written", album.path)
-            return section(changed_since=True)
-        response = section()
-        # The header may still hold a hidden, failed /cover image, and History
-        # predates this write. As with tagging, reload the album after applying
-        # rather than leaving those regions describing the previous files.
-        response.headers["HX-Refresh"] = "true"
-        request.state.skip_rescan = True  # section() refreshed this album already
-        return response
+        policy = _folder_cover_policy(request)
+
+        def write() -> _AlbumOutcome:
+            fresh = replace(
+                album,
+                cover_path=cover_art.cached_cover(album.path),
+                sidecar=sidecar_mod.read(album.path),
+            )
+            current_mbid = fresh.sidecar.mb_release_id if fresh.sidecar else None
+            if fresh.sidecar != album.sidecar:
+                raise tagger_mod.ArtworkChangedError("The album changed while waiting")
+            current = _artwork_view(
+                fresh,
+                caa_cache.stored(current_mbid) if current_mbid else None,
+                album_artwork_mod.archive_image(current_mbid),
+                choices=artwork.parse_choices(use),
+                folder_cover=policy,
+            )
+            if current.plan is None or current.fingerprint != plan:
+                raise retag_mod.ConfirmationChanged("Artwork changed since the page showed it")
+            outcome = album_artwork_mod.apply(fresh, current.plan, current.choices)
+            notes = [
+                f"{why}: {', '.join(names)}"
+                for why, names in (
+                    ("changed since", outcome.stale),
+                    ("no copy could be kept", outcome.unkept),
+                    ("could not be written", outcome.failed),
+                )
+                if names
+            ]
+            return _AlbumOutcome(
+                "Artwork updated" if outcome.changed else "Artwork unchanged",
+                "; ".join([f"{outcome.changed} files written", *notes]),
+                Level.WARNING if notes else Level.INFO,
+                record=False,
+            )
+
+        return _accept_album_write(request, album, "Applying artwork", write)
 
     # No `/album/{id}/artwork/load-archive`. It fetched the archive's one front
     # cover when it lost on size, so it could be looked at (#448); since #659
@@ -9085,6 +9233,7 @@ def _register_routes(app: FastAPI) -> None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "no cover")
 
     @app.post("/reconcile/{album_id}", response_class=HTMLResponse)
+    @_album_mutation
     def reconcile_album_route(request: Request, album_id: str) -> Response:
         """Per-album reconcile trigger. Idempotent — safe to click even if
         the album has already been reconciled by the background runner.
@@ -9863,6 +10012,7 @@ def _register_routes(app: FastAPI) -> None:
         )
 
     @app.post("/reject/{album_id}", response_class=HTMLResponse)
+    @_album_mutation
     def reject_match(request: Request, album_id: str) -> Response:
         album = _find_album(request, album_id)
         sc = album.sidecar
@@ -9882,6 +10032,7 @@ def _register_routes(app: FastAPI) -> None:
         return _flash_response("Match rejected", album=album)
 
     @app.post("/library/{album_id}/tracks-unavailable", response_class=HTMLResponse)
+    @_album_mutation
     def set_tracks_unavailable(
         request: Request, album_id: str, accept: bool = Form(False)
     ) -> Response:
@@ -9932,6 +10083,7 @@ def _register_routes(app: FastAPI) -> None:
         return _quiet_response(oob=_completeness_oob(request, replace(album, sidecar=updated)))
 
     @app.post("/library/{album_id}/ignore-update", response_class=HTMLResponse)
+    @_album_mutation
     def ignore_update(request: Request, album_id: str, ignore: bool = Form(False)) -> Response:
         """Start or stop ignoring this album's update, from one checkbox (#366).
 
@@ -10090,6 +10242,7 @@ def _register_routes(app: FastAPI) -> None:
         )
 
     @app.post("/surrender/{album_id}/keep", response_class=HTMLResponse)
+    @_album_mutation
     def surrender_keep(request: Request, album_id: str) -> Response:
         """Accept a surrendered album as done — there's no purchase to link (the
         release was withdrawn from Bandcamp, or it was bought elsewhere / ripped).
@@ -10128,6 +10281,7 @@ def _register_routes(app: FastAPI) -> None:
         return _flash_response("Moved to Library", album=album)
 
     @app.post("/unconfirmed/{album_id}/url", response_class=HTMLResponse)
+    @_album_mutation
     def update_unconfirmed_url(request: Request, album_id: str, url: str = Form(...)) -> Response:
         album = _find_album(request, album_id)
         sc = album.sidecar
@@ -10399,6 +10553,7 @@ def _register_routes(app: FastAPI) -> None:
         return response
 
     @app.post("/unconfirmed/{album_id}/manual", response_class=HTMLResponse)
+    @_album_mutation
     def mark_unconfirmed_manual(request: Request, album_id: str) -> Response:
         """Drop the store URL + Bandcamp block. Album becomes "manually
         sourced" (store_url is None, store_name() returns None)."""

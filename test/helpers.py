@@ -31,6 +31,15 @@ def finish_writes(app: Any) -> None:
     asyncio.run(app.state.scan_runner.jobs.wait_idle())
 
 
+def finished_message() -> str:
+    """The status bar's actual completion message, after an explicit drain."""
+    from harmonist import progress
+
+    finished = progress.status()["finished"]
+    assert finished is not None, "the accepted write did not publish an outcome"
+    return f"{finished['label']} — {finished['message']}"
+
+
 def keep_one(data: bytes, *, mime: str | None = None) -> str | None:
     """Keep one image in the artwork store, returning its digest if it was
     retained — the one-image case of `artwork_store.keep_all`, for tests that

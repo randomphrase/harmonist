@@ -38,11 +38,13 @@ import logging
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from functools import partial
 
 from . import (
     activity,
     activity_store,
     album_artwork,
+    album_writes,
     artwork,
     artwork_updates,
     background,
@@ -85,14 +87,10 @@ _artwork_held: dict[str, _Held] = {}
 _held_lock = threading.Lock()
 # One pass at a time: the tick, a Settings save and the Settings re-check can
 # all start one, and two over the same albums would write each one twice.
-_pass_lock = threading.Lock()
 # The selection `write_claimed` is working through, by album id, so each Inbox
 # card can say whether it is waiting its turn or being written. Artwork's
 # (#859) is kept apart, so an album with both a tag and an artwork card shows
 # queued only on the one that was selected.
-_queue: dict[str, str] = {}
-_artwork_queue: dict[str, str] = {}
-_queue_lock = threading.Lock()
 
 
 def held_reason(album: Album) -> str | None:
@@ -169,7 +167,8 @@ def apply_due(
     `on_processed` refreshes the snapshot after each attempt, even a failed one
     that may have written some of the files.
     """
-    if not _pass_lock.acquire(blocking=False):
+    owner = album_writes.current()
+    if not owner.pass_lock.acquire(blocking=False):
         return PassResult(applied=0, held=0)
     try:
         todo = due(albums, ignored, cfg.gardener.apply_up_to)
@@ -189,24 +188,18 @@ def apply_due(
         with progress.job("Applying updates", total=len(todo) + len(art_todo)) as job:
             # Named, so the bar says which album its tracks belong to (#815).
             for album in background.items(job.items(todo, lambda a: a.label)):
-                try:
-                    written, judged = _apply_one(album, cfg, tagger)
+                result = _write_album(album, partial(_apply_one, album, cfg, tagger), on_processed)
+                if result is not None:
+                    written, judged = result
                     if written:
                         applied += 1
                     elif is_held(judged):
                         held += 1
-                finally:
-                    if on_processed is not None:
-                        on_processed(album)
             for album in background.items(job.items(art_todo, lambda a: a.label)):
-                try:
-                    if _apply_artwork_one(album, cfg):
-                        added += 1
-                    elif is_artwork_held(album):
-                        held += 1
-                finally:
-                    if on_processed is not None:
-                        on_processed(album)
+                if _write_album(album, partial(_apply_artwork_one, album, cfg), on_processed):
+                    added += 1
+                elif is_artwork_held(album):
+                    held += 1
             job.closing = _summary(applied, held, added)
         log.info(
             "auto-apply: %d album(s) updated, artwork added to %d, %d held for review",
@@ -216,7 +209,40 @@ def apply_due(
         )
         return PassResult(applied=applied, held=held, artwork=added)
     finally:
-        _pass_lock.release()
+        owner.pass_lock.release()
+
+
+def _write_album[T](
+    album: Album,
+    fn: Callable[[], T],
+    on_processed: Callable[[Album], None] | None,
+    *,
+    selected: bool = False,
+) -> T | None:
+    try:
+        reservation = album_writes.current().reserve(album.folders, interactive=False)
+    except album_writes.Busy as error:
+        # Automatic work retries at the next tick. A selected item needs a
+        # visible refusal, since its pass will not silently retry the selection.
+        if selected:
+            activity.warning(f"Not applied — {error}", album_id=album.id, album_label=album.label)
+            raise
+        return None
+
+    def complete() -> T:
+        try:
+            return fn()
+        finally:
+            if selected:
+                owner = album_writes.current()
+                with owner.queue_lock:
+                    owner.queue.pop(album.id, None)
+                    owner.artwork_queue.pop(album.id, None)
+            if on_processed is not None:
+                on_processed(album)
+
+    with activity_store.action():
+        return reservation.run(complete)
 
 
 def _summary(applied: int, held: int, added: int = 0) -> str:
@@ -242,6 +268,9 @@ def _apply_artwork_one(album: Album, cfg: config_mod.Config) -> bool:
     written or held, and the next pass looks again.
     """
     key = artwork_updates.fingerprint(album)
+    if not _same_sidecars(album):
+        _hold_artwork(album, key, "The album changed while waiting; review it on its page")
+        return False
     sc = album.sidecar
     mbid = sc.mb_release_id if sc else None
     # The folder cover as it is now, as the tracks are read as they are now: a
@@ -300,6 +329,9 @@ def _apply_one(
     album: Album, cfg: config_mod.Config, tagger: tagger_mod.Tagger
 ) -> tuple[bool, Album]:
     """Write or hold one update; return whether it wrote and the judged value."""
+    if not _same_sidecars(album):
+        _hold(album, "The album changed while waiting; review it on its page")
+        return False, album
     sc = album.sidecar
     mbid = sc.mb_release_id if sc else None
     release = mb_cache.stored_release(mbid) if mbid else None
@@ -397,6 +429,37 @@ def _write(
     return failure
 
 
+def _same_sidecars(album: Album) -> bool:
+    """A queued snapshot cannot choose identity or policy for a newer album.
+
+    Split parts may have distinct provenance; their shared release still has
+    to agree. The primary sidecar also carries the decisions used by the plan.
+    Files and cached provider answers are re-judged by each operation below.
+    """
+    current = sidecar_mod.read(album.path)
+    expected = album.sidecar
+    if current is not None and expected is not None:
+        # Completed writes update observations. They do not revoke an old
+        # selection whose plan now correctly says there is nothing left to do.
+        expected = replace(
+            expected,
+            added_at=current.added_at,
+            tagged_at=current.tagged_at,
+            video_media=current.video_media,
+            borrowed_artwork=current.borrowed_artwork,
+        )
+    if current != expected:
+        return False
+    mbid = album.sidecar.mb_release_id if album.sidecar else None
+    for folder in album.folders:
+        if folder == album.path:
+            continue
+        current = sidecar_mod.read(folder)
+        if current is None or current.mb_release_id != mbid:
+            return False
+    return True
+
+
 def _report(failure: str, *, album_id: str | None, album_label: str | None) -> None:
     activity.warning(
         f"Tag update not applied: {failure}", album_id=album_id, album_label=album_label
@@ -415,11 +478,12 @@ def claim(albums: Sequence[Album], chosen: Mapping[str, str | None]) -> list[Alb
     through the same albums. `write_claimed` must follow. Two calls rather than
     one so the caller can claim before handing the writing to a thread: the
     Inbox redrawn in between already shows the selection queued."""
-    if not _pass_lock.acquire(blocking=False):
+    owner = album_writes.current()
+    if not owner.pass_lock.acquire(blocking=False):
         return None
     todo = [a for a in albums if a.id in chosen]
-    with _queue_lock:
-        _queue.update({a.id: "queued" for a in todo})
+    with owner.queue_lock:
+        owner.queue.update({a.id: "queued" for a in todo})
     return todo
 
 
@@ -450,21 +514,27 @@ def write_claimed(
         applied = failed = 0
         with progress.job("Applying updates", total=len(todo)) as job:
             for album in background.items(job.items(todo, lambda a: a.label)):
-                with _queue_lock:
-                    _queue[album.id] = "applying"
+                owner = album_writes.current()
+                with owner.queue_lock:
+                    owner.queue[album.id] = "applying"
                 try:
-                    outcome = _apply_chosen_one(album, chosen[album.id], cfg, tagger, ignored)
+                    outcome = _write_album(
+                        album,
+                        partial(_apply_chosen_one, album, chosen[album.id], cfg, tagger, ignored),
+                        on_processed,
+                        selected=True,
+                    )
                     if outcome is True:
                         applied += 1
                     elif outcome is not None:
                         failed += 1
+                except album_writes.Busy:
+                    failed += 1
                 finally:
                     # Before the refresh, so the Inbox it prompts no longer
                     # marks this album as waiting its turn.
-                    with _queue_lock:
-                        _queue.pop(album.id, None)
-                    if on_processed is not None:
-                        on_processed(album)
+                    with owner.queue_lock:
+                        owner.queue.pop(album.id, None)
             job.closing = _chosen_summary(applied, failed)
         log.info("bulk apply: %d album(s) updated, %d not", applied, failed)
         return ChosenResult(applied=applied, failed=failed)
@@ -474,40 +544,45 @@ def write_claimed(
 
 def release_claim() -> None:
     """Release a selected pass, including one shutdown refused to admit."""
-    with _queue_lock:
-        _queue.clear()
-    _pass_lock.release()
+    owner = album_writes.current()
+    with owner.queue_lock:
+        owner.queue.clear()
+    owner.pass_lock.release()
 
 
 def is_applying() -> bool:
     """Whether a selection, of tag or artwork updates, is being applied: the
     Inbox offers no other while it is, since one would be refused."""
-    with _queue_lock:
-        return bool(_queue or _artwork_queue)
+    owner = album_writes.current()
+    with owner.queue_lock:
+        return bool(owner.queue or owner.artwork_queue)
 
 
 def queued(album: Album) -> str | None:
     """Where this album stands in the selection being applied: "queued",
     "applying", or None when it is not part of one."""
-    with _queue_lock:
-        return _queue.get(album.id)
+    owner = album_writes.current()
+    with owner.queue_lock:
+        return owner.queue.get(album.id)
 
 
 def artwork_queued(album: Album) -> str | None:
     """`queued`, for a selection of artwork updates (#859)."""
-    with _queue_lock:
-        return _artwork_queue.get(album.id)
+    owner = album_writes.current()
+    with owner.queue_lock:
+        return owner.artwork_queue.get(album.id)
 
 
 def claim_artwork(albums: Sequence[Album], chosen: Mapping[str, str]) -> list[Album] | None:
     """Take the pass for the artwork updates the user selected in the Inbox
     (#859) and mark them queued, or None while another pass is writing, as
     `claim` does for tags. `write_claimed_artwork` must follow."""
-    if not _pass_lock.acquire(blocking=False):
+    owner = album_writes.current()
+    if not owner.pass_lock.acquire(blocking=False):
         return None
     todo = [a for a in albums if a.id in chosen]
-    with _queue_lock:
-        _artwork_queue.update({a.id: "queued" for a in todo})
+    with owner.queue_lock:
+        owner.artwork_queue.update({a.id: "queued" for a in todo})
     return todo
 
 
@@ -536,19 +611,25 @@ def write_claimed_artwork(
         applied = failed = 0
         with progress.job("Applying artwork", total=len(todo)) as job:
             for album in background.items(job.items(todo, lambda a: a.label)):
-                with _queue_lock:
-                    _artwork_queue[album.id] = "applying"
+                owner = album_writes.current()
+                with owner.queue_lock:
+                    owner.artwork_queue[album.id] = "applying"
                 try:
-                    outcome = _apply_chosen_artwork_one(album, chosen[album.id], cfg)
+                    outcome = _write_album(
+                        album,
+                        partial(_apply_chosen_artwork_one, album, chosen[album.id], cfg),
+                        on_processed,
+                        selected=True,
+                    )
                     if outcome is True:
                         applied += 1
                     elif outcome is not None:
                         failed += 1
+                except album_writes.Busy:
+                    failed += 1
                 finally:
-                    with _queue_lock:
-                        _artwork_queue.pop(album.id, None)
-                    if on_processed is not None:
-                        on_processed(album)
+                    with owner.queue_lock:
+                        owner.artwork_queue.pop(album.id, None)
             job.closing = _chosen_summary(applied, failed)
         log.info("bulk artwork apply: %d album(s) updated, %d not", applied, failed)
         return ChosenResult(applied=applied, failed=failed)
@@ -557,9 +638,10 @@ def write_claimed_artwork(
 
 
 def release_artwork_claim() -> None:
-    with _queue_lock:
-        _artwork_queue.clear()
-    _pass_lock.release()
+    owner = album_writes.current()
+    with owner.queue_lock:
+        owner.artwork_queue.clear()
+    owner.pass_lock.release()
 
 
 def _apply_chosen_artwork_one(
@@ -574,6 +656,8 @@ def _apply_chosen_artwork_one(
         )
         return reason
 
+    if not _same_sidecars(album):
+        return refuse("The album changed after it was selected")
     sc = album.sidecar
     mbid = sc.mb_release_id if sc else None
     # Rebuilt from the files and folder cover as they are now, and written only
@@ -629,6 +713,8 @@ def _apply_chosen_one(
         _report(reason, album_id=album.id, album_label=album.label)
         return reason
 
+    if not _same_sidecars(album):
+        return refuse("The album changed after it was selected")
     shown = gardener.waiting_at(album, ignored)
     if shown is None:
         return None  # applied, ignored or caught up since it was selected

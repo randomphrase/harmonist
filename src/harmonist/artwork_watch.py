@@ -6,7 +6,17 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from . import artwork, caa_cache, cover_art, derived, formats, mb_cache, mb_lookup, sidecar
+from . import (
+    album_writes,
+    artwork,
+    caa_cache,
+    cover_art,
+    derived,
+    formats,
+    mb_cache,
+    mb_lookup,
+    sidecar,
+)
 from .models import Album, ArtworkWatch, Sidecar
 
 
@@ -152,6 +162,7 @@ def proposal(
     return {}, {}
 
 
+@album_writes.protect("album")
 def save(album: Album, watch: ArtworkWatch | None) -> bool:
     changed = False
     mbid = album.sidecar.mb_release_id if album.sidecar else None
@@ -167,6 +178,7 @@ def save(album: Album, watch: ArtworkWatch | None) -> bool:
     return changed
 
 
+@album_writes.protect("album")
 def reject(album: Album, image_id: str, rejected: bool) -> bool:
     changed = False
     for folder in album.folders or [album.path]:

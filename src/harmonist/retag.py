@@ -21,6 +21,7 @@ from . import (
     activity,
     activity_store,
     album_files,
+    album_writes,
     artwork,
     audit,
     caa_listings,
@@ -37,7 +38,7 @@ from . import (
 from . import config as config_mod
 from . import sidecar as sidecar_mod
 from . import tagger as tagger_mod
-from .models import IncludedPregap, Release, Sidecar
+from .models import Album, IncludedPregap, Release, Sidecar
 from .tagger import Tagger
 from .transforms import NO_CHOICES, TaggingChoices, album_title
 from .url_recovery import album_slug
@@ -236,6 +237,41 @@ def _inputs(
     return release, tagging, None, None
 
 
+def prepare_apply(
+    album: Album,
+    cfg: config_mod.Config,
+    *,
+    expected_release: str | None,
+    incomplete: bool,
+) -> str:
+    """Validate a page Apply before accepting its background write.
+
+    An unreviewed action asks fresh once here. Its accepted write is pinned to
+    that answer, and revalidates both it and the files after waiting for a slot.
+    The same tagger plan supplies the short-count and assignment questions.
+    """
+    assert album.sidecar and album.sidecar.mb_release_id
+    mbid = album.sidecar.mb_release_id
+    release, tagging, _, _ = _inputs(
+        album.path,
+        mbid,
+        cfg,
+        paths=album.folders,
+        expected_release=expected_release,
+        assignment_draft=None,
+    )
+    tagger_mod.plan_album(
+        album.path,
+        release,
+        files=album_files.for_paths(album.folders),
+        incomplete=incomplete,
+        artwork=False,
+        tagging=tagging,
+    )
+    return release_fingerprint(release, mbid, tagging)
+
+
+@album_writes.protect("album_path", paths="paths")
 def tag_with_release(
     album_path: Path,
     mbid: str,
@@ -255,6 +291,7 @@ def tag_with_release(
     assignment_draft: track_assignment.Draft | None = None,
     release_artwork_only: bool = False,
     accept_release: bool = False,
+    read_unreviewed_artwork: bool = False,
 ) -> tagger_mod.TaggingOutcome:
     """Fetch MB release, fetch cover, write tags, update sidecar.
 
@@ -353,7 +390,7 @@ def tag_with_release(
             artwork_included
             and not release_artwork_only
             and cover_path is None
-            and expected_release is None
+            and (expected_release is None or read_unreviewed_artwork)
         ):
             archive = cover_art.front_image(release["id"], rg.get("id"))
     except cover_art.CoverArtError:

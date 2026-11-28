@@ -10,7 +10,7 @@ from unittest.mock import MagicMock
 import pytest
 from mutagen.mp4 import MP4
 
-from harmonist import background, library_index
+from harmonist import activity_store, album_writes, background, bandcamp_hook, library_index
 from harmonist import sidecar as sc
 from harmonist.bandcamp_hook import (
     HarmonistSyncer,
@@ -223,6 +223,7 @@ def test_write_sidecar_is_private_defaults_false(tmp_path):
 
 def _bare_syncer(max_downloads: int = 5) -> HarmonistSyncer:
     s = HarmonistSyncer.__new__(HarmonistSyncer)
+    s._write_owner = album_writes.current()
     s._max_downloads_per_sync = max_downloads
     s._progress_callback = None
     s._post_download_callback = None
@@ -237,6 +238,7 @@ def _bare_syncer(max_downloads: int = 5) -> HarmonistSyncer:
     s.bandcamp = MagicMock()
     s.ignores = MagicMock()
     s.local_media = MagicMock()
+    s.local_media.is_path_used_by_other_item.return_value = False
     return s
 
 
@@ -293,6 +295,7 @@ def test_sync_item_caps_downloads_and_defers_rest(tmp_path, monkeypatch):
     items to the next sync (counted in skipped_for_limit, not marked ignored)."""
     s = _bare_syncer(max_downloads=2)
     s.local_media = MagicMock()
+    s.local_media.is_path_used_by_other_item.return_value = False
     s.local_media.get_path_for_purchase = lambda item: tmp_path / str(item.item_id)
     s.local_media.is_locally_downloaded = lambda item, path: False
     s.ignores.is_ignored = lambda item: False
@@ -315,6 +318,7 @@ def test_sync_item_limit_does_not_count_ignored_or_local(tmp_path, monkeypatch):
     (they wouldn't download anyway) — only genuinely-new ones inflate the tally."""
     s = _bare_syncer(max_downloads=0)  # download nothing → everything is "past the limit"
     s.local_media = MagicMock()
+    s.local_media.is_path_used_by_other_item.return_value = False
     s.local_media.get_path_for_purchase = lambda item: tmp_path / str(item.item_id)
     s.local_media.is_locally_downloaded = lambda item, path: item.item_id == 1
     s.ignores.is_ignored = lambda item: item.item_id == 2
@@ -1381,7 +1385,10 @@ def test_backfill_title_tiebreak_pairs_editions(tmp_path):
     assert sc.read(longform).bandcamp.item_id == 3417563775
 
 
-def test_backfill_marks_ambiguous_when_title_cannot_separate(tmp_path):
+@pytest.mark.parametrize("linked_after_survey", [False, True])
+def test_backfill_marks_ambiguous_when_title_cannot_separate(
+    tmp_path, monkeypatch, linked_after_survey
+):
     """Two editions share a slug but neither album's tagged title matches a
     purchase title (can't pick) → each album records the candidate ids and
     leaves NEEDS_SYNC (no nag), rather than guessing."""
@@ -1409,13 +1416,45 @@ def test_backfill_marks_ambiguous_when_title_cannot_separate(tmp_path):
     s.bandcamp.purchases = [p1, p2]
     s.ignores.is_ignored = lambda item: True
 
-    s._backfill_ignored_purchases(survey_album_links(Path(s.local_media.media_dir)))
+    survey = survey_album_links(Path(s.local_media.media_dir))
+    if linked_after_survey:
+        write_sidecar_for_item(p1, a)
+    outcomes = []
+    writes = []
+    original_write = sc.write
+    original_warning = bandcamp_hook.log.warning
+
+    def record_write(folder, value):
+        writes.append((folder.name, activity_store.current_action()))
+        return original_write(folder, value)
+
+    def record_warning(message, *args):
+        if message.startswith("Ambiguous Bandcamp link"):
+            folder = a if args[0] == a.name else b
+            outcomes.append(
+                (
+                    folder.name,
+                    activity_store.current_action(),
+                    album_writes.current().writing([folder]),
+                )
+            )
+        original_warning(message, *args)
+
+    monkeypatch.setattr(sc, "write", record_write)
+    monkeypatch.setattr(bandcamp_hook.log, "warning", record_warning)
+    s._backfill_ignored_purchases(survey)
 
     # Both albums carry the full candidate set, no single item_id.
     for d in (a, b):
         bc = sc.read(d).bandcamp
+        if d == a and linked_after_survey:
+            assert bc.item_id == 111  # a completed decision supersedes the survey
+            continue
         assert bc.item_id is None
         assert bc.candidate_item_ids == [111, 222]
+    assert len(outcomes) == (1 if linked_after_survey else 2)
+    assert all(action and writing for _, action, writing in outcomes)
+    assert [(folder, action) for folder, action, _ in outcomes] == writes
 
 
 def test_backfill_cross_slug_title_fallback_links_longform(tmp_path, caplog):

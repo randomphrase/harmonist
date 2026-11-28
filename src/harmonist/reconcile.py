@@ -35,6 +35,7 @@ from pathlib import Path
 
 from . import (
     album_files,
+    album_writes,
     barcodes,
     formats,
     match,
@@ -49,6 +50,7 @@ from .models import Album, FoundBy, Sidecar, is_bandcamp_url
 log = logging.getLogger(__name__)
 
 
+@album_writes.protect("album_dir")
 def reconcile_album(
     album_dir: Path,
     *,
@@ -304,6 +306,7 @@ def needs_video_media(album: Album) -> bool:
     )
 
 
+@album_writes.protect("album_dir")
 def record_video_media(
     album_dir: Path,
     *,
@@ -361,6 +364,7 @@ def looks_externally_retagged(album: Album) -> bool:
     )
 
 
+@album_writes.protect("album_dir")
 def adopt_external_retag(album_dir: Path, written_at: datetime) -> bool:
     """Bring `tagged_at` up to date with the tags actually on disk. True if written.
 

@@ -24,6 +24,7 @@ from harmonist import (
 from harmonist import sidecar as sc
 from harmonist.models import ArtworkWatch, Sidecar
 from test import test_web
+from test.helpers import finish_writes
 from test.test_artwork import png_bytes
 from test.test_gardener import _release, _stub_app, _stub_runner, _tagged
 
@@ -83,6 +84,7 @@ def test_watch_uses_replacement_and_rejection_is_reversible(client, cfg, setup, 
     assert sc.sidecar_path(album.path).stat().st_mtime_ns == stamp
     assert listed.call_count == 2 and downloaded.call_count == 1
     client.post(f"/album/{album.id}/artwork/update", data={"plan": "stale"})
+    finish_writes(client.app)
     assert sc.read(album.path).artwork_watch == ArtworkWatch("rel-aaa")
     # Library counts are derived entirely from the warmed descriptions.
     with monkeypatch.context() as isolated:
@@ -211,6 +213,7 @@ def test_partial_apply_keeps_watch(client, setup, monkeypatch, blocked):
         f"/album/{album.id}/artwork/update",
         data={"plan": test_web._form_value(page, "plan"), "use": test_web._carried_use(page)},
     )
+    finish_writes(client.app)
     assert response.status_code == 200
     assert sc.read(album.path).artwork_watch == ArtworkWatch("rel-aaa")
 

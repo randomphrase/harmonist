@@ -40,7 +40,7 @@ from harmonist.formats import owned
 from harmonist.models import Album, AlbumState, Sidecar
 from harmonist.transforms import ArtistNames, TaggingChoices, TagTransform
 from harmonist.web.scan_runner import ScanRunner
-from test.helpers import write_picard_video
+from test.helpers import finish_writes, write_picard_video
 
 SINE_M4A = Path(__file__).parent / "fixtures" / "sine.m4a"
 
@@ -2999,6 +2999,7 @@ def test_taking_the_update_clears_the_ignore(engaged, monkeypatch):
     assert album_id in activity_store.ignored_updates()
 
     assert client.post(f"/retag/{album_id}").status_code == 200
+    finish_writes(client.app)
     assert activity_store.ignored_updates() == {}
 
 

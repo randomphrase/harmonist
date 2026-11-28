@@ -43,8 +43,10 @@ from mutagen.mp4 import MP4
 from . import (
     activity,
     activity_store,
+    album_writes,
     artist_fill,
     audit,
+    background,
     cover_art,
     fanart_tv,
     formats,
@@ -910,15 +912,24 @@ def run_demo_sync(
     if download_format not in AUDIO_ASSETS:
         raise ValueError(f"Demo downloads support: {', '.join(AUDIO_ASSETS)}")
 
-    def download(spec: dict[str, Any]) -> None:
-        _download(
-            music_dir, {**_as_fresh_download(spec), "fmt": download_format}, progress_callback
-        )
-        if post_download_callback:
-            # Match the real Bandcamp hook: one tagging action per album,
-            # separate from its download, with all tracks sharing one Undo.
-            with activity_store.action():
-                post_download_callback(music_dir / _safe(spec["artist"]) / _safe(spec["album"]))
+    def download(spec: dict[str, Any]) -> bool:
+        folder = music_dir / _safe(spec["artist"]) / _safe(spec["album"])
+        try:
+            reservation = album_writes.current().reserve([folder], interactive=False)
+        except album_writes.Busy:
+            return False  # the next sync sees this unfinished purchase again
+        with reservation.executing():
+            # A local action may have completed while this purchase waited.
+            if folder.exists() and any(folder.iterdir()):
+                return False
+            _download(
+                music_dir, {**_as_fresh_download(spec), "fmt": download_format}, progress_callback
+            )
+            if post_download_callback:
+                # Match the real hook's separate tagging History action.
+                with activity_store.action():
+                    post_download_callback(folder)
+        return True
 
     result = _Result()
     _fill_in_existing_item_ids(music_dir, progress_callback=progress_callback)
@@ -940,7 +951,7 @@ def run_demo_sync(
     ]
 
     pending: list[PendingPurchase] = []
-    for purchase in unmatched:
+    for purchase in background.items(unmatched):
         iid = _purchase_item_id(purchase)
         folder = music_dir / _safe(purchase["artist"]) / _safe(purchase["album"])
         exists = folder.exists() and any(formats.is_supported(p) for p in folder.rglob("*"))
@@ -957,16 +968,15 @@ def run_demo_sync(
                     fmt=download_format,
                 )
             )
-        else:
-            download(purchase)
+        elif download(purchase):
             result.new_items_downloaded = True
             result.new_items += 1
     pending_downloads.replace_all(pending)
 
-    for spec in _archived_redownloads(on_disk):
-        download(spec)
-        result.new_items_downloaded = True
-        result.new_items += 1
+    for spec in background.items(_archived_redownloads(on_disk)):
+        if download(spec):
+            result.new_items_downloaded = True
+            result.new_items += 1
     return result
 
 
@@ -1097,45 +1107,47 @@ def _fill_in_existing_item_ids(
     if not music_dir.exists():
         return 0
     patched = 0
-    for harmonist_json in music_dir.rglob(SIDECAR_FILENAME):
+    for harmonist_json in background.items(music_dir.rglob(SIDECAR_FILENAME)):
         album_dir = harmonist_json.parent
         try:
-            sc = sidecar_mod.read(album_dir)
-        except Exception:
+            changed = _link_demo_purchase(album_dir)
+        except album_writes.Busy:
+            continue  # the next sync retries from the current sidecar
+        if not changed:
             continue
-        if sc is None or not sc.store_url:
-            continue
-        item_id = PURCHASE_ITEM_IDS.get(sc.store_url)
-        if item_id is None:
-            continue
-        if sc.bandcamp is not None and sc.bandcamp.item_id is not None:
-            continue
-        existing_band_id = sc.bandcamp.band_id if sc.bandcamp else None
-        new_sc = Sidecar(
-            schema_version=sc.schema_version,
-            store_url=sc.store_url,
-            bandcamp=BandcampInfo(item_id=item_id, band_id=existing_band_id),
-            downloaded_at=sc.downloaded_at,
-            added_at=sc.added_at,
-            mb_release_id=sc.mb_release_id,
-            temp_uid=sc.temp_uid,
-            mb_match_candidate=sc.mb_match_candidate,
-            tagged_at=sc.tagged_at,
-            notes=sc.notes,
-        )
-        with activity_store.action():
-            sidecar_mod.write(album_dir, new_sc)
-            activity.info(
-                "Linked to its Bandcamp purchase",
-                album_id=sidecar_mod.album_id_for(album_dir),
-                album_label=f"{album_dir.parent.name} — {album_dir.name}",
-            )
         patched += 1
         if progress_callback:
             with contextlib.suppress(Exception):
                 progress_callback(f"Linked: {album_dir.parent.name} / {album_dir.name}")
         time.sleep(0 if _delay() == 0 else STEP_DELAY_SECONDS)
     return patched
+
+
+@album_writes.protect("album_dir", interactive=False)
+def _link_demo_purchase(album_dir: Path) -> bool:
+    sc = sidecar_mod.read(album_dir)
+    if sc is None or not sc.store_url:
+        return False
+    item_id = PURCHASE_ITEM_IDS.get(sc.store_url)
+    if item_id is None or (sc.bandcamp is not None and sc.bandcamp.item_id is not None):
+        return False
+    with activity_store.action():
+        sidecar_mod.write(
+            album_dir,
+            replace(
+                sc,
+                bandcamp=BandcampInfo(
+                    item_id=item_id,
+                    band_id=sc.bandcamp.band_id if sc.bandcamp else None,
+                ),
+            ),
+        )
+        activity.info(
+            "Linked to its Bandcamp purchase",
+            album_id=sidecar_mod.album_id_for(album_dir),
+            album_label=f"{album_dir.parent.name} — {album_dir.name}",
+        )
+    return True
 
 
 # ---------------------------------------------------------------------------

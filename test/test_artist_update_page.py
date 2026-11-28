@@ -3,14 +3,18 @@ and the Artists page's filter for it (#1054)."""
 
 from __future__ import annotations
 
+import asyncio
 import json
+import threading
 from datetime import datetime, timedelta
 
+import httpx
 import pytest
 from bs4 import BeautifulSoup
 
 from harmonist import activity_store, id_registry, mb_lookup
 from harmonist.formats.owned import Significance
+from harmonist.web import artist_work, main
 from test.test_artist_identify import CAROL, CAROL_MB, history, identify
 from test.test_artist_web import artist_client
 
@@ -268,3 +272,82 @@ def test_the_artists_page_filters_and_marks_artists_with_an_update(carol):
     detail = listed["detail_urls"][CAROL]
     assert "artist_updates=any" in detail
     assert "updates=any" in client.get(detail).context["artist_back_url"]
+
+
+def test_simultaneous_passive_checks_share_one_lookup(carol, monkeypatch):
+    client, _path, _file_key, lookup = carol
+    stale(CAROL)
+    barrier = threading.Barrier(2)
+    original = main._artist_due
+
+    def due(request, key):
+        result = original(request, key)
+        barrier.wait(timeout=5)
+        return result
+
+    monkeypatch.setattr(main, "_artist_due", due)
+
+    async def run():
+        work = artist_work.ArtistWork()
+        client.app.state.artist_work = work
+        try:
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=client.app), base_url="http://127.0.0.1"
+            ) as browser:
+                responses = await asyncio.wait_for(
+                    asyncio.gather(
+                        browser.get(f"/artist/{CAROL}?check=1"),
+                        browser.get(f"/artist/{CAROL}?check=1"),
+                    ),
+                    timeout=10,
+                )
+            assert [r.status_code for r in responses] == [200, 200]
+            assert lookup.call_count == 1
+        finally:
+            await work.close()
+
+    asyncio.run(run())
+
+
+def test_apply_rechecks_the_answer_after_waiting_for_write_access(carol):
+    client, path, file_key, _lookup = carol
+    activity_store.store_artist(CAROL, {**CAROL_MB, "name": "Caroline"})
+    token = client.get(f"/artist/{CAROL}").context["nfo_updates"][file_key].token
+
+    async def run():
+        work = artist_work.ArtistWork()
+        client.app.state.artist_work = work
+        waiting = asyncio.Event()
+
+        class ObservedLock(asyncio.Lock):
+            async def acquire(self):
+                if self.locked():
+                    waiting.set()
+                return await super().acquire()
+
+        lock = ObservedLock()
+        work._paths[path.resolve()] = lock
+        await lock.acquire()
+        try:
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=client.app),
+                base_url="http://127.0.0.1",
+                headers={"HX-Request": "true"},
+            ) as browser:
+                request = asyncio.create_task(
+                    browser.post(f"/artist/{CAROL}/update", data={"file": file_key, "token": token})
+                )
+                await asyncio.wait_for(waiting.wait(), timeout=5)
+                await work.io.run(
+                    lambda: activity_store.store_artist(CAROL, {**CAROL_MB, "name": "Carolyn"})
+                )
+                lock.release()
+                response = await asyncio.wait_for(request, timeout=5)
+            outcome = json.loads(response.headers["HX-Trigger"])["harmonist-status"]
+            assert (outcome["verb"], path.read_text()) == ("Not updated", AGREES)
+        finally:
+            if lock.locked():
+                lock.release()
+            await work.close()
+
+    asyncio.run(run())

@@ -23,6 +23,11 @@ def test_slow_apply_blocks_competing_requests_and_refreshes_album(
         form={"include_artwork": "false"},
     )
     assert prepared.ok
+    page.goto(reset_demo_server)
+    page.wait_for_function(
+        """async id => !(await (await fetch('/album/' + id + '/revision')).json()).writing""",
+        arg=aid,
+    )
     page.goto(f"{reset_demo_server}/album/{aid}")
     page.wait_for_selector("#album-artwork .art-row")
     page.wait_for_function("() => !document.querySelector('.htmx-request, .htmx-settling')")

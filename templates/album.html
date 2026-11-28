@@ -271,6 +271,7 @@
     // finding. Keep this in memory for this page only (#477).
     let latestArtworkRequest;
     let albumWriteRequest;
+    let awaitingWrite = false;
     const writeDisabled = new Set();
     const writeOverlay = document.getElementById('tagging-{{ album.id }}');
     function disableWriteActions() {
@@ -283,16 +284,17 @@
     }
     document.body.addEventListener('htmx:beforeRequest', function (event) {
         const onAlbum = event.detail.target.closest('.album-page') || event.detail.elt.closest('.album-page');
-        if (albumWriteRequest && onAlbum) {
+        if ((albumWriteRequest || awaitingWrite) && onAlbum) {
             event.preventDefault();
             return;
         }
         const path = new URL(event.detail.requestConfig.path, window.location.href).pathname;
         const artworkWrite = path.endsWith('/artwork/update');
         const tagWrite = path.startsWith('/retag/') || path.startsWith('/confirm/');
-        if (onAlbum && event.detail.requestConfig.verb === 'post' && (artworkWrite || tagWrite)) {
+        const undoWrite = path.startsWith('/tags/restore/') || path.startsWith('/artwork/restore/');
+        if (onAlbum && event.detail.requestConfig.verb === 'post' && (artworkWrite || tagWrite || undoWrite)) {
             albumWriteRequest = event.detail.xhr;
-            writeOverlay.querySelector('span').textContent = artworkWrite ? 'Applying artwork…' : 'Tagging…';
+            writeOverlay.querySelector('span').textContent = undoWrite ? 'Undoing…' : artworkWrite ? 'Applying artwork…' : 'Tagging…';
             writeOverlay.classList.add('htmx-request');
             disableWriteActions();
         }
@@ -302,12 +304,18 @@
     });
     document.body.addEventListener('htmx:afterSwap', function () {
         // Polls and a comparison already in flight can insert fresh controls.
-        if (albumWriteRequest) disableWriteActions();
+        if (albumWriteRequest || awaitingWrite) disableWriteActions();
     });
     document.body.addEventListener('htmx:afterRequest', function (event) {
         if (event.detail.xhr !== albumWriteRequest) return;
         albumWriteRequest = undefined;
         writeOverlay.classList.remove('htmx-request');
+        if (/confirmation-applied|album-write-accepted/.test(event.detail.xhr.getResponseHeader('HX-Trigger') || '')) {
+            writeOverlay.dataset.writing = '';
+            disableWriteActions();
+            return;
+        }
+        awaitingWrite = false;
         writeOverlay.querySelector('span').textContent = 'Tagging…';
         // Includes failures and stale previews. Only release our own lock;
         // controls unavailable before the write remain unavailable afterwards.
@@ -363,13 +371,12 @@
     document.body.addEventListener('album-retagged', function (event) {
         reloadAt(event.detail && event.detail.album_id);
     });
-    // A confirmed review is written in the background (#1053). The page keeps
+    // Accepted album writes finish in the background (#1051). The page keeps
     // its cover up and its actions off until the write ends, then redraws
     // where the album is now, since a match moves a re-identified album's
-    // address. Asked at once, and again after each scan the status bar hears
-    // of: the write publishes one when it ends, after releasing the album.
-    let awaitingWrite = false;
-    function awaitConfirmedWrite() {
+    // address. Asked at once, and again when the status bar hears that a scan
+    // published or a write released the album after recording its outcome.
+    function awaitAlbumWrite() {
         writeOverlay.dataset.writing = '';
         disableWriteActions();
         let waiting = true;
@@ -390,8 +397,8 @@
         document.body.addEventListener('tasks-changed', ask);
         ask();
     }
-    // Hooked on the confirm's request rather than its `confirmation-applied`
-    // event: htmx raises that on the control that sent it, and a control the
+    // Hooked on the write's request rather than its acceptance event: htmx
+    // raises that on the control that sent it, and a control the
     // editor has redrawn meanwhile is no longer in the page to pass it on. The
     // page's watch stands aside from the send, since its own write is coming,
     // and the wait starts once the request has ended, so the lock htmx
@@ -399,12 +406,16 @@
     document.body.addEventListener('htmx:beforeSend', function (event) {
         const config = event.detail.requestConfig;
         const path = new URL(config.path, window.location.href).pathname;
-        if (config.verb !== 'post' || !path.startsWith('/confirm/')) return;
+        if (config.verb !== 'post' || !(
+            path.startsWith('/confirm/') || path.startsWith('/retag/') ||
+            path.startsWith('/tags/restore/') || path.startsWith('/artwork/restore/') ||
+            /^\/album\/[^/]+\/artwork\/update$/.test(path)
+        )) return;
         const xhr = event.detail.xhr;
         awaitingWrite = true;
         xhr.addEventListener('loadend', function () {
-            if (xhr.status === 200 && /confirmation-applied/.test(xhr.getResponseHeader('HX-Trigger') || '')) {
-                setTimeout(awaitConfirmedWrite, 0);
+            if (xhr.status === 200 && /confirmation-applied|album-write-accepted/.test(xhr.getResponseHeader('HX-Trigger') || '')) {
+                setTimeout(awaitAlbumWrite, 0);
             } else {
                 awaitingWrite = false;
             }

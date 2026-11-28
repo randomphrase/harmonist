@@ -51,8 +51,11 @@ def test_public_smaller_candidate_is_explicit_and_undoable(browser_factory, publ
     assert all(formats.read_cover(p) == (candidate, "image/png") for p in files)
     page.reload()
     undo = page.get_by_role("button", name="Undo this artwork change", exact=True)
-    with page.expect_response(lambda r: "/artwork/restore/" in r.url):
-        undo.click()
+    # Undo acknowledges acceptance first; the page reload follows publication.
+    with page.expect_navigation(wait_until="domcontentloaded"):
+        with page.expect_response(lambda r: "/artwork/restore/" in r.url) as response:
+            undo.click()
+        assert "album-write-accepted" in response.value.headers.get("hx-trigger", "")
     assert cover.read_bytes() == before
     assert [formats.read_cover(p) for p in files] == original
     page.context.close()

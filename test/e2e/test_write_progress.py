@@ -24,7 +24,14 @@ def test_album_write_reports_tracks_and_locks_actions(browser_factory, write_pro
     else:
         button = page.locator(".album-tag-apply button")
     assert page.request.post(f"{base}/test/write/arm/{kind}", headers={"HX-Request": "true"}).ok
-    button.click()
+    with page.expect_response(
+        lambda response: (
+            response.request.method == "POST"
+            and ("/retag/" in response.url or response.url.endswith("/artwork/update"))
+        )
+    ) as accepted:
+        button.click()
+    assert "album-write-accepted" in accepted.value.headers.get("hx-trigger", "")
     bar = page.locator("#harmonist-status")
     label = "Applying artwork" if kind == "artwork" else "Tagging"
     pw.expect(bar).to_contain_text(label)
@@ -42,5 +49,49 @@ def test_album_write_reports_tracks_and_locks_actions(browser_factory, write_pro
     pw.expect(page.get_by_role("button", name="Forget", exact=True)).to_be_enabled()
     pw.expect(page.locator(".album-history")).to_contain_text(
         "Updated artwork on 2 files" if kind == "artwork" else "Re-tagged"
+    )
+    page.context.close()
+
+
+@pytest.mark.parametrize("kind", ["undo-tags", "undo-artwork"])
+def test_undo_returns_before_writing_and_refreshes_history(
+    browser_factory, write_progress_server, htmx_ready, kind
+):
+    base, aid = write_progress_server, "demo-rel-otis-day"
+    page = browser_factory("chromium").new_page()
+    assert page.request.post(f"{base}/retag/{aid}", headers={"HX-Request": "true"}).ok
+    page.goto(base)
+    page.wait_for_function(
+        "async id => !(await (await fetch('/album/' + id + '/revision')).json()).writing",
+        arg=aid,
+    )
+    page.goto(f"{base}/album/{aid}")
+    if kind == "undo-artwork":
+        page.get_by_text("Show details", exact=True).click()
+    undo = page.get_by_role(
+        "button",
+        name="Undo this tagging's tag changes"
+        if kind == "undo-tags"
+        else "Undo this artwork change",
+        exact=True,
+    ).first
+    htmx_ready(undo)
+    page.on("dialog", lambda dialog: dialog.accept())
+    assert page.request.post(f"{base}/test/write/arm/{kind}", headers={"HX-Request": "true"}).ok
+    with page.expect_response(
+        lambda r: "/restore/" in r.url and r.request.method == "POST"
+    ) as accepted:
+        undo.click()
+    assert "album-write-accepted" in accepted.value.headers.get("hx-trigger", "")
+    pw.expect(page.locator(f"#tagging-{aid}")).to_contain_text("Undoing")
+    pw.expect(page.locator("button:visible:enabled")).to_have_count(0)
+    # Disarm the barrier before releasing the first file; the remaining files
+    # still run through the real Undo and its history/sidecar completion.
+    assert page.request.post(f"{base}/test/write/arm/off", headers={"HX-Request": "true"}).ok
+    with page.expect_navigation():
+        assert page.request.post(f"{base}/test/write/continue", headers={"HX-Request": "true"}).ok
+    pw.expect(page.locator("[id^=tagging-]")).to_be_hidden()
+    pw.expect(page.locator(".album-history")).to_contain_text(
+        "Tags put back" if kind == "undo-tags" else "Artwork restored"
     )
     page.context.close()

@@ -59,6 +59,12 @@ and those redraws only draw what's stored: a failed read stores nothing, so the
 answer would still be past the TTL, and each redraw would spend a request nobody
 asked for.
 
+Simultaneous visits to the same artist share that passive read (#1051). Its
+answer belongs to all those readers, so one page disappearing does not cancel
+another's lookup. An explicit Refresh still requests a new answer. A reviewed
+artist update checks the stored answer again after waiting for write capacity:
+the lock protects the file, but cannot make an older provider answer current.
+
 **Who is served a stored answer:**
 
 - anything that only displays or compares: yes;

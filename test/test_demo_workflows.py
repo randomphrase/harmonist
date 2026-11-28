@@ -460,6 +460,7 @@ def test_download_tagging_has_one_undo_per_album(client):
     other = albums(root)["Nagelbett"]
     untouched = {p: formats.read_owned(p) for p in audio_files(other.path)}
     response = client.post("/tags/restore/demo-rel-cb4", data={"event_id": anchors["demo-rel-cb4"]})
+    finish_writes(client.app)
     assert response.status_code == 200
     assert all(not formats.read_owned(p)["mb_album_id"] for p in audio_files(cb4.path))
     assert {p: formats.read_owned(p) for p in audio_files(other.path)} == untouched

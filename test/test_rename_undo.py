@@ -6,7 +6,7 @@ import pytest
 
 from harmonist import activity_store, album_files, formats, tag_history, tagger
 from test import test_web
-from test.helpers import finish_writes
+from test.helpers import finish_writes, finished_message
 from test.test_tagger import _detail, _release_2_tracks
 
 cfg = test_web.cfg
@@ -81,8 +81,10 @@ def test_route_undo_after_rename_unlinks_sidecar(client, cfg, monkeypatch):
     ]
 
     response = client.post(f"/tags/restore/{release['id']}", data={"event_id": anchor})
+    finish_writes(client.app)
 
-    assert "now Needs MBID" in response.text
+    assert "album-write-accepted" in response.headers["HX-Trigger"]
+    assert "now Needs MBID" in finished_message()
     assert sidecar.read(root).mb_release_id is None
     assert all(formats.read_owned(p)["mb_album_id"] is None for p in files)
 

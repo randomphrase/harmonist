@@ -31,6 +31,7 @@ from harmonist import sidecar as sidecar_mod
 from harmonist.config import BandcampConfig, Config, PathsConfig, ServerConfig, TestConfig
 from harmonist.models import BandcampInfo, MatchCandidate, Sidecar
 from harmonist.web.main import create_app
+from test.helpers import finish_writes
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 SINE_M4A = FIXTURES_DIR / "sine.m4a"
@@ -167,6 +168,7 @@ def test_a_retag_changes_only_what_it_means_to_change(client, cfg, monkeypatch):
     monkeypatch.setattr(mb_lookup, "fetch_release", lambda mbid: _release(video_disc=False))
 
     r = client.post(f"/retag/{_album_id(cfg, d)}")
+    finish_writes(client.app)
     assert r.status_code == 200
 
     after = sidecar_mod.read(d)
@@ -188,6 +190,7 @@ def test_a_retag_keeps_a_surrender(client, cfg, monkeypatch):
     monkeypatch.setattr(mb_lookup, "fetch_release", lambda mbid: _release(video_disc=False))
 
     client.post(f"/retag/{_album_id(cfg, d)}")
+    finish_writes(client.app)
 
     after = sidecar_mod.read(d)
     assert after is not None
@@ -208,6 +211,7 @@ def test_a_retag_records_which_media_are_video(client, cfg, monkeypatch):
     monkeypatch.setattr(mb_lookup, "fetch_video_media", _boom)
 
     client.post(f"/retag/{_album_id(cfg, d)}")
+    finish_writes(client.app)
 
     after = sidecar_mod.read(d)
     assert after is not None
@@ -222,6 +226,7 @@ def test_the_audit_line_numbers_tracks_from_one(client, cfg, monkeypatch):
     monkeypatch.setattr(mb_lookup, "fetch_release", lambda mbid: _release(video_disc=False))
 
     client.post(f"/retag/{_album_id(cfg, d)}")
+    finish_writes(client.app)
 
     rows = [
         e.message

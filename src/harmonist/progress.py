@@ -116,6 +116,11 @@ def status() -> dict[str, Any]:
             if j.parent is not None:
                 continue
             step = next((c for c in reversed(_running) if c.parent is j), None)
+            if step is not None and j.foreground:
+                # An accepted page write owns its completion, but its actual
+                # file operation is the progress a person is waiting for.
+                # A bulk pass still shows its album count with a nested step.
+                j, step = step, None
             jobs.append(
                 {
                     "label": j.label,

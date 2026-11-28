@@ -17,6 +17,7 @@ versions follow [semantic versioning](https://semver.org).
 
 ### Changed
 
+- Album-page Apply, artwork changes and Undo finish in the background with progress, while unrelated albums remain writable during bulk updates (#1051).
 - **Confirming a review closes it straight away**: the album is written in the background, its card covered until it is done, with progress and the result in the status bar and Activity (#1053).
 - Background jobs finish accepted album writes, history and library refreshes during graceful shutdown (#1048).
 - Artist Identify and Refresh give lookups 30 seconds, preserve completed optional results, and finish accepted writes and their history during graceful shutdown (#1040).

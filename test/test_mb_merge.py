@@ -139,6 +139,7 @@ def test_a_merge_leaves_the_sidecar_and_the_files_naming_the_same_release(client
     _redirects_to(monkeypatch, NEW_MBID)
 
     r = client.post(f"/retag/{_scanned(cfg, d).id}")
+    finish_writes(client.app)
     assert r.status_code == 200
 
     after = sidecar_mod.read(d)
@@ -155,6 +156,7 @@ def test_a_merge_does_not_leave_the_album_looking_externally_retagged(client, cf
     _redirects_to(monkeypatch, NEW_MBID)
 
     client.post(f"/retag/{_scanned(cfg, d).id}")
+    finish_writes(client.app)
 
     assert _scanned(cfg, d).state == AlbumState.COMPLETE
 
@@ -177,6 +179,7 @@ def test_a_merge_says_so_in_the_albums_history_naming_both_releases(client, cfg,
     _redirects_to(monkeypatch, NEW_MBID)
 
     client.post(f"/retag/{_scanned(cfg, d).id}")
+    finish_writes(client.app)
 
     history = [e.message for e in activity_store.album_history(NEW_MBID)]
     assert [m for m in history if "merged" in m.lower() and OLD_MBID in m and NEW_MBID in m], (
@@ -207,6 +210,7 @@ def test_the_merge_entry_names_the_album_the_way_the_tagging_beside_it_does(
     _redirects_to(monkeypatch, NEW_MBID)
 
     client.post(f"/retag/{_scanned(cfg, d).id}")
+    finish_writes(client.app)
 
     entries = activity_store.recent(50, source=activity_store.Source.ACTIVITY)
     merge = next(e for e in entries if "merged" in e.message.lower())
@@ -224,6 +228,7 @@ def test_a_merge_links_the_old_id_to_the_new_one(client, cfg, monkeypatch):
     _redirects_to(monkeypatch, NEW_MBID)
 
     client.post(f"/retag/{_scanned(cfg, d).id}")
+    finish_writes(client.app)
 
     assert activity_store.resolve_alias(OLD_MBID) == NEW_MBID
 
@@ -237,8 +242,10 @@ def test_a_second_retag_after_a_merge_reports_nothing(client, cfg, monkeypatch):
     _redirects_to(monkeypatch, NEW_MBID)
 
     client.post(f"/retag/{_scanned(cfg, d).id}")
+    finish_writes(client.app)
     before = len([m for m in _messages() if "merged" in m.lower()])
     client.post(f"/retag/{_scanned(cfg, d).id}")
+    finish_writes(client.app)
 
     assert before == 2, _messages()  # the activity entry and its audit line
     assert len([m for m in _messages() if "merged" in m.lower()]) == before, _messages()
@@ -252,6 +259,7 @@ def test_an_ordinary_retag_says_nothing_about_a_merge(client, cfg, monkeypatch):
     _redirects_to(monkeypatch, OLD_MBID)
 
     client.post(f"/retag/{_scanned(cfg, d).id}")
+    finish_writes(client.app)
 
     assert not [m for m in _messages() if "merged" in m.lower()], _messages()
     assert activity_store.resolve_alias(OLD_MBID) is None
@@ -379,6 +387,7 @@ def test_a_merge_alone_still_offers_the_re_tag_that_resolves_it(client, cfg, mon
     # to differ once MusicBrainz moves it.
     _redirects_to(monkeypatch, OLD_MBID)
     client.post(f"/retag/{_scanned(cfg, d).id}")
+    finish_writes(client.app)
     _redirects_to(monkeypatch, NEW_MBID)
 
     html = _compare(client, cfg, d, reread=True)
@@ -425,11 +434,13 @@ def test_a_merge_arriving_with_a_tag_update_is_answered_by_one_button(client, cf
 # `test/e2e/test_merge_retag.py`.
 
 
-def _retagged(response) -> dict:
-    """The `album-retagged` event the re-tag came back with."""
+def _completed_location(client, response) -> str:
+    """The completion poll tells a waiting page where the write left its album."""
     triggers = json.loads(response.headers["HX-Trigger"])
-    assert "album-retagged" in triggers, triggers
-    return triggers["album-retagged"]
+    album_id = triggers["album-write-accepted"]["album_id"]
+    revision = client.get(f"/album/{album_id}/revision").json()
+    assert not revision.get("writing")
+    return revision["album_id"]
 
 
 def test_a_retag_following_a_merge_says_which_album_the_page_should_go_to(client, cfg, monkeypatch):
@@ -439,8 +450,9 @@ def test_a_retag_following_a_merge_says_which_album_the_page_should_go_to(client
     _redirects_to(monkeypatch, NEW_MBID)
 
     r = client.post(f"/retag/{_scanned(cfg, d).id}")
+    finish_writes(client.app)
 
-    assert _retagged(r) == {"album_id": NEW_MBID}
+    assert _completed_location(client, r) == NEW_MBID
 
 
 def test_an_ordinary_retag_says_the_album_is_where_it_was(client, cfg, monkeypatch):
@@ -452,8 +464,9 @@ def test_an_ordinary_retag_says_the_album_is_where_it_was(client, cfg, monkeypat
     _redirects_to(monkeypatch, OLD_MBID)
 
     r = client.post(f"/retag/{_scanned(cfg, d).id}")
+    finish_writes(client.app)
 
-    assert _retagged(r) == {"album_id": OLD_MBID}
+    assert _completed_location(client, r) == OLD_MBID
 
 
 def test_merged_assignment_review_uses_canonical_snapshot_without_refetch(client, cfg, monkeypatch):

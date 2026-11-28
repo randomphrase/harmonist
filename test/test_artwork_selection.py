@@ -22,6 +22,7 @@ from harmonist import (
     activity,
     activity_store,
     album_artwork,
+    album_writes,
     artwork_store,
     artwork_updates,
     auto_apply,
@@ -235,11 +236,12 @@ def test_each_card_knows_where_it_stands_apart_from_the_tag_cards(tmp_path, monk
 def test_a_selection_waits_for_no_pass_already_writing(tmp_path):
     _archive()
     bare = _library(tmp_path, ROUTING, Bare=None)["Bare"]
-    auto_apply._pass_lock.acquire()
+    owner = album_writes.current()
+    owner.pass_lock.acquire()
     try:
         assert auto_apply.claim_artwork([bare], {bare.id: "x"}) is None
     finally:
-        auto_apply._pass_lock.release()
+        owner.pass_lock.release()
     assert auto_apply.artwork_queued(bare) is None
 
 
@@ -325,15 +327,17 @@ def test_while_a_selection_is_applied_its_cards_say_where_they_stand(client, cfg
     client.app.state.cfg = client.app.state.cfg.model_copy(update={"gardener": ROUTING})
     albums = _library(cfg.paths.music_dir, ROUTING, One=None, Two=None)
     one, two = albums["One"], albums["Two"]
-    assert auto_apply.claim_artwork([one, two], {one.id: "x", two.id: "y"}) is not None
-    with auto_apply._queue_lock:
-        auto_apply._artwork_queue[one.id] = "applying"
+    owner = client.app.state.scan_runner.jobs.writes
+    with album_writes.using(owner):
+        assert auto_apply.claim_artwork([one, two], {one.id: "x", two.id: "y"}) is not None
+    with owner.queue_lock:
+        owner.artwork_queue[one.id] = "applying"
     try:
         html = client.get("/tasks").text
     finally:
-        with auto_apply._queue_lock:
-            auto_apply._artwork_queue.clear()
-        auto_apply._pass_lock.release()
+        with owner.queue_lock:
+            owner.artwork_queue.clear()
+        owner.pass_lock.release()
 
     card = re.search(rf'<div id="task-artwork-{re.escape(one.id)}"[^>]*>', html)
     assert card is not None and "art-card--applying" in card.group(0)
@@ -366,5 +370,5 @@ def test_the_bulk_artwork_pass_runs_off_the_request_thread(tmp_path, monkeypatch
         assert _start_bulk_artwork_apply(app, {"x": "y"}) is None
         assert written.wait(5)
     finally:
-        if auto_apply._pass_lock.locked():
-            auto_apply._pass_lock.release()
+        if runner.jobs.writes.pass_lock.locked():
+            runner.jobs.writes.pass_lock.release()

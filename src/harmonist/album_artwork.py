@@ -21,6 +21,7 @@ from . import (
     activity,
     activity_store,
     album_files,
+    album_writes,
     artwork,
     artwork_watch,
     caa_cache,
@@ -228,6 +229,7 @@ def view(
     )
 
 
+@album_writes.protect("album")
 def apply(
     album: Album,
     plan: artwork.ArtworkPlan,

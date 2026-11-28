@@ -13,6 +13,8 @@ _kind = ""
 _step = threading.Event()
 _write_tags = formats.write_tags
 _write_cover = formats.write_cover
+_write_owned = formats.write_owned
+_remove_cover = formats.remove_cover
 
 
 @app.post("/test/write/arm/{kind}")
@@ -50,5 +52,17 @@ def write_cover(*args, **kwargs):
     return _write_cover(*args, **kwargs)
 
 
+def write_owned(*args, **kwargs):
+    pause("undo-tags")
+    return _write_owned(*args, **kwargs)
+
+
+def remove_cover(*args, **kwargs):
+    pause("undo-artwork")
+    return _remove_cover(*args, **kwargs)
+
+
 formats.write_tags = write_tags
 formats.write_cover = write_cover
+formats.write_owned = write_owned
+formats.remove_cover = remove_cover

@@ -13,6 +13,10 @@ import logging
 import threading
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
+from pathlib import Path
+
+from . import album_writes
+from .models import Album
 
 log = logging.getLogger(__name__)
 _stop: contextvars.ContextVar[threading.Event | None] = contextvars.ContextVar(
@@ -33,9 +37,22 @@ def items[T](values: Iterable[T]) -> Iterator[T]:
         yield value
 
 
+def reserve(album: Album) -> album_writes.Reservation | None:
+    """Busy albums wait for the next maintenance pass, using its new inventory."""
+    if stopping():
+        return None
+    try:
+        return album_writes.current().reserve(album.folders, interactive=False)
+    except album_writes.Busy:
+        # Another operation owns the outcome; maintenance can retry later.
+        return None
+
+
 class Jobs:
     def __init__(self, *, workers: int = 4) -> None:
         self._pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="harmonist-job")
+        self._write_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="album-write")
+        self.writes = album_writes.Owner()
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._active: set[str] = set()
@@ -49,6 +66,7 @@ class Jobs:
         fn: Callable[[], object],
         *,
         repeat: bool = False,
+        writing: bool = False,
     ) -> bool:
         """Admit at most one running and one coalesced repeat per job name.
 
@@ -62,17 +80,38 @@ class Jobs:
                 if repeat:
                     self._again[name] = fn
                 return repeat
+            if len(self._active) >= 24:
+                return False
             context = contextvars.Context()
             context.run(_stop.set, self._stop)
+            context.run(album_writes._owner.set, self.writes)
             self._active.add(name)
             try:
-                future = self._pool.submit(context.run, self._run, name, fn)
+                pool = self._write_pool if writing else self._pool
+                future = pool.submit(context.run, self._run, name, fn)
             except BaseException:
                 self._active.remove(name)
                 raise
             self._running.add(future)
         future.add_done_callback(self._finished)
         return True
+
+    def start_write(self, folders: Iterable[Path], fn: Callable[[], object]) -> str | None:
+        """Reserve and submit as one handoff; no queued state survives refusal."""
+        try:
+            reservation = self.writes.reserve(folders)
+        except album_writes.Busy as error:
+            return str(error)
+        accepted = False
+        try:
+            accepted = self.start(
+                f"album-write:{id(reservation)}", lambda: reservation.run(fn), writing=True
+            )
+            return None if accepted else "Harmonist is stopping or its job queue is full"
+        finally:
+            # Includes executor submission raising, before a worker owns it.
+            if not accepted:
+                reservation.release()
 
     def _run(self, name: str, fn: Callable[[], object]) -> None:
         while True:
@@ -107,6 +146,7 @@ class Jobs:
         with self._lock:
             self._stop.set()
             self._again.clear()
+            self.writes.stop()
 
     def running(self, name: str) -> bool:
         with self._lock:
@@ -123,7 +163,12 @@ class Jobs:
 
     async def _close(self) -> None:
         await self.wait_idle()
+        # Synchronous routes run on Starlette's workers, outside these pools.
+        # Their accepted writes still own audit/history and publication, so
+        # application resources must outlive those reservations as well.
+        await asyncio.to_thread(self.writes.wait_idle)
         self._pool.shutdown(wait=False)
+        self._write_pool.shutdown(wait=False)
 
     async def wait_idle(self) -> None:
         """Wait for admitted jobs and their coalesced work to finish."""

@@ -32,6 +32,63 @@ async def wait(event: asyncio.Event) -> None:
     await asyncio.wait_for(event.wait(), timeout=5)
 
 
+def test_a_passive_refresh_survives_one_reader_leaving():
+    async def run():
+        work = artist_work.ArtistWork()
+        entered, release = asyncio.Event(), asyncio.Event()
+        calls = []
+
+        async def read():
+            calls.append("read")
+            entered.set()
+            await release.wait()
+
+        first = asyncio.create_task(work.refresh("artist", read))
+        await wait(entered)
+        second = asyncio.create_task(work.refresh("artist", read))
+        await checkpoint()
+        try:
+            first.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await first
+            assert not second.done()
+            release.set()
+            await asyncio.wait_for(second, 5)
+            assert calls == ["read"]
+            # Explicit Refresh still owns a fresh read on each invocation.
+            await work.lookup(read)
+            await work.lookup(read)
+            assert calls == ["read", "read", "read"]
+        finally:
+            await work.close()
+
+    asyncio.run(run())
+
+
+def test_shutdown_cancels_the_shared_passive_refresh():
+    async def run():
+        work = artist_work.ArtistWork()
+        entered = asyncio.Event()
+        stopped = []
+
+        async def read():
+            entered.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                stopped.append(True)
+
+        reader = asyncio.create_task(work.refresh("artist", read))
+        await wait(entered)
+        await work.close()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(reader, 5)
+        assert stopped == [True]
+        assert not work._refreshes
+
+    asyncio.run(run())
+
+
 async def checkpoint() -> None:
     """Run already-scheduled tasks to their next suspension, without a sleep."""
     loop = asyncio.get_running_loop()

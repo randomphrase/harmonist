@@ -16,7 +16,16 @@ import threading
 
 import pytest
 
-from harmonist import activity, activity_store, auto_apply, formats, gardener, mb_lookup, progress
+from harmonist import (
+    activity,
+    activity_store,
+    album_writes,
+    auto_apply,
+    formats,
+    gardener,
+    mb_lookup,
+    progress,
+)
 from harmonist import retag as retag_mod
 from harmonist.config import GardenerConfig
 from harmonist.formats import owned
@@ -312,13 +321,15 @@ def test_a_structure_update_cannot_be_selected(web, monkeypatch):  # noqa: F811
 def test_while_a_selection_is_applied_its_cards_say_where_they_stand(web, monkeypatch):  # noqa: F811
     client, albums = _inbox(web, monkeypatch)
     first, second = albums
-    assert auto_apply.claim(albums, {first.id: "v1", second.id: "v1"}) is not None
+    owner = client.app.state.scan_runner.jobs.writes
+    with album_writes.using(owner):
+        assert auto_apply.claim(albums, {first.id: "v1", second.id: "v1"}) is not None
     try:
-        auto_apply._queue[first.id] = "applying"
+        owner.queue[first.id] = "applying"
         page = client.get("/tasks").text
     finally:
-        auto_apply._queue.clear()
-        auto_apply._pass_lock.release()
+        owner.queue.clear()
+        owner.pass_lock.release()
 
     card = re.search(rf'<div id="task-{re.escape(second.id)}".*?</h3>', page, re.DOTALL)
     assert card and "update-card--queued" in card.group(0) and "Queued" in card.group(0)

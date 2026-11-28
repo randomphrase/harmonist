@@ -197,6 +197,7 @@ def test_assignment_review_writes_the_pairing_the_user_moved(client, cfg, monkey
     anchor = next(e.id for e in events if e.message.startswith("Matched"))
     assert any(e.message.startswith("tag.track") for e in events)
     undo = client.post(f"/tags/restore/{new_id}", data={"event_id": anchor})
+    finish_writes(client.app)
     assert undo.status_code == 200
     assert [formats.read_owned(f) for f in files] == before_tags
     assert sidecar.read(d).mb_release_id is None

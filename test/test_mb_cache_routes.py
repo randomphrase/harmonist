@@ -29,6 +29,7 @@ from harmonist import sidecar as sidecar_mod
 from harmonist.config import BandcampConfig, Config, PathsConfig, ServerConfig, TestConfig
 from harmonist.models import Sidecar
 from harmonist.web.main import create_app
+from test.helpers import finish_writes, finished_message
 from test.test_gardener import _release as tagged_release
 from test.test_gardener import _tagged as tagged_album
 
@@ -262,6 +263,7 @@ def test_a_retag_never_tags_from_a_cached_release(client, cfg, monkeypatch):
     client.get(f"/library/{album_id}/compare")  # warms the cache
     assert fetch.calls == 1
     assert client.post(f"/retag/{album_id}").status_code == 200
+    finish_writes(client.app)
 
     assert fetch.calls == 2, "the re-tag must have gone to MusicBrainz itself"
 
@@ -304,6 +306,7 @@ def test_a_forced_read_leaves_the_cache_current_for_the_next_reader(client, cfg,
     album_id = _album_id(cfg, d)
 
     client.post(f"/retag/{album_id}")  # a forced, uncached fetch
+    finish_writes(client.app)
     calls_after_retag = fetch.calls
     client.get(f"/library/{album_id}/compare")
 
@@ -528,8 +531,10 @@ def test_apply_updates_writes_the_release_it_showed_without_asking(client, cfg, 
     _age_stored_release(timedelta(hours=20))
 
     response = client.post(f"/retag/{album.id}", data=form)
+    finish_writes(client.app)
 
-    assert _status(response)["harmonist-status"]["verb"] == "Re-tagged"
+    assert "album-write-accepted" in _status(response)
+    assert "Re-tagged" in finished_message()
     assert fetch.calls == 1, "Apply asked MusicBrainz again"
     assert _album_tag(album) == ["Test Album (remastered)"]
 
@@ -545,6 +550,7 @@ def test_apply_updates_writes_nothing_once_the_release_has_moved(client, cfg, mo
     client.get(f"/library/{album.id}/compare?reread=1")
 
     response = client.post(f"/retag/{album.id}", data=form)
+    finish_writes(client.app)
 
     triggers = _status(response)
     assert triggers["harmonist-status"]["verb"] == "Not re-tagged"

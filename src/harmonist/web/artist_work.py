@@ -38,6 +38,7 @@ class ArtistWork:
         self._write_slots = asyncio.Semaphore(2)
         self._paths: weakref.WeakValueDictionary[Path, asyncio.Lock] = weakref.WeakValueDictionary()
         self._lookups: set[asyncio.Task[Any]] = set()
+        self._refreshes: dict[str, asyncio.Task[None]] = {}
         self._waiting: set[asyncio.Task[Any]] = set()
         self._accepted: set[asyncio.Task[Any]] = set()
         self._stopping = False
@@ -51,6 +52,38 @@ class ArtistWork:
             return await task
         finally:
             self._lookups.discard(task)
+
+    async def refresh(self, key: str, fn: Callable[[], Coroutine[Any, Any, None]]) -> None:
+        """Share a passive refresh through completion, independently of its readers.
+
+        A page going away must not cancel the answer another page is awaiting.
+        The runtime owns the bounded lookup until completion or shutdown; an
+        explicit Refresh uses `lookup` and always asks on its own behalf.
+        """
+        if self._stopping:
+            raise Stopping
+        task = self._refreshes.get(key)
+        if task is None:
+            task = asyncio.create_task(fn())
+            self._refreshes[key] = task
+            self._lookups.add(task)
+
+            def finished(done: asyncio.Task[None]) -> None:
+                self._lookups.discard(done)
+                if self._refreshes.get(key) is done:
+                    del self._refreshes[key]
+                # The requesting pages report expected failures. Retrieve the
+                # exception even when all of those pages have disappeared.
+                if not done.cancelled() and (error := done.exception()) is not None:
+                    log.error(
+                        "Passive artist refresh failed for %s",
+                        key,
+                        exc_info=error,
+                        extra={"_activity": True},
+                    )
+
+            task.add_done_callback(finished)
+        await asyncio.shield(task)
 
     async def write[T](
         self,

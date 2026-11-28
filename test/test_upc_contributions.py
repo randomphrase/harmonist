@@ -16,7 +16,13 @@ from harmonist import activity_store, contributions, formats, mb_cache, mb_looku
 from harmonist.config import Config, PathsConfig
 from harmonist.models import Sidecar
 from harmonist.web.main import _library_page_vars, create_app
-from test.helpers import BEATPORT_TAGS, QOBUZ_TAGS, finish_writes, write_provenance_tags
+from test.helpers import (
+    BEATPORT_TAGS,
+    QOBUZ_TAGS,
+    finish_writes,
+    finished_message,
+    write_provenance_tags,
+)
 from test.test_contributions import MBID, before_dismissal, harmony_link, release
 from test.test_formats import FIXTURES, _tagset
 from test.test_gardener import _release
@@ -412,7 +418,9 @@ def test_reviewed_replacement_and_undo_preserve_original_upc(upc_library, monkey
         e.id for e in activity_store.album_history("digital") if e.message.startswith("Matched")
     )
     restored = client.post("/tags/restore/digital", data={"event_id": anchor})
-    assert "Tags put back" in restored.text
+    finish_writes(client.app)
+    assert "album-write-accepted" in restored.headers["HX-Trigger"]
+    assert "Tags put back" in finished_message()
     assert formats.read_owned(path)["barcode"] == OTHER_UPC
     assert formats.read_scan_fields(path).provenance.upcs == (UPC,)
     assert fetch.call_count == 1

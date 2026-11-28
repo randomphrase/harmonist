@@ -296,10 +296,13 @@ def reconcile_pending_orphans(
     activity.record(f"Reconcile started — {total} album(s) to check")
 
     for album in background.items(pending):
+        reservation = background.reserve(album)
+        if reservation is None:
+            continue
         # One action scope per ALBUM (#84): reconcile writes a sidecar and an
         # activity entry for each, so each is separately revertible. A run-wide
         # scope would lump every album's audit records under a single id.
-        with activity_store.action():
+        with reservation.executing(), activity_store.action():
             label = f"{album.artist} / {album.title}"
             # The feed's album column: same "Artist — Title" shape the rest of the
             # log uses (the status bar keeps `label`'s " / " form).
@@ -454,7 +457,10 @@ def _record_video_media(
     activity.record(f"Checking MusicBrainz for video-only discs — {len(pending)} album(s)")
     checked = 0
     for album in background.items(pending):
-        with activity_store.action():
+        reservation = background.reserve(album)
+        if reservation is None:
+            continue
+        with reservation.executing(), activity_store.action():
             try:
                 positions = reconcile.record_video_media(
                     album.path, fetch_video_media=fetch_video_media
@@ -520,8 +526,13 @@ def _adopt_external_retags(albums: list[Album], exempt: set[Path]) -> int:
             # telling (#979). The album stays a candidate, at one history read
             # per pass, until a tagging or an adopted re-tag moves `tagged_at`.
             continue
-        with activity_store.action():
+        reservation = background.reserve(album)
+        if reservation is None:
+            continue
+        with reservation.executing(), activity_store.action():
             try:
+                if sidecar.read(album.path) != sc or _harmonist_wrote_last(album.id, written):
+                    continue
                 if not reconcile.adopt_external_retag(album.path, written):
                     continue
             except Exception:

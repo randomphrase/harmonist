@@ -61,7 +61,7 @@ from harmonist.tagger import (
 )
 from harmonist.transforms import TagTransform
 from harmonist.web.main import create_app
-from test.helpers import finish_writes, keep_one
+from test.helpers import finish_writes, finished_message, keep_one
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 SINE_M4A = FIXTURES_DIR / "sine.m4a"
@@ -3712,8 +3712,10 @@ def test_retag_re_runs_tagger(client, cfg, monkeypatch):
 
     aid = _id_for(cfg, d)
     r = client.post(f"/retag/{aid}")
+    finish_writes(client.app)
     assert r.status_code == 200
-    assert "Re-tagged" in r.text
+    assert "album-write-accepted" in r.headers["HX-Trigger"]
+    assert "Re-tagged" in finished_message()
     # tagged_at should be refreshed
     loaded = sc.read(d)
     assert loaded is not None
@@ -3744,6 +3746,7 @@ def test_retag_proceeds_when_the_cover_art_archive_is_unreachable(client, cfg, m
     monkeypatch.setattr("harmonist.cover_art.front_image", down)
 
     r = client.post(f"/retag/{_id_for(cfg, d)}")
+    finish_writes(client.app)
     assert r.status_code == 200
     assert "Re-tag failed" not in r.text
     # The tags are the point: the run has to have actually happened, not merely
@@ -3803,8 +3806,10 @@ def test_retagging_with_the_archive_down_stays_a_no_op_the_second_time(client, c
 
     aid = _id_for(cfg, d)
     assert client.post(f"/retag/{aid}").status_code == 200
+    finish_writes(client.app)
     after_first = track_writes()
     assert client.post(f"/retag/{aid}").status_code == 200
+    finish_writes(client.app)
     assert track_writes() == after_first
 
 
@@ -3822,9 +3827,10 @@ def test_retag_works_on_an_album_confirmed_as_incomplete(client, cfg, monkeypatc
     monkeypatch.setattr("harmonist.cover_art.front_image", lambda *a, **kw: None)
 
     r = client.post(f"/retag/{_id_for(cfg, d)}")
+    finish_writes(client.app)
     assert r.status_code == 200
-    assert "Re-tagged" in r.text
-    assert "Re-tag failed" not in r.text
+    assert "Re-tagged" in finished_message()
+    assert "Re-tag failed" not in finished_message()
 
 
 def test_retag_still_refuses_an_unconfirmed_short_album(client, cfg, monkeypatch):
@@ -3844,6 +3850,7 @@ def test_retag_still_refuses_an_unconfirmed_short_album(client, cfg, monkeypatch
     monkeypatch.setattr("harmonist.cover_art.front_image", lambda *a, **kw: None)
 
     r = client.post(f"/retag/{_id_for(cfg, d)}")
+    finish_writes(client.app)
     assert "Re-tagged" not in r.text
     after = sc.read(d)
     assert after is not None and after.tagged_at == tagged, "the files were left alone"
@@ -3884,6 +3891,7 @@ def test_grown_tracklist_routes_every_apply_choice_into_review(
     files = album_files.audio_files(d)
     before = [f.read_bytes() for f in files]
     r = client.post(f"/retag/{aid}", data=request_data)
+    finish_writes(client.app)
     assert r.status_code == 200
     assert r.headers["HX-Redirect"] == f"/album/{aid}?edit_assignments=true#album-tracks"
     editor = client.get(f"/assignments/{aid}?album_tracks=true&on_album_page=true")
@@ -3905,6 +3913,7 @@ def test_retag_reports_extra_files_as_a_failure_with_no_way_out(client, cfg, mon
     monkeypatch.setattr("harmonist.cover_art.front_image", lambda *a, **kw: None)
 
     r = client.post(f"/retag/{_id_for(cfg, d)}")
+    finish_writes(client.app)
     assert "Re-tag failed" in r.text
     assert "accept_short" not in r.text
 
@@ -3926,6 +3935,7 @@ def test_album_action_records_activity_against_that_album(client, cfg, monkeypat
     activity_store.clear()
 
     r = client.post(f"/retag/{aid}")
+    finish_writes(client.app)
     assert r.status_code == 200
 
     mine = activity_store.recent(album_id=aid)
@@ -3982,6 +3992,7 @@ def test_status_bar_payload_carries_the_album_name(client, cfg, monkeypatch):
     monkeypatch.setattr("harmonist.cover_art.front_image", lambda *a, **kw: None)
 
     r = client.post(f"/retag/{aid}")
+    finish_writes(client.app)
     payload = _json.loads(r.headers["HX-Trigger"])["harmonist-status"]
     assert "BarNamed" in payload["album"]
     # ...and it is NOT smuggled into details (the feed renders that verbatim).
@@ -4532,6 +4543,7 @@ def test_undo_restores_the_artwork_a_tagging_replaced(client, cfg, tmp_path):
     album_id, d, anchor, old = _tagging_with_artwork_change(cfg, "ArtUndo")
 
     r = client.post(f"/artwork/restore/{album_id}", data={"event_id": anchor})
+    finish_writes(client.app)
 
     assert r.status_code == 200
     for path in sorted(p for p in d.iterdir() if formats.is_supported(p)):
@@ -4559,9 +4571,10 @@ def test_undo_says_so_plainly_when_the_image_has_been_evicted(client, cfg, tmp_p
     album_id, _, anchor, _ = _tagging_with_artwork_change(cfg, "ArtEvicted", keep_image=False)
 
     r = client.post(f"/artwork/restore/{album_id}", data={"event_id": anchor})
+    finish_writes(client.app)
 
     assert r.status_code == 200  # a flash, not a stack trace
-    assert "no longer kept" in r.text
+    assert "no longer kept" in finished_message()
 
 
 def test_undo_rebuilds_its_plan_from_the_albums_own_history(client, cfg, tmp_path):
@@ -4575,9 +4588,11 @@ def test_undo_rebuilds_its_plan_from_the_albums_own_history(client, cfg, tmp_pat
     _theirs_id, _, theirs_anchor, _ = _tagging_with_artwork_change(cfg, "ArtTheirs")
 
     r = client.post(f"/artwork/restore/{mine}", data={"event_id": theirs_anchor})
+    finish_writes(client.app)
     assert r.status_code == 404
 
     r = client.post(f"/artwork/restore/{mine}", data={"event_id": 999999})
+    finish_writes(client.app)
     assert r.status_code == 404
 
 
@@ -4637,9 +4652,10 @@ def test_undo_puts_back_the_tags_a_tagging_changed(client, cfg):
     assert formats.read_owned(path)["label"] == ["Warp Records"]
 
     r = client.post(f"/tags/restore/{album_id}", data={"event_id": anchor})
+    finish_writes(client.app)
 
     assert r.status_code == 200
-    assert "Tags put back" in r.text
+    assert "Tags put back" in finished_message()
     after = formats.read_owned(path)
     assert after["label"] in (None, []), "the added tag was removed, not blanked"
     assert after["album"] is None
@@ -4678,6 +4694,7 @@ def test_undo_reaches_the_second_disc_of_a_split_album(client, cfg):
     tagged = next(e.id for e in activity_store.album_history(album_id) if e.message == "Re-tagged")
 
     r = client.post(f"/tags/restore/{album_id}", data={"event_id": tagged})
+    finish_writes(client.app)
 
     assert r.status_code == 200, r.text
     assert [formats.read_owned(f)["title"] for f in files] == ["Intro 1", "Intro 2"]
@@ -4694,8 +4711,10 @@ def test_undo_unlinks_the_album_and_keeps_its_release_as_a_suggestion(client, cf
     path = min(p for p in d.iterdir() if formats.is_supported(p))
 
     r = client.post(f"/tags/restore/{album_id}", data={"event_id": anchor})
+    assert r.status_code == 200
+    finish_writes(client.app)
 
-    assert "now Needs MBID" in r.text
+    assert "now Needs MBID" in finished_message()
     assert formats.read_owned(path)["mb_album_id"] is None
 
     after = sc.read(d)
@@ -4717,6 +4736,7 @@ def test_undo_unlink_derives_the_album_back_to_needs_mbid(client, cfg):
 
     album_id, d, anchor = _tagging_with_tag_changes(cfg, "TagState")
     client.post(f"/tags/restore/{album_id}", data={"event_id": anchor})
+    finish_writes(client.app)
 
     # NEEDS_MBID, specifically not TAGGING — which is what a sidecar still
     # naming a release the files no longer carry would derive as, and which has
@@ -4740,7 +4760,9 @@ def test_undo_unlink_after_a_directory_rename_mints_the_new_paths_id(client, cfg
     d.rename(moved)
 
     r = client.post(f"/tags/restore/{album_id}", data={"event_id": anchor})
-    assert "now Needs MBID" in r.text
+    assert r.status_code == 200
+    finish_writes(client.app)
+    assert "now Needs MBID" in finished_message()
 
     after = sc.read(moved)
     assert after is not None
@@ -4765,10 +4787,12 @@ def test_undo_refuses_renamed_file_without_recorded_identity(client, cfg):
     path.rename(path.with_name("99 Renamed.m4a"))
 
     r = client.post(f"/tags/restore/{album_id}", data={"event_id": anchor})
+    assert r.status_code == 200
+    finish_writes(client.app)
 
     # The apostrophe is escaped in the rendered flash (#142).
-    assert "Couldn&#x27;t undo" in r.text
-    assert "no longer in this album" in r.text
+    assert "Couldn't undo" in finished_message()
+    assert "no longer in this album" in finished_message()
     # Nothing was written, and the album is still linked.
     assert formats.read_owned(d / "99 Renamed.m4a") == before
     after = sc.read(d)
@@ -4783,6 +4807,7 @@ def test_undo_unlink_keeps_the_albums_history_reachable(client, cfg):
 
     album_id, d, anchor = _tagging_with_tag_changes(cfg, "TagAlias")
     client.post(f"/tags/restore/{album_id}", data={"event_id": anchor})
+    finish_writes(client.app)
 
     new_id = _id_for(cfg, d)
     assert new_id != album_id, "identity moved"
@@ -4803,8 +4828,10 @@ def test_undo_names_the_fields_it_left_alone(client, cfg):
         formats.write_owned(path, {**formats.read_owned(path), "label": ["Changed Since"]})
 
     r = client.post(f"/tags/restore/{album_id}", data={"event_id": anchor})
+    assert r.status_code == 200
+    finish_writes(client.app)
 
-    assert "Label left alone (changed since)" in r.text
+    assert "Label left alone (changed since)" in finished_message()
     path = min(p for p in d.iterdir() if formats.is_supported(p))
     assert formats.read_owned(path)["label"] == ["Changed Since"]
 
@@ -4842,7 +4869,9 @@ def test_undo_tags_rebuilds_its_plan_from_the_albums_own_history(client, cfg):
     _theirs, _, theirs_anchor = _tagging_with_tag_changes(cfg, "TagTheirs")
 
     assert client.post(f"/tags/restore/{mine}", data={"event_id": theirs_anchor}).status_code == 404
+    finish_writes(client.app)
     assert client.post(f"/tags/restore/{mine}", data={"event_id": 999999}).status_code == 404
+    finish_writes(client.app)
 
 
 def test_undo_tags_twice_reports_nothing_left_to_do(client, cfg):
@@ -4855,12 +4884,16 @@ def test_undo_tags_twice_reports_nothing_left_to_do(client, cfg):
     album_id, _, anchor = _tagging_with_tag_changes(cfg, "TagTwice")
 
     first = client.post(f"/tags/restore/{album_id}", data={"event_id": anchor})
+    finish_writes(client.app)
+    assert "album-write-accepted" in first.headers["HX-Trigger"]
+    assert "Tags put back" in finished_message()
     entries = len(activity_store.album_history(album_id))
     second = client.post(f"/tags/restore/{album_id}", data={"event_id": anchor})
+    finish_writes(client.app)
 
-    assert "Tags put back" in first.text
-    assert "Nothing to undo" in second.text
-    assert "these tags have changed since" in second.text
+    assert "album-write-accepted" in second.headers["HX-Trigger"]
+    assert "Nothing to undo" in finished_message()
+    assert "these tags have changed since" in finished_message()
     assert len(activity_store.album_history(album_id)) == entries, "the no-op stayed quiet"
 
 
@@ -4888,8 +4921,10 @@ def test_undo_caps_the_fields_it_names(client, cfg):
         )
 
     r = client.post(f"/tags/restore/{album_id}", data={"event_id": anchor})
+    finish_writes(client.app)
 
-    assert " and 1 more" in r.text, "named up to the cap, then counted"
+    assert " and 1 more" in finished_message(), "named up to the cap, then counted"
+    assert r.status_code == 200
 
 
 def test_album_page_resolves_a_superseded_id(client, cfg):
@@ -5344,8 +5379,9 @@ def test_retag_emits_album_retagged_trigger(client, cfg, monkeypatch):
     )
     monkeypatch.setattr("harmonist.cover_art.front_image", lambda *a, **kw: None)
     r = client.post(f"/retag/{_id_for(cfg, d)}")
+    finish_writes(client.app)
     assert r.status_code == 200
-    assert "album-retagged" in r.headers.get("HX-Trigger", "")
+    assert "album-write-accepted" in r.headers.get("HX-Trigger", "")
 
 
 def test_a_failed_action_reaches_the_feed_once_and_names_its_album(
@@ -5370,6 +5406,7 @@ def test_a_failed_action_reaches_the_feed_once_and_names_its_album(
     monkeypatch.setattr("harmonist.mb_lookup.fetch_release", boom)
     album_id = _id_for(cfg, d)
     assert "Re-tag failed" in client.post(f"/retag/{album_id}").text
+    finish_writes(client.app)
 
     errors = [e for e in activity.recent() if e.level == "error"]
     assert [e.message for e in errors] == ["Re-tag failed — mb down"]
@@ -5388,6 +5425,7 @@ def test_retag_failure_does_not_emit_refresh_trigger(client, cfg, monkeypatch):
 
     monkeypatch.setattr("harmonist.mb_lookup.fetch_release", boom)
     r = client.post(f"/retag/{_id_for(cfg, d)}")
+    finish_writes(client.app)
     assert r.status_code == 200  # rendered as a flash, not an HTTP error
     assert "Re-tag failed" in r.text
     assert "album-retagged" not in r.headers.get("HX-Trigger", "")
@@ -5500,6 +5538,7 @@ def test_retag_recomputes_count_and_promotes_incomplete_to_complete(client, cfg,
     monkeypatch.setattr("harmonist.cover_art.front_image", lambda *a, **kw: None)
 
     r = client.post(f"/retag/{_id_for(cfg, d)}")
+    finish_writes(client.app)
     assert r.status_code == 200
     aid = _id_for(cfg, d)
     assert "edit_assignments=true" in r.headers["HX-Redirect"]
@@ -5518,6 +5557,7 @@ def test_retag_400_when_no_mbid_on_sidecar(client, cfg):
     sc.write(d, Sidecar())
     aid = _id_for(cfg, d)
     r = client.post(f"/retag/{aid}")
+    finish_writes(client.app)
     assert r.status_code == 400
 
 
@@ -5991,6 +6031,7 @@ def test_canonical_id_change_mid_transaction(client, cfg, monkeypatch):
     # acting on it is correct; a stale page's buttons keep working instead of
     # dead-ending.
     r_stale = client.post(f"/retag/{temp_uid}")
+    finish_writes(client.app)
     assert r_stale.status_code == 200
 
 
@@ -9920,6 +9961,7 @@ def test_retag_reports_a_deleted_release_as_gone_not_as_a_failure(client, cfg, m
     monkeypatch.setattr("harmonist.mb_lookup.fetch_release", _gone)
 
     r = client.post(f"/retag/{_id_for(cfg, d)}")
+    finish_writes(client.app)
 
     assert r.status_code == 200
     assert "gone from MusicBrainz" in r.text
@@ -9943,6 +9985,7 @@ def test_retag_still_reports_a_real_failure_as_a_failure(client, cfg, monkeypatc
     monkeypatch.setattr("harmonist.mb_lookup.fetch_release", boom)
 
     r = client.post(f"/retag/{_id_for(cfg, d)}")
+    finish_writes(client.app)
 
     assert "Re-tag failed" in r.text
 
@@ -9957,6 +10000,7 @@ def test_a_deleted_release_leaves_the_album_alone(client, cfg, monkeypatch):
 
     client.get(f"/library/{_id_for(cfg, d)}/compare")
     client.post(f"/retag/{_id_for(cfg, d)}")
+    finish_writes(client.app)
 
     assert sc.read(d) == before
 
@@ -11294,11 +11338,13 @@ def test_a_re_tag_whose_artwork_write_fails_still_reports_the_tags(client, cfg, 
     monkeypatch.setattr(formats, "write_cover", boom)
 
     r = client.post(f"/retag/{_id_for(cfg, d)}", data={"include_artwork": "true"})
+    assert r.status_code == 200
+    finish_writes(client.app)
 
-    assert "Re-tagged" in r.text
-    assert "Re-tag failed" not in r.text
+    assert "Re-tagged" in finished_message()
+    assert "Re-tag failed" not in finished_message()
     # …and the artwork half reports itself, named rather than counted.
-    assert "could not be written" in r.text
+    assert "could not be written" in finished_message()
 
 
 def test_the_artwork_action_is_offered_only_when_something_would_change(client, cfg):
@@ -11497,8 +11543,10 @@ def test_apply_updates_writes_the_replacements_the_page_showed(client, cfg, monk
             "include_artwork": "true",
         },
     )
+    finish_writes(client.app)
 
-    assert "Re-tagged" in r.text
+    assert "Re-tagged" in finished_message()
+    assert r.status_code == 200
     # The folder cover took the tracks' better image — a REPLACEMENT, which an
     # additions-only scope refuses to make, so this is the assertion that tells
     # Scope.ALL and Scope.ADDITIONS apart.
@@ -11508,8 +11556,8 @@ def test_apply_updates_writes_the_replacements_the_page_showed(client, cfg, monk
     for track in ("01 Track.m4a", "02 Track.m4a"):
         art = formats.read_cover(d / track)
         assert art is not None and art[0] == big
-    assert "changed after the page showed it" not in r.text
-    assert "artwork written to 1 file" in r.text
+    assert "changed after the page showed it" not in finished_message()
+    assert "artwork written to 1 file" in finished_message()
 
 
 def test_the_combined_control_offers_the_artwork_choice_ticked(client, cfg, monkeypatch):
@@ -11565,9 +11613,11 @@ def test_retag_with_artwork_excluded_tags_and_leaves_every_image_alone(client, c
     shown = _form_value(client.get(f"/album/{aid}/artwork").text, "art_plan")
 
     r = client.post(f"/retag/{aid}", data={"art_plan": shown, "include_artwork": "false"})
+    assert r.status_code == 200
+    finish_writes(client.app)
 
     # The tags went on…
-    assert "Re-tagged" in r.text
+    assert "Re-tagged" in finished_message()
     tagged = MP4(d / "01 Track.m4a")
     assert tagged[ATOM_MB_ALBUM_ID][0].decode() == "rel-excluded"
     # …and nothing at all happened to the artwork: the gap stays a gap, and the
@@ -11579,7 +11629,7 @@ def test_retag_with_artwork_excluded_tags_and_leaves_every_image_alone(client, c
     kept = formats.read_cover(d / "01 Track.m4a")
     assert kept is not None and kept[0] == art
     # …and the reason given is not the one that belongs to a stale preview.
-    assert "changed after the page showed it" not in r.text
+    assert "changed after the page showed it" not in finished_message()
 
 
 def test_retag_writes_the_artwork_the_page_showed(client, cfg, monkeypatch):
@@ -11599,8 +11649,10 @@ def test_retag_writes_the_artwork_the_page_showed(client, cfg, monkeypatch):
     shown = _form_value(client.get(f"/album/{aid}/artwork").text, "art_plan")
 
     r = client.post(f"/retag/{aid}", data={"art_plan": shown})
+    assert r.status_code == 200
+    finish_writes(client.app)
 
-    assert "Re-tagged" in r.text
+    assert "Re-tagged" in finished_message()
     assert (d / "cover.png").read_bytes() == art
     cover = formats.read_cover(d / "02 Track.m4a")
     assert cover is not None and cover[0] == art
@@ -11608,7 +11660,7 @@ def test_retag_writes_the_artwork_the_page_showed(client, cfg, monkeypatch):
     # counted. Two targets here — the track that had none, and the folder cover
     # the album lacked — so this fails if the count reports the plan rather than
     # what landed.
-    assert "artwork written to 2 files" in r.text
+    assert "artwork written to 2 files" in finished_message()
 
 
 def test_retag_writes_no_artwork_the_page_did_not_show(client, cfg, monkeypatch):
@@ -11623,8 +11675,10 @@ def test_retag_writes_no_artwork_the_page_did_not_show(client, cfg, monkeypatch)
     monkeypatch.setattr("harmonist.cover_art.front_image", lambda *a, **kw: None)
 
     r = client.post(f"/retag/{_id_for(cfg, d)}", data={"art_plan": "0" * 64})
+    assert r.status_code == 200
+    finish_writes(client.app)
 
-    assert "Re-tagged" in r.text
+    assert "Re-tagged" in finished_message()
     assert not list(d.glob("cover.*"))
     assert formats.read_cover(d / "02 Track.m4a") is None
     assert any("changed after the page showed it" in e.message for e in activity.recent(20))
@@ -11632,7 +11686,7 @@ def test_retag_writes_no_artwork_the_page_did_not_show(client, cfg, monkeypatch)
     # it (#482). The flash said only "Re-tagged" until `retag.tag_with_release`
     # returned its outcome: `TaggingOutcome.artwork_withheld` had no reader
     # anywhere, so the one channel carrying the reason was the feed.
-    assert "artwork left alone" in r.text
+    assert "artwork left alone" in finished_message()
 
 
 def test_apply_artwork_writes_only_what_the_page_showed(client, cfg):
@@ -11647,15 +11701,18 @@ def test_apply_artwork_writes_only_what_the_page_showed(client, cfg):
     aid = _id_for(cfg, d)
 
     stale = client.post(f"/album/{aid}/artwork/update", data={"plan": "0" * 64})
+    finish_writes(client.app)
     assert "changed after the page showed it" in " ".join(stale.text.split())
     assert "HX-Refresh" not in stale.headers
     client.post(f"/album/{aid}/artwork/update")
+    finish_writes(client.app)
     assert not list(d.glob("cover.*"))
     assert formats.read_cover(d / "02 Track.m4a") is None
 
     shown = _form_value(client.get(f"/album/{aid}/artwork").text, "plan")
     applied = client.post(f"/album/{aid}/artwork/update", data={"plan": shown})
-    assert applied.headers.get("HX-Refresh") == "true"
+    finish_writes(client.app)
+    assert "album-write-accepted" in applied.headers["HX-Trigger"]
 
     assert (d / "cover.png").read_bytes() == art
     cover = formats.read_cover(d / "02 Track.m4a")
@@ -11672,6 +11729,7 @@ def test_apply_artwork_names_its_album_in_the_feed(client, cfg):
 
     shown = _form_value(client.get(f"/album/{aid}/artwork").text, "plan")
     client.post(f"/album/{aid}/artwork/update", data={"plan": shown})
+    finish_writes(client.app)
 
     [entry] = [e for e in activity.recent(20) if e.message.startswith("Updated artwork")]
     # Untagged files name no artist, so the album goes by its folder's title.
@@ -11798,6 +11856,7 @@ def test_the_archive_image_can_be_chosen_whatever_its_size(client, cfg):
         f"/album/{aid}/artwork/update",
         data={"plan": _form_value(chosen, "plan"), "use": _carried_use(chosen)},
     )
+    finish_writes(client.app)
 
     assert (d / "cover.png").read_bytes() == theirs
     for track in ("01 Track.m4a", "02 Track.m4a"):
@@ -11849,6 +11908,7 @@ def test_the_folder_cover_can_be_chosen_for_tracks_that_carry_art(client, cfg):
         f"/album/{aid}/artwork/update",
         data={"plan": _form_value(chosen, "plan"), "use": _carried_use(chosen)},
     )
+    finish_writes(client.app)
 
     for track in ("01 Track.m4a", "02 Track.m4a", "03 Track.m4a"):
         art = formats.read_cover(d / track)
@@ -11901,6 +11961,7 @@ def test_a_choice_reaches_only_the_row_it_was_made_on(client, cfg):
     chosen = _pick(client, aid, ordinary, row=0)  # Track 1, which has `mine`
     press = {"plan": _form_value(chosen, "plan"), "use": _carried_use(chosen)}
     client.post(f"/album/{aid}/artwork/update", data=press)
+    finish_writes(client.app)
 
     first = formats.read_cover(d / "01 Track.m4a")
     second = formats.read_cover(d / "02 Track.m4a")
@@ -11912,6 +11973,7 @@ def test_a_choice_reaches_only_the_row_it_was_made_on(client, cfg):
     # rebuilt from them the plan would move Track 2 as well. The fingerprint is
     # what stops it — it describes the plan the page showed, which is gone.
     again = client.post(f"/album/{aid}/artwork/update", data=press)
+    finish_writes(client.app)
     assert "changed after the page showed it" in " ".join(again.text.split())
     second = formats.read_cover(d / "02 Track.m4a")
     assert second is not None and second[0] == mine
@@ -11963,6 +12025,7 @@ def test_applying_a_chosen_plan_without_the_choice_writes_nothing(client, cfg):
     chosen = _pick(client, aid, client.get(f"/album/{aid}/artwork").text)
 
     r = client.post(f"/album/{aid}/artwork/update", data={"plan": _form_value(chosen, "plan")})
+    finish_writes(client.app)
 
     assert "changed after the page showed it" in " ".join(r.text.split())
     assert (d / "cover.jpg").read_bytes() == mine
@@ -12247,6 +12310,7 @@ def test_another_releases_image_is_chosen_and_applied_like_any_other(client, cfg
         f"/album/{aid}/artwork/update",
         data={"plan": _form_value(chosen, "plan"), "use": _carried_use(chosen)},
     )
+    finish_writes(client.app)
 
     art = formats.read_cover(d / "01 Track.m4a")
     assert art is not None and art[0] == theirs
@@ -12686,6 +12750,7 @@ def _apply_shown(client, aid: str, html: str) -> None:
         f"/album/{aid}/artwork/update",
         data={"plan": _form_value(html, "plan"), "use": _carried_use(html)},
     )
+    finish_writes(client.app)
 
 
 def _gains_its_own_front(own: bytes) -> None:
@@ -12991,10 +13056,12 @@ def test_apply_updates_applies_the_image_the_user_chose(client, cfg, monkeypatch
             "include_artwork": "true",
         },
     )
+    finish_writes(client.app)
 
-    assert "Re-tagged" in r.text
-    assert "changed after the page showed it" not in r.text
+    assert "Re-tagged" in finished_message()
+    assert "changed after the page showed it" not in finished_message()
     # The smaller image the user chose, everywhere the preview said it would go.
+    assert r.status_code == 200
     assert (d / "cover.png").read_bytes() == theirs
     for track in ("01 Track.m4a", "02 Track.m4a"):
         art = formats.read_cover(d / track)
@@ -13044,6 +13111,7 @@ def test_apply_artwork_names_the_images_it_could_not_keep(client, cfg, tmp_path)
 
     shown = _form_value(client.get(f"/album/{aid}/artwork").text, "plan")
     client.post(f"/album/{aid}/artwork/update", data={"plan": shown})
+    finish_writes(client.app)
 
     assert (d / "cover.jpg").read_bytes() == small  # left exactly as it was
     notes = [e for e in activity.recent(20) if "could not be kept" in e.message]
@@ -13066,6 +13134,7 @@ def test_history_offers_undo_for_artwork_a_change_added(client, cfg):
     aid = _id_for(cfg, d)
     shown = _form_value(client.get(f"/album/{aid}/artwork").text, "plan")
     client.post(f"/album/{aid}/artwork/update", data={"plan": shown})
+    finish_writes(client.app)
     assert formats.read_cover(d / "02 Track.m4a") is not None
     assert (d / "cover.png").exists()
 
@@ -13076,9 +13145,11 @@ def test_history_offers_undo_for_artwork_a_change_added(client, cfg):
     assert undo, "no artwork Undo offered for a change that only added images"
 
     r = client.post(f"/artwork/restore/{_id_for(cfg, d)}", data={"event_id": undo.group(1)})
+    assert r.status_code == 200
+    finish_writes(client.app)
 
-    assert "Artwork restored" in r.text
-    assert "taken back off" in r.text
+    assert "Artwork restored" in finished_message()
+    assert "taken back off" in finished_message()
     assert formats.read_cover(d / "02 Track.m4a") is None
     assert not (d / "cover.png").exists()
     track1 = formats.read_cover(d / "01 Track.m4a")
@@ -13096,6 +13167,7 @@ def test_history_offers_undo_for_a_cover_renamed_to_match_its_image(client, cfg)
     aid = _id_for(cfg, d)
     shown = _form_value(client.get(f"/album/{aid}/artwork").text, "plan")
     client.post(f"/album/{aid}/artwork/update", data={"plan": shown})
+    finish_writes(client.app)
     assert (d / "cover.png").read_bytes() == art and not (d / "cover.jpg").exists()
 
     page = client.get(f"/album/{_id_for(cfg, d)}").text
@@ -13105,8 +13177,10 @@ def test_history_offers_undo_for_a_cover_renamed_to_match_its_image(client, cfg)
     assert undo, "no artwork Undo offered for a rename"
 
     r = client.post(f"/artwork/restore/{_id_for(cfg, d)}", data={"event_id": undo.group(1)})
+    assert r.status_code == 200
+    finish_writes(client.app)
 
-    assert "Artwork restored" in r.text
+    assert "Artwork restored" in finished_message()
     assert (d / "cover.jpg").read_bytes() == art and not (d / "cover.png").exists()
 
 
@@ -13127,6 +13201,7 @@ def test_an_addition_offers_no_undo_when_the_store_can_keep_nothing(client, cfg)
     aid = _id_for(cfg, d)
     shown = _form_value(client.get(f"/album/{aid}/artwork").text, "plan")
     client.post(f"/album/{aid}/artwork/update", data={"plan": shown})
+    finish_writes(client.app)
     # Switched off: nothing can be kept, so nothing may be destroyed.
     artwork_store.configure(artwork_store._root, max_bytes=0)
 
@@ -13153,6 +13228,7 @@ def test_undoing_artwork_is_recorded_against_the_album(client, cfg):
     aid = _id_for(cfg, d)
     shown = _form_value(client.get(f"/album/{aid}/artwork").text, "plan")
     client.post(f"/album/{aid}/artwork/update", data={"plan": shown})
+    finish_writes(client.app)
     page = client.get(f"/album/{_id_for(cfg, d)}").text
     undo = re.search(
         r'hx-post="/artwork/restore/[^"]+"\s+hx-vals=\'\{"event_id": "(\d+)"\}\'', page
@@ -13161,6 +13237,7 @@ def test_undoing_artwork_is_recorded_against_the_album(client, cfg):
     album_id = _id_for(cfg, d)
 
     client.post(f"/artwork/restore/{album_id}", data={"event_id": undo.group(1)})
+    finish_writes(client.app)
 
     messages = [e.message for e in activity_store.album_history(album_id)]
     assert any(m.startswith("artwork.restore") for m in messages), messages
@@ -13230,6 +13307,7 @@ def test_the_artwork_action_writes_artwork_and_not_tags(client, cfg):
     audio.save()
 
     r = client.post(f"/album/{_id_for(cfg, d)}/artwork/update")
+    finish_writes(client.app)
 
     assert r.status_code == 200
     assert MP4(track)[ATOM_TITLE] == ["Left alone"]
@@ -13922,9 +14000,11 @@ def test_retag_reports_unreadable_art_and_finishes_bookkeeping(client, cfg, monk
 
     monkeypatch.setattr(Path, "read_bytes", deny)
     r = client.post(f"/retag/{album_id}", data={"include_artwork": "true"})
+    assert r.status_code == 200
+    finish_writes(client.app)
 
-    assert "Re-tagged" in r.text
-    assert "could not prepare artwork" in r.text
+    assert "Re-tagged" in finished_message()
+    assert "could not prepare artwork" in finished_message()
     assert sc.read(d).tagged_at is not None
     for path in d.glob("*.m4a"):
         assert formats.read_owned(path)["album"] == release["title"]
@@ -13943,7 +14023,9 @@ def test_retag_excluding_artwork_never_prepares_or_fetches_a_cover(client, cfg, 
     monkeypatch.setattr("harmonist.cover_art.cached_cover", unexpected)
     monkeypatch.setattr("harmonist.cover_art.front_image", unexpected)
     r = client.post(f"/retag/{album_id}", data={"include_artwork": "false"})
-    assert "Re-tagged" in r.text
+    assert r.status_code == 200
+    finish_writes(client.app)
+    assert "Re-tagged" in finished_message()
     assert sc.read(d).tagged_at is not None
 
 

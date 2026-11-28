@@ -18,6 +18,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from urllib.parse import urlparse
 
@@ -29,6 +30,7 @@ from bandcampsync.sync import Syncer as _BCSyncer
 from . import (
     activity,
     activity_store,
+    album_writes,
     audit,
     background,
     formats,
@@ -167,6 +169,7 @@ def construct_bandcamp_url(item: Any) -> str | None:
     return None
 
 
+@album_writes.protect("album_dir")
 def write_sidecar_for_item(
     item: Any, album_dir: Path, *, prefer_item_url: bool = False, downloaded: bool = False
 ) -> bool:
@@ -236,6 +239,7 @@ def write_sidecar_for_item(
     return True
 
 
+@album_writes.protect("album_dir")
 def write_ambiguous_candidates(album_dir: Path, item_ids: list[int]) -> bool:
     """Record the set of purchase ids this album *could* be — when several
     editions share one store URL and a title tiebreak couldn't separate them.
@@ -248,6 +252,8 @@ def write_ambiguous_candidates(album_dir: Path, item_ids: list[int]) -> bool:
     if existing is None:
         return False
     bc = existing.bandcamp
+    if bc is not None and bc.item_id is not None:
+        return False  # A completed link supersedes the backfill's earlier survey.
     merged_bc = BandcampInfo(
         item_id=None,
         band_id=bc.band_id if bc else None,
@@ -399,6 +405,7 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
             ign_patterns=ign_patterns,
             notify_url=notify_url,
         )
+        self._write_owner = album_writes.current()
         super().__init__(options, auto_run=auto_run)
 
     def _save_collection_checkpoint(self) -> None:
@@ -666,18 +673,24 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
         ambiguous = 0
         for album_dir in unpaired:
             try:
-                if write_ambiguous_candidates(album_dir, cand_ids):
-                    ambiguous += 1
-                    log.warning(
-                        "Ambiguous Bandcamp link for %r: could be item_id %s — "
-                        "%d releases share this store URL and the title didn't "
-                        "single one out. Stored all candidates; left out of Needs Linking.",
-                        album_dir.name,
-                        cand_desc,
-                        len(cand_ids),
-                    )
-            except Exception as e:
-                log.warning("could not mark %s ambiguous: %s", album_dir.name, e)
+                reservation = album_writes.current().reserve([album_dir], interactive=False)
+            except album_writes.Busy:
+                continue  # The next backfill can reconsider this album.
+            with reservation.executing(), activity_store.action():
+                try:
+                    if write_ambiguous_candidates(album_dir, cand_ids):
+                        ambiguous += 1
+                        log.warning(
+                            "Ambiguous Bandcamp link for %r: could be item_id %s — "
+                            "%d releases share this store URL and the title didn't "
+                            "single one out. Stored all candidates; left out of Needs Linking.",
+                            album_dir.name,
+                            cand_desc,
+                            len(cand_ids),
+                        )
+                except Exception:
+                    # Per-album boundary: report the failure and continue the pass.
+                    log.exception("could not mark %s ambiguous", album_dir.name)
         return (linked, ambiguous, [])
 
     def _build_adopt_index(
@@ -725,6 +738,13 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
         if len(avail) != 1:
             return False  # 0 = no confident match; ≥2 = ambiguous → manual review
         album_dir = avail[0]
+        return self._adopt_link_at(album_dir, item)
+
+    @album_writes.protect("album_dir", interactive=False)
+    def _adopt_link_at(self, album_dir: Path, item: Any) -> bool:
+        existing = sidecar_mod.read(album_dir)
+        if existing is None or (existing.bandcamp and existing.bandcamp.item_id is not None):
+            return False  # another completed action consumed the indexed candidate
         self._adopt_consumed.add(album_dir)
         # One action scope, so the sidecar audit this write produces (which
         # records item_id=None->N — the Bandcamp id) attaches to the entry below
@@ -754,6 +774,18 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
 
     def _link(self, album_dir: Path, item: Any) -> None:
         try:
+            album_writes.run(
+                [album_dir], lambda: self._link_complete(album_dir, item), interactive=False
+            )
+        except album_writes.Busy:
+            # Backfill retries from a fresh index on the next sync.
+            self._unfinished.add(_item_id(item))
+
+    def _link_complete(self, album_dir: Path, item: Any) -> None:
+        try:
+            existing = sidecar_mod.read(album_dir)
+            if existing is None or (existing.bandcamp and existing.bandcamp.item_id is not None):
+                return
             # Scoped so the sidecar audit (item_id=None->N, i.e. the Bandcamp id)
             # attaches to the activity entry as its "what changed" (#97).
             with activity_store.action():
@@ -835,6 +867,17 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
         return any(album_slug(u) == slug and store_host(u) == host for u in known)
 
     def sync_item(self, item: Any, encoding: str | None = None) -> bool:
+        # Upstream's concurrent mode uses run_in_executor, which does not copy
+        # contextvars. Bind the app's owner explicitly on that worker too.
+        with album_writes.using(self._write_owner):
+            try:
+                return self._sync_purchase(item, encoding)
+            except album_writes.Busy as error:
+                self._unfinished.add(_item_id(item))
+                log.info("Deferring purchase %s: %s", _item_id(item), error)
+                return False
+
+    def _sync_purchase(self, item: Any, encoding: str | None) -> bool:
         if background.stopping():
             # Leave the collection checkpoint behind every unaccepted purchase,
             # just as for a download deferred by the cap. The next sync retries.
@@ -871,57 +914,72 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
                 existing_dir = unlinked[0] if len(unlinked) == 1 else None
                 by_slug = existing_dir is not None
             if existing_dir is not None:
-                # This runs EVERY sync for every on-disk album whose purchase is
-                # re-paged (a link-only full sync pages the WHOLE collection). Only
-                # actually LINK — write the sidecar AND log the transition — when
-                # the album isn't already linked. Otherwise we'd rewrite every
-                # sidecar each sync (bumping mtimes → the next scan re-reads every
-                # album's tags, the slow "finishing up") and spam the feed with
-                # "Needs Linking → Library" for albums long since in the Library.
-                #
-                # An unreadable sidecar must NOT read as "not linked yet". That
-                # sends us down the write path above — rewriting a sidecar we
-                # can't even read, over an album that may well be linked already,
-                # for exactly the churn this guard exists to prevent (#104). Treat
-                # it as "leave it alone", loudly: not overwriting what we can't
-                # read is also the non-destructive answer.
-                unreadable = False
-                existing = None
-                try:
-                    existing = sidecar_mod.read(existing_dir)
-                except OSError, sidecar_mod.InvalidSidecarError:
-                    unreadable = True
-                    log.exception(
-                        "could not read the sidecar at %s while linking Bandcamp "
-                        "purchase %s — leaving it untouched",
-                        existing_dir,
-                        getattr(item, "item_id", "?"),
-                    )
-                already_linked = bool(
-                    existing and existing.bandcamp and existing.bandcamp.item_id is not None
-                )
-                if not already_linked and not unreadable:
-                    try:
-                        write_sidecar_for_item(item, existing_dir, prefer_item_url=by_slug)
-                        activity.record(
-                            f"{getattr(item, 'band_name', '?')} — "
-                            f"{getattr(item, 'item_title', '?')}: Needs Linking → Library "
-                            f"(linked to Bandcamp purchase {getattr(item, 'item_id', '?')}"
-                            f"{' by slug' if by_slug else ''})"
-                        )
-                    except Exception as e:
-                        log.warning(
-                            "could not fill in pre-existing sidecar for %s: %s",
-                            getattr(item, "item_id", "?"),
-                            e,
-                        )
-                # Keep the purchase in ignores.txt regardless (cheap, idempotent —
-                # bandcampsync's Ignores.add appends with no dedup, so guard it) so
-                # bandcampsync never re-downloads it.
-                if not self.ignores.is_ignored(item):
-                    self.ignores.add(item)
-                return False  # didn't download (already on disk)
+                return self._sync_existing(existing_dir, item, by_slug=by_slug)
 
+        return self._sync_new(item, encoding, url, this_release, lookalikes)
+
+    @album_writes.protect("existing_dir", interactive=False)
+    def _sync_existing(self, existing_dir: Path, item: Any, *, by_slug: bool) -> bool:
+        with activity_store.action():
+            # This runs EVERY sync for every on-disk album whose purchase is
+            # re-paged (a link-only full sync pages the WHOLE collection). Only
+            # actually LINK — write the sidecar AND log the transition — when
+            # the album isn't already linked. Otherwise we'd rewrite every
+            # sidecar each sync (bumping mtimes → the next scan re-reads every
+            # album's tags, the slow "finishing up") and spam the feed with
+            # "Needs Linking → Library" for albums long since in the Library.
+            #
+            # An unreadable sidecar must NOT read as "not linked yet". That
+            # sends us down the write path above — rewriting a sidecar we
+            # can't even read, over an album that may well be linked already,
+            # for exactly the churn this guard exists to prevent (#104). Treat
+            # it as "leave it alone", loudly: not overwriting what we can't
+            # read is also the non-destructive answer.
+            unreadable = False
+            existing = None
+            try:
+                existing = sidecar_mod.read(existing_dir)
+            except OSError, sidecar_mod.InvalidSidecarError:
+                unreadable = True
+                log.exception(
+                    "could not read the sidecar at %s while linking Bandcamp "
+                    "purchase %s — leaving it untouched",
+                    existing_dir,
+                    getattr(item, "item_id", "?"),
+                )
+            already_linked = bool(
+                existing and existing.bandcamp and existing.bandcamp.item_id is not None
+            )
+            if not already_linked and not unreadable:
+                try:
+                    write_sidecar_for_item(item, existing_dir, prefer_item_url=by_slug)
+                    activity.record(
+                        f"{getattr(item, 'band_name', '?')} — "
+                        f"{getattr(item, 'item_title', '?')}: Needs Linking → Library "
+                        f"(linked to Bandcamp purchase {getattr(item, 'item_id', '?')}"
+                        f"{' by slug' if by_slug else ''})"
+                    )
+                except Exception as e:
+                    log.warning(
+                        "could not fill in pre-existing sidecar for %s: %s",
+                        getattr(item, "item_id", "?"),
+                        e,
+                    )
+            # Keep the purchase in ignores.txt regardless (cheap, idempotent —
+            # bandcampsync's Ignores.add appends with no dedup, so guard it) so
+            # bandcampsync never re-downloads it.
+            if not self.ignores.is_ignored(item):
+                self.ignores.add(item)
+            return False  # didn't download (already on disk)
+
+    def _sync_new(
+        self,
+        item: Any,
+        encoding: str | None,
+        url: str | None,
+        this_release: list[library_index.SlugCopy],
+        lookalikes: list[library_index.SlugCopy],
+    ) -> bool:
         # Dedup backstop (BOTH modes): this item wasn't matched by the narrow
         # short-circuit (exact-URL, or a unique unlinked copy), but the release may
         # still be on disk under a different subdomain (label vs artist page, same
@@ -1033,11 +1091,53 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
             self._unfinished.add(item_id_int)
             return False
 
+        destinations = [local_path]
+        if self.local_media.is_path_used_by_other_item(item, local_path):
+            separate = SimpleNamespace(
+                band_name=item.band_name,
+                item_title=item.item_title,
+                folder_suffix=f" [{item.item_id}]",
+            )
+            destinations.append(self.local_media.get_path_for_purchase(separate))
+        try:
+            return album_writes.run(
+                destinations,
+                lambda: self._download(item, encoding, destinations),
+                interactive=False,
+            )
+        except album_writes.Busy as error:
+            self._unfinished.add(item_id_int)
+            log.info("Deferring purchase %s: %s", item_id_int, error)
+            return False
+
+    def _download(self, item: Any, encoding: str | None, destinations: list[Path]) -> bool:
+        with activity_store.action():
+            result, linked = self._download_complete(item, encoding, destinations)
+        if linked:
+            # Tagging remains its own History action, while the same resource
+            # reservation spans both outcomes and their inventory publication.
+            self._run_post_download(self.local_media.get_path_for_purchase(item))
+        return result
+
+    def _download_complete(
+        self, item: Any, encoding: str | None, destinations: list[Path]
+    ) -> tuple[bool, bool]:
+        # Recheck after waiting for capacity; a newly occupied destination may
+        # not be overwritten under the earlier empty-folder observation.
+        if (
+            not self.ignores.is_ignored(item)
+            and not _is_preorder(item)
+            and not getattr(item, "hidden", False)
+            and _item_id(item) not in self.local_media.media
+            and not all(self._can_download_to(item, path, encoding) for path in destinations)
+        ):
+            return False, False
         # Detect a case-collision BEFORE the download creates the folder (after,
         # the dir exists and the check can't see it). Only logged if we actually
         # download — see below.
-        collided = _case_collision(local_path.parent)
+        collided = _case_collision(destinations[-1].parent)
         result = bool(super().sync_item(item, encoding))
+        linked = False
         # The parent gives the item a "Title [id]" folder during this call when
         # the ignore file lists another purchase under its name (#983).
         local_path = self.local_media.get_path_for_purchase(item)
@@ -1067,16 +1167,14 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
                 path=local_path,
             )
             try:
-                write_sidecar_for_item(item, local_path, downloaded=True)
+                linked = write_sidecar_for_item(item, local_path, downloaded=True)
             except Exception as e:
                 log.warning(
                     "post-download sidecar write failed for item %s: %s",
                     getattr(item, "item_id", "?"),
                     e,
                 )
-            else:
-                self._run_post_download(local_path)
-        return result
+        return result, linked
 
     def _can_download_to(self, item: Any, destination: Path, encoding: str | None) -> bool:
         """Allow only an absent or empty destination; skip an exact owned copy.
