@@ -58,6 +58,19 @@ _LOG_INTERVAL_S = 3.0
 # Sentinel for "the walk generator is exhausted" (run via the executor).
 _DONE = object()
 
+# An assessment replaces these as one verdict, even when a field equals the
+# value planning started from: a concurrent assessment may have changed it.
+_ASSESSMENT_FIELDS = (
+    "unassigned_track_count",
+    "update_available",
+    "update_significance",
+    "update_changes",
+    "update_lead",
+    "update_note",
+    "mb_version",
+    "contribution_observation",
+)
+
 
 @dataclass
 class ScanStatus:
@@ -234,16 +247,6 @@ class ScanRunner:
         Changes to another album do not invalidate this one. Readers holding the
         previous value keep it, and the scan cache remains an observation of disk.
         """
-        fields = (
-            "unassigned_track_count",
-            "update_available",
-            "update_significance",
-            "update_changes",
-            "update_lead",
-            "update_note",
-            "mb_version",
-            "contribution_observation",
-        )
         with self._snapshot_lock:
             position = self._positions.get((before.id, before.folders))
             if position is None:
@@ -253,26 +256,63 @@ class ScanRunner:
                 return False
             changes = {
                 name: getattr(after, name)
-                for name in fields
+                for name in _ASSESSMENT_FIELDS
                 if getattr(before, name) != getattr(after, name)
             }
-            observed = changes.get("contribution_observation")
-            previous = current.contribution_observation
-            floor = datetime.min.replace(tzinfo=UTC)
-            if (
-                observed is not None
-                and previous is not None
-                and ((observed.checked_at or floor) < (previous.checked_at or floor))
-            ):
-                changes.pop("contribution_observation")
-            updated = replace(current, **changes)
+            updated = self._with_observations(current, changes)
             if updated != current:
-                published = self._albums.copy()
-                published[position] = updated
-                self._albums = published
-                self._scan_seq += 1
-                self._status.seq = self._scan_seq
+                self._publish_observations_locked(position, updated)
             return True
+
+    def publish_assessment(
+        self, before: Album, after: Album, *, valid: Callable[[], bool]
+    ) -> Album | None:
+        """Accept only the exact value used to validate the cache and news.
+
+        A newer assessment, contribution observation or scan in the validation
+        gap makes the caller check again. `valid` reads in-memory settings only.
+        No file reads, cache reads or Activity writes belong in this section.
+        """
+        with self._snapshot_lock:
+            position = self._positions.get((before.id, before.folders))
+            if position is None:
+                return (
+                    after
+                    if not self.is_engaged() and not self._completed_once and valid()
+                    else None
+                )
+            current = self._albums[position]
+            if current is not before or not valid():
+                return None
+            updated = self._with_observations(
+                current, {name: getattr(after, name) for name in _ASSESSMENT_FIELDS}
+            )
+            # Even an equal verdict advances the object identity used as the
+            # publication token. Otherwise an earlier cache check could still
+            # publish after this acceptance. Only visible changes advance seq.
+            self._publish_observations_locked(position, updated)
+            return updated
+
+    @staticmethod
+    def _with_observations(current: Album, changes: dict[str, Any]) -> Album:
+        observed = changes.get("contribution_observation")
+        previous = current.contribution_observation
+        floor = datetime.min.replace(tzinfo=UTC)
+        if (
+            observed is not None
+            and previous is not None
+            and ((observed.checked_at or floor) < (previous.checked_at or floor))
+        ):
+            changes.pop("contribution_observation")
+        return replace(current, **changes)
+
+    def _publish_observations_locked(self, position: int, updated: Album) -> None:
+        if updated != self._albums[position]:
+            self._scan_seq += 1
+            self._status.seq = self._scan_seq
+        published = self._albums.copy()
+        published[position] = updated
+        self._albums = published
 
     def recheck(self, album: Album) -> None:
         """Reassess current copies of changed folders from the stored release."""

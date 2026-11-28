@@ -105,6 +105,15 @@ from the cache. An unrelated album changing does not invalidate the work. This
 keeps the verdict, its explanation and its MusicBrainz version together without
 holding the library's publication lock while a NAS reads files.
 
+**One slow album does not hold up another album's assessment.** Planning runs
+independently, and publication accepts a result only against the reading used
+to validate its cache and announcement. A competing assessment makes that
+validation run again, without rereading the files; a newer cached payload
+rejects the old result. Acceptance claims the transition before Activity is
+written, so two concurrent checks cannot announce the same finding twice.
+The boundary is the local copy, including all its folders, rather than its
+MusicBrainz release: separate copies can be assessed independently.
+
 **Nothing computed here is stored.** The flag and its significance are rebuilt
 from the cache and the files whenever needed. **Only new updates are
 announced.** One the user hasn't taken yet isn't announced again when the

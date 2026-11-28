@@ -61,7 +61,6 @@ import hashlib
 import json
 import logging
 import math
-import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -114,6 +113,10 @@ _owner: AssessmentOwner | None = None
 class AssessmentOwner(Protocol):
     def current(self, album: Album) -> Album | None: ...
 
+    def publish_assessment(
+        self, before: Album, after: Album, *, valid: Callable[[], bool]
+    ) -> Album | None: ...
+
     def publish_observations(
         self, before: Album, after: Album, *, valid: Callable[[], bool]
     ) -> bool: ...
@@ -149,14 +152,6 @@ def _choices() -> TaggingChoices:
 
 def _routing_now() -> GardenerConfig:
     return _routing() if _routing is not None else GardenerConfig()
-
-
-# Held from reading the setting to recording the verdict, so a look that began
-# under the old setting cannot land AFTER the re-check a settings change starts
-# (#685) and leave its stale verdict standing. One album's plan at a time, which
-# the threads that share it — the warm-up, the re-check, the pass, a page view —
-# barely notice.
-_flag_lock = threading.RLock()
 
 
 def plan_for(
@@ -353,31 +348,10 @@ def refresh_flag(album: Album, release: Release) -> Assessment:
     settings are current. Without an owner, the caller consumes `result.album`.
     Neither case changes the input that another reader may still hold.
 
-    Under `_flag_lock`, from reading the setting to recording the verdict.
+    Planning runs independently of other albums. Publication checks the local
+    reading, settings and cache again, and claims any announcement atomically.
     """
-    with _flag_lock:
-        current = _owner.current(album) if _owner is not None else album
-        if current is None:
-            assert _owner is not None
-            _owner.recheck(album)
-            return Assessment(plan=None, verdict=None, album=album, accepted=False)
-        choices = _choices()
-        observed = contributions.observe(current, release, mb_cache.fetched_at(str(release["id"])))
-        result = _assess(observed, release, tagging=choices)
-        if _owner is not None:
-            # The cache can move while the files are being read. Validate after
-            # the plan, outside the publication lock; another assessment cannot
-            # publish between this check and ours because it shares _flag_lock.
-            stored = mb_cache.stored_release(str(release["id"]))
-            if stored is not None and release_version(stored) != release_version(release):
-                _owner.recheck(current)
-                return Assessment(plan=None, verdict=None, album=current, accepted=False)
-        if _owner is not None and not _owner.publish_observations(
-            current, result.album, valid=lambda: _choices() == choices
-        ):
-            _owner.recheck(current)
-            return Assessment(plan=None, verdict=None, album=current, accepted=False)
-        return result
+    return _refresh(album, release, before=None)
 
 
 def refresh_after_fetch(
@@ -398,25 +372,81 @@ def refresh_after_fetch(
     `_earlier_verdict`), so this and the background check, fetching the same
     release at once, don't record the same update twice.
     """
-    with _flag_lock:
-        current = _owner.current(album) if _owner is not None else album
-        if current is None or before is None or _same_release(before, release):
-            return refresh_flag(album, release)
-        earlier = _earlier_verdict(current, before, release)
-        assessment = refresh_flag(current, release)
-        news = (
-            assessment.accepted
-            and assessment.album.update_available
-            and _is_news(earlier, assessment.album.update_significance)
-        )
-        assessment = replace(assessment, news=news)
-    if news and announce:
+    assessment = _refresh(album, release, before=before)
+    if assessment.news and announce:
         _record_updates([assessment.album])
     return assessment
 
 
+def _refresh(album: Album, release: Release, *, before: Release | None) -> Assessment:
+    owner = _owner
+
+    def rejected() -> Assessment:
+        assert owner is not None
+        owner.recheck(album)
+        return Assessment(plan=None, verdict=None, album=album, accepted=False)
+
+    current = owner.current(album) if owner is not None else album
+    if current is None:
+        return rejected()
+    reading = current
+    choices = _choices()
+    moved = before is not None and not _same_release(before, release)
+    earlier = _earlier_verdict(current, before, release, tagging=choices) if moved else _UNKNOWN
+    version = release_version(release)
+    prior_version = release_version(before) if before is not None else None
+    observed = contributions.observe(current, release, mb_cache.fetched_at(str(release["id"])))
+    result = _assess(observed, release, tagging=choices)
+
+    while True:
+        # Capture the publication token BEFORE reading the cache. If another
+        # assessment accepts a newer payload in that gap, compare-and-replace
+        # fails and we validate again. No file reads or database I/O occur under
+        # the snapshot lock, and a publication race alone needs no new plan.
+        current = owner.current(album) if owner is not None else album
+        if current is None or (owner is not None and _choices() != choices):
+            return rejected()
+        if owner is not None:
+            stored = mb_cache.stored_release(str(release["id"]))
+            if stored is not None and release_version(stored) != version:
+                return rejected()
+
+        previous = earlier
+        if version is not None and current.mb_version == version:
+            previous = _UNKNOWN
+        elif current.mb_version is not None and (
+            current.mb_version == prior_version or current.mb_version != reading.mb_version
+        ):
+            # Use the published baseline, or a verdict accepted during planning
+            # and validation. An intervening update must not be announced twice.
+            previous = (
+                owned.Significance(current.update_significance)
+                if current.update_significance
+                else None
+            )
+        candidate = result.album
+        if result.plan is None and result.verdict is None:
+            # A failed read preserves the LATEST verdict, including one another
+            # assessment published while we were trying to read the files.
+            candidate = replace(current, contribution_observation=observed.contribution_observation)
+        news = (
+            moved
+            and result.verdict is not None
+            and _is_news(previous, candidate.update_significance)
+        )
+        if owner is None:
+            return replace(result, album=candidate, news=news)
+        published = owner.publish_assessment(
+            current, candidate, valid=lambda: _choices() == choices
+        )
+        if published is not None:
+            # Accepting exactly `current` also claims its transition once.
+            # Activity writes happen only after releasing the publication lock.
+            return replace(result, album=published, news=news)
+
+
 def _assess(album: Album, release: Release, *, tagging: TaggingChoices) -> Assessment:
-    """`refresh_flag`'s body, which the caller holds `_flag_lock` around."""
+    """Build a value from one local reading without holding publication locks."""
     try:
         plan = plan_for(album, release, tagging=tagging)
     except tagger.TagMismatchError as e:
@@ -1136,11 +1166,11 @@ _UNKNOWN: Final = "unknown"
 
 
 def _earlier_verdict(
-    album: Album, before: Release | None, after: Release
+    album: Album, before: Release | None, after: Release, *, tagging: TaggingChoices
 ) -> owned.Significance | Literal["unknown"] | None:
     """How far `album`'s update reached against `before`, the payload
-    MusicBrainz gave us last time, or None if it had none. Read before the
-    refresh to `after`, which overwrites what it reads.
+    MusicBrainz gave us last time, or None if it had none. This is the planning
+    baseline; acceptance rechecks any verdict published in the meantime.
 
     **Already judged against `after` is unknown.** Something else fetched the
     same payload and judged the album first (the album page and the
@@ -1172,7 +1202,7 @@ def _earlier_verdict(
     if version is not None and album.mb_version == version:
         return owned.Significance(album.update_significance) if album.update_significance else None
     try:
-        return verdict_for(plan_for(album, before))
+        return verdict_for(plan_for(album, before, tagging=tagging))
     except tagger.TagMismatchError:
         return _UNKNOWN
     except formats.READ_ERRORS:
