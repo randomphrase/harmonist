@@ -17,6 +17,7 @@ from typing import Any
 
 import httpx
 
+from harmonist import artist_updates
 from harmonist.artist_store import ArtistStore
 from harmonist.async_workers import Workers
 
@@ -30,6 +31,12 @@ class Stopping(Exception):
 
 class ArtistWork:
     def __init__(self) -> None:
+        # The loop this runtime belongs to, for work bridged from a thread:
+        # the background update check reads artists through `refresh` (#1072).
+        self.loop = asyncio.get_running_loop()
+        # Which answer each identified file was last judged against for news,
+        # used on this loop only (#1072).
+        self.judgements = artist_updates.Judgements()
         self.http = httpx.AsyncClient(timeout=httpx.Timeout(10.0), follow_redirects=True)
         self.io = Workers(4, "artist-files")
         self.store = ArtistStore()
@@ -52,12 +59,25 @@ class ArtistWork:
         finally:
             self._lookups.discard(task)
 
-    async def refresh(self, key: str, fn: Callable[[], Coroutine[Any, Any, None]]) -> None:
+    async def refresh(
+        self,
+        key: str,
+        fn: Callable[[], Coroutine[Any, Any, None]],
+        *,
+        quiet: tuple[type[Exception], ...] = (),
+    ) -> None:
         """Share a passive refresh through completion, independently of its readers.
 
         A page going away must not cancel the answer another page is awaiting.
         The runtime owns the bounded lookup until completion or shutdown; an
-        explicit Refresh uses `lookup` and always asks on its own behalf.
+        explicit Refresh uses `lookup` and always asks on its own behalf. The
+        background update check reads through here too, from its worker thread,
+        so it and a page visit share one request (#1072).
+
+        `quiet` names the failures every reader reports for itself, as the page
+        and the update check each do a MusicBrainz failure (#1072). Those are
+        outcomes, not defects, so a traceback at ERROR would misreport them;
+        anything else still gets one.
         """
         if self._stopping:
             raise Stopping
@@ -71,9 +91,13 @@ class ArtistWork:
                 self._lookups.discard(done)
                 if self._refreshes.get(key) is done:
                     del self._refreshes[key]
-                # The requesting pages report expected failures. Retrieve the
-                # exception even when all of those pages have disappeared.
-                if not done.cancelled() and (error := done.exception()) is not None:
+                # Retrieve the exception even when every reader has disappeared.
+                if done.cancelled() or (error := done.exception()) is None:
+                    return
+                if isinstance(error, quiet):
+                    # Reported by the readers, if any are still waiting.
+                    log.debug("Passive artist refresh for %s failed: %s", key, error)
+                else:
                     log.error(
                         "Passive artist refresh failed for %s",
                         key,

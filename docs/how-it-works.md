@@ -150,7 +150,10 @@ to write it. A name or type changing is **Identity**, the same name spelled
 differently **Cosmetic**, and the rest **Enrichment**. An artist MusicBrainz has
 merged into another is written as the artist it became, as a merged release
 is. The Artists page's **Updates** filter lists the artists with one, as of
-when each was last read. An identified NFO has the same finder
+when each was last read. With **Check MusicBrainz for updates** in the
+background, identified artists are checked along with the albums, reading
+MusicBrainz only, and a newly found update is added to Activity Log as an
+album's is. An identified NFO has the same finder
 behind the edit button beside its MusicBrainz artist, with its own ID already
 filled in: for an artist that turns out to be the wrong one, or to fill in what
 the file lacks. Where an artist has two NFOs, each is identified on its own.
@@ -296,8 +299,8 @@ nothing is written and the page shows the new update instead.
 
 Harmonist checks an album whenever its page is opened. Setting **Check
 MusicBrainz for updates** to **In the background** in Settings extends that to
-the whole library: a few albums every ten minutes, so every album comes round
-about weekly. Checking only finds updates; what happens to them is set
+the whole library, identified [artist NFOs](#artists-and-local-metadata)
+included: a few every ten minutes, so each comes round about weekly. Checking only finds updates; what happens to them is set
 separately, below. It's off by default to go easy on MusicBrainz, a
 volunteer-run service.
 
@@ -342,16 +345,17 @@ the reason.
 
 **Log**, the third column, is separate from the other two: its ticks run down
 from Structure, and by default cover every level except Settings. When a fresh
-answer from MusicBrainz, to the background check or to an album's page, turns
-up a new update at a ticked level, the update is added to Activity Log, linked
-to its album, wherever it waits. An applied update is always logged, as the
-write that applies it, so an applied level's Log tick can't be changed. Nothing
-is logged:
+answer from MusicBrainz, to the background check or to an album's or artist's
+page, turns up a new update at a ticked level, the update is added to Activity
+Log, linked to its album or artist, wherever it waits. An applied update is
+always logged, as the write that applies it, so an applied level's Log tick
+can't be changed. Nothing is logged:
 
 - for an answer served from what Harmonist already had,
-- when MusicBrainz changes the release again before an update is taken,
-- the first time Harmonist looks at a release, such as on a new install,
-  since the update may have been waiting for years,
+- when MusicBrainz changes the release or artist again before an update is
+  taken,
+- the first time Harmonist looks at a release or artist, such as on a new
+  install, since the update may have been waiting for years,
 - for a Settings update that changing a setting caused.
 
 An update that looks wrong is a problem with the release on MusicBrainz, and

@@ -9,7 +9,16 @@ from unittest.mock import Mock
 
 import pytest
 
-from harmonist import activity_store, artist_nfo, artist_updates, mb_cache, mb_lookup, nfo_writer
+from harmonist import (
+    activity_store,
+    artist_nfo,
+    artist_updates,
+    mb_cache,
+    mb_lookup,
+    mb_payload,
+    nfo_writer,
+    wikimedia,
+)
 from harmonist.activity_store import CachedArtist
 from harmonist.artist_updates import ID, judge
 from harmonist.formats.owned import Significance
@@ -191,3 +200,175 @@ def test_a_merged_answer_is_kept_under_both_ids(tmp_path, monkeypatch):
         kept = activity_store.cached_artist(mbid)
         assert kept is not None and kept.payload == merged
     assert set(activity_store.cached_artists([CAROL, DAVE, "never-read"])) == {CAROL, DAVE}
+
+
+# --- What a read finds new (#1072) -------------------------------------------
+
+CAROLINE = {**CAROL_MB, "name": "Caroline"}
+CAROLYN = {**CAROL_MB, "name": "Carolyn"}
+
+
+def test_a_read_that_brings_an_update_announces_it(tmp_path):
+    """Judged before the read and after it: the file agreed with the answer
+    stored before, and doesn't with the one read now."""
+    profile = write_nfo(tmp_path / "Carol" / "artist.nfo", AGREES)
+    news = artist_updates.Judgements().news([profile], CAROL_MB, CAROLINE)
+    assert news == artist_updates.News(CAROL, "Carol", Significance.IDENTITY)
+
+
+def test_with_nothing_stored_before_the_read_nothing_is_news(tmp_path):
+    """A first read may find an update that has waited for years, as an
+    album's first fetch may (#600)."""
+    profile = write_nfo(tmp_path / "Carol" / "artist.nfo", AGREES)
+    assert artist_updates.Judgements().news([profile], None, CAROLINE) is None
+
+
+def test_an_update_already_waiting_is_not_news_when_musicbrainz_moves_again(tmp_path):
+    profile = write_nfo(tmp_path / "Carol" / "artist.nfo", AGREES)
+    assert artist_updates.Judgements().news([profile], CAROLINE, CAROLYN) is None
+
+
+def test_a_merge_alone_is_not_news(tmp_path):
+    """It has no level: it's always applied, never reviewed (#268)."""
+    profile = write_nfo(tmp_path / "Carol" / "artist.nfo", AGREES)
+    assert artist_updates.Judgements().news([profile], CAROL_MB, {**CAROL_MB, "id": DAVE}) is None
+
+
+def test_two_reads_that_keep_the_same_answer_announce_it_once(tmp_path):
+    """↻ and the shared read, both begun before either kept its answer."""
+    profile = write_nfo(tmp_path / "Carol" / "artist.nfo", AGREES)
+    judgements = artist_updates.Judgements()
+    assert judgements.news([profile], CAROL_MB, CAROLINE) is not None
+    assert judgements.news([profile], CAROL_MB, CAROLINE) is None
+
+
+def test_a_read_judged_after_a_newer_one_doesn_t_announce_its_update_again(tmp_path):
+    """The second read began before the first kept its answer, so its
+    baseline is the answer from before both. The file has had an update
+    since the first, so the second's is no longer news."""
+    profile = write_nfo(tmp_path / "Carol" / "artist.nfo", AGREES)
+    judgements = artist_updates.Judgements()
+    assert judgements.news([profile], CAROL_MB, CAROLINE) is not None
+    assert judgements.news([profile], CAROL_MB, CAROLYN) is None
+
+
+def test_an_answer_already_judged_brings_no_news_when_the_file_changed_since(tmp_path):
+    """Only a read that brings something can announce it: a second read of an
+    answer already judged brings nothing, even where an edit to the file has
+    made an update of it since."""
+    path = tmp_path / "Carol" / "artist.nfo"
+    took_it = write_nfo(path, AGREES.replace("<name>Carol</name>", "<name>Caroline</name>"))
+    judgements = artist_updates.Judgements()
+    assert judgements.news([took_it], CAROL_MB, CAROLINE) is None
+    edited_back = write_nfo(path, AGREES)
+    assert judgements.news([edited_back], CAROL_MB, CAROLINE) is None
+
+
+WIKIDATA_URL = "https://www.wikidata.org/wiki/Q123"
+PERSON = (
+    f"<artist><name>Dave</name><musicbrainzartistid>{DAVE}</musicbrainzartistid>"
+    "<sortname>Dave</sortname><type>Person</type><gender>Male</gender>"
+    "<disambiguation>singer</disambiguation><born>1980-01-02</born><died>2020-05</died></artist>"
+)
+#: Two artists as the XML API answered before the JSON client (#26), and as
+#: the JSON API answers now, before `mb_payload.normalize` adapts it.
+UPGRADED = [
+    pytest.param(
+        AGREES,
+        {
+            "id": CAROL,
+            "type": "Group",
+            "name": "Carol",
+            "sort-name": "Carol, The",
+            "country": "US",
+            "life-span": {"begin": "1999"},
+            "url-relation-list": [
+                {"type": "wikidata", "target": WIKIDATA_URL, "direction": "forward"}
+            ],
+        },
+        {
+            "id": CAROL,
+            "type": "Group",
+            "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+            "name": "Carol",
+            "sort-name": "Carol, The",
+            "disambiguation": "",
+            "gender": None,
+            "gender-id": None,
+            "country": "US",
+            "begin-area": None,
+            "end-area": None,
+            "isnis": [],
+            "ipis": [],
+            "life-span": {"begin": "1999", "end": None, "ended": False},
+            "relations": [
+                {
+                    "type": "wikidata",
+                    "type-id": "689870a4-a1e4-4912-b17f-7b2664215698",
+                    "target-type": "url",
+                    "direction": "forward",
+                    "begin": None,
+                    "end": None,
+                    "ended": False,
+                    "attributes": [],
+                    "attribute-values": {},
+                    "attribute-ids": {},
+                    "source-credit": "",
+                    "target-credit": "",
+                    "url": {"id": "u-1", "resource": WIKIDATA_URL},
+                }
+            ],
+        },
+        id="group",
+    ),
+    pytest.param(
+        PERSON,
+        {
+            "id": DAVE,
+            "type": "Person",
+            "name": "Dave",
+            "sort-name": "Dave",
+            "disambiguation": "singer",
+            "gender": "Male",
+            "life-span": {"begin": "1980-01-02", "end": "2020-05", "ended": "true"},
+        },
+        {
+            "id": DAVE,
+            "type": "Person",
+            "type-id": "b6e035f4-3ce9-331c-97df-83397230b0df",
+            "name": "Dave",
+            "sort-name": "Dave",
+            "disambiguation": "singer",
+            "gender": "Male",
+            "gender-id": "36d3d30a-839d-3eda-8cb3-29be4384e4a9",
+            "country": None,
+            "life-span": {"begin": "1980-01-02", "end": "2020-05", "ended": True},
+            "relations": [],
+        },
+        id="person",
+    ),
+]
+
+
+@pytest.mark.parametrize(("text", "xml_era", "json"), UPGRADED)
+def test_an_answer_from_the_json_client_judges_as_the_xml_era_one_it_replaces(
+    tmp_path, text, xml_era, json
+):
+    """The first read after upgrading keeps a JSON answer over the row the XML
+    client kept. Unless the two judge alike, every identified artist would show
+    an update, and the first check would announce one for each."""
+    profile = write_nfo(tmp_path / "artist.nfo", text)
+    fresh = mb_payload.normalize(json)
+    assert nfo_writer.mapped(fresh) == nfo_writer.mapped(xml_era)
+    assert artist_updates.for_profile(profile, stored(xml_era)) is None
+    assert artist_updates.for_profile(profile, stored(fresh)) is None
+    assert artist_updates.Judgements().news([profile], xml_era, fresh) is None
+    # What a biography is found through reads the same from either.
+    assert wikimedia.wikidata_item(fresh) == wikimedia.wikidata_item(xml_era)
+
+
+def test_an_artist_s_news_takes_the_furthest_reaching_of_its_files(tmp_path):
+    one = write_nfo(tmp_path / "One" / "artist.nfo", AGREES)
+    two = write_nfo(tmp_path / "Two" / "artist.nfo", AGREES.replace("Carol</name>", "CAROL</name>"))
+    news = artist_updates.Judgements().news([two, one], CAROL_MB, CAROLINE)
+    assert news is not None and news.significance == Significance.IDENTITY

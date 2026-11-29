@@ -811,7 +811,9 @@ def test_reading_again_writes_nothing_else_musicbrainz_changed(identify):
     assert "harmonist-status" not in response.headers.get("HX-Trigger", "")
     assert response.headers["HX-Redirect"] == f"/artist/{CAROL}"
     assert path.read_bytes() == written
-    assert activity_store.artist_history(CAROL) == before
+    # Recorded as an update waiting for Apply (#1072), and nothing written.
+    newest, *rest = activity_store.artist_history(CAROL)
+    assert (newest.message, rest) == ("Update available from MusicBrainz (identity)", before)
     stored = activity_store.cached_artist(CAROL)
     assert stored is not None and stored.payload["name"] == "Carol (renamed)"
 

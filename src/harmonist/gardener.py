@@ -72,6 +72,7 @@ from . import (
     activity,
     activity_store,
     album_files,
+    artist_updates,
     background,
     contributions,
     formats,
@@ -931,7 +932,8 @@ class PassResult:
     #: At any level, Settings included (`_is_news`); the digest decides which
     #: levels it records.
     newly_flagged: tuple[Album, ...]
-    #: Releases MusicBrainz no longer has (#194/#210).
+    #: Releases MusicBrainz no longer has (#194/#210), and artists it has no
+    #: record of.
     gone: int
     #: Fetches that failed — a network error, a 503. Not an answer either way.
     failed: int
@@ -939,6 +941,11 @@ class PassResult:
     #: the closing log line, so a short pass says why it was short rather than
     #: leaving a small number of albums looking like a quiet night.
     gave_up: bool = False
+    #: Identified artists the pass asked about (#1072), a request apiece, as
+    #: `asked` counts releases. `gone` and `failed` count theirs too.
+    artists_asked: int = 0
+    #: The artists whose update a read of this pass found new, for the digest.
+    artist_news: tuple[artist_updates.News, ...] = ()
 
     @property
     def examined(self) -> int:
@@ -972,9 +979,28 @@ def _slice_size(due_count: int, *, tick: timedelta, window: timedelta) -> int:
     return max(0, min(share, fits))
 
 
+@dataclass(frozen=True)
+class Artists:
+    """The identified artists a pass may ask about, and how it reads one (#1072).
+
+    `ids` are the IDs the library's identified artist NFOs carry. `read` reads
+    one from MusicBrainz through the artist runtime's shared read, so a pass and
+    a page visit to the same artist share one request, and returns the update
+    it found new, for the digest. It reads MusicBrainz and nothing else: a
+    biography or picture lookup is not the check's. It raises
+    `mb_lookup.ArtistNotFoundError` for an artist MusicBrainz has no record of,
+    `mb_lookup.MBError` or `TimeoutError` when MusicBrainz didn't answer, and
+    `background.Stopped` once the runtime has stopped admitting reads.
+    """
+
+    ids: frozenset[str]
+    read: Callable[[str], artist_updates.News | None]
+
+
 def sweep(
     albums: Sequence[Album],
     *,
+    artists: Artists | None = None,
     tick: timedelta = SWEEP_TICK,
     window: timedelta = SWEEP_WINDOW,
     limit: int | None = None,
@@ -1019,32 +1045,85 @@ def sweep(
     overrides that outright, for a caller (and for tests) that means a specific
     number rather than a rate; nothing in the app passes it.
 
+    **Identified artists share the queue and the rate** (#1072). `artists`
+    names them and reads one; the queue orders them among the releases by when
+    each was last read, and the slice is a share of both together. An artist's
+    read judges its files and claims what's new inside the read itself, so the
+    artist page's reads announce by the same rule; the pass collects what its
+    own reads found for the digest. Its failures count as a release's do, and
+    the runtime stopping ends the pass.
+
     Blocking on both the network and the disk, so call it from a worker thread,
     never the event loop.
     """
     global _consecutive_failures
     now = datetime.now(UTC)
-    due = _due(albums, recheck_after=recheck_after, now=now)
+    due = _queue(
+        albums,
+        artists.ids if artists is not None else frozenset(),
+        recheck_after=recheck_after,
+        now=now,
+    )
     slice_size = limit if limit is not None else _slice_size(len(due), tick=tick, window=window)
     # DEBUG, not INFO: at one tick every ten minutes this line is 144 a day on a
     # library with nothing to say. What a healthy pass has to report is the
     # closing summary, and that only speaks up when there is something in it.
     log.debug(
-        "update check: %d album(s) due, asking MusicBrainz about up to %d", len(due), slice_size
+        "update check: %d release(s) and artist(s) due, asking MusicBrainz about up to %d",
+        len(due),
+        slice_size,
     )
-    asked = examined = flagged = gone = failed = 0
+    asked = examined = flagged = gone = failed = artists_asked = 0
     newly_flagged: list[Album] = []
     assessments: list[Assessment] = []
+    artist_news: list[artist_updates.News] = []
     gave_up = False
     reported = time.monotonic()
-    for mbid, group in background.items(due[:slice_size]):
-        # Read the baseline BEFORE the fetch: `fetch_release` replaces the row
-        # on its way back, so afterwards there is nothing left to compare with.
-        before = mb_cache.stored_release(mbid)
+    for item in background.items(due[:slice_size]):
+        mbid = item.mbid
         # Recorded whatever happens next, including a failure. This is "we spent
         # a request on this id", which is the thing that must not repeat every
         # pass — and the ids it protects are exactly the ones a fetch does not
-        # leave a row for.
+        # leave a row for. MBIDs are UUIDs, so an artist's never meets a
+        # release's here.
+        if artists is not None and item.artist:
+            _asked[mbid] = datetime.now(UTC)
+            artists_asked += 1
+            try:
+                news = artists.read(mbid)
+            except background.Stopped:
+                # Shutdown closes the artist runtime before this pass's pool,
+                # so the read was refused or cancelled part-way. Nothing was
+                # learnt and nothing failed; the rest wait for the next start.
+                log.debug("update check: stopped at artist %s; Harmonist is stopping", mbid)
+                break
+            except mb_lookup.ArtistNotFoundError:
+                # An answer, as a deleted release is, at INFO for the same reason.
+                log.info("update check: MusicBrainz has no artist %s", mbid)
+                gone += 1
+                _consecutive_failures = 0
+                continue
+            except mb_lookup.MBError, TimeoutError:
+                failed += 1
+                # Out of the Activity feed, as a release's failed fetch is.
+                log.warning(
+                    "update check: could not read artist %s",
+                    mbid,
+                    exc_info=True,
+                    extra={"_diagnostic": True},
+                )
+                if _failed():
+                    gave_up = True
+                    break
+                continue
+            _answered()
+            if news is not None:
+                artist_news.append(news)
+            continue
+        group = list(item.albums)
+        # Read the baseline BEFORE the fetch: `fetch_release` replaces the row
+        # on its way back, so afterwards there is nothing left to compare with.
+        before = mb_cache.stored_release(mbid)
         _asked[mbid] = datetime.now(UTC)
         asked += 1
         try:
@@ -1062,7 +1141,6 @@ def sweep(
             continue
         except mb_lookup.MBError:
             failed += 1
-            _consecutive_failures += 1
             # Kept out of the Activity feed (`_diagnostic`): nothing was lost,
             # the next pass retries, and a MusicBrainz wobble is not the user's
             # to act on. The log still has it, with the traceback.
@@ -1072,34 +1150,11 @@ def sweep(
                 exc_info=True,
                 extra={"_diagnostic": True},
             )
-            if _consecutive_failures >= _GIVE_UP_AFTER:
-                # Only the FIRST tick to give up says so out loud. This warning
-                # IS mirrored into the Activity feed — a check that stopped
-                # looking is a thing the user can only find out from us — and
-                # the counter now spans ticks (#349), so without the transition
-                # test a sustained outage would post the same non-news every ten
-                # minutes for as long as it lasted. The same "one line per
-                # episode" rule `run_periodically` follows.
-                if _consecutive_failures == _GIVE_UP_AFTER:
-                    log.warning(
-                        "update check: giving up after %d MusicBrainz failures in a row; "
-                        "backing off until one succeeds",
-                        _consecutive_failures,
-                    )
-                else:
-                    log.debug(
-                        "update check: still backing off after %d failures in a row",
-                        _consecutive_failures,
-                    )
+            if _failed():
                 gave_up = True
                 break
             continue
-        if _consecutive_failures:
-            log.info(
-                "update check: MusicBrainz answered again after %d failure(s) in a row",
-                _consecutive_failures,
-            )
-        _consecutive_failures = 0
+        _answered()
         # URL-only edits can settle contributions without changing any tag.
         group = [
             _publish_contribution(
@@ -1137,6 +1192,8 @@ def sweep(
         gone=gone,
         failed=failed,
         gave_up=gave_up,
+        artists_asked=artists_asked,
+        artist_news=tuple(artist_news),
     )
     _record_digest(result)
     # INFO only when the tick has something to report (#349). At an hourly tick
@@ -1145,19 +1202,63 @@ def sweep(
     # happened, which is how a log stops being read. A tick that found something
     # — a payload that moved, a release gone, a fetch that failed — still says
     # so; the digest above is what turns the rest into something a user sees.
-    notable = bool(result.examined or result.gone or result.failed or result.gave_up)
+    notable = bool(
+        result.examined or result.artist_news or result.gone or result.failed or result.gave_up
+    )
     log.log(
         logging.INFO if notable else logging.DEBUG,
-        "update check: %s — asked about %d release(s), %d had moved, %d album(s) "
-        "have an update, %d gone from MusicBrainz, %d fetch(es) failed",
+        "update check: %s — asked about %d release(s) and %d artist(s), %d release(s) had "
+        "moved, %d album(s) have an update, %d artist(s) a new one, %d gone from "
+        "MusicBrainz, %d request(s) failed",
         "gave up early" if result.gave_up else "done",
         result.asked,
+        result.artists_asked,
         result.examined,
         result.flagged,
+        len(result.artist_news),
         result.gone,
         result.failed,
     )
     return result
+
+
+def _failed() -> bool:
+    """Count one MusicBrainz failure towards giving up, and say whether the
+    pass gives up now. Releases and artists share the run: either failing is
+    MusicBrainz not answering."""
+    global _consecutive_failures
+    _consecutive_failures += 1
+    if _consecutive_failures < _GIVE_UP_AFTER:
+        return False
+    # Only the FIRST tick to give up says so out loud. This warning IS mirrored
+    # into the Activity feed — a check that stopped looking is a thing the user
+    # can only find out from us — and the counter now spans ticks (#349), so
+    # without the transition test a sustained outage would post the same
+    # non-news every ten minutes for as long as it lasted. The same "one line
+    # per episode" rule `run_periodically` follows.
+    if _consecutive_failures == _GIVE_UP_AFTER:
+        log.warning(
+            "update check: giving up after %d MusicBrainz failures in a row; "
+            "backing off until one succeeds",
+            _consecutive_failures,
+        )
+    else:
+        log.debug(
+            "update check: still backing off after %d failures in a row",
+            _consecutive_failures,
+        )
+    return True
+
+
+def _answered() -> None:
+    """MusicBrainz answered, which ends a run of failures."""
+    global _consecutive_failures
+    if _consecutive_failures:
+        log.info(
+            "update check: MusicBrainz answered again after %d failure(s) in a row",
+            _consecutive_failures,
+        )
+    _consecutive_failures = 0
 
 
 #: An earlier verdict nobody can state (see `_earlier_verdict`). No update is
@@ -1272,13 +1373,27 @@ def _record_digest(result: PassResult) -> None:
     action scope: nothing was changed, so there is nothing to correlate or
     revert. The album id is safe to read here because the pass writes nothing
     that could move it.
+
+    Artists whose read found a new update are named beside the albums (#1072),
+    and count towards the same cap.
     """
-    _record_updates(result.newly_flagged)
+    _record_updates(result.newly_flagged, result.artist_news)
 
 
-def _record_updates(newly_flagged: Sequence[Album]) -> None:
-    """Record the albums whose update is news, as `_record_digest` describes:
-    those the Activity level takes, a line each up to the cap."""
+def record_artist_update(news: artist_updates.News) -> None:
+    """Record an artist update a read outside the pass found new (#1072): the
+    artist page's read behind itself, or its ↻. As an album page's read does
+    (`refresh_after_fetch`), by the rules the digest follows, and like the
+    digest in no action: ↻ runs in one, and what it read isn't what it wrote."""
+    with activity_store.outside_action():
+        _record_updates((), (news,))
+
+
+def _record_updates(
+    newly_flagged: Sequence[Album], artist_news: Sequence[artist_updates.News] = ()
+) -> None:
+    """Record the albums and artists whose update is news, as `_record_digest`
+    describes: those the Activity level takes, a line each up to the cap."""
     routing = _routing_now()
     albums = [
         a
@@ -1286,16 +1401,31 @@ def _record_updates(newly_flagged: Sequence[Album]) -> None:
         if a.update_significance is not None
         and _recorded(owned.Significance(a.update_significance), routing)
     ]
-    if len(albums) > NAMED_UPDATES_MAX:
+    # The Activity level alone: nothing writes an artist's update unattended
+    # yet (#1034's fourth piece), so none is about to be written and recorded
+    # by its write.
+    artists = [n for n in artist_news if records(n.significance, routing.activity_from)]
+    if len(albums) + len(artists) > NAMED_UPDATES_MAX:
         # No pointer to where they wait: some may be in the Inbox and some in
         # the Library.
-        activity.record(f"Update check: {len(albums)} albums now have an update available")
+        counted = [
+            f"{n} {noun}{'' if n == 1 else 's'}"
+            for n, noun in ((len(albums), "album"), (len(artists), "artist"))
+            if n
+        ]
+        activity.record(f"Update check: {' and '.join(counted)} now have an update available")
         return
     for album in albums:
         activity.record(
             f"Update available from MusicBrainz ({album.update_significance})",
             album_id=album.id,
             album_label=album.label,
+        )
+    for news in artists:
+        activity.record(
+            f"Update available from MusicBrainz ({news.significance})",
+            artist_id=news.key,
+            artist_label=news.label,
         )
 
 
@@ -1314,6 +1444,29 @@ def _due(
     MusicBrainz to move, and asking is the only way anyone finds out that it
     has.
     """
+    queue = _queue(albums, frozenset(), recheck_after=recheck_after, now=now)
+    return [(item.mbid, list(item.albums)) for item in queue]
+
+
+@dataclass(frozen=True)
+class _Due:
+    """One request's worth of the queue: a release and the albums on it, or
+    an identified artist, which has no albums (#1072)."""
+
+    mbid: str
+    last: datetime | None
+    albums: tuple[Album, ...] = ()
+    artist: bool = False
+
+
+def _queue(
+    albums: Sequence[Album], artists: frozenset[str], *, recheck_after: timedelta, now: datetime
+) -> list[_Due]:
+    """The releases and identified artists worth asking about, stalest first:
+    `_due`'s releases, and the artists by the same clock, when each was last
+    read (#1072). One queue, so one slice covers both and neither starves the
+    other: identified NFOs are few beside albums, and an artist is one request.
+    """
     times = mb_cache.fetch_times()
     by_release: dict[str, list[Album]] = {}
     for album in albums:
@@ -1321,18 +1474,25 @@ def _due(
         if sc is None or not sc.mb_release_id:
             continue  # nothing to ask about; not an error
         by_release.setdefault(sc.mb_release_id, []).append(album)
-    due: list[tuple[datetime, str, list[Album]]] = []
-    for mbid, group in by_release.items():
-        last = _last_look(mbid, times)
-        # A stamp in the FUTURE — a NAS clock corrected backwards by NTP — reads
-        # as due rather than as fresh for however long the clock is out, so the
-        # worst a bad clock can do here is cost a request. Same reading
-        # `mb_cache._fresh` takes.
-        if last is not None and timedelta(0) <= now - last < recheck_after:
-            continue
-        due.append((last or _NEVER, mbid, group))
-    due.sort(key=lambda item: item[0])
-    return [(mbid, group) for _, mbid, group in due]
+    candidates = [
+        _Due(mbid, _last_look(mbid, times), tuple(group)) for mbid, group in by_release.items()
+    ]
+    if artists:
+        artist_times = mb_cache.artist_fetch_times()
+        candidates += [
+            _Due(mbid, _last_look(mbid, artist_times), artist=True) for mbid in sorted(artists)
+        ]
+    # A stamp in the FUTURE — a NAS clock corrected backwards by NTP — reads as
+    # due rather than as fresh for however long the clock is out, so the worst
+    # a bad clock can do here is cost a request. Same reading `mb_cache._fresh`
+    # takes.
+    due = [
+        item
+        for item in candidates
+        if item.last is None or not timedelta(0) <= now - item.last < recheck_after
+    ]
+    due.sort(key=lambda item: item.last or _NEVER)
+    return due
 
 
 def is_ignored(album: Album, ignored: Mapping[str, activity_store.IgnoredUpdate]) -> bool:

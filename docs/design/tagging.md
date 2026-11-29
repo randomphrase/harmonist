@@ -606,7 +606,9 @@ Settings level, since no spelling setting reaches an NFO, and no Structure, sinc
 an artist has no tracklist. **Apply** writes what was shown or nothing, as any
 reviewed write does: the update is judged again when it's pressed, and if the
 file or the answer has moved since the page was drawn, the page is drawn again
-instead.
+instead. The background update check finds one nobody went looking for, as it
+does an album's, and a new one is recorded in Activity by the albums' rules
+(#1072, [staying current](staying-current.md#the-background-update-check)).
 
 **A merge is written with the rest, never reviewed**, as a release's is (see
 [external services](external-services.md#merges-and-deletions)): it has already

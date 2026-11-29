@@ -32,7 +32,7 @@ and surviving the response.
 | `mb_cache.stored_release_group_editions(rg)` | browse | stored page only, **never fetches** — for the Library filters |
 | `mb_lookup.fetch_video_media(mbid)` | by id | no — the **sidecar** is its cache |
 | `mb_search.search_releases(artist, title)` | search | no, deliberately |
-| `mb_cache.fetch_artist(mbid)` | by id | **always fetches**, then stores the answer: each is the user asking now, and Identify writes what it gets (#981); the stored row dates the artist page's MB checked (#1022) |
+| `mb_cache.fetch_artist(mbid)` / `fetch_artist_async` | by id | **always fetches**, then stores the answer: each is the user asking now, or the background check looking again, and Identify writes what it gets (#981); the stored row dates the artist page's MB checked (#1022) and the check's queue (#1072). A page's read behind itself and the check go through `ArtistWork.refresh`, so readers asking at once share one request |
 | `mb_cache.stored_artist(mbid)` | by id | stored answer only, **never fetches** — for the artist page |
 | `mb_search.search_artists(name)` | search | no, deliberately |
 
@@ -59,7 +59,8 @@ before it exists.
   re-read control. Serving those a stored answer makes the button a silent
   no-op with nothing on screen to say why;
 - **going and looking IS the operation.** `gardener.sweep`, the background
-  update check, whose entire job is to find out whether MusicBrainz has moved.
+  update check, whose entire job is to find out whether MusicBrainz has moved,
+  for its releases and its identified artists alike (#1072).
   A stored answer would make it a no-op that costs nothing and reports nothing.
   This is the only read-only caller in that position, and it is not a licence
   for the next one: the test is whether the caller exists *to refresh the

@@ -24,6 +24,10 @@ _stop: contextvars.ContextVar[threading.Event | None] = contextvars.ContextVar(
 )
 
 
+class Stopped(Exception):
+    """The application stopped admitting work while a job was waiting on it."""
+
+
 def stopping() -> bool:
     event = _stop.get()
     return event is not None and event.is_set()

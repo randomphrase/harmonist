@@ -28,6 +28,8 @@ import hashlib
 import json
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
 
 from . import nfo_writer
 from .activity_store import CachedArtist
@@ -118,13 +120,22 @@ def judge(
     from `stored`, the answer stored under that ID. None when there is nothing
     to write, or nothing to judge with: a file that isn't identified, an
     artist never read, or a file the writer can't write."""
-    if file_mbid is None or held is None or stored is None:
+    if stored is None:
         return None
-    wanted = nfo_writer.mapped(stored.payload)
+    return _judged(file_mbid, held, stored.payload)
+
+
+def _judged(
+    file_mbid: str | None, held: Mapping[str, str | None] | None, answer: Mapping[str, Any]
+) -> Update | None:
+    """`judge` against an answer, stored or just read."""
+    if file_mbid is None or held is None:
+        return None
+    wanted = nfo_writer.mapped(answer)
     planned = nfo_writer.changes(held, wanted)
     if not planned:
         return None
-    answered = normal_mbid(str(stored.payload.get("id") or ""))
+    answered = normal_mbid(str(answer.get("id") or ""))
     merged_to = answered if answered is not None and answered != file_mbid else None
     return Update(
         tuple(
@@ -133,8 +144,8 @@ def judge(
         ),
         compared=len(wanted),
         merged_to=merged_to,
-        name=str(stored.payload.get("name") or ""),
-        disambiguation=str(stored.payload.get("disambiguation") or ""),
+        name=str(answer.get("name") or ""),
+        disambiguation=str(answer.get("disambiguation") or ""),
     )
 
 
@@ -163,6 +174,98 @@ def by_artist(
         levels = [level for level in (found.get(profile.key), update.significance) if level]
         found[profile.key] = max(levels, key=ranked) if levels else None
     return found
+
+
+@dataclass(frozen=True)
+class News:
+    """An artist's update that a read found new (#1072): what Activity records,
+    against the artist's page."""
+
+    key: str
+    label: str
+    significance: Significance
+
+
+def version(answer: Mapping[str, Any]) -> str | None:
+    """A short name for one answer about an artist, as `gardener.release_version`
+    is for a release: a hash of the answer as it's stored. None when it won't
+    serialise, so it can't be named."""
+    try:
+        blob = json.dumps(answer, sort_keys=True)
+    except TypeError, ValueError:
+        return None
+    return hashlib.sha256(blob.encode()).hexdigest()[:16]
+
+
+class Judgements:
+    """Which answer each identified file was last judged against for news, and
+    how far its update reached then (#1072).
+
+    Only a read can say something new, so a read judges each file with the ID
+    it asked about against the answer stored before it and the one it kept.
+    An update is news when it appears: the file agreed with the answer before,
+    and doesn't with the one now. One already waiting isn't news when
+    MusicBrainz moves again, and with nothing stored before, nothing says
+    MusicBrainz moved, as for albums (`gardener._is_news`). There's no
+    Settings level for an artist, so that's the whole rule.
+
+    Two reads can keep the same change: ↻ asks on its own behalf rather than
+    sharing the page's read. So each judgement also claims the answer it was
+    made against, and a file already judged against it isn't judged again;
+    one judged since against an answer newer than this read's baseline takes
+    that judgement as its earlier verdict. Held in memory by the artist
+    runtime and used on its event loop only, with no await between a read
+    keeping its answer and claiming it, so claims are made in the order the
+    answers were kept. A restart forgets the claims and judges from the stored
+    answer, as an album's check does from its stored release.
+    """
+
+    def __init__(self) -> None:
+        self._judged: dict[Path, tuple[str, Significance | None]] = {}
+
+    def news(
+        self,
+        profiles: Iterable[Profile],
+        before: Mapping[str, Any] | None,
+        after: Mapping[str, Any],
+    ) -> News | None:
+        """The update among `profiles` that a read finds new, at the furthest
+        level among those files, or None. `before` is the answer stored under
+        their ID before the read, None if there was none, and `after` the one
+        the read kept."""
+        kept = version(after)
+        baseline = version(before) if before is not None else None
+        if kept is None:
+            return None
+        found: list[tuple[Profile, Significance]] = []
+        for profile in profiles:
+            now = _level(profile, after)
+            seen = self._judged.get(profile.path)
+            self._judged[profile.path] = (kept, now)
+            if seen is not None and seen[0] == kept:
+                continue  # another read judged this file against this answer
+            if seen is not None and seen[0] != baseline:
+                earlier = seen[1]
+            elif before is None or baseline == kept:
+                continue  # no baseline, or nothing moved
+            else:
+                earlier = _level(profile, before)
+            if now is not None and earlier is None:
+                found.append((profile, now))
+        if not found:
+            return None
+        first = found[0][0]
+        return News(
+            first.key,
+            first.name or first.path.parent.name,
+            max((level for _, level in found), key=ranked),
+        )
+
+
+def _level(profile: Profile, answer: Mapping[str, Any]) -> Significance | None:
+    held = dict(profile.held) if profile.held is not None else None
+    update = _judged(profile.mbid, held, answer)
+    return update.significance if update is not None else None
 
 
 def level_of(

@@ -521,6 +521,20 @@ def continued(action_id: str | None) -> Iterator[str]:
         _current_action.reset(token)
 
 
+@contextmanager
+def outside_action() -> Iterator[None]:
+    """Record something that happened during an action but isn't part of its
+    outcome, such as an update the artist page's ↻ reads (#1072). It changed
+    nothing, so there's nothing to correlate or revert, and History hangs a
+    write's changes off the Activity entry sharing its action: inside the
+    action, the observation could take the write's row."""
+    token = _current_action.set(None)
+    try:
+        yield
+    finally:
+        _current_action.reset(token)
+
+
 def current_action() -> str | None:
     """The action id in scope, or None outside one."""
     return _current_action.get()
@@ -1923,6 +1937,38 @@ def release_fetch_times(inc: str) -> dict[str, datetime]:
             # so it reads as never-fetched and gets asked about. Same direction
             # as an unparseable payload in `cached_release`: go and look.
             log.warning("activity_store: unreadable fetched_at for %s", mbid, extra=_QUIET_MIRROR)
+    return times
+
+
+def artist_fetch_times() -> dict[str, datetime]:
+    """When each stored artist was last read from MusicBrainz: the same clock
+    `release_fetch_times` is for releases, so identified artists share the
+    background check's queue (#1072). Every row's timestamp and none of their
+    payloads, in one query.
+
+    An empty dict on failure, for the reason `release_fetch_times` gives: every
+    artist then reads as due, which costs requests rather than skipping one.
+    """
+    try:
+        with _LOCK:
+            conn = _ensure()
+            rows = conn.execute("SELECT mbid, fetched_at FROM mb_artist_cache").fetchall()
+    except sqlite3.Error:
+        log.exception(
+            "activity_store artist_fetch_times() failed — the background update "
+            "check will treat every identified artist as due",
+            extra=_QUIET_MIRROR,
+        )
+        return {}
+    times: dict[str, datetime] = {}
+    for mbid, stamp in rows:
+        try:
+            times[mbid] = datetime.fromisoformat(stamp)
+        except ValueError, TypeError:
+            # Read as never read, so it's asked about: the direction a cache miss takes.
+            log.warning(
+                "activity_store: unreadable fetched_at for artist %s", mbid, extra=_QUIET_MIRROR
+            )
     return times
 
 

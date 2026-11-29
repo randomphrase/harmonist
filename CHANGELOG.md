@@ -14,6 +14,10 @@ versions follow [semantic versioning](https://semver.org).
   ranked like an album's update, with **Apply updates**; the Artists page can
   filter by it. An artist page last read over an hour ago reads MusicBrainz
   again once it's open, as an album page does (#1054).
+- **The background update check covers identified artist NFOs too**, a few
+  with the albums every ten minutes, and a newly found artist update is added
+  to Activity Log, as an album's is, whether the check, the artist's page or
+  its ↻ found it (#1072).
 
 ### Changed
 

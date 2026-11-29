@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import hashlib
 import html
 import json
@@ -21,7 +22,7 @@ from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
-from functools import wraps
+from functools import partial, wraps
 from inspect import signature
 from pathlib import Path
 from typing import Annotated, Any, Literal, Protocol, get_args
@@ -3482,15 +3483,56 @@ def _fetch_artist(mbid: str) -> Mapping[str, Any]:
         raise _NoArtist("Couldn't read MusicBrainz. Try again later.") from exc
 
 
-async def _fetch_artist_async(mbid: str, work: artist_work.ArtistWork) -> Mapping[str, Any]:
-    """The same live lookup, with its cache write on aiosqlite's worker."""
+async def _fetch_artist_async(
+    mbid: str,
+    work: artist_work.ArtistWork,
+    announcing: Sequence[artist_nfo.Profile] | None = None,
+) -> Mapping[str, Any]:
+    """The same live lookup, with its cache write on aiosqlite's worker.
+
+    `announcing` are the files carrying the ID that ↻ reads the artist again
+    for: what the answer says that they don't is recorded in Activity if this
+    read brought it, as the page's read behind itself records (#1072). Identify
+    passes none, since it writes what it reads."""
     try:
-        return await mb_cache.fetch_artist_async(mbid, work.store)
+        if announcing is None:
+            return await mb_cache.fetch_artist_async(mbid, work.store)
+        answer, news = await _observe_artist(work, mbid, announcing)
     except mb_lookup.ArtistNotFoundError as exc:
         raise _NoArtist("MusicBrainz has no artist with this ID.") from exc
     except mb_lookup.MBError as exc:
         log.warning("could not read MusicBrainz artist %s: %s", mbid, exc, extra=_LOG_ONLY)
         raise _NoArtist("Couldn't read MusicBrainz. Try again later.") from exc
+    if news is not None:
+        await work.io.run(partial(gardener.record_artist_update, news))
+    return answer
+
+
+async def _observe_artist(
+    work: artist_work.ArtistWork, mbid: str, profiles: Sequence[artist_nfo.Profile]
+) -> tuple[Mapping[str, Any], artist_updates.News | None]:
+    """Read the artist `mbid` now, keep the answer, and judge what it says
+    that `profiles`, the files carrying the ID, don't (#1072): against the
+    answer stored before the read and the one kept, so only an update this
+    read brought is news, and it's claimed so no other read announces it."""
+    before = await work.io.run(lambda: _stored_answer(mbid))
+    answer = await mb_cache.fetch_artist_async(mbid, work.store)
+    # No await between keeping the answer and claiming what it says, so reads
+    # keeping the same change claim it in the order they kept it, and only the
+    # first announces it (`artist_updates.Judgements`).
+    return answer, work.judgements.news(profiles, before, answer)
+
+
+def _stored_answer(mbid: str) -> Mapping[str, Any] | None:
+    """The answer stored for `mbid` before a read: what the read's news is
+    judged from."""
+    try:
+        stored = mb_cache.stored_artist(mbid)
+    except activity_store.StoreUnavailableError:
+        # The store has logged it. Without a baseline nothing is news, which
+        # is the direction an update check fails in: under-reporting.
+        return None
+    return stored.payload if stored is not None else None
 
 
 #: What an answer says when a biography lookup failed rather than found none.
@@ -3571,40 +3613,123 @@ def _update_inputs(
     return profile, data, artist_updates.judge(profile.mbid, held, stored)
 
 
-def _artist_due(request: Request, artist_key: str) -> str | None:
-    """The ID an artist page's read behind it should ask about (#1054): the
-    page's identified artist, while its stored answer is missing or past the
-    TTL. None once it isn't, so a second read inside the TTL asks nobody, and
-    None where the store can't say, as the page then has no date to judge."""
-    profile = _nfo_inventory(request).for_artist(artists.page_key(artist_key)).profile
+def _artist_due(
+    request: Request, artist_key: str
+) -> tuple[str, tuple[artist_nfo.Profile, ...]] | None:
+    """The ID an artist page's read behind it should ask about (#1054), with
+    the page's files carrying it, which the read judges (#1072): the page's
+    identified artist, while its stored answer is missing or past the TTL.
+    None once it isn't, so a second read inside the TTL asks nobody, and None
+    where the store can't say, as the page then has no date to judge."""
+    inventory = _nfo_inventory(request)
+    profile = inventory.for_artist(artists.page_key(artist_key)).profile
     if profile is None or profile.mbid is None:
         return None
     try:
-        return profile.mbid if mb_cache.artist_due(profile.mbid) else None
+        due = mb_cache.artist_due(profile.mbid)
     except activity_store.StoreUnavailableError:
         return None
+    return (profile.mbid, inventory.by_key.get(profile.key, ())) if due else None
+
+
+async def _shared_artist_read(
+    work: artist_work.ArtistWork,
+    mbid: str,
+    profiles: Sequence[artist_nfo.Profile],
+    *,
+    due: Callable[[], bool] | None,
+    announce: bool,
+) -> artist_updates.News | None:
+    """Read the artist `mbid` from MusicBrainz through the shared read (#1051):
+    the read behind an artist page, and the background update check's (#1072).
+    Readers asking at once share one request, whoever started it, and none
+    cancels it by going away. MusicBrainz alone: filling an NFO in is ↻'s.
+
+    The read judges `profiles`, the files carrying the ID, and claims what's
+    new (`_observe_artist`). `announce` records it in Activity at once, as the
+    page's read does; the update check passes False, records it in its digest,
+    and gets it back from here. Only the reader that started the read gets its
+    news back: one that joined finds it recorded by the reader that started it.
+
+    `due` is asked again once the read is admitted, since another reader may
+    have only just finished; None always asks, as the update check does, whose
+    job is to look again.
+
+    Raises `mb_lookup.MBError` (an `ArtistNotFoundError` for a 404) or
+    `TimeoutError`, which every reader reports for itself, and
+    `artist_work.Stopping` or a cancellation once the runtime stops.
+    """
+    found: list[artist_updates.News] = []
+
+    async def read() -> None:
+        async with asyncio.timeout(artist_work.LOOKUP_SECONDS):
+            if due is not None and not await work.io.run(due):
+                return
+            _answer, news = await _observe_artist(work, mbid, profiles)
+        if news is None:
+            return
+        found.append(news)
+        if announce:
+            await work.io.run(partial(gardener.record_artist_update, news))
+
+    await work.refresh(mbid, read, quiet=(mb_lookup.MBError, TimeoutError))
+    return found[0] if found else None
+
+
+def _artist_check(
+    work: artist_work.ArtistWork, inventory: artist_nfo.Inventory
+) -> gardener.Artists:
+    """The identified artists the background update check may ask about, and
+    how its worker thread reads one (#1072): through the shared read on the
+    artist runtime's loop, so it and a page visit share one request. The read
+    judges the files carrying the ID as the scan the check started from found
+    them, and what's new comes back for the check's digest.
+
+    Shutdown stops the runtime before the check's pool, which refuses the read
+    or cancels it part-way: `background.Stopped`, which ends the pass.
+    """
+
+    def read(mbid: str) -> artist_updates.News | None:
+        future = asyncio.run_coroutine_threadsafe(
+            _shared_artist_read(
+                work, mbid, inventory.by_key.get(mbid, ()), due=None, announce=False
+            ),
+            work.loop,
+        )
+        try:
+            return future.result()
+        except (artist_work.Stopping, concurrent.futures.CancelledError) as exc:
+            raise background.Stopped from exc
+
+    return gardener.Artists(
+        frozenset(profile.mbid for profile in inventory.profiles if profile.mbid is not None),
+        read,
+    )
 
 
 async def _check_artist(request: Request, artist_key: str) -> str | None:
     """Read an artist again behind its page, as an album comparison's
     `?check=1` does (#387, #1054), and return why it couldn't, for the page to
-    say beside the answer it still shows. A failure stores nothing."""
+    say beside the answer it still shows. A failure stores nothing. An update
+    the read brings is recorded in Activity, as an album page's read records
+    one (#1024, #1072)."""
     mbid: str | None = None
     async with _artist_runtime(request) as work:
         try:
-            mbid = await work.io.run(lambda: _artist_due(request, artist_key))
-            if mbid is None:
+            due = await work.io.run(lambda: _artist_due(request, artist_key))
+            if due is None:
                 return None
+            mbid, profiles = due
             asked = mbid
-
-            async def read() -> None:
-                async with asyncio.timeout(artist_work.LOOKUP_SECONDS):
-                    # Recheck after admission: another reader may have finished
-                    # between this page's initial due check and the shared task.
-                    if await work.io.run(lambda: mb_cache.artist_due(asked)):
-                        await mb_cache.fetch_artist_async(asked, work.store)
-
-            await work.refresh(asked, read)
+            await _shared_artist_read(
+                work,
+                asked,
+                profiles,
+                # Another reader may have finished between this page's due
+                # check and the shared read's admission.
+                due=lambda: mb_cache.artist_due(asked),
+                announce=True,
+            )
         except artist_work.Stopping:
             return "Harmonist is stopping"
         except TimeoutError:
@@ -3630,12 +3755,19 @@ async def _gather_artist(
         profile, data, lacks_biography, lacks_picture = await work.io.run(
             lambda: _artist_inputs(request, artist_key, file)
         )
+        # ↻ records an update its read brings for any file carrying the ID
+        # (#1072). Identify writes what it reads, so it has nothing to record.
+        announcing = (
+            None
+            if requested is not None
+            else await work.io.run(lambda: _nfo_inventory(request).by_key.get(profile.key, ()))
+        )
     mbid = requested or profile.mbid
     if mbid is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "this NFO isn't identified")
     answer, filled = await artist_fill.fill(
         mbid,
-        lambda: _fetch_artist_async(mbid, work),
+        lambda: _fetch_artist_async(mbid, work, announcing),
         lacks_biography=lacks_biography,
         lacks_picture=lacks_picture,
         asking=_asking(request.app.state.cfg),
@@ -3927,7 +4059,12 @@ def _update_check_if_idle(
 
     def _run() -> None:
         try:
-            gardener.sweep(scan_runner.albums())
+            # Identified artists share the pass's queue, read through the app's
+            # artist runtime (#1072). An embedder running without the ASGI
+            # lifespan has no runtime, and no timer to start this either.
+            work: artist_work.ArtistWork | None = getattr(app.state, "artist_work", None)
+            checked = _artist_check(work, scan_runner.nfo_inventory()) if work is not None else None
+            gardener.sweep(scan_runner.albums(), artists=checked)
         except Exception:
             # Boundary catch: the pass already absorbs the failures it expects
             # — a fetch that errors, a file it cannot read — so anything

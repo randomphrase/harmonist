@@ -143,6 +143,33 @@ first, lets read-only passes stop between albums, and finishes each accepted
 write through its audit, history and library refresh. The next queued album
 waits for another run. Synchronous file and provider calls retain their worker
 until they actually return; cancelling an await cannot create spare capacity.
+An artist's read belongs to the artist runtime, which shutdown stops before
+the job pool, so a pass waiting on one ends there rather than outliving it.
+
+**Identified artists share the check** (#1072). An artist NFO's update is
+worked out as an album's is ([tagging](tagging.md#artist-nfos)), so finding
+one nobody went looking for needs the same pass. Artists and albums are due by
+one clock, when each was last read, and one slice covers both: the rate stays
+the albums' rate rather than gaining a second, and neither waits behind the
+other. Identified NFOs are few beside albums, and an artist is one request,
+MusicBrainz alone. Its picture is fetched only when the user asks, since
+fanart.tv's terms rule out a pass over every artist.
+
+**A visit and the check share one read.** An artist page reads its artist
+behind itself once the answer is past the TTL
+([external services](external-services.md#the-cache)). The check and a visit
+asking about the same artist at once spend one request between them, whoever
+started it, and the read belongs to the artist runtime, so neither cancels the
+other's answer by going away.
+
+**The read announces, not its reader.** What's new is judged against the
+answer stored before the read and the one kept after it, and only the read
+holds both. So each read judges the files carrying the artist's ID and claims
+what it found, and the artist page's read and its ↻ record that as an album
+page's read does, while the check records its own finds in its digest. ↻ asks
+on its own behalf rather than sharing the page's read, so two reads can keep
+the same change; the claim lets only the first to keep it announce it, as
+acceptance does for two checks of one album.
 
 ### Applying without asking
 
@@ -248,6 +275,8 @@ fetched, so the check needs no queue of its own: the longest-unchecked albums go
 first, and anything checked in the last week is skipped. A merged or deleted
 release leaves no fresh row under the ID it was asked for, so the check also
 remembers what it has asked this session, or it would ask about those every time.
+An artist's answer is kept under the ID its file carries as well as a merge's
+new one (#1054), so only an artist MusicBrainz has no record of needs that.
 
 **The rate is derived from a goal, not chosen** (#349). A full pass over
 everything due should take about a day, so each ten-minute tick takes that
@@ -274,8 +303,9 @@ request budget, and albums that have waited a week can wait ten more minutes.
 album to learn the same thing. The run of failures is counted across ticks: with
 only a few albums per tick, a count that reset every tick could never reach the
 limit. Once reached, each tick stops at its first failure until something
-succeeds. A 404 isn't a failure, since it's an answer; otherwise a library with a
-few deleted releases would end every pass early.
+succeeds. Releases and artists share the run, since either failing is
+MusicBrainz not answering. A 404 isn't a failure, since it's an answer; otherwise
+a library with a few deleted releases would end every pass early.
 
 ### What gets recorded
 
@@ -305,7 +335,8 @@ less worth recording than one below it.
 asked for. The album page's refresh is a live check like the background one,
 and an update it turns up is recorded by the same rules; leaving it out would
 lose the update for good, because by the time the background check reached
-the album it would no longer be new. An answer served from the cache, at
+the album it would no longer be new. An artist page's read behind itself and
+its ↻ are live checks too (#1072). An answer served from the cache, at
 startup, after a rescan or on a page view, says nothing new about MusicBrainz,
 and a payload identical to the stored one says nothing either, so opening an
 album records nothing however often it's opened. Two checks fetching the same

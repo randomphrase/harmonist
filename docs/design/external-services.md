@@ -45,10 +45,11 @@ while everything above it still works.
 
 An artist's answer is kept as a release's is (#1022, #1054), and the same rules
 below decide who is served it. Identify and the artist page's ↻ are the user
-asking now, so they always ask, and Identify writes what comes back. Everything
-else reads the stored answer: the artist page's **MB checked** date, why an NFO
-has no biography, and the update an NFO is judged to have, which **Apply
-updates** writes as a reviewed write. #981 first stored artists for a review
+asking now, so they always ask, and Identify writes what comes back. The
+background update check always asks too, as it does about a release, since
+looking again is its job (#1072). Everything else reads the stored answer: the
+artist page's **MB checked** date, why an NFO has no biography, and the update
+an NFO is judged to have, which **Apply updates** writes as a reviewed write. #981 first stored artists for a review
 step, and dropped the store with it; this one has those readers instead.
 Searching artists by name isn't stored, as
 searching releases isn't. A lookup asks for the artist's links too, in the same
@@ -72,10 +73,12 @@ and those redraws only draw what's stored: a failed read stores nothing, so the
 answer would still be past the TTL, and each redraw would spend a request nobody
 asked for.
 
-Simultaneous visits to the same artist share that passive read (#1051). Its
-answer belongs to all those readers, so one page disappearing does not cancel
-another's lookup. An explicit Refresh still requests a new answer. A reviewed
-artist update checks the stored answer again after waiting for write capacity:
+Simultaneous visits to the same artist share that passive read (#1051), and so
+does the background update check (#1072): a visit and the check asking at once
+spend one request. Its answer belongs to all those readers, so one page
+disappearing does not cancel another's lookup. An explicit Refresh still
+requests a new answer. A reviewed artist update checks the stored answer again
+after waiting for write capacity:
 the lock protects the file, but cannot make an older provider answer current.
 
 **Who is served a stored answer:**
