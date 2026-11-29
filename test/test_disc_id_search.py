@@ -4,14 +4,13 @@ import json
 import shutil
 from unittest.mock import Mock
 
-import musicbrainzngs
 import mutagen
 import pytest
 from bs4 import BeautifulSoup
 from mutagen.id3 import COMM, ID3
 from mutagen.mp4 import MP4
 
-from harmonist import disc_ids, formats, mb_search, scanner, sidecar
+from harmonist import disc_ids, formats, mb_client, mb_search, scanner, sidecar
 from harmonist.formats.types import ScanFields
 from harmonist.models import FoundBy, Sidecar
 from harmonist.web import main
@@ -82,12 +81,12 @@ def lookup(monkeypatch, releases=(), side_effect=None):
             }
         },
     )
-    monkeypatch.setattr("musicbrainzngs.get_releases_by_discid", mock)
+    monkeypatch.setattr("harmonist.mb_client.get_releases_by_discid", mock)
     return mock
 
 
 def not_found():
-    return musicbrainzngs.ResponseError(cause=Mock(code=404))
+    return mb_client.NotFoundError("HTTP 404")
 
 
 # ---------------------------------------------------------------- the disc ID
@@ -211,8 +210,8 @@ def test_a_disc_nobody_has_submitted_is_an_empty_answer(monkeypatch):
 @pytest.mark.parametrize(
     "failure",
     [
-        musicbrainzngs.ResponseError(cause=Mock(code=503)),
-        musicbrainzngs.NetworkError("offline"),
+        mb_client.ResponseError("HTTP 503"),
+        mb_client.NetworkError("offline"),
     ],
 )
 def test_a_failed_lookup_is_not_an_empty_answer(monkeypatch, failure):
@@ -288,7 +287,7 @@ def test_a_failed_lookup_is_reported_and_writes_nothing(client, cfg, monkeypatch
     sidecar.write(path, Sidecar())
     aid = scanner.scan(cfg.paths.music_dir)[0].id
     before = (path / ".harmonist.json").read_bytes()
-    lookup(monkeypatch, side_effect=musicbrainzngs.NetworkError("offline"))
+    lookup(monkeypatch, side_effect=mb_client.NetworkError("offline"))
 
     response = client.post(f"/manual/{aid}/disc-id", data={"automatic": "true"})
 

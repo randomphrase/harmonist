@@ -53,7 +53,7 @@ typecheck:
 template-lint:
 	python3 scripts/lint_templates.py
 
-# Do the installed packages still satisfy pyproject.toml? Installs nothing.
+# Do the installed packages match uv.lock? Installs nothing.
 deps-check:
 	@sh scripts/check_installed_deps.sh
 
@@ -61,7 +61,7 @@ deps-check:
 # environment is known to be current.
 check: deps-check lint format-check typecheck template-lint test
 
-# Browser smoke tests (opt-in): pip install -e .[e2e] && playwright install chromium webkit
+# Browser smoke tests: uv sync --locked --extra e2e; playwright install chromium webkit
 e2e:
 	RUN_E2E=1 pytest test/e2e/ -n 4 --dist loadscope --durations=30
 

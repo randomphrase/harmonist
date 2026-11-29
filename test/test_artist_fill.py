@@ -5,7 +5,6 @@ filled in beside it (#1020)."""
 from __future__ import annotations
 
 import asyncio
-import threading
 from dataclasses import replace
 from unittest.mock import ANY, AsyncMock
 
@@ -154,7 +153,7 @@ def pictures(monkeypatch):
 def reading(answer):
     """MusicBrainz answering with `answer`, which is kept, as it is in use."""
 
-    def read():
+    async def read():
         activity_store.store_artist(str(answer["id"]), answer)
         return answer
 
@@ -167,7 +166,7 @@ def fill(read, *, lacks_biography=False, lacks_picture=True):
         try:
             answer, filled = await artist_fill.fill(
                 MBID,
-                lambda: work.musicbrainz.run(read),
+                read,
                 lacks_biography=lacks_biography,
                 lacks_picture=lacks_picture,
                 asking=ASKING,
@@ -204,12 +203,12 @@ def test_fanart_tv_is_asked_while_musicbrainz_is(pictures):
     """fanart.tv needs only the ID, so MusicBrainz's answer isn't waited for.
     Asked one after the other, MusicBrainz would wait out its deadline here."""
     thumb, _on_commons, _fetch = pictures
-    asked = threading.Event()
+    asked = asyncio.Event()
     thumb.side_effect = lambda *args, **kwargs: asked.set()
 
-    def read():
-        assert asked.wait(timeout=5), "fanart.tv wasn't asked while MusicBrainz was"
-        return reading(LINKED)()
+    async def read():
+        await asyncio.wait_for(asked.wait(), timeout=5)
+        return await reading(LINKED)()
 
     fill(read)
     assert asked.is_set()
@@ -337,7 +336,7 @@ def test_when_musicbrainz_cant_be_read_nothing_else_is_waited_for(pictures):
     """The user is told at once, rather than when fanart.tv answers about an
     artist nothing will be written for."""
     thumb, _on_commons, _fetch = pictures
-    started, finished = threading.Event(), threading.Event()
+    started, finished = asyncio.Event(), asyncio.Event()
 
     async def slow(*args, **kwargs):
         started.set()
@@ -348,8 +347,8 @@ def test_when_musicbrainz_cant_be_read_nothing_else_is_waited_for(pictures):
 
     thumb.side_effect = slow
 
-    def read():
-        assert started.wait(timeout=5)
+    async def read():
+        await asyncio.wait_for(started.wait(), timeout=5)
         raise mb_lookup.MBError("down")
 
     with pytest.raises(mb_lookup.MBError):

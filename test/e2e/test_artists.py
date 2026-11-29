@@ -170,6 +170,9 @@ def test_artist_nfo_sections_and_disclosures_survive_background_refresh(
 ):
     page = browser_factory(engine).new_page(viewport={"width": width, "height": 900})
     page.goto(artists_server + f"/artist/{ALICE}")
+    # The passive read replaces Artist info. Measure the settled element, not
+    # a handle detached between Playwright resolving it and evaluating layout.
+    pw.expect(page.locator("#artist-check")).to_have_count(0)
     info = page.get_by_role("region", name="Artist info")
     row = info.locator("#artist-biography")
     pw.expect(row.locator("dt")).to_have_text("Biography")

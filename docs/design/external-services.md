@@ -23,6 +23,19 @@ bytes**. That settles several things at once:
   what they selected, never by library size
   ([principles](principles.md#spend-musicbrainzs-budget-carefully)).
 
+The budget belongs to the application, shared by interactive lookups and
+background album jobs. Native async HTTP makes a cancelled artist lookup stop
+waiting without keeping a network worker alive; it does not increase the
+service's throughput. Redirects and retries spend that same budget. The client
+outlives accepted writes so shutting down cannot strand a write waiting for
+its metadata. Existing synchronous album callers bridge to that client until
+their own call chains become async.
+
+JSON is adapted at the boundary to the dictionary shape existing tag readers
+and stored snapshots understand. Changing transport need not invalidate all
+cached releases or change tagging policy at the same time; native JSON reader
+semantics, including richer alias evidence, remain a separate migration (#690).
+
 ### The cache
 
 Releases fetched by ID are stored in `activity.db` and reused for an hour. The
@@ -227,10 +240,10 @@ images the archive could hold (#909).
   MusicBrainz and any retries (#1040). A slow optional provider must not hold
   the action indefinitely, or discard a sibling's completed biography or
   picture. Without MusicBrainz establishing identity, nothing is written.
-  HTTP work belongs to the application lifespan; a synchronous MusicBrainz
-  call retains its bounded worker slot until it really stops, even when its
-  caller has timed out. Otherwise repeated timeouts could create unbounded
-  outstanding work on a slow NAS.
+  HTTP work belongs to the application lifespan. Artist HTTP waits cancel
+  natively, including admission to MusicBrainz's shared budget, so repeated
+  timeouts cannot leave network workers running on a slow NAS. File and SQLite
+  work still drains before its owning runtime closes.
 - **fanart.tv needs a key, and Harmonist's is in its source.** A project key
   says which program is asking. It opens nothing that isn't public, and can't be
   kept secret anyway: every copy of Harmonist has to carry it, as every copy of

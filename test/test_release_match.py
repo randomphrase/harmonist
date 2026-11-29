@@ -7,13 +7,21 @@ from dataclasses import replace
 from datetime import timedelta
 from unittest.mock import Mock
 
-import musicbrainzngs
 import pytest
 from bs4 import BeautifulSoup
 from fastapi.testclient import TestClient
 from mutagen.mp4 import MP4
 
-from harmonist import activity_store, contributions, gardener, mb_cache, mb_lookup, scanner, sidecar
+from harmonist import (
+    activity_store,
+    contributions,
+    gardener,
+    mb_cache,
+    mb_client,
+    mb_lookup,
+    scanner,
+    sidecar,
+)
 from harmonist.config import Config, PathsConfig
 from harmonist.models import MismatchDismissal, Release, Sidecar
 from harmonist.web.main import _library_page_vars, create_app
@@ -182,7 +190,7 @@ def test_failed_group_browse_keeps_the_stored_one(monkeypatch):
     monkeypatch.setattr(mb_lookup, "fetch_release", lambda mbid: current)
     monkeypatch.setattr(gardener, "refresh_flag", lambda a, r: gardener.Assessment(None, None, a))
     monkeypatch.setattr(
-        musicbrainzngs, "browse_releases", Mock(side_effect=musicbrainzngs.NetworkError("down"))
+        mb_client, "browse_releases", Mock(side_effect=mb_client.NetworkError("down"))
     )
     result = gardener.sweep([a], recheck_after=timedelta(0), limit=1)
     a = result.assessments[0].album
@@ -297,7 +305,7 @@ def test_provisional_cd_match_reopens_for_new_sibling_and_can_be_dismissed_again
             "release-count": 1 + len(siblings),
         }
     )
-    monkeypatch.setattr(musicbrainzngs, "browse_releases", browse)
+    monkeypatch.setattr(mb_client, "browse_releases", browse)
     old_page = _dismissal_panel(client)
     assert _dismiss(client, old_page).status_code == 200
     assert _dismissal_panel(client).select_one("input.release-accepted").has_attr("checked")
@@ -322,7 +330,7 @@ def test_toggling_the_mismatch_warning_is_not_reported(tmp_path, monkeypatch):
     current = release(("CD",))
     client, folder = _app(tmp_path, monkeypatch, current)
     monkeypatch.setattr(
-        musicbrainzngs,
+        mb_client,
         "browse_releases",
         Mock(side_effect=lambda **kw: {"release-list": [current], "release-count": 1}),
     )
@@ -357,7 +365,7 @@ def test_existing_sibling_gaining_source_evidence_renews_dismissal(client, monke
             "release-count": 3,
         }
     )
-    monkeypatch.setattr(musicbrainzngs, "browse_releases", browse)
+    monkeypatch.setattr(mb_client, "browse_releases", browse)
     old_page = _dismissal_panel(client)
     assert _dismiss(client, old_page).status_code == 200
     sibling["url-relation-list"] = release(urls=(URL,))["url-relation-list"]
@@ -372,7 +380,7 @@ def test_background_check_keeps_looking_after_provisional_dismissal(tmp_path, mo
     current = release(("CD",))
     client, folder = _app(tmp_path, monkeypatch, current)
     browse = Mock(return_value={"release-list": [current], "release-count": 1})
-    monkeypatch.setattr(musicbrainzngs, "browse_releases", browse)
+    monkeypatch.setattr(mb_client, "browse_releases", browse)
     assert _dismiss(client, _dismissal_panel(client)).status_code == 200
     albums = client.app.state.scan_runner.scan_now()
     monkeypatch.setattr(mb_lookup, "fetch_release", Mock(return_value=current))
@@ -393,7 +401,7 @@ def test_incomplete_or_failed_check_preserves_dismissal_without_offering_edits(c
     client, folder = client
     sibling = release(urls=(URL,), mbid="sibling")
     browse = Mock(return_value={"release-list": [release(), sibling], "release-count": 2})
-    monkeypatch.setattr(musicbrainzngs, "browse_releases", browse)
+    monkeypatch.setattr(mb_client, "browse_releases", browse)
     assert _dismiss(client, _dismissal_panel(client)).status_code == 200
     before = sidecar.read(folder).mismatch_dismissal
     for payload in (
@@ -405,7 +413,7 @@ def test_incomplete_or_failed_check_preserves_dismissal_without_offering_edits(c
         assert page.select_one("input.release-accepted").has_attr("checked")
         assert page.select_one('a[href$="/edit"]') is None
         assert _dismiss(client, page).status_code == 409
-    browse.side_effect = musicbrainzngs.NetworkError("offline")
+    browse.side_effect = mb_client.NetworkError("offline")
     page = _dismissal_panel(client)
     assert page.select_one('[role="alert"]') is not None
     assert sidecar.read(folder).mismatch_dismissal == before
@@ -455,7 +463,7 @@ def test_dismissal_roundtrip_rematch_and_conflicting_folders(tmp_path):
 def test_origin_change_clears_dismissal_but_same_origin_does_not(client, monkeypatch):
     client, folder = client
     browse = Mock(return_value={"release-list": [release(urls=(LABEL,))], "release-count": 1})
-    monkeypatch.setattr(musicbrainzngs, "browse_releases", browse)
+    monkeypatch.setattr(mb_client, "browse_releases", browse)
     # Establish the mismatch through another release's store link.
     browse.return_value["release-list"].append(release(urls=(RENAMED,), mbid="sibling"))
     browse.return_value["release-count"] = 2
@@ -478,7 +486,7 @@ def test_dismissal_writes_and_clears_every_folder_without_copying_other_decision
     assert second_sc is not None
     sidecar.write(second, replace(second_sc, notes="Second folder's note"))
     monkeypatch.setattr(
-        musicbrainzngs,
+        mb_client,
         "browse_releases",
         Mock(
             return_value={
@@ -510,7 +518,7 @@ def test_malformed_dismissal_is_reported(tmp_path, bad):
 def test_dont_warn_records_the_shown_release_once_and_can_be_taken_back(client, monkeypatch):
     client, folder = client
     monkeypatch.setattr(
-        musicbrainzngs,
+        mb_client,
         "browse_releases",
         Mock(
             return_value={
@@ -542,7 +550,7 @@ def test_panel_renders_both_sections_and_the_checkbox_reveals_one(client, monkey
     sibling = release(urls=(RENAMED,), mbid="sibling")
     current = release(urls=(LABEL,))
     browse = Mock(return_value={"release-list": [current, sibling], "release-count": 2})
-    monkeypatch.setattr(musicbrainzngs, "browse_releases", browse)
+    monkeypatch.setattr(mb_client, "browse_releases", browse)
     for accepted in (False, True):
         if accepted:
             sc = sidecar.read(folder)
@@ -580,7 +588,7 @@ def test_incomplete_check_flags_nothing_but_keeps_an_acceptance_reversible(clien
             "release-count": 3,
         }
     )
-    monkeypatch.setattr(musicbrainzngs, "browse_releases", browse)
+    monkeypatch.setattr(mb_client, "browse_releases", browse)
     for accepted in (False, True):
         if accepted:
             sc = sidecar.read(folder)
@@ -604,7 +612,7 @@ def test_dismissed_warning_with_nothing_to_add_stays_reversible(tmp_path, monkey
     assert sc is not None
     sidecar.write(folder, replace(sc, accepted_release_id=MBID))
     monkeypatch.setattr(
-        musicbrainzngs,
+        mb_client,
         "browse_releases",
         Mock(return_value={"release-list": [release(("CD",), urls=(URL,))], "release-count": 1}),
     )
@@ -622,7 +630,7 @@ def test_album_page_browse_is_stored_for_the_filters_without_another_request(cli
     client, _ = client
     sibling = release(urls=(RENAMED,), mbid="sibling")
     browse = Mock(return_value={"release-list": [sibling], "release-count": 1})
-    monkeypatch.setattr(musicbrainzngs, "browse_releases", browse)
+    monkeypatch.setattr(mb_client, "browse_releases", browse)
     client.get(f"/library/{MBID}/contributions/editions")
     assert browse.call_count == 1
     stored = mb_cache.stored_release_group_editions(release()["release-group"]["id"])
@@ -671,7 +679,7 @@ def test_update_check_browses_a_group_only_while_it_could_place_an_album(monkeyp
     monkeypatch.setattr(mb_lookup, "fetch_release", lambda mbid: fetches[mbid])
     monkeypatch.setattr(gardener, "refresh_flag", lambda a, r: gardener.Assessment(None, None, a))
     browse = Mock(return_value={"release-list": [], "release-count": 0})
-    monkeypatch.setattr(musicbrainzngs, "browse_releases", browse)
+    monkeypatch.setattr(mb_client, "browse_releases", browse)
     result = gardener.sweep(list(albums.values()), recheck_after=timedelta(0), limit=len(names))
     observed = {a.album.revision: a.album for a in result.assessments}
     albums = {name: observed.get(a.revision, a) for name, a in albums.items()}

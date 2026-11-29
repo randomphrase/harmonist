@@ -1,7 +1,6 @@
 """The public demo exercises the real artist inventory and exclusion rules."""
 
 import asyncio
-from functools import partial
 
 import pytest
 
@@ -153,7 +152,7 @@ def test_the_demos_pictures_come_from_each_source_and_never_for_real(tmp_path):
             for mbid in (wyld, satellites, mouse_rat):
 
                 async def read(mbid: str = mbid):
-                    return await work.musicbrainz.run(partial(demo.fetch_artist, mbid))
+                    return await demo.fetch_artist_async(mbid)
 
                 _, found[mbid] = await artist_fill.fill(
                     mbid,

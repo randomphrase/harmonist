@@ -5,13 +5,12 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from harmonist import activity_store, mb_cache, mb_lookup
 from harmonist.artist_store import ArtistStore
-from harmonist.async_workers import Workers
 
 
 @pytest.mark.parametrize("database", ["file", "memory", "memory-name", "fallback"])
@@ -111,24 +110,22 @@ def test_async_artist_fetch_is_live_and_stores_under_both_ids(tmp_path, monkeypa
     one asked about, where a file still naming it finds it (#1054)."""
     activity_store.init(tmp_path / "activity.db")
     activity_store.store_artist("old", {"id": "old", "name": "Stale"})
-    read = Mock(return_value={"id": "merged", "name": "Live"})
-    monkeypatch.setattr(mb_lookup, "fetch_artist", read)
+    read = AsyncMock(return_value={"id": "merged", "name": "Live"})
+    monkeypatch.setattr(mb_lookup, "fetch_artist_async", read)
 
     async def run():
-        workers = Workers(1, "test-mb")
         store = ArtistStore()
         try:
-            assert await mb_cache.fetch_artist_async("old", workers, store) == read.return_value
+            assert await mb_cache.fetch_artist_async("old", store) == read.return_value
             merged = activity_store.cached_artist("merged")
             assert merged is not None and merged.payload == read.return_value
             previous = activity_store.cached_artist("old")
             assert previous is not None and previous.payload == read.return_value
             read.side_effect = mb_lookup.MBError("unavailable")
             with pytest.raises(mb_lookup.MBError, match="unavailable"):
-                await mb_cache.fetch_artist_async("missing", workers, store)
+                await mb_cache.fetch_artist_async("missing", store)
             assert activity_store.cached_artist("missing") is None
         finally:
-            await workers.close()
             await store.close()
 
     asyncio.run(run())
@@ -139,7 +136,7 @@ def test_async_store_connection_failure_is_loud_and_does_not_fail_the_lookup(
     tmp_path, monkeypatch, caplog
 ):
     activity_store.init(tmp_path / "activity.db")
-    monkeypatch.setattr(mb_lookup, "fetch_artist", Mock(return_value={"id": "artist"}))
+    monkeypatch.setattr(mb_lookup, "fetch_artist_async", AsyncMock(return_value={"id": "artist"}))
     monkeypatch.setattr(
         activity_store,
         "open_artist_connection",
@@ -147,13 +144,11 @@ def test_async_store_connection_failure_is_loud_and_does_not_fail_the_lookup(
     )
 
     async def run():
-        workers = Workers(1, "test-mb")
         store = ArtistStore()
         try:
-            assert await mb_cache.fetch_artist_async("artist", workers, store) == {"id": "artist"}
+            assert await mb_cache.fetch_artist_async("artist", store) == {"id": "artist"}
             await store.keep_lookups("artist", biography={"status": "missing"}, picture=None)
         finally:
-            await workers.close()
             await store.close()
 
     asyncio.run(run())

@@ -32,7 +32,6 @@ class ArtistWork:
     def __init__(self) -> None:
         self.http = httpx.AsyncClient(timeout=httpx.Timeout(10.0), follow_redirects=True)
         self.io = Workers(4, "artist-files")
-        self.musicbrainz = Workers(2, "artist-musicbrainz")
         self.store = ArtistStore()
         self._writes = Workers(2, "artist-write")
         self._write_slots = asyncio.Semaphore(2)
@@ -167,9 +166,6 @@ class ArtistWork:
             await asyncio.gather(*pending, return_exceptions=True)
         if self._accepted:
             await asyncio.gather(*self._accepted, return_exceptions=True)
-        # Running sync lookups retain their slots until they actually stop;
-        # don't close their event loop while they can still record a result.
-        await self.musicbrainz.close()
         await self.io.close()
         await self._writes.close()
         await self.store.close()

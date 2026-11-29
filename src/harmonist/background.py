@@ -15,7 +15,7 @@ from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
-from . import album_writes
+from . import album_writes, mb_client
 from .models import Album
 
 log = logging.getLogger(__name__)
@@ -53,6 +53,7 @@ class Jobs:
         self._pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="harmonist-job")
         self._write_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="album-write")
         self.writes = album_writes.Owner()
+        self.musicbrainz: mb_client.Client | None = None
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._active: set[str] = set()
@@ -85,6 +86,7 @@ class Jobs:
             context = contextvars.Context()
             context.run(_stop.set, self._stop)
             context.run(album_writes._owner.set, self.writes)
+            context.run(mb_client._current.set, self.musicbrainz)
             self._active.add(name)
             try:
                 pool = self._write_pool if writing else self._pool

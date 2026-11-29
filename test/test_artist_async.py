@@ -22,7 +22,7 @@ from harmonist import (
 from harmonist.activity_store import Source
 from harmonist.async_workers import Workers
 from harmonist.web import artist_work
-from test.test_artist_fill import ASKING, FOUND, JPEG, LINKED, MBID, MERGED, reading
+from test.test_artist_fill import ASKING, FOUND, JPEG, LINKED, MBID, MERGED
 from test.test_artist_web import artist_client
 
 __all__ = ["artist_client"]
@@ -275,7 +275,7 @@ def test_shutdown_cancels_pending_lookups_and_refuses_new_work():
     asyncio.run(run())
 
 
-def test_identity_timeout_returns_without_waiting_for_the_sync_worker_or_writing(
+def test_identity_timeout_cancels_the_native_lookup_without_writing(
     artist_client,
     monkeypatch,
 ):
@@ -294,14 +294,16 @@ def test_identity_timeout_returns_without_waiting_for_the_sync_worker_or_writing
         work = artist_work.ArtistWork()
         app.state.artist_work = work
         entered = asyncio.Event()
-        release = threading.Event()
+        cancelled = asyncio.Event()
 
-        def read(mbid):
-            loop.call_soon_threadsafe(entered.set)
-            assert release.wait(10)
-            return {"id": mbid, "name": "Carol"}
+        async def read(mbid):
+            entered.set()
+            try:
+                await asyncio.Future()
+            finally:
+                cancelled.set()
 
-        monkeypatch.setattr(mb_lookup, "fetch_artist", read)
+        monkeypatch.setattr(mb_lookup, "fetch_artist_async", read)
         try:
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=app),
@@ -316,7 +318,7 @@ def test_identity_timeout_returns_without_waiting_for_the_sync_worker_or_writing
                 response = await asyncio.wait_for(request, 5)
                 assert "30 seconds" in response.text
                 assert path.read_bytes() == b""
-                release.set()
+                assert cancelled.is_set()
                 await work.close()
                 assert path.read_bytes() == b"", "a late MusicBrainz result must never write"
                 assert not [
@@ -325,7 +327,6 @@ def test_identity_timeout_returns_without_waiting_for_the_sync_worker_or_writing
                     if e.message.startswith("nfo.write")
                 ]
         finally:
-            release.set()
             await work.close()
 
     asyncio.run(run())
@@ -365,7 +366,7 @@ def test_optional_deadline_keeps_a_completed_biography_and_does_not_fall_back(
             task = asyncio.create_task(
                 artist_fill.fill(
                     MBID,
-                    lambda: work.musicbrainz.run(reading(LINKED)),
+                    AsyncMock(return_value=LINKED),
                     lacks_biography=True,
                     lacks_picture=True,
                     asking=ASKING,
@@ -594,9 +595,8 @@ def test_cancelled_request_drains_a_queued_sqlite_observation_before_its_write(
                     browser.post(f"/artist/{key}/identify", data={"file": key, "artist": MBID})
                 )
                 await wait(entered)
-                # Neither the event loop nor a MusicBrainz worker is occupied by SQLite.
+                # SQLite does not occupy the event loop while its worker waits.
                 assert (await browser.get("/healthz")).status_code == 200
-                assert await work.musicbrainz.run(lambda: "free") == "free"
                 request.cancel()
                 with pytest.raises(asyncio.CancelledError):
                     await request

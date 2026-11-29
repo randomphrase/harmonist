@@ -818,7 +818,7 @@ SWEEP_TICK = timedelta(minutes=10)
 #: here, where the reason is written down.
 _TICK_FETCH_BUDGET = 0.5
 
-#: Seconds one MusicBrainz request occupies. Not a limiter — `musicbrainzngs`
+#: Seconds one MusicBrainz request occupies. Not a limiter — the shared client
 #: owns the actual 1 req/s floor — just the figure `_slice_size` costs a fetch
 #: at when deciding how many fit in a tick.
 _SECONDS_PER_FETCH = 1.0

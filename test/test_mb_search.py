@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import musicbrainzngs
 import pytest
 
+from harmonist import mb_client
 from harmonist.mb_search import MBSearchError, release_query, search_releases
 
 
@@ -25,7 +25,7 @@ def test_returns_results_with_expected_fields(monkeypatch):
             },
         ]
     }
-    monkeypatch.setattr(musicbrainzngs, "search_releases", lambda **kw: response)
+    monkeypatch.setattr(mb_client, "search_releases", lambda **kw: response)
     results, _ = search_releases("The Beatles", "Abbey Road")
     assert len(results) == 1
     r = results[0]
@@ -51,7 +51,7 @@ def test_query_uses_lucene_field_syntax(monkeypatch):
         seen.update(kw)
         return {"release-list": []}
 
-    monkeypatch.setattr(musicbrainzngs, "search_releases", fake_search)
+    monkeypatch.setattr(mb_client, "search_releases", fake_search)
     search_releases("The Beatles", "Abbey Road")
     assert 'artist:"The Beatles"' in seen["query"]
     assert 'release:"Abbey Road"' in seen["query"]
@@ -65,7 +65,7 @@ def test_query_escapes_quotes_and_backslashes(monkeypatch):
         seen.update(kw)
         return {"release-list": []}
 
-    monkeypatch.setattr(musicbrainzngs, "search_releases", fake_search)
+    monkeypatch.setattr(mb_client, "search_releases", fake_search)
     search_releases('art"ist', "ti\\tle")
     # Embedded quote → escaped
     assert r'artist:"art\"ist"' in seen["query"]
@@ -80,7 +80,7 @@ def test_artist_only_search(monkeypatch):
         seen.update(kw)
         return {"release-list": []}
 
-    monkeypatch.setattr(musicbrainzngs, "search_releases", fake_search)
+    monkeypatch.setattr(mb_client, "search_releases", fake_search)
     search_releases("Solo Artist", "")
     assert seen["query"] == 'artist:"Solo Artist"'
 
@@ -92,7 +92,7 @@ def test_title_only_search(monkeypatch):
         seen.update(kw)
         return {"release-list": []}
 
-    monkeypatch.setattr(musicbrainzngs, "search_releases", fake_search)
+    monkeypatch.setattr(mb_client, "search_releases", fake_search)
     search_releases("", "Just A Title")
     assert seen["query"] == 'release:"Just A Title"'
 
@@ -112,14 +112,14 @@ def test_falls_back_to_artist_credit_when_phrase_absent(monkeypatch):
             }
         ]
     }
-    monkeypatch.setattr(musicbrainzngs, "search_releases", lambda **kw: response)
+    monkeypatch.setattr(mb_client, "search_releases", lambda **kw: response)
     results, _ = search_releases("A", "X")
     assert results[0]["artist"] == "A feat. B"
 
 
 def test_handles_missing_optional_fields(monkeypatch):
     response = {"release-list": [{"id": "r1", "title": "T"}]}
-    monkeypatch.setattr(musicbrainzngs, "search_releases", lambda **kw: response)
+    monkeypatch.setattr(mb_client, "search_releases", lambda **kw: response)
     r = search_releases("a", "t")[0][0]
     assert r["date"] is None
     assert r["country"] is None
@@ -131,7 +131,7 @@ def test_handles_missing_optional_fields(monkeypatch):
 def test_passes_limit(monkeypatch):
     seen = {}
     monkeypatch.setattr(
-        musicbrainzngs,
+        mb_client,
         "search_releases",
         lambda **kw: (seen.update(kw), {"release-list": []})[1],
     )
@@ -142,7 +142,7 @@ def test_passes_limit(monkeypatch):
 def test_returns_musicbrainz_total_beside_the_page(monkeypatch):
     """The total is MB's, so a caller can tell a truncated answer (#878)."""
     response = {"release-list": [{"id": "r1", "title": "T"}], "release-count": 42}
-    monkeypatch.setattr(musicbrainzngs, "search_releases", lambda **kw: response)
+    monkeypatch.setattr(mb_client, "search_releases", lambda **kw: response)
     results, total = search_releases("a", "t", limit=1)
     assert [r["id"] for r in results] == ["r1"]
     assert total == 42
@@ -151,7 +151,7 @@ def test_returns_musicbrainz_total_beside_the_page(monkeypatch):
 def test_release_query_is_the_query_sent(monkeypatch):
     seen = {}
     monkeypatch.setattr(
-        musicbrainzngs,
+        mb_client,
         "search_releases",
         lambda **kw: (seen.update(kw), {"release-list": [], "release-count": 0})[1],
     )
@@ -161,13 +161,13 @@ def test_release_query_is_the_query_sent(monkeypatch):
 
 def test_raises_on_network_error(monkeypatch):
     def explode(**kw):
-        raise musicbrainzngs.NetworkError(cause=Exception("boom"))
+        raise mb_client.NetworkError("boom")
 
-    monkeypatch.setattr(musicbrainzngs, "search_releases", explode)
+    monkeypatch.setattr(mb_client, "search_releases", explode)
     with pytest.raises(MBSearchError):
         search_releases("a", "t")
 
 
 def test_returns_empty_when_no_release_list(monkeypatch):
-    monkeypatch.setattr(musicbrainzngs, "search_releases", lambda **kw: {})
+    monkeypatch.setattr(mb_client, "search_releases", lambda **kw: {})
     assert search_releases("a", "t") == ([], 0)

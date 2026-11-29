@@ -1499,6 +1499,11 @@ def check_front(
     )
 
 
+async def fetch_artist_async(mbid: str) -> dict[str, Any]:
+    """Keep the native async artist path offline too."""
+    return fetch_artist(mbid)
+
+
 def install() -> None:
     """Monkey-patch demo implementations into the modules the web routes use.
 
@@ -1509,6 +1514,7 @@ def install() -> None:
     mb_lookup.fetch_release = fetch_release
     mb_lookup.fetch_release_urls = fetch_release_urls
     mb_lookup.fetch_artist = fetch_artist
+    mb_lookup.fetch_artist_async = fetch_artist_async
     mb_lookup.fetch_video_media = fetch_video_media
     mb_lookup.lookup_by_bandcamp_url = lookup_by_bandcamp_url
     mb_lookup.browse_release_group_releases = browse_release_group_releases

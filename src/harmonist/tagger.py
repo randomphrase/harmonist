@@ -249,8 +249,8 @@ def tag_album(
     `album_dir` is only its primary one — tagging what is under that alone would
     silently leave the rest of the album on its old tags.
 
-    `release` is the unwrapped MusicBrainz release dict, i.e. what
-    `musicbrainzngs.get_release_by_id()` returns under the "release" key.
+    `release` is the unwrapped MusicBrainz release snapshot from `mb_cache`,
+    using the dictionary vocabulary shared by stored and live answers.
     Returns the number of files tagged.
 
     `incomplete=True` allows file_count < track_count. file_count >

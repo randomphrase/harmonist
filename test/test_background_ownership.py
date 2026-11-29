@@ -4,15 +4,73 @@ import asyncio
 import threading
 from functools import partial
 
+import httpx
 import pytest
 
-from harmonist import activity_store, artwork_updates, auto_apply, background, gardener
+from harmonist import (
+    activity_store,
+    artwork_updates,
+    auto_apply,
+    background,
+    gardener,
+    mb_client,
+    mb_lookup,
+)
 from harmonist.config import GardenerConfig
 from harmonist.formats import owned
 from harmonist.web import main as web_main
 from test.test_auto_apply import _catalogue_number, _catalogued
 from test.test_gardener import _release, _store, _tagged
 from test.test_web import cfg  # noqa: F401 (fixture)
+
+
+def test_lifespan_keeps_musicbrainz_alive_until_accepted_sync_job_finishes(cfg, monkeypatch):  # noqa: F811
+    cfg.paths.music_dir.mkdir(parents=True)
+    cfg.paths.config_dir.mkdir(parents=True)
+    app = web_main.create_app(cfg)
+    runner = app.state.scan_runner
+    runner.set_on_first_complete(lambda: None)
+    create_client = mb_client.Client
+
+    async def run():
+        entered, release, draining = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        finished = []
+
+        async def respond(request):
+            entered.set()
+            await release.wait()
+            return httpx.Response(200, json={"id": "canonical", "title": "Release"})
+
+        monkeypatch.setattr(
+            mb_client,
+            "Client",
+            lambda agent: create_client(agent, transport=httpx.MockTransport(respond)),
+        )
+        original_drain = runner.jobs.wait_idle
+
+        async def drain():
+            draining.set()
+            await original_drain()
+
+        monkeypatch.setattr(runner.jobs, "wait_idle", drain)
+        lifespan = app.router.lifespan_context(app)
+        await lifespan.__aenter__()
+        sdk = app.state.musicbrainz._sdk
+        assert runner.jobs.start(
+            "accepted", lambda: finished.append(mb_lookup.fetch_release("old")["id"])
+        )
+        await asyncio.wait_for(entered.wait(), 5)
+        closing = asyncio.create_task(lifespan.__aexit__(None, None, None))
+        try:
+            await asyncio.wait_for(draining.wait(), 5)
+            assert not closing.done() and not sdk._client.is_closed
+        finally:
+            release.set()
+            await asyncio.wait_for(closing, 5)
+        assert finished == ["canonical"]
+        assert sdk._client.is_closed
+
+    asyncio.run(run())
 
 
 def test_a_failed_watcher_does_not_prevent_shutdown_draining_jobs(cfg, monkeypatch, caplog):  # noqa: F811

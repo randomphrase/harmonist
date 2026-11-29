@@ -19,7 +19,7 @@ if TYPE_CHECKING:  # type-only: `compare` pulls the whole field table in at runt
     from .provenance import Origin
     from .tag_history import FieldChange
 
-# MusicBrainz JSON shapes. `musicbrainzngs` returns plain untyped dicts whose
+# MusicBrainz snapshots, adapted to the existing dictionary vocabulary. Their
 # schema varies with the `includes=` we request and is riddled with optional,
 # nested keys we read defensively. The value type is genuinely Any, so a
 # TypedDict would only assert a shape we never validate at the boundary. These

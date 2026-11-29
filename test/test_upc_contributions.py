@@ -5,14 +5,22 @@ from datetime import timedelta
 from pathlib import Path
 from unittest.mock import Mock
 
-import musicbrainzngs
 import pytest
 from bs4 import BeautifulSoup
 from fastapi.testclient import TestClient
 from mutagen import File
 from mutagen.id3 import TXXX
 
-from harmonist import activity_store, contributions, formats, mb_cache, mb_lookup, scanner, sidecar
+from harmonist import (
+    activity_store,
+    contributions,
+    formats,
+    mb_cache,
+    mb_client,
+    mb_lookup,
+    scanner,
+    sidecar,
+)
 from harmonist.config import Config, PathsConfig
 from harmonist.models import Sidecar
 from harmonist.web.main import _library_page_vars, create_app
@@ -163,7 +171,7 @@ def test_upc_siblings_use_one_fresh_scoped_browse_and_review(upc_library, monkey
             "release-count": 101 if kind == "truncated" else len(releases),
         }
     )
-    monkeypatch.setattr(musicbrainzngs, "browse_releases", browse)
+    monkeypatch.setattr(mb_client, "browse_releases", browse)
     before = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
     for n in (1, 2):
         page = BeautifulSoup(
@@ -216,7 +224,7 @@ def test_digital_contributions_distinguish_missing_free_different_and_equal(
     if wording:
         assert panel.select_one('a[href$="/edit"]') is None
         monkeypatch.setattr(
-            musicbrainzngs,
+            mb_client,
             "browse_releases",
             Mock(return_value={"release-list": [payload], "release-count": 1}),
         )
@@ -253,7 +261,7 @@ def test_missing_url_defers_all_edit_prompts_until_siblings_checked(
     sibling["barcode"] = UPC if match == "barcode" else OTHER_UPC
     sibling["medium-list"][0]["track-count"] = 1
     monkeypatch.setattr(
-        musicbrainzngs,
+        mb_client,
         "browse_releases",
         Mock(return_value={"release-list": [sibling], "release-count": 1}),
     )
@@ -284,8 +292,8 @@ def test_barcode_findings_wait_for_complete_sibling_check(upc_library, monkeypat
         }
     )
     if kind == "failure":
-        browse.side_effect = musicbrainzngs.NetworkError("offline")
-    monkeypatch.setattr(musicbrainzngs, "browse_releases", browse)
+        browse.side_effect = mb_client.NetworkError("offline")
+    monkeypatch.setattr(mb_client, "browse_releases", browse)
     fetch = Mock(side_effect=AssertionError("the current release is already stored"))
     monkeypatch.setattr(mb_lookup, "fetch_release", fetch)
     before = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
@@ -353,7 +361,7 @@ def test_contributions_reveal_one_finding_after_each_resolution(upc_library, mon
     assert sc is not None
     sidecar.write(folder, replace(sc, store_url=URL, bandcamp_downloaded=True))
     browse = Mock()
-    monkeypatch.setattr(musicbrainzngs, "browse_releases", browse)
+    monkeypatch.setattr(mb_client, "browse_releases", browse)
     before = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
     # Mismatch evidence first, then one contribution at a time (#618).
     stages = [

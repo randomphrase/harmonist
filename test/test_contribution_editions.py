@@ -3,11 +3,10 @@
 from unittest.mock import Mock
 from urllib.parse import parse_qs, urlsplit
 
-import musicbrainzngs
 import pytest
 from fastapi.testclient import TestClient
 
-from harmonist import activity_store, mb_cache, mb_lookup
+from harmonist import activity_store, mb_cache, mb_client, mb_lookup
 from harmonist.config import Config, PathsConfig
 from harmonist.web.main import create_app
 from test.helpers import finish_writes
@@ -103,8 +102,8 @@ def test_missing_store_link_requires_complete_sibling_check(library, monkeypatch
         }
     )
     if kind == "failure":
-        browse.side_effect = musicbrainzngs.NetworkError("offline")
-    monkeypatch.setattr(musicbrainzngs, "browse_releases", browse)
+        browse.side_effect = mb_client.NetworkError("offline")
+    monkeypatch.setattr(mb_client, "browse_releases", browse)
     fetch = Mock(side_effect=AssertionError("stored release supplies the group"))
     monkeypatch.setattr(mb_lookup, "fetch_release", fetch)
     before = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
@@ -171,7 +170,7 @@ def test_suggestion_requires_one_exact_url_and_matching_count(library, monkeypat
             "release-count": 101 if kind == "truncated" else len(releases),
         }
     )
-    monkeypatch.setattr(musicbrainzngs, "browse_releases", browse)
+    monkeypatch.setattr(mb_client, "browse_releases", browse)
     page = BeautifulSoup(client.get(f"/library/{MBID}/contributions/editions").text, "html.parser")
     suggestion = page.select_one('[role="listitem"][aria-label="Suggested digital release"]')
     assert bool(suggestion) is (kind == "unique")
@@ -466,7 +465,7 @@ def test_discovery_is_scoped_read_only_fresh_and_keeps_multiple_editions(library
             "release-count": 3,
         }
     )
-    monkeypatch.setattr(musicbrainzngs, "browse_releases", browse)
+    monkeypatch.setattr(mb_client, "browse_releases", browse)
     fetch = Mock(side_effect=AssertionError("the stored release already supplies its group"))
     monkeypatch.setattr(mb_lookup, "fetch_release", fetch)
     before = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
@@ -515,8 +514,8 @@ def test_only_complete_public_absence_offers_harmony(library, monkeypatch, kind)
     }
     browse = Mock(return_value=responses)
     if kind == "failure":
-        browse.side_effect = musicbrainzngs.NetworkError("offline")
-    monkeypatch.setattr(musicbrainzngs, "browse_releases", browse)
+        browse.side_effect = mb_client.NetworkError("offline")
+    monkeypatch.setattr(mb_client, "browse_releases", browse)
     r = client.get(f"/library/{MBID}/contributions/editions")
     assert r.status_code == 200
     assert ("Add Release" in r.text) is (kind == "absent")
@@ -534,7 +533,7 @@ def test_no_cached_group_costs_one_release_fetch_and_one_browse(library, monkeyp
     fetch = Mock(return_value=release(("CD",), mbid="other-edition"))
     browse = Mock(return_value={"release-list": [], "release-count": 0})
     monkeypatch.setattr(mb_lookup, "fetch_release", fetch)
-    monkeypatch.setattr(musicbrainzngs, "browse_releases", browse)
+    monkeypatch.setattr(mb_client, "browse_releases", browse)
     response = client.get("/library/other-edition/contributions/editions")
     assert response.status_code == 200 and "Add Release" in response.text
     assert fetch.call_count == browse.call_count == 1
@@ -550,7 +549,7 @@ def test_unknown_or_changed_group_does_not_start_an_unscoped_search(
         payload.pop("release-group")
     monkeypatch.setattr(mb_lookup, "fetch_release", Mock(return_value=payload))
     browse = Mock(side_effect=AssertionError("no group to search"))
-    monkeypatch.setattr(musicbrainzngs, "browse_releases", browse)
+    monkeypatch.setattr(mb_client, "browse_releases", browse)
     response = client.get("/library/other-edition/contributions/editions")
     assert response.status_code == 200
     assert (

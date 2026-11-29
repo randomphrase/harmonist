@@ -79,6 +79,7 @@ from harmonist import (
     live_counts,
     match,
     mb_cache,
+    mb_client,
     mb_lookup,
     mb_search,
     mb_tracks,
@@ -987,6 +988,10 @@ def create_app(
         # Fail fast on a bind-mount permission problem (otherwise it looks like
         # a silent scan/reconcile jam) and log the process uid/gid.
         _validate_runtime_paths(cfg)
+        musicbrainz = mb_client.Client(_app.state.cfg.musicbrainz.user_agent)
+        await musicbrainz.start()
+        _app.state.musicbrainz = musicbrainz
+        scan_runner.jobs.musicbrainz = musicbrainz
         # Opt-in allocation tracing for memory diagnosis (off by default — it
         # roughly doubles per-object overhead). Set HARMONIST_TRACEMALLOC=1, then
         # read the top allocations from GET /debug/memory.
@@ -1093,7 +1098,10 @@ def create_app(
                     try:
                         await scan_runner.jobs.close()
                     finally:
-                        await scan_runner.close()
+                        try:
+                            await scan_runner.close()
+                        finally:
+                            await musicbrainz.close()
 
             # Keep the whole completion alive if the lifespan's waiter is
             # cancelled. In particular, scanner disposal follows write history
@@ -1180,7 +1188,10 @@ def create_app(
 
     @app.middleware("http")
     async def _write_owner(request: Request, call_next: Any) -> Response:
-        with album_writes.using(scan_runner.jobs.writes):
+        with (
+            album_writes.using(scan_runner.jobs.writes),
+            mb_client.using(getattr(app.state, "musicbrainz", None)),
+        ):
             response: Response = await call_next(request)
             return response
 
@@ -1676,10 +1687,10 @@ _CREDITS: list[tuple[str, str | None, str, str]] = [
     ("Tailwind CSS", None, "https://tailwindcss.com", "MIT"),
     ("mutagen", "mutagen", "https://mutagen.readthedocs.io", "GPL-2.0-or-later"),
     (
-        "musicbrainzngs",
-        "musicbrainzngs",
-        "https://python-musicbrainzngs.readthedocs.io",
-        "BSD-2-Clause",
+        "musicbrainzpy",
+        "musicbrainzpy",
+        "https://github.com/zas/musicbrainzpy",
+        "GPL-3.0-or-later",
     ),
     ("bandcampsync", "bandcampsync", "https://github.com/meeb/bandcampsync", "BSD-3-Clause"),
     ("HTTPX", "httpx", "https://www.python-httpx.org", "BSD-3-Clause"),
@@ -3474,7 +3485,7 @@ def _fetch_artist(mbid: str) -> Mapping[str, Any]:
 async def _fetch_artist_async(mbid: str, work: artist_work.ArtistWork) -> Mapping[str, Any]:
     """The same live lookup, with its cache write on aiosqlite's worker."""
     try:
-        return await mb_cache.fetch_artist_async(mbid, work.musicbrainz, work.store)
+        return await mb_cache.fetch_artist_async(mbid, work.store)
     except mb_lookup.ArtistNotFoundError as exc:
         raise _NoArtist("MusicBrainz has no artist with this ID.") from exc
     except mb_lookup.MBError as exc:
@@ -3591,7 +3602,7 @@ async def _check_artist(request: Request, artist_key: str) -> str | None:
                     # Recheck after admission: another reader may have finished
                     # between this page's initial due check and the shared task.
                     if await work.io.run(lambda: mb_cache.artist_due(asked)):
-                        await mb_cache.fetch_artist_async(asked, work.musicbrainz, work.store)
+                        await mb_cache.fetch_artist_async(asked, work.store)
 
             await work.refresh(asked, read)
         except artist_work.Stopping:
@@ -7645,7 +7656,7 @@ def _register_routes(app: FastAPI) -> None:
             # a request still in flight when this one had already failed.
             #
             # Jinja autoescapes `error`, which is what keeps upstream
-            # musicbrainzngs text — off-box, unsanitised — out of the DOM as
+            # MusicBrainz client text — off-box, unsanitised — out of the DOM as
             # markup.
             #
             # The Artwork section still renders (#485). This response is the

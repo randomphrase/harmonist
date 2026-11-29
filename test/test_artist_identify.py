@@ -261,7 +261,7 @@ def test_the_artist_search_asks_by_name_and_alias(monkeypatch):
         "artist-count": "12",
     }
     search = Mock(return_value=answer)
-    monkeypatch.setattr(mb_search.musicbrainzngs, "search_artists", search)
+    monkeypatch.setattr(mb_search.mb_client, "search_artists", search)
     results, total = mb_search.search_artists('Say "Hi"')
     search.assert_called_once_with(query='artist:"Say \\"Hi\\"" OR alias:"Say \\"Hi\\""', limit=10)
     assert results == [

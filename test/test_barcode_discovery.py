@@ -67,7 +67,7 @@ def release(mbid=MBID, barcode=BARCODE):
 def services(monkeypatch, releases):
     search = Mock(return_value={"release-list": releases, "release-count": len(releases)})
     fetch = Mock(side_effect=lambda mbid, **kw: next(r for r in releases if r["id"] == mbid))
-    monkeypatch.setattr("musicbrainzngs.search_releases", search)
+    monkeypatch.setattr("harmonist.mb_client.search_releases", search)
     monkeypatch.setattr("harmonist.mb_cache.fetch_release", fetch)
     return search, fetch
 
@@ -263,7 +263,7 @@ def test_qobuz_adoption_reuses_cached_candidate_payloads(tmp_path, monkeypatch):
     candidates = [release(), qobuz_release()]
     search = Mock(return_value={"release-list": candidates, "release-count": 2})
     fetch = Mock(side_effect=lambda mbid: next(r for r in candidates if r["id"] == mbid))
-    monkeypatch.setattr("musicbrainzngs.search_releases", search)
+    monkeypatch.setattr("harmonist.mb_client.search_releases", search)
     monkeypatch.setattr(mb_lookup, "fetch_release", fetch)
 
     for copy in ("first", "second"):
@@ -371,9 +371,9 @@ def test_conflicting_identifiers_skip_lookup(tmp_path, monkeypatch):
 def test_lookup_failure_is_not_adoption(tmp_path, monkeypatch):
     path, _ = album(tmp_path)
     search, _ = services(monkeypatch, [])
-    import musicbrainzngs
+    from harmonist import mb_client
 
-    search.side_effect = musicbrainzngs.NetworkError("offline")
+    search.side_effect = mb_client.NetworkError("offline")
     with pytest.raises(mb_search.MBSearchError, match="offline"):
         reconcile.reconcile_album(path, fetch_urls=lambda _: [])
     assert sidecar.read(path) is None

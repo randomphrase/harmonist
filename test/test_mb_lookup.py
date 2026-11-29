@@ -4,10 +4,9 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock
 
-import musicbrainzngs
 import pytest
 
-from harmonist import mb_lookup
+from harmonist import mb_client, mb_lookup
 from harmonist.mb_lookup import (
     MBError,
     _media_summary,
@@ -30,7 +29,7 @@ def test_configure_parses_user_agent(monkeypatch):
         seen["version"] = version
         seen["contact"] = contact
 
-    monkeypatch.setattr(musicbrainzngs, "set_useragent", fake_set_useragent)
+    monkeypatch.setattr(mb_client, "set_useragent", fake_set_useragent)
     mb_lookup.configure("Harmonist/0.1 ( harmonist@girtby.net )")
     assert seen == {
         "name": "Harmonist",
@@ -57,7 +56,7 @@ def test_lookup_returns_mbid_when_url_linked(monkeypatch):
             ],
         }
     }
-    monkeypatch.setattr(musicbrainzngs, "browse_urls", lambda **kw: response)
+    monkeypatch.setattr(mb_client, "browse_urls", lambda **kw: response)
 
     mbids = lookup_by_bandcamp_url("https://x.bandcamp.com/album/y")
     assert mbids == ["rel-aaa"]
@@ -75,7 +74,7 @@ def test_lookup_returns_all_releases_when_multiple_linked(monkeypatch):
             ],
         }
     }
-    monkeypatch.setattr(musicbrainzngs, "browse_urls", lambda **kw: response)
+    monkeypatch.setattr(mb_client, "browse_urls", lambda **kw: response)
     assert lookup_by_bandcamp_url("https://x.bandcamp.com/album/y") == ["rel-aaa", "rel-bbb"]
 
 
@@ -91,7 +90,7 @@ def test_lookup_dedupes_release_listed_via_multiple_relationships(monkeypatch):
             ],
         }
     }
-    monkeypatch.setattr(musicbrainzngs, "browse_urls", lambda **kw: response)
+    monkeypatch.setattr(mb_client, "browse_urls", lambda **kw: response)
     assert lookup_by_bandcamp_url("https://x.bandcamp.com/album/y") == ["rel-aaa", "rel-bbb"]
 
 
@@ -116,7 +115,7 @@ def test_browse_release_group_releases(monkeypatch):
         captured.update(kw)
         return response
 
-    monkeypatch.setattr(musicbrainzngs, "browse_releases", fake_browse)
+    monkeypatch.setattr(mb_client, "browse_releases", fake_browse)
 
     out = browse_release_group_releases("rg-1")
     assert captured["release_group"] == "rg-1"
@@ -130,9 +129,9 @@ def test_browse_release_group_releases(monkeypatch):
 
 def test_browse_release_group_releases_raises_on_error(monkeypatch):
     def boom(**kw):
-        raise musicbrainzngs.NetworkError("down")
+        raise mb_client.NetworkError("down")
 
-    monkeypatch.setattr(musicbrainzngs, "browse_releases", boom)
+    monkeypatch.setattr(mb_client, "browse_releases", boom)
     with pytest.raises(MBError):
         browse_release_group_releases("rg-1")
 
@@ -194,7 +193,7 @@ def test_candidate_summaries_for_url_caps_and_reports_total(monkeypatch):
 
 def test_lookup_returns_empty_when_no_relations(monkeypatch):
     response = {"url": {"id": "url-aaa", "release-relation-list": []}}
-    monkeypatch.setattr(musicbrainzngs, "browse_urls", lambda **kw: response)
+    monkeypatch.setattr(mb_client, "browse_urls", lambda **kw: response)
     assert lookup_by_bandcamp_url("https://x.bandcamp.com/album/y") == []
 
 
@@ -203,10 +202,10 @@ def test_lookup_returns_empty_when_url_unknown_404(monkeypatch):
     cause.code = 404
 
     def raise_404(**kw):
-        err = musicbrainzngs.ResponseError(cause=cause)
+        err = mb_client.NotFoundError("HTTP 404")
         raise err
 
-    monkeypatch.setattr(musicbrainzngs, "browse_urls", raise_404)
+    monkeypatch.setattr(mb_client, "browse_urls", raise_404)
     assert lookup_by_bandcamp_url("https://x.bandcamp.com/album/y") == []
 
 
@@ -224,14 +223,14 @@ class _Cause:
 
 def _raise_response_error(cause: _Cause):
     def _raise(**kw):
-        raise musicbrainzngs.ResponseError(cause=cause)
+        raise mb_client.ResponseError(str(cause))
 
     return _raise
 
 
 def test_lookup_raises_on_non_404_response_error(monkeypatch):
     monkeypatch.setattr(
-        musicbrainzngs, "browse_urls", _raise_response_error(_Cause(500, "Server Error"))
+        mb_client, "browse_urls", _raise_response_error(_Cause(500, "Server Error"))
     )
     with pytest.raises(MBError):
         lookup_by_bandcamp_url("https://x.bandcamp.com/album/y")
@@ -241,28 +240,28 @@ def test_lookup_buried_404_in_number_is_not_treated_as_not_found(monkeypatch):
     """A 404 embedded in a longer number (object id, MBID, …) must NOT look
     like an HTTP 404 — it should still raise."""
     monkeypatch.setattr(
-        musicbrainzngs, "browse_urls", _raise_response_error(_Cause(500, "id 12340456 failed"))
+        mb_client, "browse_urls", _raise_response_error(_Cause(500, "id 12340456 failed"))
     )
     with pytest.raises(MBError):
         lookup_by_bandcamp_url("https://x.bandcamp.com/album/y")
 
 
-def test_lookup_standalone_404_message_is_not_found(monkeypatch):
-    """No structured code, but a standalone 404 in the message → treat as a
-    'not found' (return None), not an error."""
+def test_lookup_provider_text_is_not_evidence_of_not_found(monkeypatch):
+    """Only the typed HTTP 404 is an answer, not a number in provider text."""
     monkeypatch.setattr(
-        musicbrainzngs,
+        mb_client,
         "browse_urls",
         _raise_response_error(_Cause(None, "HTTP Error 404: Not Found")),
     )
-    assert lookup_by_bandcamp_url("https://x.bandcamp.com/album/y") == []
+    with pytest.raises(MBError):
+        lookup_by_bandcamp_url("https://x.bandcamp.com/album/y")
 
 
 def test_lookup_raises_on_network_error(monkeypatch):
     def raise_net(**kw):
-        raise musicbrainzngs.NetworkError(cause=Exception("connection refused"))
+        raise mb_client.NetworkError("connection refused")
 
-    monkeypatch.setattr(musicbrainzngs, "browse_urls", raise_net)
+    monkeypatch.setattr(mb_client, "browse_urls", raise_net)
     with pytest.raises(MBError):
         lookup_by_bandcamp_url("https://x.bandcamp.com/album/y")
 
@@ -274,7 +273,7 @@ def test_lookup_passes_correct_args(monkeypatch):
         seen.update(kw)
         return {"url": {}}
 
-    monkeypatch.setattr(musicbrainzngs, "browse_urls", fake_browse)
+    monkeypatch.setattr(mb_client, "browse_urls", fake_browse)
     lookup_by_bandcamp_url("https://x.bandcamp.com/album/y")
     assert seen["resource"] == "https://x.bandcamp.com/album/y"
     assert "release-rels" in seen["includes"]
@@ -291,7 +290,7 @@ def test_fetch_release_unwraps_response(monkeypatch):
             "medium-list": [],
         }
     }
-    monkeypatch.setattr(musicbrainzngs, "get_release_by_id", lambda mbid, **kw: response)
+    monkeypatch.setattr(mb_client, "get_release_by_id", lambda mbid, **kw: response)
     release = fetch_release("rel-aaa")
     assert release["id"] == "rel-aaa"
     assert release["title"] == "Test Album"
@@ -305,7 +304,7 @@ def test_fetch_release_passes_correct_includes(monkeypatch):
         seen["includes"] = kw.get("includes", [])
         return {"release": {"id": mbid}}
 
-    monkeypatch.setattr(musicbrainzngs, "get_release_by_id", fake_get)
+    monkeypatch.setattr(mb_client, "get_release_by_id", fake_get)
     fetch_release("rel-aaa")
     assert seen["mbid"] == "rel-aaa"
     for inc in ("artist-credits", "recordings", "release-groups", "labels", "media"):
@@ -323,7 +322,7 @@ def test_fetch_release_asks_for_the_artists_aliases(monkeypatch):
         seen["includes"] = kw.get("includes", [])
         return {"release": {"id": mbid}}
 
-    monkeypatch.setattr(musicbrainzngs, "get_release_by_id", fake_get)
+    monkeypatch.setattr(mb_client, "get_release_by_id", fake_get)
     fetch_release("rel-aaa")
 
     assert "aliases" in seen["includes"]
@@ -331,9 +330,9 @@ def test_fetch_release_asks_for_the_artists_aliases(monkeypatch):
 
 def test_fetch_release_raises_on_error(monkeypatch):
     def raise_err(mbid, **kw):
-        raise musicbrainzngs.NetworkError(cause=Exception("boom"))
+        raise mb_client.NetworkError("boom")
 
-    monkeypatch.setattr(musicbrainzngs, "get_release_by_id", raise_err)
+    monkeypatch.setattr(mb_client, "get_release_by_id", raise_err)
     with pytest.raises(MBError):
         fetch_release("rel-aaa")
 
@@ -352,7 +351,7 @@ def test_fetch_release_urls_extracts_targets(monkeypatch):
             ],
         }
     }
-    monkeypatch.setattr(musicbrainzngs, "get_release_by_id", lambda mbid, **kw: response)
+    monkeypatch.setattr(mb_client, "get_release_by_id", lambda mbid, **kw: response)
     urls = fetch_release_urls("rel-aaa")
     assert urls == [
         "https://x.bandcamp.com/album/y",
@@ -363,7 +362,7 @@ def test_fetch_release_urls_extracts_targets(monkeypatch):
 
 def test_fetch_release_urls_empty_when_no_relations(monkeypatch):
     monkeypatch.setattr(
-        musicbrainzngs,
+        mb_client,
         "get_release_by_id",
         lambda mbid, **kw: {"release": {"id": mbid}},
     )
@@ -377,16 +376,16 @@ def test_fetch_release_urls_passes_url_rels_include(monkeypatch):
         seen["includes"] = kw.get("includes", [])
         return {"release": {"id": mbid}}
 
-    monkeypatch.setattr(musicbrainzngs, "get_release_by_id", fake)
+    monkeypatch.setattr(mb_client, "get_release_by_id", fake)
     fetch_release_urls("rel-aaa")
     assert seen["includes"] == ["url-rels"]
 
 
 def test_fetch_release_urls_raises_on_error(monkeypatch):
     def explode(mbid, **kw):
-        raise musicbrainzngs.NetworkError(cause=Exception("boom"))
+        raise mb_client.NetworkError("boom")
 
-    monkeypatch.setattr(musicbrainzngs, "get_release_by_id", explode)
+    monkeypatch.setattr(mb_client, "get_release_by_id", explode)
     with pytest.raises(MBError):
         fetch_release_urls("rel-aaa")
 
@@ -395,17 +394,14 @@ def test_fetch_release_raises_release_gone_on_404(monkeypatch):
     """A 404 is an ANSWER — the release has been deleted — and must be
     distinguishable from "ask again later", or the caller can only offer a retry
     that will never succeed (#194)."""
-    import musicbrainzngs
+    from harmonist import mb_client, mb_lookup
 
-    from harmonist import mb_lookup
-
-    err = musicbrainzngs.ResponseError("not found")
-    err.cause = _http_error(404)
+    err = mb_client.NotFoundError("not found")
 
     def boom(*a, **kw):
         raise err
 
-    monkeypatch.setattr(musicbrainzngs, "get_release_by_id", boom)
+    monkeypatch.setattr(mb_client, "get_release_by_id", boom)
 
     with pytest.raises(mb_lookup.ReleaseGoneError):
         mb_lookup.fetch_release("7b598009-b155-416d-8e3a-f71647228a43")
@@ -415,17 +411,14 @@ def test_fetch_release_raises_release_gone_on_404(monkeypatch):
 def test_fetch_release_keeps_other_http_errors_transient(monkeypatch, status):
     """A 503 means the service is unwell, not that the release is gone. It must
     stay a plain MBError so nothing tells the user to re-match over an outage."""
-    import musicbrainzngs
+    from harmonist import mb_client, mb_lookup
 
-    from harmonist import mb_lookup
-
-    err = musicbrainzngs.ResponseError("server error")
-    err.cause = _http_error(status)
+    err = mb_client.ResponseError("server error")
 
     def boom(*a, **kw):
         raise err
 
-    monkeypatch.setattr(musicbrainzngs, "get_release_by_id", boom)
+    monkeypatch.setattr(mb_client, "get_release_by_id", boom)
 
     with pytest.raises(mb_lookup.MBError) as excinfo:
         mb_lookup.fetch_release("some-mbid")
@@ -433,14 +426,12 @@ def test_fetch_release_keeps_other_http_errors_transient(monkeypatch, status):
 
 
 def test_fetch_release_keeps_network_errors_transient(monkeypatch):
-    import musicbrainzngs
-
-    from harmonist import mb_lookup
+    from harmonist import mb_client, mb_lookup
 
     def boom(*a, **kw):
-        raise musicbrainzngs.NetworkError("connection refused")
+        raise mb_client.NetworkError("connection refused")
 
-    monkeypatch.setattr(musicbrainzngs, "get_release_by_id", boom)
+    monkeypatch.setattr(mb_client, "get_release_by_id", boom)
 
     with pytest.raises(mb_lookup.MBError) as excinfo:
         mb_lookup.fetch_release("some-mbid")
@@ -459,7 +450,7 @@ def test_an_artist_comes_with_its_links_in_the_same_request(monkeypatch):
         return {"artist": artist}
 
     lookup = MagicMock(side_effect=get_artist_by_id)
-    monkeypatch.setattr(musicbrainzngs, "get_artist_by_id", lookup)
+    monkeypatch.setattr(mb_client, "get_artist_by_id", lookup)
     assert mb_lookup.fetch_artist("art-1")["url-relation-list"] == [link]
     assert lookup.call_count == 1
 

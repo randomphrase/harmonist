@@ -92,14 +92,22 @@ devcontainer up
 # Rebuild after changing anything in .devcontainer/:
 devcontainer up --remove-existing-container
 
-# Reinstall after changing pyproject.toml or package-lock.json:
+# Reinstall after changing uv.lock or package-lock.json:
 devcontainer exec bash .devcontainer/setup.sh
 ```
 
 Setup runs only when a container is created, so a dependency that changes while
 the container exists is not picked up on its own. `make check` starts by asking
-uv whether the installed packages still satisfy `pyproject.toml`, and stops and
+uv whether the installed packages still match `uv.lock`, and stops and
 names the ones that differ if they don't.
+
+Python dependencies are resolved in the committed `uv.lock`. Development, CI
+and release images install with `uv sync --locked`, so a manifest change without
+its resolution fails the build. `uv lock` updates the resolution after a
+`pyproject.toml` edit; `uv lock --upgrade-package NAME` upgrades one dependency.
+Both files belong in the same commit. MusicBrainz's client is a Git dependency
+pinned to a full revision, built in the image's builder stage; the runtime
+contains neither Git nor uv.
 
 A rebuild creates a new container, and setup runs again in it; `/opt/venv` does
 not survive the old container. The uv download cache lives in the
@@ -167,7 +175,7 @@ builds, so the suite runs there once the container is created. After a
 Playwright upgrade, install them again:
 
 ```sh
-uv pip install -e ".[dev,e2e]"
+uv sync --locked --extra dev --extra e2e
 playwright install --with-deps chromium webkit
 E2E_TRACE_DIR=/tmp/e2e-traces make e2e
 ```

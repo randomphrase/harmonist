@@ -6,8 +6,7 @@ byte**. That single fact shapes everything here:
 * a conditional GET would not help. MusicBrainz's ETag is not a content
   validator — three identical requests return three different ETags — and a
   `304` consumes a rate-limit slot anyway, so it would save bandwidth and
-  parsing but not the constraint that actually binds. `musicbrainzngs` cannot
-  send `If-None-Match` regardless (#26);
+  parsing but not the constraint that actually binds;
 * **not asking at all** is the only real saving, which is what a TTL does, and
   it needs no client change whatsoever.
 
@@ -52,7 +51,6 @@ from typing import Any
 
 from . import activity_store, library_titles, mb_lookup, timing
 from .artist_store import ArtistStore
-from .async_workers import Workers
 from .models import Release
 
 log = logging.getLogger(__name__)
@@ -301,13 +299,13 @@ def fetch_artist(mbid: str) -> dict[str, Any]:
     return artist
 
 
-async def fetch_artist_async(mbid: str, workers: Workers, store: ArtistStore) -> dict[str, Any]:
+async def fetch_artist_async(mbid: str, store: ArtistStore) -> dict[str, Any]:
     """The same always-live artist policy, with persistence owned by aiosqlite.
 
-    The synchronous MB client still uses the shared request limiter. Its worker
-    is free before SQLite waits or writes, and a failure never becomes a cache row.
+    HTTP waits are native async; a failure never becomes a cache row.
     """
-    artist = await workers.run(lambda: _live_artist(mbid))
+    with timing.warn_if_slow("MusicBrainz artist lookup", _SLOW_FETCH, mbid=mbid):
+        artist = await mb_lookup.fetch_artist_async(mbid)
     for key in artist_keys(mbid, artist):
         await store.store_artist(key, artist)
     return artist

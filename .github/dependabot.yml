@@ -13,8 +13,8 @@ updates:
       actions:
         update-types: [minor, patch]
 
-  # Python deps declared in pyproject.toml ([project].dependencies + dev extras).
-  - package-ecosystem: pip
+  # Python manifest and committed resolution move together.
+  - package-ecosystem: uv
     directory: /
     schedule:
       interval: weekly

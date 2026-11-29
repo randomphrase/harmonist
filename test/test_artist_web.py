@@ -86,6 +86,13 @@ def artist_client(tmp_path, monkeypatch):
     )
     network = Mock(side_effect=AssertionError("Artist browsing must stay offline"))
     monkeypatch.setattr(mb_lookup, "fetch_release", network)
+
+    # These route fixtures exercise the same answer/error on the sync finder
+    # and async writing paths. Native transport cancellation has its own tests.
+    async def artist_answer(mbid):
+        return mb_lookup.fetch_artist(mbid)
+
+    monkeypatch.setattr(mb_lookup, "fetch_artist_async", artist_answer)
     # Identifying an artist looks for a picture where the folder has none
     # (#1020). Neither fanart.tv nor Commons has one unless a test says so,
     # and neither is ever really asked.

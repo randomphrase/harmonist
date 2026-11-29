@@ -380,7 +380,7 @@ def reconcile_pending_orphans(
             _report()
         # No explicit pacing: reconcile_album now derives the store_url from the
         # embedded ©cmt URL (no network) for the common case, and the rare MB
-        # url-rel lookups are already paced to 1/sec by musicbrainzngs's built-in
+        # url-rel lookups are already paced to 1/sec by the shared client's
         # rate limiter (do_rate_limit=True). The old per-album sleep made a nuke
         # reconcile take ~16 min even though almost no album hit the network.
 

@@ -72,32 +72,28 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
-      # Each job installs a different dependency set. A shared immutable key
-      # lets the faster CSS job save its tiny cache before either test job.
-      - name: Cache Python test dependencies
-        uses: actions/cache@v6
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
         with:
-          path: ~/.cache/pip
-          key: pip-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('pyproject.toml') }}
-          restore-keys: |
-            pip-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ steps.python.outputs.python-version }}-
+          version: "0.13.10"
+          enable-cache: true
+          cache-suffix: check-${{ matrix.python-version }}
 
       - name: Install (with dev extras)
-        run: pip install -e ".[dev]"
+        run: uv sync --locked --extra dev --python '${{ steps.python.outputs.python-path }}'
 
       - name: Ruff lint
-        run: ruff check src test
+        run: uv run --locked --extra dev ruff check src test
 
       - name: Ruff format check
-        run: ruff format --check src test
+        run: uv run --locked --extra dev ruff format --check src test
 
       - name: mypy (strict)
-        run: mypy
+        run: uv run --locked --extra dev mypy
 
       - name: Tests
         env:
           PYTEST_ADDOPTS: "-q --junitxml=pytest-results.xml"
-        run: make test
+        run: uv run --locked --extra dev make template-lint test
 
       - name: Upload Python test results and timings
         if: always()
@@ -123,8 +119,8 @@ jobs:
       options: --ipc=host
     env:
       # GitHub mounts HOME with the runner's owner, while this image runs as
-      # root. pip disables caching there; use a directory owned by root instead.
-      PIP_CACHE_DIR: /root/.cache/pip
+      # root. Use a download cache owned by the container user.
+      UV_CACHE_DIR: /root/.cache/uv
     steps:
       - uses: actions/checkout@v7
 
@@ -144,23 +140,21 @@ jobs:
         with:
           python-version: "3.15"
 
-      - name: Cache browser test dependencies
-        uses: actions/cache@v6
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
         with:
-          path: ${{ env.PIP_CACHE_DIR }}
-          key: pip-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('pyproject.toml') }}
-          restore-keys: |
-            pip-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ steps.python.outputs.python-version }}-
+          version: "0.13.10"
+          enable-cache: true
+          cache-suffix: e2e
 
       # Name setup-python's interpreter rather than trusting PATH: the image has
       # its own Python 3.12, and a bare `pip` once reached it when setup-python
       # found 3.15 already in the runner's tool cache.
       - name: Install (with dev + e2e extras)
-        run: '"${{ steps.python.outputs.python-path }}" -m pip install -e ".[dev,e2e]"'
+        run: uv sync --locked --extra dev --extra e2e --python '${{ steps.python.outputs.python-path }}'
 
       - name: Verify Playwright image compatibility
         run: |
-          "${{ steps.python.outputs.python-path }}" - <<'PY'
+          .venv/bin/python - <<'PY'
           import importlib.metadata
           import json
           from pathlib import Path
@@ -181,7 +175,7 @@ jobs:
         env:
           RUN_E2E: "1"
           E2E_TRACE_DIR: test-results
-        run: '"${{ steps.python.outputs.python-path }}" -m pytest test/e2e -q -rs -n 4 --dist loadscope --durations=30 --junitxml=e2e-results.xml'
+        run: .venv/bin/python -m pytest test/e2e -q -rs -n 4 --dist loadscope --durations=30 --junitxml=e2e-results.xml
 
       - name: Upload browser test results and timings
         if: always()
@@ -214,12 +208,18 @@ jobs:
         with:
           python-version: "3.15"
 
-      - name: Install Tailwind wrapper
-        run: pip install pytailwindcss
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          version: "0.13.10"
+          enable-cache: true
+          cache-suffix: css
+
+      - name: Install locked tools
+        run: uv sync --locked --extra dev --python 3.15
 
       - name: Rebuild CSS and check for drift
         run: |
-          make css
+          uv run --locked --extra dev make css
           git diff --exit-code static/harmonist.css \
             || { echo "::error::static/harmonist.css is stale — run 'make css' and commit the result."; exit 1; }
 

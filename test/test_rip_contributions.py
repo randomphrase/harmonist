@@ -3,11 +3,18 @@
 from dataclasses import replace
 from unittest.mock import Mock
 
-import musicbrainzngs
 import pytest
 from fastapi.testclient import TestClient
 
-from harmonist import activity_store, contributions, mb_cache, mb_lookup, scanner, sidecar
+from harmonist import (
+    activity_store,
+    contributions,
+    mb_cache,
+    mb_client,
+    mb_lookup,
+    scanner,
+    sidecar,
+)
 from harmonist.config import Config, PathsConfig
 from harmonist.provenance import Origin
 from harmonist.web.main import create_app
@@ -149,7 +156,7 @@ def test_store_url_limitations_apply_only_to_downloads(tmp_path, monkeypatch, or
     assert sc is not None
     sidecar.write(folder, replace(sc, origin_override=origin))
     browse = Mock(return_value={"release-list": [current], "release-count": 1})
-    monkeypatch.setattr(musicbrainzngs, "browse_releases", browse)
+    monkeypatch.setattr(mb_client, "browse_releases", browse)
     response = client.get(f"/library/{MBID}/contributions/editions")
     assert response.status_code == 200
     assert "Possible mismatch" in response.text

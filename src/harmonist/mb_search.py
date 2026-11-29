@@ -13,7 +13,7 @@ import re
 from datetime import timedelta
 from typing import Any
 
-import musicbrainzngs
+from harmonist import mb_client
 
 from . import barcodes, mb_cache, mb_lookup, mb_tracks
 from .models import Release, host_is
@@ -46,11 +46,11 @@ def search_barcode(evidence: barcodes.Evidence) -> tuple[list[dict[str, Any]], i
         return [], 0
     query = "barcode:(" + " OR ".join(spellings) + ")"
     try:
-        response = musicbrainzngs.search_releases(query=query, limit=100)
+        response = mb_client.search_releases(query=query, limit=100)
     except (
-        musicbrainzngs.NetworkError,
-        musicbrainzngs.ResponseError,
-        musicbrainzngs.AuthenticationError,
+        mb_client.NetworkError,
+        mb_client.ResponseError,
+        mb_client.AuthenticationError,
     ) as exc:
         raise MBSearchError(f"MusicBrainz barcode lookup failed: {exc}") from exc
     releases = response.get("release-list", [])
@@ -70,15 +70,15 @@ def search_disc_id(disc_id: str) -> tuple[list[dict[str, Any]], int]:
     a disc nobody has submitted, so it is an empty result rather than a failure.
     """
     try:
-        response = musicbrainzngs.get_releases_by_discid(
+        response = mb_client.get_releases_by_discid(
             disc_id, includes=["artist-credits", "labels"], cdstubs=False
         )
     except (
-        musicbrainzngs.NetworkError,
-        musicbrainzngs.ResponseError,
-        musicbrainzngs.AuthenticationError,
+        mb_client.NetworkError,
+        mb_client.ResponseError,
+        mb_client.AuthenticationError,
     ) as exc:
-        if isinstance(exc, musicbrainzngs.ResponseError) and mb_lookup._is_not_found(exc):
+        if isinstance(exc, mb_client.ResponseError) and mb_lookup._is_not_found(exc):
             return [], 0
         raise MBSearchError(f"MusicBrainz disc ID lookup failed: {exc}") from exc
     releases = response["disc"]["release-list"]
@@ -159,11 +159,11 @@ def search_releases(artist: str, title: str, limit: int = 10) -> tuple[list[dict
         return [], 0
 
     try:
-        result = musicbrainzngs.search_releases(query=query, limit=limit)
+        result = mb_client.search_releases(query=query, limit=limit)
     except (
-        musicbrainzngs.NetworkError,
-        musicbrainzngs.ResponseError,
-        musicbrainzngs.AuthenticationError,
+        mb_client.NetworkError,
+        mb_client.ResponseError,
+        mb_client.AuthenticationError,
     ) as e:
         raise MBSearchError(f"MB search failed: {e}") from e
 
@@ -201,13 +201,13 @@ def search_artists(name: str, limit: int = 10) -> tuple[list[dict[str, Any]], in
         return [], 0
     phrase = _escape(name)
     try:
-        result = musicbrainzngs.search_artists(
+        result = mb_client.search_artists(
             query=f'artist:"{phrase}" OR alias:"{phrase}"', limit=limit
         )
     except (
-        musicbrainzngs.NetworkError,
-        musicbrainzngs.ResponseError,
-        musicbrainzngs.AuthenticationError,
+        mb_client.NetworkError,
+        mb_client.ResponseError,
+        mb_client.AuthenticationError,
     ) as e:
         raise MBSearchError(f"MB search failed: {e}") from e
     out = [mb_lookup.artist_summary(artist) for artist in result.get("artist-list", [])]

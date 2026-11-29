@@ -8,12 +8,11 @@ artist+title fuzzy search.
 from __future__ import annotations
 
 import logging
-import re
 from collections import Counter
 from collections.abc import Mapping
 from typing import Any
 
-import musicbrainzngs
+from harmonist import mb_client
 
 from . import mb_tracks
 from .config import parse_user_agent
@@ -105,12 +104,12 @@ class ArtistNotFoundError(MBError):
 
 
 def configure(user_agent: str) -> None:
-    """Configure the global musicbrainzngs user-agent.
+    """Update the current application's MusicBrainz user-agent.
 
     `user_agent` is expected in the form "Name/Version ( contact )", which
     `MusicBrainzConfig` has already checked for any value from the config.
     """
-    musicbrainzngs.set_useragent(*parse_user_agent(user_agent))
+    mb_client.set_useragent(*parse_user_agent(user_agent))
 
 
 def lookup_by_bandcamp_url(bandcamp_url: str) -> list[str]:
@@ -127,12 +126,12 @@ def lookup_by_bandcamp_url(bandcamp_url: str) -> list[str]:
     an error).
     """
     try:
-        result = musicbrainzngs.browse_urls(resource=bandcamp_url, includes=["release-rels"])
-    except musicbrainzngs.ResponseError as e:
+        result = mb_client.browse_urls(resource=bandcamp_url, includes=["release-rels"])
+    except mb_client.ResponseError as e:
         if _is_not_found(e):
             return []
         raise MBError(f"MB ResponseError: {e}") from e
-    except (musicbrainzngs.NetworkError, musicbrainzngs.AuthenticationError) as e:
+    except (mb_client.NetworkError, mb_client.AuthenticationError) as e:
         raise MBError(f"MB request failed: {e}") from e
 
     url_data = result.get("url") or {}
@@ -159,14 +158,14 @@ def fetch_release(mbid: str) -> Release:
     the release, so a caller can tell "gone" from "try again later" (#194).
     """
     try:
-        result = musicbrainzngs.get_release_by_id(mbid, includes=list(RELEASE_INCLUDES))
-    except musicbrainzngs.ResponseError as e:
+        result = mb_client.get_release_by_id(mbid, includes=list(RELEASE_INCLUDES))
+    except mb_client.ResponseError as e:
         if _is_not_found(e):
             raise ReleaseGoneError(f"MusicBrainz no longer has release {mbid}") from e
         raise MBError(f"MB request failed: {e}") from e
     except (
-        musicbrainzngs.NetworkError,
-        musicbrainzngs.AuthenticationError,
+        mb_client.NetworkError,
+        mb_client.AuthenticationError,
     ) as e:
         raise MBError(f"MB request failed: {e}") from e
 
@@ -183,16 +182,28 @@ def fetch_artist(mbid: str) -> dict[str, Any]:
     Raises `ArtistNotFoundError` when MusicBrainz has no artist with this ID.
     """
     try:
-        result = musicbrainzngs.get_artist_by_id(mbid, includes=["url-rels"])
-    except musicbrainzngs.ResponseError as e:
+        result = mb_client.get_artist_by_id(mbid, includes=["url-rels"])
+    except mb_client.ResponseError as e:
         if _is_not_found(e):
             raise ArtistNotFoundError(f"MusicBrainz has no artist {mbid}") from e
         raise MBError(f"MB request failed: {e}") from e
     except (
-        musicbrainzngs.NetworkError,
-        musicbrainzngs.AuthenticationError,
+        mb_client.NetworkError,
+        mb_client.AuthenticationError,
     ) as e:
         raise MBError(f"MB request failed: {e}") from e
+    artist: dict[str, Any] = result["artist"]
+    return artist
+
+
+async def fetch_artist_async(mbid: str) -> dict[str, Any]:
+    """The same live artist lookup, without occupying a synchronous worker."""
+    try:
+        result = await mb_client.get_artist_by_id_async(mbid, includes=["url-rels"])
+    except mb_client.NotFoundError as exc:
+        raise ArtistNotFoundError(f"MusicBrainz has no artist {mbid}") from exc
+    except (mb_client.ResponseError, mb_client.NetworkError) as exc:
+        raise MBError(f"MB request failed: {exc}") from exc
     artist: dict[str, Any] = result["artist"]
     return artist
 
@@ -230,12 +241,12 @@ def fetch_video_media(mbid: str) -> tuple[int, ...]:
     stable in a way its format string is not.
     """
     try:
-        result = musicbrainzngs.get_release_by_id(mbid, includes=["media", "recordings"])
-    except musicbrainzngs.ResponseError as e:
+        result = mb_client.get_release_by_id(mbid, includes=["media", "recordings"])
+    except mb_client.ResponseError as e:
         if _is_not_found(e):
             raise ReleaseGoneError(f"MusicBrainz no longer has release {mbid}") from e
         raise MBError(f"MB request failed: {e}") from e
-    except (musicbrainzngs.NetworkError, musicbrainzngs.AuthenticationError) as e:
+    except (mb_client.NetworkError, mb_client.AuthenticationError) as e:
         raise MBError(f"MB request failed: {e}") from e
 
     return video_media_of(result["release"])
@@ -273,11 +284,11 @@ def fetch_release_urls(mbid: str) -> list[str]:
     to find Bandcamp URLs linked to an album we already have on disk.
     """
     try:
-        result = musicbrainzngs.get_release_by_id(mbid, includes=list(RELEASE_URL_INCLUDES))
+        result = mb_client.get_release_by_id(mbid, includes=list(RELEASE_URL_INCLUDES))
     except (
-        musicbrainzngs.NetworkError,
-        musicbrainzngs.ResponseError,
-        musicbrainzngs.AuthenticationError,
+        mb_client.NetworkError,
+        mb_client.ResponseError,
+        mb_client.AuthenticationError,
     ) as e:
         raise MBError(f"MB request failed: {e}") from e
 
@@ -297,13 +308,13 @@ def browse_release_group_releases(release_group_mbid: str) -> list[tuple[str, li
     default page size is plenty.
     """
     try:
-        result = musicbrainzngs.browse_releases(
+        result = mb_client.browse_releases(
             release_group=release_group_mbid, includes=["url-rels"], limit=100
         )
     except (
-        musicbrainzngs.NetworkError,
-        musicbrainzngs.ResponseError,
-        musicbrainzngs.AuthenticationError,
+        mb_client.NetworkError,
+        mb_client.ResponseError,
+        mb_client.AuthenticationError,
     ) as e:
         raise MBError(f"MB request failed: {e}") from e
 
@@ -332,15 +343,15 @@ def browse_release_group_editions(release_group_mbid: str) -> tuple[list[Release
     is absent. No per-edition requests; `mb_cache` stores the page it returns.
     """
     try:
-        result = musicbrainzngs.browse_releases(
+        result = mb_client.browse_releases(
             release_group=release_group_mbid,
             includes=list(RELEASE_GROUP_EDITION_INCLUDES),
             limit=100,
         )
     except (
-        musicbrainzngs.NetworkError,
-        musicbrainzngs.ResponseError,
-        musicbrainzngs.AuthenticationError,
+        mb_client.NetworkError,
+        mb_client.ResponseError,
+        mb_client.AuthenticationError,
     ) as exc:
         raise MBError(f"Could not check releases in the release group: {exc}") from exc
     releases = result.get("release-list") or []
@@ -405,15 +416,6 @@ def candidate_summaries_for_url(bandcamp_url: str) -> tuple[list[dict[str, Any]]
     return summaries, len(mbids)
 
 
-def _is_not_found(exc: musicbrainzngs.ResponseError) -> bool:
-    """Detect 404 from a musicbrainzngs ResponseError.
-
-    Prefer the structured HTTP status on the cause; fall back to the message
-    only as a safety net. The fallback matches a *standalone* 404 (e.g. in
-    "HTTP Error 404: Not Found"), NOT a 404 buried inside a longer number — a
-    decimal object id or an MBID could otherwise spuriously look like a 404.
-    """
-    cause = getattr(exc, "cause", None)
-    if cause is not None and getattr(cause, "code", None) == 404:
-        return True
-    return re.search(r"\b404\b", str(exc)) is not None
+def _is_not_found(exc: mb_client.ResponseError) -> bool:
+    """A typed 404 answer; provider text is never evidence of an HTTP status."""
+    return isinstance(exc, mb_client.NotFoundError)
