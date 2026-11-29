@@ -17,6 +17,7 @@ versions follow [semantic versioning](https://semver.org).
 
 ### Changed
 
+- Existing “Ignore until MusicBrainz changes” bookmarks may lapse on the first MusicBrainz refresh after upgrading, making ignored tag updates reappear once (#26).
 - Release images use a committed Python dependency lockfile, including a pinned native async MusicBrainz client (#26).
 - Checking one album for tag updates no longer waits for another album's assessment to finish (#1050).
 - Album-page Apply, artwork changes and Undo finish in the background with progress, while unrelated albums remain writable during bulk updates (#1051).
