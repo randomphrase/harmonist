@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import urllib.request
+from typing import Any
 
 import pytest
 
@@ -126,4 +127,57 @@ def test_the_pages_own_write_does_not_redraw_it(
     with page.expect_response(lambda r: r.url.endswith("/status")):
         pass
     assert page.evaluate("window.drawnBeforeTheWrite") is True
+    pw.expect(page.locator("#harmonist-status")).not_to_contain_text(CHANGED)
+
+
+@pytest.mark.parametrize("engine", ["chromium", "webkit"])
+@pytest.mark.parametrize("busy", [False, True], ids=["previous-revision", "write-busy"])
+def test_a_queued_revision_check_remembers_the_pages_own_write(
+    browser_factory, background_write_server, htmx_ready, htmx_complete, engine, busy
+):
+    """An older or busy revision response can delay later scan notifications.
+
+    Deliver the write's response before that read. The queued notification
+    still belongs to our write, even though the checkbox has finished by the
+    time its revision request can start.
+    """
+    page = browser_factory(engine).new_page()
+    _open(page, background_write_server)
+    album_page = page.locator(".album-page")
+    drawn = album_page.get_attribute("data-revision")
+    held_write = []
+    held_revision: list[Any] = []
+    assert drawn
+
+    def hold_write(route):
+        held_write.append((route, route.fetch()))
+        page.evaluate("window.writeResponseHeld = true")
+
+    def hold_revision(route):
+        if held_revision:
+            route.continue_()
+            return
+        held_revision.append(route)
+        page.evaluate("window.revisionResponseHeld = true")
+
+    page.route("**/artwork/watch", hold_write)
+    page.route("**/revision", hold_revision)
+    with htmx_complete(page, "album-artwork"):
+        htmx_ready(page.get_by_role("checkbox", name="Better artwork wanted")).check()
+        page.wait_for_function("window.writeResponseHeld === true")
+        page.evaluate("document.body.dispatchEvent(new Event('tasks-changed'))")
+        page.wait_for_function("window.revisionResponseHeld === true")
+        # Queue a second scan notification while our write is still in flight.
+        page.evaluate("document.body.dispatchEvent(new Event('tasks-changed'))")
+        route, response = held_write.pop()
+        route.fulfill(response=response)
+
+    held_revision[0].fulfill(
+        json={"revision": None if busy else drawn, "album_id": ALBUM_ID, "writing": busy}
+    )
+    pw.expect(album_page).not_to_have_attribute("data-revision", drawn)
+    # Wait for the queued checks' decisions, not just their HTTP responses.
+    page.evaluate("() => revisionChecks")
+    assert page.evaluate("window.drawnBeforeTheWrite") is True
+    pw.expect(page.get_by_role("checkbox", name="Better artwork wanted")).to_be_checked()
     pw.expect(page.locator("#harmonist-status")).not_to_contain_text(CHANGED)

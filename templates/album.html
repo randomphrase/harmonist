@@ -456,10 +456,13 @@
         );
     }
     function checkRevision(own) {
+        // A check can wait behind an earlier read until our write has ended.
+        // Keep the overlap from enqueue time, through the read itself (#1069).
+        const queuedDuringWrite = writesInFlight.size > 0;
+        const writesBefore = writeEvents;
         revisionChecks = revisionChecks.then(async function () {
             // The page's own confirmed write redraws it when it ends (#1053).
             if (changedUnderUs || awaitingWrite) return;
-            const writesBefore = writeEvents;
             let now;
             try {
                 const response = await fetch('/album/' + encodeURIComponent({{ album.id | tojson }}) + '/revision');
@@ -469,7 +472,7 @@
                 return;  // Moot: the next scan asks again.
             }
             if (!now.revision || now.revision === albumPage.dataset.revision) return;
-            const ours = own || writesInFlight.size || writeEvents !== writesBefore;
+            const ours = own || queuedDuringWrite || writesInFlight.size || writeEvents !== writesBefore;
             if (ours || !albumPage.dataset.revision) {
                 albumPage.dataset.revision = now.revision;
                 return;
