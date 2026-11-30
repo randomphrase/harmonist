@@ -7,9 +7,12 @@ its image (P18) on Commons. Nothing is matched by name, so a biography or a
 picture is about whoever MusicBrainz says the artist is, and a wrong one is put
 right on MusicBrainz or on Wikidata rather than here.
 
-Nothing is cached. Each is fetched only when the user identifies an artist or
-reads it again, which writes it into the file or beside it, and the folder is
-then where it lives.
+Nothing is cached here. A picture is fetched only when the user identifies an
+artist or reads it again, which writes it beside the file, and the folder is
+then where it lives. A biography is fetched then too, and by the artist read
+behind a page or the background update check where a file wants one (#1074),
+once per Wikidata item: what it found is kept beside the artist's stored
+answer (`artist_fill`) until it's written.
 
 Wikimedia asks every client to identify itself with a contact address
 (https://meta.wikimedia.org/wiki/User-Agent_policy), which the MusicBrainz user

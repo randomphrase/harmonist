@@ -201,6 +201,14 @@ credits Wikipedia only while the file holds exactly the text that write put
 there. An edit since, by hand or by a media server, makes the text no longer
 Wikipedia's as written, and the credit goes with it.
 
+The write records the Wikidata item the text was found through as well
+(#1074), because the item is what says the text may now be about someone else:
+once MusicBrainz links another, an update offers that item's article in its
+place, and only while the credit stands (see
+[tagging](tagging.md#artist-nfos)). A write from before the item was recorded
+can't be compared, so its text stays; recording it now is what makes a later
+correction on MusicBrainz reach the file.
+
 **A picture is part of the write that fetched it** (#1020). It is a file beside
 the NFO, not one of its elements, so it is recorded beside the fields rather than
 among them: its name, its digest, and where it came from. It belongs to that

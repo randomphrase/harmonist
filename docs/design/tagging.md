@@ -517,7 +517,8 @@ it does a biography the file already has, or a picture beside it. A mapped field
 value for is removed, as an owned tag is. There is no choosing fields one by
 one: MusicBrainz is canonical, so a value that's wrong there is corrected there.
 
-**A biography is filled in, never replaced** (#1018). MusicBrainz has no
+**A biography is filled in, and replaced only when MusicBrainz's link moves**
+(#1018, #1074). MusicBrainz has no
 biographies, but it links an artist to their Wikidata item, and the item links
 to an article in each Wikipedia. Following those links finds the article with no
 name matched, so it is MusicBrainz's say on who the artist is. A wrong article
@@ -532,12 +533,28 @@ it is worse than Wikipedia's.
 Nor is a biography written once kept current. Introductions are edited
 constantly and sometimes vandalised, and rewriting one would set off every
 media server's rescan of the file, for text that says nothing about who the
-artist is. Reading the artist from MusicBrainz again fills in one that is
-missing, with the ↻ beside **MB checked** on the artist page (#1022), as does
-identifying it again. That's how a biography arrives once someone adds the
+artist is. A different Wikidata item is another matter: MusicBrainz has
+corrected who the artist is, and the text Harmonist wrote may describe someone
+else. So once MusicBrainz links another item, Harmonist's own biography is
+replaced by the new item's article, as an update a person applies whatever the
+threshold, as an artwork replacement waits for one. Only the item counts: an
+article renamed, or one appearing in a language listed earlier, is closer to a
+revision, and changes nothing. Only Harmonist's text is replaced, by the test
+behind its credit (see [history](history.md#what-an-artist-nfo-write-records)),
+and only where its write recorded the item; one written before the item was
+recorded has nothing to compare it with, and stays. A new item with no article
+leaves the text as it is, since there's nothing to replace it with.
+
+A missing biography arrives as an update too. The read behind an artist page
+and the background update check look one up and offer it, at Enrichment
+([staying current](staying-current.md#the-background-update-check)), and
+**Apply** writes the text that lookup kept, asking Wikipedia nothing. Reading
+the artist from MusicBrainz again with the ↻ beside **MB checked** on the
+artist page (#1022) fills in one that is missing at once, as does identifying
+it again. That's how a biography arrives once someone adds the
 Wikidata link on MusicBrainz, the correction belonging there. The ↻ fills in
 and writes nothing else: an album's re-read doesn't re-tag either, and a mapped
-field MusicBrainz has since changed is an update, below. Why a file
+field MusicBrainz has since changed, or a replacement, is an update, below. Why a file
 has no biography is said on its Biography row rather than in the answer to a
 click, which is gone once read; the row takes it from what the last read found,
 and the page asks nobody when it is drawn.
@@ -592,7 +609,8 @@ at that moment.
 
 **What MusicBrainz says later is an update** (#1034, #1054), worked out as an
 album's is ([staying current](staying-current.md#what-decides-update-available)):
-a dry run of writing the stored answer's mapped fields into the file, through
+a dry run of writing the stored answer's mapped fields into the file, with the
+biography its last lookup kept where one would be written (above), through
 the writer's own comparison, so the page and the write can't disagree. It
 compares the file with MusicBrainz, never one answer with another, and is
 judged from the stored answer, which the page reads again behind itself once

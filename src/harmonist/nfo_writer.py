@@ -53,7 +53,9 @@ ELEMENTS: tuple[str, ...] = (
 )
 
 #: The elements Harmonist fills in only where the file has nothing (#1018):
-#: never removed, and never replaced. Whether a file has something is `lacks`.
+#: never removed, and replaced only by an update a person applies, where the
+#: file still holds Harmonist's own from a Wikidata item MusicBrainz no longer
+#: links (#1074). Whether a file has something is `lacks`.
 FILLED: tuple[str, ...] = ("biography",)
 
 #: How each element a write may change is named on a page.

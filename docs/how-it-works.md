@@ -149,11 +149,15 @@ change, ranked on the same scale as an album's
 to write it. A name or type changing is **Identity**, the same name spelled
 differently **Cosmetic**, and the rest **Enrichment**. An artist MusicBrainz has
 merged into another is written as the artist it became, as a merged release
-is. The Artists page's **Updates** filter lists the artists with one, as of
+is. A biography is part of the update too, at **Enrichment**: one Wikipedia has
+for a file without one, or the article for a new Wikidata item where
+MusicBrainz has since linked the artist to another, in place of the biography
+Harmonist wrote from the old one. Only Harmonist's own biography, as it wrote
+it, is ever replaced. The Artists page's **Updates** filter lists the artists with one, as of
 when each was last read. With **Check MusicBrainz for updates** in the
 background, identified artists are checked along with the albums, reading
-MusicBrainz only, and a newly found update is added to Activity Log as an
-album's is. An identified NFO has the same finder
+MusicBrainz, and Wikipedia where a biography is wanted, and a newly found
+update is added to Activity Log as an album's is. An identified NFO has the same finder
 behind the edit button beside its MusicBrainz artist, with its own ID already
 filled in: for an artist that turns out to be the wrong one, or to fill in what
 the file lacks. Where an artist has two NFOs, each is identified on its own.

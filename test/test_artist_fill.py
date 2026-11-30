@@ -69,12 +69,62 @@ def note():
 
 
 def test_a_biography_found_is_filled_and_credited(monkeypatch):
+    """Credited to the article, its revision, and the item it was found
+    through, which says when MusicBrainz has since linked another (#1074)."""
     monkeypatch.setattr(wikimedia, "biography", AsyncMock(return_value=FOUND))
     filled = look_up(LINKED, FOUND)
     assert filled.biography == FOUND
-    assert filled.credits == {"biography": nfo_history.Credit(FOUND.url, FOUND.revision)}
+    assert filled.credits == {"biography": nfo_history.Credit(FOUND.url, FOUND.revision, "Q123")}
     assert not filled.failed
     assert note() is None
+
+
+def test_the_text_found_is_kept_for_the_item_it_was_found_for(monkeypatch):
+    """So an update can offer it, and Apply write it, without asking
+    Wikipedia again (#1074). It's about that item, and says nothing once
+    MusicBrainz links another."""
+    monkeypatch.setattr(wikimedia, "biography", AsyncMock(return_value=FOUND))
+    look_up(LINKED, FOUND)
+    stored = activity_store.cached_artist(MBID)
+    assert stored is not None and stored.biography == {
+        "item": "Q123",
+        "languages": ["en"],
+        "status": "found",
+        "text": FOUND.text,
+        "url": FOUND.url,
+        "revision": FOUND.revision,
+    }
+    assert artist_fill.found(stored) == artist_fill.Found("Q123", FOUND.text, FOUND.url, "42")
+    relinked = {
+        **LINKED,
+        "url-relation-list": [{"type": "wikidata", "target": "https://www.wikidata.org/wiki/Q456"}],
+    }
+    activity_store.store_artist(MBID, relinked)
+    assert artist_fill.found(activity_store.cached_artist(MBID)) is None
+
+
+KEPT_TEXT = {"text": FOUND.text, "url": FOUND.url, "revision": FOUND.revision}
+
+
+@pytest.mark.parametrize(
+    ("status", "kept", "item", "languages", "answered"),
+    [
+        pytest.param("found", KEPT_TEXT, "Q123", ["en"], True, id="found"),
+        pytest.param("missing", {}, "Q123", ["en"], True, id="no-article"),
+        pytest.param("failed", {}, "Q123", ["en"], False, id="failed"),
+        pytest.param("found", {}, "Q123", ["en"], False, id="found-before-1074"),
+        pytest.param("found", KEPT_TEXT, "Q456", ["en"], False, id="another-item"),
+        pytest.param("missing", {}, "Q123", ["pt", "en"], False, id="other-languages"),
+    ],
+)
+def test_a_lookup_answers_again_for_its_item_and_languages_unless_it_failed(
+    status, kept, item, languages, answered
+):
+    """A read doesn't ask Wikipedia again what the last lookup answered. One
+    kept before the text was can't be offered, so it's asked again."""
+    lookup = {"item": "Q123", "languages": ["en"], "status": status, **kept}
+    assert artist_fill.answered(lookup, item, languages) is answered
+    assert artist_fill.answered(None, item, languages) is False
 
 
 def test_no_wikidata_link_asks_wikipedia_nothing_and_says_so(monkeypatch):

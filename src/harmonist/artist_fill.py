@@ -7,6 +7,12 @@ MusicBrainz's Wikidata link leads to, and a picture where the folder has none
 each lookup found is kept beside the artist's stored answer, so the artist page
 can say why there is none without asking anyone when it is drawn.
 
+A biography found is kept whole, text and all (#1074). The artist read behind
+a page and the background update check look one up too, and offer it as an
+update rather than writing it, so Apply writes the text that was shown without
+asking Wikipedia again. It's kept for the item it was found through, and says
+nothing once MusicBrainz links another.
+
 The lookups don't wait on each other where they needn't. fanart.tv needs only
 the artist's ID, so it is asked while MusicBrainz is; the biography and the
 Commons picture both follow MusicBrainz's answer, and are asked side by side.
@@ -62,6 +68,9 @@ class Filled:
     picture_failed: str | None = None
     biography_lookup: Mapping[str, Any] | None = None
     picture_lookup: Mapping[str, Any] | None = None
+    #: The Wikidata item the biography was found through, which its write
+    #: records beside the article (#1074).
+    item: str | None = None
 
     async def keep(self, mbids: Iterable[str], store: ArtistStore) -> None:
         """Publish lookup observations through SQLite with the accepted completion,
@@ -85,7 +94,62 @@ class Filled:
     @property
     def credits(self) -> dict[str, nfo_history.Credit]:
         found = self.biography
-        return {"biography": nfo_history.Credit(found.url, found.revision)} if found else {}
+        if found is None:
+            return {}
+        return {"biography": nfo_history.Credit(found.url, found.revision, self.item)}
+
+
+@dataclass(frozen=True)
+class Found:
+    """A biography a lookup found and kept beside the artist's stored answer
+    (#1074): what an update offers, and what Apply writes."""
+
+    item: str
+    text: str
+    url: str
+    revision: str
+
+    @property
+    def html(self) -> str:
+        """As a write puts it in the file."""
+        return artist_nfo.biography_html(self.text)
+
+    @property
+    def credit(self) -> nfo_history.Credit:
+        return nfo_history.Credit(self.url, self.revision, self.item)
+
+
+def found(stored: activity_store.CachedArtist | None) -> Found | None:
+    """The biography the last lookup found, while it's for the item MusicBrainz
+    links the artist to in the stored answer (#1074). None for a lookup about
+    another item, one that found no article or failed, and one kept before the
+    text was, which has none to offer."""
+    if stored is None:
+        return None
+    item = wikimedia.wikidata_item(stored.payload)
+    lookup = stored.biography or {}
+    if item is None or lookup.get("item") != item or lookup.get("status") != "found":
+        return None
+    text, url, revision = (lookup.get(key) for key in ("text", "url", "revision"))
+    if not (isinstance(text, str) and isinstance(url, str) and isinstance(revision, str)):
+        return None
+    return Found(item, text, url, revision) if text.strip() else None
+
+
+def answered(lookup: Mapping[str, Any] | None, item: str, languages: Sequence[str]) -> bool:
+    """Whether the lookup kept beside an answer already answers for `item` in
+    `languages`, so a read behind a page or the update check needn't ask
+    Wikipedia again (#1074): a biography found, or none. A failure doesn't,
+    and is asked again, as is one found before its text was kept, which an
+    update can't offer. Identify and ↻ always ask: they're the user asking."""
+    if (
+        lookup is None
+        or lookup.get("item") != item
+        or list(lookup.get("languages") or ()) != list(languages)
+    ):
+        return False
+    status = lookup.get("status")
+    return status == "missing" or (status == "found" and bool(lookup.get("text")))
 
 
 @dataclass(frozen=True)
@@ -115,6 +179,11 @@ async def fill(
     another artist, the one `requested` was merged into, fanart.tv is asked
     about that one instead. Raises whatever `read` raises, and then nothing
     else is waited for.
+
+    `read` keeps to `deadline` itself: ↻'s read looks a biography up after
+    MusicBrainz answers (#1074), and a lookup cut short by the deadline is a
+    failed lookup, which a timeout around the whole read would turn into a
+    failed read.
     """
     error: BaseException | None = None
     async with asyncio.TaskGroup() as group:
@@ -124,8 +193,7 @@ async def fill(
             else None
         )
         try:
-            async with asyncio.timeout_at(deadline):
-                answer = await read()
+            answer = await read()
         except BaseException as exc:
             # Join speculative HTTP work before propagating the original
             # identity failure (including cancellation), not an ExceptionGroup.
@@ -167,6 +235,7 @@ async def fill(
         found.failed,
         said.biography_lookup,
         found.lookup,
+        said.item,
     )
 
 
@@ -295,8 +364,9 @@ async def biography(
     `languages` that has one. Never found by name, so without a Wikidata link
     on MusicBrainz there is none, and Wikipedia isn't asked.
 
-    What it found is kept with the artist's stored answer, which the caller has
-    stored already."""
+    What it found, the text included (#1074), is kept with the artist's stored
+    answer, which the caller has stored already. Running out of time by
+    `deadline` is a failed lookup, as Wikipedia failing is."""
     item = wikimedia.wikidata_item(answer)
     if item is None:
         return Filled()
@@ -307,10 +377,13 @@ async def biography(
             )
     except (wikimedia.WikimediaError, TimeoutError) as exc:
         log.warning("could not fetch a biography for %s: %s", item, exc, extra=_LOG_ONLY)
-        return Filled(failed=True, biography_lookup=_biography_lookup(item, languages, "failed"))
+        return Filled(
+            failed=True, biography_lookup=_biography_lookup(item, languages, "failed"), item=item
+        )
     return Filled(
         biography=found,
-        biography_lookup=_biography_lookup(item, languages, "found" if found else "missing"),
+        biography_lookup=_biography_lookup(item, languages, "found" if found else "missing", found),
+        item=item,
     )
 
 
@@ -357,5 +430,12 @@ def picture_note(stored: activity_store.CachedArtist | None) -> str | None:
     return None
 
 
-def _biography_lookup(item: str, languages: Sequence[str], status: str) -> dict[str, Any]:
-    return {"item": item, "languages": list(languages), "status": status}
+def _biography_lookup(
+    item: str, languages: Sequence[str], status: str, found: wikimedia.Biography | None = None
+) -> dict[str, Any]:
+    """What a lookup for `item` in `languages` keeps: its status, and for a
+    biography `found`, its text and the article it's from (#1074)."""
+    lookup: dict[str, Any] = {"item": item, "languages": list(languages), "status": status}
+    if found is not None:
+        lookup |= {"text": found.text, "url": found.url, "revision": found.revision}
+    return lookup

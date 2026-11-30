@@ -467,7 +467,8 @@ checked**):
 - **"MusicBrainz links no Wikidata item"**: the artist's MusicBrainz page has
   no Wikidata relationship, or more than one. **Add link on MB** opens the
   artist's edit page there. Once it has exactly one,
-  the ↻ beside **MB checked** fills the biography in.
+  the ↻ beside **MB checked** fills the biography in, and the artist's next
+  read offers it as an update.
 - **"No Wikipedia article in en"**: the Wikidata item has no article in any of
   the [biography languages](configuration.md#artists). After adding a language,
   the ↻ tries that Wikipedia too.
@@ -478,6 +479,20 @@ checked**):
 
 A file that already has a `<biography>`, even one written by Kodi or Jellyfin,
 keeps it. To have Wikipedia's instead, empty that element and press the ↻.
+
+### An artist update offers to replace the biography
+
+MusicBrainz now links the artist to a different Wikidata item from the one
+Harmonist's biography was taken from, so the text in the file may describe
+someone else. The update shows the file's text above the new item's article.
+**Apply updates** writes the new one, and its History entry has an **Undo**.
+If the new link is the mistake, the correction belongs on MusicBrainz; once
+it's put back, the update goes away when the artist is next read.
+
+Only a biography Harmonist wrote, and that's still exactly as written, is
+offered for replacement. One written before Harmonist recorded which item it
+came from stays as it is; to have the new item's instead, empty the
+`<biography>` element and press the ↻ beside **MB checked**.
 
 ### An identified artist has no picture
 

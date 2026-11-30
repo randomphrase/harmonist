@@ -526,7 +526,9 @@ def test_identify_fills_in_a_biography_from_the_linked_wikipedia_article(wikiped
     (change,) = [c for c in write.changes if c.field == "biography"]
     html = "Carol are a band from Pawnee &amp; Eagleton.<br><br>They formed in 1999."
     assert (change.before, change.after) == (None, html)
-    assert change.credit == nfo_history.Credit(BIOGRAPHY.url, BIOGRAPHY.revision)
+    # With the item it was found through, which a later read compares with the
+    # one MusicBrainz links then (#1074).
+    assert change.credit == nfo_history.Credit(BIOGRAPHY.url, BIOGRAPHY.revision, "Q123")
     # Harmonist reads it as HTML too: paragraphs, not markup, in Artist info
     # and in History.
     shown = "Carol are a band from Pawnee & Eagleton.\n\nThey formed in 1999."

@@ -66,8 +66,10 @@ if that's past the TTL, fetches a fresh one after the page is up. The cost is th
 same request either way, spent behind a finished page rather than in front of a
 blank one. While that request is outstanding, the actions that write from the
 release are held, since the release on screen may not be the one that answers.
-An artist page does the same with its artist, reading MusicBrainz alone: filling
-in a biography or picture is ↻'s, which the user presses. It asks once per
+An artist page does the same with its artist. That read writes nothing: filling
+in a biography or picture is ↻'s, which the user presses, and an update is
+Apply's. It looks a biography up where one is wanted, as the background check
+does ([below](#wikidata-and-wikipedia)), and never a picture. It asks once per
 visit. The page also redraws itself in place whenever background work finishes,
 and those redraws only draw what's stored: a failed read stores nothing, so the
 answer would still be past the TTL, and each redraw would spend a request nobody
@@ -189,19 +191,28 @@ page takes to the extract it shows, and an endpoint there serves that extract,
 but it is part of MusicBrainz's website rather than its API and sits behind a
 browser check, so Harmonist asks Wikimedia itself.
 
-- **Two requests, only when the user reads an artist** whose file has no
-  biography, by identifying it or with the artist page's ↻ (#1022): the item's
-  sitelinks, then the article. Drawing a page asks nothing, so neither service
-  is in the way of browsing, and no background work asks either.
-- **The text isn't cached.** It's written into the file, which is then where it
-  lives. What the lookup found (which item, which languages, and whether there
-  was an article or the service failed) is kept with the stored artist, so the
-  page can say why a file has no biography. That record is about the item it
-  names, and says nothing once MusicBrainz links another.
-- **A failure doesn't stop the identification.** The MusicBrainz fields are
-  written and the answer warns that the biography is missing, since the identity
-  is the part the user asked for and the biography can be filled in on another
-  try.
+- **Two requests, once per item:** the item's sitelinks, then the article.
+  Identifying an artist and the artist page's ↻ (#1022) ask whenever the file
+  has no biography, since they are the user asking. The read behind an artist
+  page and the background update check ask where a file has none, or holds
+  Harmonist's from an item MusicBrainz no longer links (#1074), unless the last
+  lookup answered already for that item in those languages, with an article or
+  without one. So Wikimedia's load follows how often MusicBrainz's links move,
+  not how often Harmonist looks. Drawing a page asks nothing, so neither
+  service is in the way of browsing.
+- **The text is kept until it's written.** Identify and ↻ write it into the
+  file at once, which is then where it lives. A read writes nothing, so it
+  keeps the text beside the stored artist, where the update shows it and
+  **Apply** writes it without asking again. What each lookup found (which item,
+  which languages, and whether there was an article or the service failed) is
+  kept the same way, so the page can say why a file has no biography. That
+  record is about the item it names, and says nothing once MusicBrainz links
+  another.
+- **A failure doesn't stop the identification, or the read.** The MusicBrainz
+  fields are written and the answer warns that the biography is missing, since
+  the identity is the part the user asked for and the biography can be filled
+  in on another try. A read keeps MusicBrainz's answer, and the next one asks
+  Wikipedia again.
 - **Only a Wikipedia is asked for the article.** Its address comes from
   Wikidata's answer, so a host that isn't one is refused rather than sent a
   request.

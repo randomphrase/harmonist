@@ -18,6 +18,10 @@ versions follow [semantic versioning](https://semver.org).
   with the albums every ten minutes, and a newly found artist update is added
   to Activity Log, as an album's is, whether the check, the artist's page or
   its ↻ found it (#1072).
+- **An artist update includes a biography**: one from Wikipedia for an NFO
+  without one, or, once MusicBrainz links the artist to another Wikidata item,
+  that item's article in place of the biography Harmonist wrote, which is
+  never applied without you (#1074).
 
 ### Changed
 

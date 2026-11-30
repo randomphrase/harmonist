@@ -21,7 +21,7 @@ import logging
 import os
 import threading
 import weakref
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -90,10 +90,15 @@ class Written:
 @dataclass(frozen=True)
 class Credit:
     """Where a field a write filled in came from (#1018): the article, and the
-    revision of it whose text was written."""
+    revision of it whose text was written, and the Wikidata item MusicBrainz
+    linked the artist to when it was found (#1074). Once MusicBrainz links
+    another item, the text may describe someone else, and an update offers
+    the new item's in its place. None for a write before the item was
+    recorded, which has nothing to compare."""
 
     url: str
     revision: str
+    item: str | None = None
 
 
 @dataclass(frozen=True)
@@ -322,6 +327,7 @@ def _write(
             changes=changes,
             sources={
                 field: {"url": credit.url, "revision": credit.revision}
+                | ({"item": credit.item} if credit.item else {})
                 for field, credit in (credits or {}).items()
                 if field in changes
             },
@@ -461,11 +467,7 @@ def history(key: str, *, root: Path) -> tuple[list[StoredEvent], dict[int, Histo
             changes=changes_of(
                 record.changes,
                 names=_names(record.changes, entry.artist_label if entry else None),
-                credits={
-                    field: Credit(source["url"], source["revision"])
-                    for field, source in record.sources.items()
-                    if "url" in source and "revision" in source
-                },
+                credits=_credits(record),
             ),
             undoable=_undoable(record, root),
             picture=(
@@ -518,14 +520,55 @@ def credit_for(writes: Mapping[int, HistoryWrite], field: str, value: str | None
     newest write that put exactly that text there. None once the text has
     changed since, by hand or by another program, since it is then no longer
     the text that was credited."""
+    return _credited(((w.event_id, w.changes) for w in writes.values()), field, value)
+
+
+def biography_credit(key: str, value: str | None) -> Credit | None:
+    """`credit_for` the biography `value` in a file on the artist page `key`,
+    from the store, for a reader with no History drawn (#1074): the update
+    check's read and Apply, which replace Harmonist's biography once
+    MusicBrainz links the artist to another item, and only while the file
+    still holds it. The page's credit and this are one test over the same
+    writes, so a biography is replaced only where the page credits it.
+
+    Raises `StoreUnavailableError`, as `history` does."""
+    if not (value or "").strip():
+        return None
+    events = activity_store.artist_history(key)
+    detail = activity_store.nfo_changes_for([e.id for e in events if e.source is Source.AUDIT])
+    return _credited(
+        (
+            (event_id, changes_of(record.changes, credits=_credits(record)))
+            for event_id, record in detail.items()
+        ),
+        "biography",
+        value,
+    )
+
+
+def _credited(
+    writes: Iterable[tuple[int, Sequence[Change]]], field: str, value: str | None
+) -> Credit | None:
+    """The credit of the newest of `writes`, each an event and its changes,
+    that put exactly `value` in `field`."""
     wanted = (value or "").strip()
     if not wanted:
         return None
-    for write in sorted(writes.values(), key=lambda w: w.event_id, reverse=True):
-        for change in write.changes:
+    for _event, changes in sorted(writes, key=lambda write: write[0], reverse=True):
+        for change in changes:
             if change.field == field and change.after == wanted and change.credit:
                 return change.credit
     return None
+
+
+def _credits(record: activity_store.NfoChanges) -> dict[str, Credit]:
+    """Where each field a write filled in came from, as it recorded it: the
+    article and revision, and from #1074 on, the item."""
+    return {
+        field: Credit(source["url"], source["revision"], source.get("item"))
+        for field, source in record.sources.items()
+        if "url" in source and "revision" in source
+    }
 
 
 def _names(changes: Mapping[str, Sequence[str | None]], label: str | None) -> dict[str, str]:

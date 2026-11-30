@@ -10,6 +10,12 @@
    it's written with the rest and never waits for review (#268). Its ID row
    names the artist MusicBrainz now serves, as an album's ID rows do.
 
+   A biography is Wikipedia's text, reached through MusicBrainz's link
+   (#1074), and runs to paragraphs, so each side shows its first lines and
+   the article is credited under them. A replacement stacks Harmonist's text
+   over the article for the item MusicBrainz links now, so the new text's
+   first lines show however long the old one is.
+
    The form carries the update's token, so Apply writes what is shown here or
    nothing. `#artist-detail` disinherits, hence the full set of attributes.
 
@@ -46,6 +52,21 @@
     <dl class="album-identity__fields artist-info__fields">
         {% for change in update.changes %}
         <dt>{{ change.label }}</dt>
+        {% if change.is_filled %}
+        <dd>
+            <span class="tag-pair">
+                {% if change.replacement %}<span class="line-clamp-3">{{ biography_text(change.before) }}</span>{% endif %}
+                <span class="line-clamp-3">
+                    {%- with value = biography_text(change.after), runs = none, entity = none, credit = false,
+                            why = "Wikipedia's article for the Wikidata item MusicBrainz now links" if change.replacement
+                                  else "Not in the NFO — Wikipedia's article, through MusicBrainz's link" -%}
+                    {% include 'partials/_mb_value.html' %}
+                    {%- endwith -%}
+                </span>
+            </span>
+            {% if change.credit %}<p class="mt-1 text-xs">{% with credit = change.credit %}{% include 'partials/_wikipedia_credit.html' %}{% endwith %}</p>{% endif %}
+        </dd>
+        {% else %}
         <dd>
             {% with mb_names = {update.merged_to: update.name} if update.merged_to else {},
                     entity = 'artist' if change.field == 'musicbrainzartistid' else none,
@@ -58,6 +79,7 @@
             {% endif %}
             {% endwith %}
         </dd>
+        {% endif %}
         {% endfor %}
     </dl>
 </div>

@@ -881,7 +881,8 @@ class NfoChanges:
     """One NFO write's per-field before/after, the file it went into, relative
     to the library root, and the page key the write moved the file away from
     (see the 12->13 migration), and where any field it filled in came from (see
-    the 13->14 migration)."""
+    the 13->14 migration). A source records the Wikidata item too since #1074,
+    as `item`, which says when MusicBrainz has linked the artist to another."""
 
     file: str
     key_before: str
@@ -1746,7 +1747,12 @@ def store_release(mbid: str, inc: str, payload: Mapping[str, Any]) -> None:
 @dataclass(frozen=True)
 class CachedArtist:
     """An artist's last answer from MusicBrainz, when it was read, and what the
-    last biography lookup (#1022) and picture lookup (#1020) for it found."""
+    last biography lookup (#1022) and picture lookup (#1020) for it found.
+
+    `biography` is the JSON the 14->15 migration describes, and since #1074
+    holds a biography found as well, as `text`, `url` and `revision`: what an
+    update offers and Apply writes, without asking Wikipedia again. An older
+    build reads only the keys it knows."""
 
     payload: dict[str, Any]
     fetched_at: datetime

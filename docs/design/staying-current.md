@@ -151,20 +151,36 @@ worked out as an album's is ([tagging](tagging.md#artist-nfos)), so finding
 one nobody went looking for needs the same pass. Artists and albums are due by
 one clock, when each was last read, and one slice covers both: the rate stays
 the albums' rate rather than gaining a second, and neither waits behind the
-other. Identified NFOs are few beside albums, and an artist is one request,
-MusicBrainz alone. Its picture is fetched only when the user asks, since
-fanart.tv's terms rule out a pass over every artist.
+other. Identified NFOs are few beside albums, and an artist is one MusicBrainz
+request. Its picture is fetched only when the user asks, since fanart.tv's
+terms rule out a pass over every artist.
+
+**A biography is looked up once per item, not once per pass** (#1074). Where a
+file has no biography, or holds Harmonist's from a Wikidata item MusicBrainz no
+longer links ([tagging](tagging.md#artist-nfos)), the read asks Wikidata and
+Wikipedia too, two requests, and keeps what they found beside the answer. A
+lookup already made for the same item and languages stands, whether it found
+an article or none: asking every pass would cost two requests per artist for an
+answer that changes as rarely as the link does, and an article written since
+is found by ↻. A failure is asked again. So a pass asks Wikimedia at most twice
+for each artist in its slice, and in a library whose links stand still, not at
+all. A failure there fails nothing else: the MusicBrainz answer stands, the
+Biography row says Wikipedia couldn't be reached, and it counts toward neither
+giving up nor Activity.
 
 **A visit and the check share one read.** An artist page reads its artist
 behind itself once the answer is past the TTL
 ([external services](external-services.md#the-cache)). The check and a visit
 asking about the same artist at once spend one request between them, whoever
 started it, and the read belongs to the artist runtime, so neither cancels the
-other's answer by going away.
+other's answer by going away. A visit's read looks a biography up as the check's
+does: it keeps the answer, which moves the artist to the back of the check's
+queue, so an artist whose page is visited at least weekly would otherwise never
+be looked up at all.
 
 **The read announces, not its reader.** What's new is judged against the
-answer stored before the read and the one kept after it, and only the read
-holds both. So each read judges the files carrying the artist's ID and claims
+answer stored before the read and the one kept after it, with the biography
+lookup kept beside each, and only the read holds both. So each read judges the files carrying the artist's ID and claims
 what it found, and the artist page's read and its ↻ record that as an album
 page's read does, while the check records its own finds in its digest. ↻ asks
 on its own behalf rather than sharing the page's read, so two reads can keep

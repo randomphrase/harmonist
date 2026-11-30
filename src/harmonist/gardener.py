@@ -986,11 +986,14 @@ class Artists:
     `ids` are the IDs the library's identified artist NFOs carry. `read` reads
     one from MusicBrainz through the artist runtime's shared read, so a pass and
     a page visit to the same artist share one request, and returns the update
-    it found new, for the digest. It reads MusicBrainz and nothing else: a
-    biography or picture lookup is not the check's. It raises
+    it found new, for the digest. It reads MusicBrainz, and Wikipedia where a
+    file wants a biography not yet looked up for the Wikidata item MusicBrainz
+    links (#1074), at most two requests and once per item; never a picture,
+    which fanart.tv's terms keep out of a pass over every artist. It raises
     `mb_lookup.ArtistNotFoundError` for an artist MusicBrainz has no record of,
     `mb_lookup.MBError` or `TimeoutError` when MusicBrainz didn't answer, and
-    `background.Stopped` once the runtime has stopped admitting reads.
+    `background.Stopped` once the runtime has stopped admitting reads. A
+    biography lookup failing raises nothing: the read keeps it as failed.
     """
 
     ids: frozenset[str]

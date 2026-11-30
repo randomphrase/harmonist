@@ -269,12 +269,13 @@ def check_pass(client, **kwargs) -> gardener.PassResult:
     """One pass over the library's identified artists, run on a worker thread
     as the tick runs it, with the artist runtime on this test's loop."""
     inventory = client.app.state.scan_runner.scan_nfos_now()
+    asking = main._asking(client.app.state.cfg)
 
     async def run() -> gardener.PassResult:
         work = artist_work.ArtistWork()
         try:
             return await asyncio.to_thread(
-                gardener.sweep, [], artists=main._artist_check(work, inventory), **kwargs
+                gardener.sweep, [], artists=main._artist_check(work, inventory, asking), **kwargs
             )
         finally:
             await work.close()
@@ -283,8 +284,9 @@ def check_pass(client, **kwargs) -> gardener.PassResult:
 
 
 def test_the_check_reads_a_due_artist_once_and_records_its_new_update(carol):
-    """One MusicBrainz request for the artist, and nothing else: no
-    biography or picture lookups, and nothing written."""
+    """One MusicBrainz request for the artist, and nothing else: no picture
+    lookup, no biography lookup without a Wikidata link (#1074), and nothing
+    written."""
     client, path, _file_key, lookup = carol
     stale(CAROL, by=WEEK_AGO)
     activity_store.store_artist(ALICE, ALICE_MB)  # read just now, so not due
@@ -337,9 +339,8 @@ def test_a_check_and_a_visit_to_the_same_artist_share_one_request(carol, monkeyp
 
         work.refresh = refresh  # type: ignore[method-assign]
         try:
-            checking = asyncio.create_task(
-                asyncio.to_thread(gardener.sweep, [], artists=main._artist_check(work, inventory))
-            )
+            checks = main._artist_check(work, inventory, main._asking(client.app.state.cfg))
+            checking = asyncio.create_task(asyncio.to_thread(gardener.sweep, [], artists=checks))
             await asyncio.wait_for(entered.wait(), 5)
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=client.app), base_url="http://127.0.0.1"
@@ -515,7 +516,7 @@ def test_the_check_stops_cleanly_when_the_runtime_stops(carol, monkeypatch, when
             await asyncio.Future()  # until the runtime cancels it
 
         monkeypatch.setattr(mb_lookup, "fetch_artist_async", held)
-        checks = main._artist_check(work, inventory)
+        checks = main._artist_check(work, inventory, main._asking(client.app.state.cfg))
         if when == "before":
             work.stop()
         checking = asyncio.create_task(
