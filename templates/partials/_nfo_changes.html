@@ -6,18 +6,27 @@
    so its row shows the first few lines: the whole text is in Artist info.
    It is HTML, so the row shows its text, as Artist info does. Its credit
    stays under the row, so History still says where the text came from once
-   the file's text has changed since.
+   the file's text has changed since. One replaced, by an update after
+   MusicBrainz linked another Wikidata item (#1074) or by an Undo, shows the
+   first lines of each side, the old over the new: clamped as one inline
+   pair, the new text would be cut off after the old.
 
    A picture put beside the file, or an Undo's taking it away (#1020), is a
    row of its own after the fields, by its file's name, with its source's
    credit under it as a biography's is.
 
    Expects `write` (nfo_history.HistoryWrite) and `several_files`. #}
-{% from 'partials/_change_pair.html' import pair %}
+{% from 'partials/_change_pair.html' import pair, value_of %}
 <dl class="tag-changes">
     {% for c in write.changes %}
     <dt>{{ c.label }}</dt>
-    {% if c.is_filled %}
+    {% if c.is_filled and c.before is not none and c.after is not none %}
+    <dd><div class="w-full">
+            <div class="line-clamp-3">{{ value_of(c, biography_text(c.before), none) }}</div>
+            <div class="line-clamp-3"><span class="tag-changes__arrow" aria-label="became">→</span><span class="tag-changes__after">{{ value_of(c, biography_text(c.after), none) }}</span></div>
+        </div>
+        {% if c.credit %}<p class="mt-1 text-xs">{% with credit = c.credit %}{% include 'partials/_wikipedia_credit.html' %}{% endwith %}</p>{% endif %}</dd>
+    {% elif c.is_filled %}
     <dd><div class="line-clamp-3">{{ pair(c, c.before and biography_text(c.before), c.after and biography_text(c.after), none, none, removed_by='this write') }}</div>
         {% if c.credit %}<p class="mt-1 text-xs">{% with credit = c.credit %}{% include 'partials/_wikipedia_credit.html' %}{% endwith %}</p>{% endif %}</dd>
     {% else %}

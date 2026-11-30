@@ -10,6 +10,7 @@ from html import escape
 from unittest.mock import ANY, AsyncMock
 
 import pytest
+from bs4 import BeautifulSoup
 
 from harmonist import activity_store, artist_nfo, nfo_history, wikimedia
 from harmonist.activity_store import Source
@@ -235,16 +236,28 @@ def test_harmonist_s_biography_is_replaced_once_musicbrainz_links_another_item(l
     assert shown is not None and shown.select_one(f'a[href="{SAINT.url}"]') is not None
     mark = shown.select_one(".tag-fields__mb .mb-mark")
     assert mark is not None and "now links" in mark["aria-label"]
+    # The text Apply would write is shown whole, so the mark after it, which
+    # says whose it is without relying on colour, is never clamped away.
+    assert mark.find_parent(class_="line-clamp-3") is None
     # Nothing is written until a person applies it.
     assert written(HTML) in path.read_text()
 
     apply(client, file_key, update.token)
 
     assert written(SAINT_HTML) in path.read_text()
-    _page, events, writes = history(client, CAROL)
+    page, events, writes = history(client, CAROL)
     write = writes[next(e.id for e in events if e.message.startswith("Updated"))]
     assert [c.credit for c in write.changes] == [Credit(SAINT.url, SAINT.revision, "Q456")]
     assert updates(client) == {}
+    # History shows the first lines of each side, the old over the new: drawn
+    # inline and clamped as one, the new text would be cut off after the old.
+    soup = BeautifulSoup(page.text, "html.parser")
+    newest = next(dt for dt in soup.select(".tag-changes dt") if dt.get_text() == "Biography")
+    sides = newest.find_next_sibling("dd").select(".line-clamp-3")
+    assert [side.get_text(" ", strip=True) for side in sides] == [
+        artist_nfo.biography_text(HTML),
+        f"→ {SAINT.text}",
+    ]
 
 
 def test_refresh_looks_a_replacement_up_but_leaves_it_for_apply(linked):

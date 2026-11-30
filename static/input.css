@@ -704,6 +704,10 @@ button.library-update-option:focus-visible { background: var(--color-surface); c
 /* An artist's info is the same list with longer labels: "Disambiguation"
    doesn't fit the panel's column (#938). */
 .artist-info__fields { grid-template-columns: 7.5rem minmax(0, 1fr); }
+/* A biography an artist update would write keeps its paragraphs (#1074), as
+   Artist info's own biography does. Only inside the value: a break before it
+   would push it below the text it replaces. */
+.artist-update__prose .tag-fields__mb { white-space: pre-line; }
 /* A long biography shows its first lines until Show all (#1025). The toggle is
    a <details> holding only its summary, right after the text, so it keeps its
    state through the page's redraws (`hmt-group`) with no script; the text is
