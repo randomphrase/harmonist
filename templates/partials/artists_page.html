@@ -1,7 +1,10 @@
 <div id="artists-page" data-page="{{ artists_view.page }}" data-total="{{ artists_view.total }}" data-view="{{ artists_view.view }}">
+    {# Morphs, as the Library's refresh does and for its reason (#1081): it
+       redraws the page on screen, at every status poll while the work after a
+       start runs. #}
     <div hidden data-artists-refresh hx-get="{{ artists_view.url }}"
          hx-trigger="library-refresh from:body, tasks-changed from:body"
-         hx-sync="#artists-rows:abort" hx-target="#artists-rows" hx-swap="innerHTML"></div>
+         hx-sync="#artists-rows:abort" hx-target="#artists-rows" hx-swap="morph:innerHTML"></div>
 
     {% if artists_view.count %}
     <form method="get" action="/artists" hx-get="/artists" hx-trigger="submit, search"

@@ -5,9 +5,9 @@ Two behaviors here that the Python suite cannot see, both of the same family as
 identity across a swap. pytest sees a correct-looking string either way.
 
 1. **`hx-preserve` keeps a half-typed query.** The search form lives inside
-   `#library-rows`, which is replaced wholesale on every `tasks-changed` and
+   `#library-rows`, which is redrawn on every `tasks-changed` and
    `library-refresh` — and this app runs background scans on a timer, so that
-   fires while people are typing. Without `hx-preserve` the swap rebuilds the
+   fires while people are typing. Without `hx-preserve` the refresh rebuilds the
    input from the server's `value`, silently reverting whatever was being typed
    to the last *submitted* query. Rendered HTML is identical in both cases; only
    node identity differs.
@@ -47,19 +47,24 @@ def _open_library(page: Any, base: str, query: str = "") -> None:
     page.evaluate(_MARK)
 
 
+@pytest.mark.parametrize("engine", ["chromium", "webkit"])
 def test_a_background_refresh_does_not_eat_a_half_typed_query(
-    browser_factory, demo_server: str, htmx_complete
+    browser_factory, demo_server: str, htmx_complete, engine: str
 ) -> None:
     """The grid re-requests itself whenever a scan or sync finishes. Someone
     mid-word when that lands must not have their query replaced by the last one
-    they submitted."""
-    browser = browser_factory("chromium")
+    they submitted, nor lose their place in the box: the refresh morphs (#1081),
+    and a morph that copied the preserved box instead of keeping it would drop
+    its focus (#802)."""
+    browser = browser_factory(engine)
     page = browser.new_page()
     # Start from a SUBMITTED search, so the server's `value` and the typed
     # text differ — otherwise a rebuilt input is indistinguishable from a
     # preserved one and the test cannot fail.
     _open_library(page, demo_server, "&q=blues")
-    page.fill("#library-search", "half-typed quer")
+    search = page.locator("#library-search")
+    search.fill("half-typed quer")
+    search.evaluate("el => { window.searchBefore = el; }")
 
     with htmx_complete(page, "library-rows"):
         page.evaluate("document.body.dispatchEvent(new Event('library-refresh'))")
@@ -67,6 +72,8 @@ def test_a_background_refresh_does_not_eat_a_half_typed_query(
     assert page.input_value("#library-search") == "half-typed quer", (
         "the background refresh reverted the box to the submitted query"
     )
+    assert search.evaluate("el => el === window.searchBefore"), "the box was replaced"
+    playwright_sync.expect(search).to_be_focused()
     assert page.evaluate("window.__harmonistNoReload === true"), "the page reloaded"
 
     page.context.close()

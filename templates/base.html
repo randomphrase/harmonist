@@ -104,10 +104,17 @@
         // placeholders into requests. HTMX 2.0.11 handles this natively only
         // where Element.moveBefore exists. On window, so it runs
         // after every document and body listener has seen the page as it was.
+        //
+        // The swap is the one htmx will make: a response's HX-Reswap, or else
+        // the requester's own or inherited hx-swap. Not the target's: the
+        // Library's and Artists' refreshes name theirs on a hidden element of
+        // their own, and their target has none (#1081).
         window.addEventListener('htmx:beforeSwap', function (event) {
             const target = event.detail.target;
-            if (event.defaultPrevented || !event.detail.shouldSwap
-                    || !(target.getAttribute('hx-swap') || '').startsWith('morph')) return;
+            const requester = event.detail.requestConfig?.elt;
+            const swap = event.detail.swapOverride
+                || requester?.closest('[hx-swap]')?.getAttribute('hx-swap') || '';
+            if (event.defaultPrevented || !event.detail.shouldSwap || !swap.startsWith('morph')) return;
             const incoming = document.createElement('template');
             incoming.innerHTML = event.detail.serverResponse;
             const held = [];

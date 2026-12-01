@@ -143,11 +143,13 @@ document.body.addEventListener('htmx:confirm', function (event) {
 });
 
 // The Library's filter menus live inside #library-rows, which the background
-// refresh (a scan finishing, an artwork change) replaces whole. A menu open at
-// that moment would come back closed, vanishing mid-choice (#823), so reopen
-// it on the fresh render, with its fresh counts, and put focus back where it
-// was. Only for that refresh: a choice made in a menu should close it.
-// Reopened on afterSwap, in the same task as the swap, so it never paints closed.
+// refresh (a scan finishing, an artwork change) redraws. A menu open at that
+// moment must not come back closed, vanishing mid-choice (#823). The refresh
+// morphs (#1081), which keeps the open menu's node and so its open state; should
+// a morph ever replace the node, this reopens it on the fresh render, with its
+// fresh counts, and puts focus back where it was. Only for that refresh: a
+// choice made in a menu should close it. Reopened on afterSwap, in the same task
+// as the swap, so it never paints closed.
 {% with menu_root='library-rows', refresh_marker='[data-library-refresh]' %}
 {% include 'partials/_preserve_filter_menu.js' %}
 {% endwith %}

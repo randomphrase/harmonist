@@ -1,5 +1,6 @@
 """The Library's background refreshes: one keeps an open filter menu open (#823),
-and one owed before the page's first status poll still happens (#1013)."""
+one owed before the page's first status poll still happens (#1013), and one
+leaves the tiles it did not change in place (#1081)."""
 
 import os
 import re
@@ -39,6 +40,30 @@ def test_an_artwork_change_before_the_first_poll_still_refreshes_the_library(
 
     held.pop().continue_()
     pw.expect(badge).to_contain_text("Addition", timeout=10000)
+    page.context.close()
+
+
+@pytest.mark.parametrize("engine", ["chromium", "webkit"])
+def test_a_background_refresh_keeps_the_tiles_it_did_not_change(
+    browser_factory, library_filters_server, htmx_complete, engine
+):
+    """After a start, the artwork read and the tag check go through the library
+    an album at a time, and each album can refresh an open Library: on a large
+    library, at every status poll for minutes. A refresh that rebuilt the grid
+    tore down and redrew every cover each time, so the page flickered for as
+    long as they ran (#1081)."""
+    page = browser_factory(engine).new_page()
+    page.goto(f"{library_filters_server}/?tab=library")
+    cover = page.locator('#library-grid a[id^="lib-"] img').first
+    pw.expect(cover).to_be_visible()
+    cover.evaluate("el => { window.coverBefore = el; }")
+    # The control: the server's render has replaced what was on screen, so a
+    # cover still in place is one the refresh kept, not one it never reached.
+    page.evaluate("document.getElementById('library-page').dataset.stale = '1'")
+    with htmx_complete(page, "library-rows"):
+        page.evaluate("document.body.dispatchEvent(new Event('tasks-changed'))")
+    pw.expect(page.locator("#library-page[data-stale]")).to_have_count(0)
+    assert cover.evaluate("el => el === window.coverBefore"), "the refresh rebuilt the tile"
     page.context.close()
 
 

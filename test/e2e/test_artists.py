@@ -147,6 +147,27 @@ def test_artist_views_preserve_page_filters_cookie_and_background_refresh(
 
 
 @pytest.mark.parametrize("engine", ["chromium", "webkit"])
+def test_a_background_refresh_keeps_the_cards_it_did_not_change(
+    browser_factory, artists_server, htmx_complete, engine
+):
+    """Artists refreshes on the same signals as the Library, so the work after a
+    start refreshed it at every status poll too, and a rebuilt page flickered
+    for as long as that work ran (#1081)."""
+    page = browser_factory(engine).new_page()
+    page.goto(artists_server + "/artists?view=cards")
+    card = page.locator("#artists-rows .artist-card").first
+    pw.expect(card).to_be_visible()
+    card.evaluate("el => { window.cardBefore = el; }")
+    # The control: the server's render has replaced what was on screen.
+    page.evaluate("document.getElementById('artists-page').dataset.stale = '1'")
+    with htmx_complete(page, "artists-rows"):
+        page.evaluate("document.body.dispatchEvent(new Event('tasks-changed'))")
+    pw.expect(page.locator("#artists-page[data-stale]")).to_have_count(0)
+    assert card.evaluate("el => el === window.cardBefore"), "the refresh rebuilt the card"
+    page.context.close()
+
+
+@pytest.mark.parametrize("engine", ["chromium", "webkit"])
 def test_artist_view_choices_work_without_javascript(browser_factory, artists_server, engine):
     page = browser_factory(engine).new_page(java_script_enabled=False)
     page.goto(artists_server + "/artists?artist_q=alice")

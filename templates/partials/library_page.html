@@ -41,27 +41,32 @@
    inherited by the navigation controls. All requests share the stable target:
    refreshes yield to pending navigation and navigation cancels older refreshes.
    `data-library-refresh` tells index.html's script which swaps are this one, so
-   a filter menu open under it can be carried across (#823). #}
+   a filter menu open under it can be carried across (#823).
+
+   It morphs, where navigation swaps: the refresh redraws the page already on
+   screen, and after a start the artwork read and the tag check send one at every
+   status poll for as long as they run, an album at a time. A plain swap tore down
+   and redrew every tile and cover each time, and the grid flickered for minutes
+   (#1081). Morphing patches only what changed: a badge, a count. #}
 <div hidden data-library-refresh hx-sync="#library-rows:abort"
      hx-get="/library?{{ library_query(page, limit, filter, q) }}"
      hx-trigger="library-refresh from:body, tasks-changed from:body"
-     hx-target="#library-rows" hx-swap="innerHTML"></div>
+     hx-target="#library-rows" hx-swap="morph:innerHTML"></div>
 {# Search (#180). The filters below find albums that are *wrong*, or that have an
    update waiting (#287); this finds the album you have in mind, which at library
    scale is the more common errand and the one paging cannot help with.
 
    `hx-preserve` on the input, and it is load-bearing: this whole partial is
-   replaced on every `tasks-changed` and `library-refresh`, so without it a scan
+   redrawn on every `tasks-changed` and `library-refresh`, so without it a scan
    finishing while someone types eats what they had typed, mid-word. Preserving the
-   node carries the value and the caret position across the swap — htmx moves the
-   live node into the new content rather than rebuilding it. Focus itself is still
-   dropped (the node is detached and reattached), so a background refresh mid-typing
-   costs one click to resume; it no longer costs the query.
+   node carries the value, the caret and the focus across the refresh's morph:
+   base.html holds the live node out of the page while it runs and puts it back
+   (#802). A navigation's plain swap still drops focus (the node is detached and
+   reattached), but a navigation is one the person just chose.
 
-   The form could have gone OUTSIDE #library-rows instead, which would keep focus
-   too — but then the hidden `filter` below would never re-render, and a chip click
-   would leave the form submitting searches scoped to the filter *before* the one on
-   screen. A rare lost focus beats a silently wrong search.
+   The form could have gone OUTSIDE #library-rows instead — but then the hidden
+   `filter` below would never re-render, and a chip click would leave the form
+   submitting searches scoped to the filter *before* the one on screen.
 
    The cost of preserving is that the server can no longer change what is in the
    box, which is why controls that clear a search use a full navigation, which
