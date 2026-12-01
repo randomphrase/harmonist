@@ -38,12 +38,17 @@ SINE_M4A = FIXTURES_DIR / "sine.m4a"
 _PRISTINE_GLOBALS = {
     (formats, "write_tags"): formats.write_tags,
     (mb_lookup, "fetch_release"): mb_lookup.fetch_release,
+    (mb_lookup, "fetch_release_async"): mb_lookup.fetch_release_async,
     (mb_lookup, "fetch_release_urls"): mb_lookup.fetch_release_urls,
     (mb_lookup, "fetch_artist"): mb_lookup.fetch_artist,
     (mb_lookup, "fetch_artist_async"): mb_lookup.fetch_artist_async,
     (mb_lookup, "fetch_video_media"): mb_lookup.fetch_video_media,
     (mb_lookup, "browse_release_group_releases"): mb_lookup.browse_release_group_releases,
     (mb_lookup, "browse_release_group_editions"): mb_lookup.browse_release_group_editions,
+    (
+        mb_lookup,
+        "browse_release_group_editions_async",
+    ): mb_lookup.browse_release_group_editions_async,
     (mb_lookup, "lookup_by_bandcamp_url"): mb_lookup.lookup_by_bandcamp_url,
     (mb_search, "search_releases"): mb_search.search_releases,
     (mb_search, "search_artists"): mb_search.search_artists,

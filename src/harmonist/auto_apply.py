@@ -36,7 +36,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
 
@@ -674,8 +674,8 @@ def claim_artists(file_keys: Iterable[str]) -> bool:
     return True
 
 
-def write_claimed_artists(
-    todo: Sequence[ChosenArtist], write: Callable[[ChosenArtist], bool | str | None]
+async def write_claimed_artists(
+    todo: Sequence[ChosenArtist], write: Callable[[ChosenArtist], Awaitable[bool | str | None]]
 ) -> ChosenResult:
     """Write the artist updates `claim_artists` took, each through `write`,
     and release the pass.
@@ -687,7 +687,7 @@ def write_claimed_artists(
     artists. The selection is a review, so the apply threshold has no say, and
     a failure is reported rather than held, as for albums.
 
-    Blocking, so call it from a worker thread."""
+    The pass awaits each owned write without occupying a worker itself."""
     try:
         applied = failed = 0
         with progress.job("Applying updates", total=len(todo)) as job:
@@ -696,7 +696,7 @@ def write_claimed_artists(
                 with owner.queue_lock:
                     owner.artist_queue[chosen.file_key] = "applying"
                 try:
-                    outcome = write(chosen)
+                    outcome = await write(chosen)
                 except background.Stopped:
                     break
                 finally:

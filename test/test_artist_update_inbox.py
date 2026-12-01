@@ -104,6 +104,7 @@ def apply_selected(client, *picks: str):
     async def run() -> httpx.Response:
         work = artist_work.ArtistWork()
         client.app.state.artist_work = work
+        client.app.state.scan_runner.jobs.attach_loop()
         try:
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=client.app),

@@ -1504,6 +1504,14 @@ async def fetch_artist_async(mbid: str) -> dict[str, Any]:
     return fetch_artist(mbid)
 
 
+async def fetch_release_async(mbid: str) -> Release:
+    return fetch_release(mbid)
+
+
+async def browse_release_group_editions_async(release_group_mbid: str) -> tuple[list[Release], int]:
+    return browse_release_group_editions(release_group_mbid)
+
+
 def install() -> None:
     """Monkey-patch demo implementations into the modules the web routes use.
 
@@ -1512,6 +1520,7 @@ def install() -> None:
     from . import cover_art, mb_lookup, mb_search
 
     mb_lookup.fetch_release = fetch_release
+    mb_lookup.fetch_release_async = fetch_release_async
     mb_lookup.fetch_release_urls = fetch_release_urls
     mb_lookup.fetch_artist = fetch_artist
     mb_lookup.fetch_artist_async = fetch_artist_async
@@ -1519,6 +1528,7 @@ def install() -> None:
     mb_lookup.lookup_by_bandcamp_url = lookup_by_bandcamp_url
     mb_lookup.browse_release_group_releases = browse_release_group_releases
     mb_lookup.browse_release_group_editions = browse_release_group_editions
+    mb_lookup.browse_release_group_editions_async = browse_release_group_editions_async
     mb_search.search_releases = search_releases
     mb_search.search_artists = search_artists
     # Barcode discovery is a separate search entry point; never let a demo

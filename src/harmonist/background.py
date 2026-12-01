@@ -11,11 +11,13 @@ import asyncio
 import contextvars
 import logging
 import threading
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Coroutine, Iterable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
+from typing import Any
 
-from . import album_writes, mb_client
+from . import album_writes, async_workers, mb_client
 from .models import Album
 
 log = logging.getLogger(__name__)
@@ -64,6 +66,127 @@ class Jobs:
         self._again: dict[str, Callable[[], object]] = {}
         self._running: set[Future[None]] = set()
         self._drain: asyncio.Task[None] | None = None
+        self.io = async_workers.Workers(workers, "background-files")
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._async_names: set[str] = set()
+        self._async_again: dict[str, Callable[[], Coroutine[Any, Any, object]]] = {}
+        self._tasks: set[asyncio.Task[None]] = set()
+        self._reads: set[asyncio.Task[Any]] = set()
+
+    def attach_loop(self) -> None:
+        self._loop = asyncio.get_running_loop()
+
+    def _context(self) -> contextvars.Context:
+        context = contextvars.Context()
+        context.run(_stop.set, self._stop)
+        context.run(album_writes._owner.set, self.writes)
+        context.run(mb_client._current.set, self.musicbrainz)
+        return context
+
+    def start_async(
+        self,
+        name: str,
+        fn: Callable[[], Coroutine[Any, Any, object]],
+        *,
+        repeat: bool = False,
+    ) -> bool:
+        """Admit on any thread, run and own the pass on the application loop.
+
+        The completion is registered before scheduling, so shutdown also drains
+        work that has not started yet. Passes always enter their cleanup scopes;
+        stopping cancels owned reads, not the pass or an accepted file write.
+        """
+        with self._lock:
+            if self._stop.is_set() or self._loop is None:
+                return False
+            if name in self._active:
+                if repeat and name in self._async_names:
+                    self._async_again[name] = fn
+                    return True
+                return False
+            if len(self._active) >= 24:
+                return False
+            future: Future[None] = Future()
+            self._active.add(name)
+            self._async_names.add(name)
+            self._running.add(future)
+            try:
+                self._loop.call_soon_threadsafe(
+                    self._launch_async, name, fn, future, context=self._context()
+                )
+            except BaseException:
+                self._active.remove(name)
+                self._async_names.remove(name)
+                self._running.remove(future)
+                raise
+        future.add_done_callback(self._finished)
+        return True
+
+    def _launch_async(
+        self, name: str, fn: Callable[[], Coroutine[Any, Any, object]], future: Future[None]
+    ) -> None:
+        task = asyncio.create_task(self._run_async(name, fn), name=name)
+        self._tasks.add(task)
+
+        def finished(done: asyncio.Task[None]) -> None:
+            self._tasks.discard(done)
+            if done.cancelled():
+                future.cancel()
+            elif (error := done.exception()) is not None:
+                future.set_exception(error)
+            else:
+                future.set_result(None)
+
+        task.add_done_callback(finished)
+
+    async def _run_async(self, name: str, fn: Callable[[], Coroutine[Any, Any, object]]) -> None:
+        released = False
+        try:
+            while True:
+                try:
+                    await fn()
+                except Stopped:
+                    # Shutdown refused/cancelled a read. No result was lost.
+                    return
+                except Exception as error:
+                    # The error bridge writes Activity to SQLite. Keep that
+                    # boundary off-loop too, and retain the original traceback.
+                    await self.io.run(
+                        partial(log.error, "background %s failed", name, exc_info=error)
+                    )
+                with self._lock:
+                    again = self._async_again.pop(name, None)
+                    if again is None or self._stop.is_set():
+                        self._active.remove(name)
+                        self._async_names.remove(name)
+                        released = True
+                        return
+                    fn = again
+        finally:
+            if not released:
+                with self._lock:
+                    self._active.remove(name)
+                    self._async_names.remove(name)
+                    self._async_again.pop(name, None)
+
+    async def read[T](self, fn: Callable[[], Coroutine[Any, Any, T]]) -> T:
+        """Own a cancellable provider read, separately from pass completion."""
+        if self._stop.is_set():
+            raise Stopped
+        task = asyncio.create_task(fn())
+        self._reads.add(task)
+        try:
+            return await task
+        except asyncio.CancelledError:
+            if self._stop.is_set():
+                raise Stopped from None
+            raise
+        finally:
+            self._reads.discard(task)
+
+    def _stop_reads(self) -> None:
+        for task in self._reads:
+            task.cancel()
 
     def start(
         self,
@@ -82,15 +205,14 @@ class Jobs:
             if self._stop.is_set():
                 return False
             if name in self._active:
+                if name in self._async_names:
+                    return False
                 if repeat:
                     self._again[name] = fn
                 return repeat
             if len(self._active) >= 24:
                 return False
-            context = contextvars.Context()
-            context.run(_stop.set, self._stop)
-            context.run(album_writes._owner.set, self.writes)
-            context.run(mb_client._current.set, self.musicbrainz)
+            context = self._context()
             self._active.add(name)
             try:
                 pool = self._write_pool if writing else self._pool
@@ -152,7 +274,11 @@ class Jobs:
         with self._lock:
             self._stop.set()
             self._again.clear()
+            self._async_again.clear()
             self.writes.stop()
+            if self._loop is not None and not self._loop.is_closed():
+                # Repeated disposal after loop teardown has no live reads left.
+                self._loop.call_soon_threadsafe(self._stop_reads)
 
     def running(self, name: str) -> bool:
         with self._lock:
@@ -173,6 +299,7 @@ class Jobs:
         # Their accepted writes still own audit/history and publication, so
         # application resources must outlive those reservations as well.
         await asyncio.to_thread(self.writes.wait_idle)
+        await self.io.close()
         self._pool.shutdown(wait=False)
         self._write_pool.shutdown(wait=False)
 
@@ -183,6 +310,8 @@ class Jobs:
                 running = tuple(self._running)
             if not running:
                 return
-            await asyncio.gather(
-                *(asyncio.wrap_future(future) for future in running), return_exceptions=True
+            await asyncio.shield(
+                asyncio.gather(
+                    *(asyncio.wrap_future(future) for future in running), return_exceptions=True
+                )
             )

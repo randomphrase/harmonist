@@ -27,6 +27,7 @@ from harmonist.artist_updates import News
 from harmonist.config import GardenerConfig
 from harmonist.formats.owned import Significance
 from harmonist.web import artist_work, main
+from test.async_sweep import async_release_stubs, owned_sweep, sweep
 from test.test_artist_identify import (
     BIOGRAPHY,
     CAROL,
@@ -48,7 +49,8 @@ from test.test_gardener import (
     _tagged,
 )
 
-__all__ = ["artist_client", "carol", "identify"]
+__all__ = ["artist_client", "async_release_stubs", "carol", "identify"]
+pytestmark = pytest.mark.usefixtures("async_release_stubs")
 
 DAVE = "88888888-8888-4888-8888-888888888888"
 ERIN = "99999999-9999-4999-8999-999999999999"
@@ -87,7 +89,7 @@ class Reader:
         self.calls = calls
         self.answers = answers or {}
 
-    def __call__(self, mbid: str) -> News | None:
+    async def __call__(self, mbid: str) -> News | None:
         self.calls.append(mbid)
         answer = self.answers.get(mbid)
         if isinstance(answer, BaseException):
@@ -130,7 +132,7 @@ def test_artists_and_albums_are_asked_about_stalest_first(tmp_path, monkeypatch)
     calls: list[str] = []
     releases_into(monkeypatch, calls, _release())
 
-    result = gardener.sweep([album], artists=artists(Reader(calls), DAVE, ERIN), limit=3)
+    result = sweep([album], artists=artists(Reader(calls), DAVE, ERIN), limit=3)
 
     # Never read goes first, then the album read ten days ago, then the artist read nine.
     assert calls == [ERIN, "rel-aaa", DAVE]
@@ -146,7 +148,7 @@ def test_one_album_and_one_artist_due_take_one_tick_s_share_between_them(tmp_pat
     calls: list[str] = []
     releases_into(monkeypatch, calls, _release())
 
-    gardener.sweep([album], artists=artists(Reader(calls), ERIN))
+    sweep([album], artists=artists(Reader(calls), ERIN))
 
     assert calls == [ERIN]
 
@@ -157,7 +159,7 @@ def test_an_artist_read_in_the_last_week_isn_t_asked_about(tmp_path):
     read_artist(ERIN, days=8)
     calls: list[str] = []
 
-    gardener.sweep([], artists=artists(Reader(calls), DAVE, ERIN), limit=5)
+    sweep([], artists=artists(Reader(calls), DAVE, ERIN), limit=5)
 
     assert calls == [ERIN]
 
@@ -177,7 +179,7 @@ def test_musicbrainz_failing_on_an_artist_counts_toward_giving_up(tmp_path, capl
     calls: list[str] = []
     reader = Reader(calls, {DAVE: failure, ERIN: failure})
 
-    result = gardener.sweep([], artists=artists(reader, DAVE, ERIN), limit=2)
+    result = sweep([], artists=artists(reader, DAVE, ERIN), limit=2)
 
     assert (calls, result.failed, result.gave_up) == ([DAVE], 1, True)
     (line,) = [r for r in caplog.records if "could not read artist" in r.getMessage()]
@@ -193,10 +195,10 @@ def test_an_artist_musicbrainz_has_no_record_of_is_an_answer(tmp_path):
     calls: list[str] = []
     reader = Reader(calls, {DAVE: mb_lookup.ArtistNotFoundError("gone")})
 
-    result = gardener.sweep([], artists=artists(reader, DAVE), limit=1)
+    result = sweep([], artists=artists(reader, DAVE), limit=1)
     assert (result.failed, result.gone, gardener._consecutive_failures) == (0, 1, 0)
 
-    gardener.sweep([], artists=artists(reader, DAVE), limit=1)
+    sweep([], artists=artists(reader, DAVE), limit=1)
     assert calls == [DAVE]
 
 
@@ -207,7 +209,7 @@ def test_the_pass_ends_at_the_artist_the_runtime_stopped_on(tmp_path):
     calls: list[str] = []
     reader = Reader(calls, {DAVE: background.Stopped()})
 
-    result = gardener.sweep([], artists=artists(reader, DAVE, ERIN), limit=2)
+    result = sweep([], artists=artists(reader, DAVE, ERIN), limit=2)
 
     assert calls == [DAVE]
     assert (result.failed, result.gave_up, gardener._consecutive_failures) == (0, False, 0)
@@ -221,7 +223,7 @@ def test_the_digest_names_each_artist_with_a_new_update(tmp_path):
     news = News(CAROL, "Carol", Significance.IDENTITY)
     reader = Reader([], {CAROL: news})
 
-    result = gardener.sweep([], artists=artists(reader, CAROL, DAVE), limit=2)
+    result = sweep([], artists=artists(reader, CAROL, DAVE), limit=2)
 
     assert result.artist_news == (news,)
     assert announced() == [IDENTITY_NEWS]
@@ -235,7 +237,7 @@ def test_albums_and_artists_past_the_cap_share_one_counted_line(tmp_path, monkey
     )
     found = {mbid: News(mbid, mbid, Significance.ENRICHMENT) for mbid in (CAROL, DAVE, ERIN)}
 
-    gardener.sweep(albums, artists=artists(Reader([], dict(found)), *found), limit=6)
+    sweep(albums, artists=artists(Reader([], dict(found)), *found), limit=6)
 
     assert announced() == [
         (None, None, "Update check: 3 albums and 3 artists now have an update available")
@@ -253,7 +255,7 @@ def test_an_artist_update_below_the_activity_level_isn_t_recorded(tmp_path):
         },
     )
 
-    gardener.sweep([], artists=artists(reader, CAROL, DAVE), limit=2)
+    sweep([], artists=artists(reader, CAROL, DAVE), limit=2)
 
     assert announced() == [IDENTITY_NEWS]
 
@@ -266,15 +268,13 @@ def answering(lookup, answers: dict[str, dict]) -> None:
 
 
 def check_pass(client, **kwargs) -> gardener.PassResult:
-    """One pass over the library's identified artists, run on a worker thread
-    as the tick runs it, with the artist runtime on this test's loop."""
+    """One owned async pass, with the artist runtime on this test's loop."""
     asking = main._asking(client.app.state.cfg)
 
     async def run() -> gardener.PassResult:
         work = artist_work.ArtistWork()
         try:
-            return await asyncio.to_thread(
-                gardener.sweep,
+            return await owned_sweep(
                 [],
                 artists=main._artist_check(work, client.app.state.scan_runner, asking),
                 **kwargs,
@@ -343,7 +343,7 @@ def test_a_check_and_a_visit_to_the_same_artist_share_one_request(carol, monkeyp
             checks = main._artist_check(
                 work, client.app.state.scan_runner, main._asking(client.app.state.cfg)
             )
-            checking = asyncio.create_task(asyncio.to_thread(gardener.sweep, [], artists=checks))
+            checking = asyncio.create_task(owned_sweep([], artists=checks))
             await asyncio.wait_for(entered.wait(), 5)
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=client.app), base_url="http://127.0.0.1"
@@ -523,9 +523,7 @@ def test_the_check_stops_cleanly_when_the_runtime_stops(carol, monkeypatch, when
         )
         if when == "before":
             work.stop()
-        checking = asyncio.create_task(
-            asyncio.to_thread(gardener.sweep, [], artists=checks, limit=2)
-        )
+        checking = asyncio.create_task(owned_sweep([], artists=checks, limit=2))
         try:
             if when == "during":
                 await asyncio.wait_for(entered.wait(), 5)
@@ -554,10 +552,10 @@ def test_the_tick_hands_the_check_the_identified_artists_and_the_runtime(carol, 
         asked.append((mbid, mb_client.current()))
         return dict(CAROLINE)
 
-    def sweep(albums, *, artists=None, **kwargs):
+    async def sweep(albums, *, artists=None, **kwargs):
         assert artists is not None
         seen["ids"] = artists.ids
-        seen["news"] = artists.read(CAROL)
+        seen["news"] = await artists.read(CAROL)
         return gardener.PassResult(asked=0, assessments=(), newly_flagged=(), gone=0, failed=0)
 
     monkeypatch.setattr(mb_lookup, "fetch_artist_async", read)

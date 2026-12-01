@@ -51,6 +51,7 @@ from typing import Any
 
 from . import activity_store, library_titles, mb_lookup, timing
 from .artist_store import ArtistRead, ArtistStore
+from .async_workers import Workers
 from .models import Release
 
 log = logging.getLogger(__name__)
@@ -124,6 +125,22 @@ def _fresh(
     # it as stale rather than as infinitely fresh, so the worst a bad clock can
     # do is cost a request.
     return timedelta(0) <= age < max_age
+
+
+async def fetch_release_async(
+    mbid: str, io: Workers, *, max_age: timedelta | None = None
+) -> Release:
+    """The same cache policy with native HTTP and bounded SQLite work."""
+    inc = _key(mb_lookup.RELEASE_INCLUDES)
+    cached = await io.run(lambda: activity_store.cached_release(mbid, inc))
+    if cached is not None and _fresh(cached, _ttl if max_age is None else max_age):
+        library_titles.observe(cached.payload)
+        return cached.payload
+    with timing.warn_if_slow("MusicBrainz release fetch", _SLOW_FETCH, mbid=mbid):
+        release = await mb_lookup.fetch_release_async(mbid)
+    await io.run(lambda: activity_store.store_release(str(release["id"]), inc, release))
+    library_titles.observe(release)
+    return release
 
 
 def fetch_release(mbid: str, *, max_age: timedelta | None = None) -> Release:
@@ -261,6 +278,22 @@ def fetch_release_group_editions(release_group_mbid: str) -> tuple[list[Release]
         releases, total = mb_lookup.browse_release_group_editions(release_group_mbid)
     activity_store.store_release(
         release_group_mbid, _group_key(), {"release-list": releases, "release-count": total}
+    )
+    return releases, total
+
+
+async def fetch_release_group_editions_async(
+    release_group_mbid: str, io: Workers
+) -> tuple[list[Release], int]:
+    """Always browse live; keep the page for the same comparison-only readers."""
+    with timing.warn_if_slow(
+        "MusicBrainz release group browse", _SLOW_FETCH, mbid=release_group_mbid
+    ):
+        releases, total = await mb_lookup.browse_release_group_editions_async(release_group_mbid)
+    await io.run(
+        lambda: activity_store.store_release(
+            release_group_mbid, _group_key(), {"release-list": releases, "release-count": total}
+        )
     )
     return releases, total
 

@@ -144,7 +144,15 @@ write through its audit, history and library refresh. The next queued album
 waits for another run. Synchronous file and provider calls retain their worker
 until they actually return; cancelling an await cannot create spare capacity.
 An artist's read belongs to the artist runtime, which shutdown stops before
-the job pool, so a pass waiting on one ends there rather than outliving it.
+draining the passes, so a pass waiting on one ends there rather than outliving it.
+
+**Waiting does not occupy a file worker.** The update check and bulk artist
+Apply coordinate on the application loop: provider waits and write admission
+yield there, leaving bounded workers for synchronous file and SQLite work.
+Each pass still takes one item at a time, because changing the orchestration
+does not earn a larger provider budget or more simultaneous NAS writes. Read
+cancellation is separate from pass completion: a stopped pass releases its
+claim, while an accepted write remains owned through its recorded outcome.
 
 **Identified artists share the check** (#1072). An artist NFO's update is
 worked out as an album's is ([tagging](tagging.md#artist-nfos)), so finding

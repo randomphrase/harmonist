@@ -367,7 +367,11 @@ def test_every_background_entry_point_belongs_to_lifespan(cfg, monkeypatch, job)
             "sync": (app.state.sync_runner, "_runner_fn"),
             "reconcile": (app.state.reconcile_runner, "_runner_fn"),
         }[job]
-        monkeypatch.setattr(*target, held)
+
+        async def held_async(*args, **kwargs):
+            await runner.jobs.io.run(partial(held, *args, **kwargs))
+
+        monkeypatch.setattr(*target, held_async if job == "tag-check" else held)
         monkeypatch.setattr(runner.jobs, "stop", stop)
         lifespan = app.router.lifespan_context(app)
         await lifespan.__aenter__()

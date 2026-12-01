@@ -62,9 +62,10 @@ import json
 import logging
 import math
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any, Final, Literal, Protocol
 
@@ -997,12 +998,13 @@ class Artists:
     """
 
     ids: frozenset[str]
-    read: Callable[[str], artist_updates.News | None]
+    read: Callable[[str], Awaitable[artist_updates.News | None]]
 
 
-def sweep(
+async def sweep(
     albums: Sequence[Album],
     *,
+    jobs: background.Jobs,
     artists: Artists | None = None,
     tick: timedelta = SWEEP_TICK,
     window: timedelta = SWEEP_WINDOW,
@@ -1056,16 +1058,18 @@ def sweep(
     own reads found for the digest. Its failures count as a release's do, and
     the runtime stopping ends the pass.
 
-    Blocking on both the network and the disk, so call it from a worker thread,
-    never the event loop.
+    The pass awaits native HTTP; only SQLite and file assessment occupy its
+    owner's bounded workers. Shutdown cancels reads and stops between items.
     """
     global _consecutive_failures
     now = datetime.now(UTC)
-    due = _queue(
-        albums,
-        artists.ids if artists is not None else frozenset(),
-        recheck_after=recheck_after,
-        now=now,
+    due = await jobs.io.run(
+        lambda: _queue(
+            albums,
+            artists.ids if artists is not None else frozenset(),
+            recheck_after=recheck_after,
+            now=now,
+        )
     )
     slice_size = limit if limit is not None else _slice_size(len(due), tick=tick, window=window)
     # DEBUG, not INFO: at one tick every ten minutes this line is 144 a day on a
@@ -1093,9 +1097,9 @@ def sweep(
             _asked[mbid] = datetime.now(UTC)
             artists_asked += 1
             try:
-                news = artists.read(mbid)
+                news = await artists.read(mbid)
             except background.Stopped:
-                # Shutdown closes the artist runtime before this pass's pool,
+                # Shutdown closes the artist runtime before draining this pass,
                 # so the read was refused or cancelled part-way. Nothing was
                 # learnt and nothing failed; the rest wait for the next start.
                 log.debug("update check: stopped at artist %s; Harmonist is stopping", mbid)
@@ -1115,7 +1119,7 @@ def sweep(
                     exc_info=True,
                     extra={"_diagnostic": True},
                 )
-                if _failed():
+                if await jobs.io.run(_failed):
                     gave_up = True
                     break
                 continue
@@ -1126,11 +1130,15 @@ def sweep(
         group = list(item.albums)
         # Read the baseline BEFORE the fetch: `fetch_release` replaces the row
         # on its way back, so afterwards there is nothing left to compare with.
-        before = mb_cache.stored_release(mbid)
+        before = await jobs.io.run(partial(mb_cache.stored_release, mbid))
         _asked[mbid] = datetime.now(UTC)
         asked += 1
         try:
-            release = mb_cache.fetch_release(mbid, max_age=mb_cache.FRESH)
+            release = await jobs.read(
+                partial(mb_cache.fetch_release_async, mbid, jobs.io, max_age=mb_cache.FRESH)
+            )
+        except background.Stopped:
+            break  # Shutdown cancelled/refused the read; this is not a failure.
         except mb_lookup.ReleaseGoneError:
             # An answer, not a failure — so it does not count towards giving up.
             # INFO rather than WARNING on purpose: a release deleted last year is
@@ -1153,20 +1161,17 @@ def sweep(
                 exc_info=True,
                 extra={"_diagnostic": True},
             )
-            if _failed():
+            if await jobs.io.run(_failed):
                 gave_up = True
                 break
             continue
         _answered()
         # URL-only edits can settle contributions without changing any tag.
-        group = [
-            _publish_contribution(
-                album,
-                contributions.observe(album, release, mb_cache.fetched_at(str(release["id"]))),
-            )
-            for album in group
-        ]
-        group = _browse_siblings(release, group)
+        group = await jobs.io.run(partial(_observe_release, group, release))
+        try:
+            group = await _browse_siblings(release, group, jobs)
+        except background.Stopped:
+            break  # Keep earlier findings; the remaining albums wait for restart.
         if before is not None and _same_release(before, release):
             assessments.extend(
                 Assessment(plan=None, verdict=None, album=a, examined=False) for a in group
@@ -1178,7 +1183,9 @@ def sweep(
             # fields it reads. The digest is a statement about the difference
             # between the two verdicts, and this is the only moment both are
             # knowable.
-            assessment = refresh_after_fetch(album, release, before=before, announce=False)
+            assessment = await jobs.io.run(
+                partial(refresh_after_fetch, album, release, before=before, announce=False)
+            )
             assessments.append(assessment)
             album = assessment.album
             if assessment.accepted and album.update_available:
@@ -1198,7 +1205,7 @@ def sweep(
         artists_asked=artists_asked,
         artist_news=tuple(artist_news),
     )
-    _record_digest(result)
+    await jobs.io.run(lambda: _record_digest(result))
     # INFO only when the tick has something to report (#349). At an hourly tick
     # asking about a hundred albums this line was always worth reading; at one
     # every ten minutes asking about two it is 144 lines a day saying nothing
@@ -1668,7 +1675,19 @@ def _publish_contribution(before: Album, after: Album) -> Album:
     return after
 
 
-def _browse_siblings(release: Release, group: list[Album]) -> list[Album]:
+def _observe_release(group: list[Album], release: Release) -> list[Album]:
+    return [
+        _publish_contribution(
+            album,
+            contributions.observe(album, release, mb_cache.fetched_at(str(release["id"]))),
+        )
+        for album in group
+    ]
+
+
+async def _browse_siblings(
+    release: Release, group: list[Album], jobs: background.Jobs
+) -> list[Album]:
     """Browse the release's group when an album on it needs sibling evidence (#618).
 
     Only when needed: an album with a finding, since neither Library filter
@@ -1681,19 +1700,23 @@ def _browse_siblings(release: Release, group: list[Album]) -> list[Album]:
     pass's pacing bounds it. A failure keeps the previous browse and costs
     nothing but the log line.
     """
-    wanted = False
-    for album in group:
-        assessment = contributions.assess(album)
-        siblings = assessment.siblings
-        settled = assessment.confirmed and siblings is not None and siblings.complete
-        if assessment.eligible and assessment.has_findings and not settled:
-            wanted = True
-            break
+
+    def wanted() -> bool:
+        for album in group:
+            assessment = contributions.assess(album)
+            siblings = assessment.siblings
+            settled = assessment.confirmed and siblings is not None and siblings.complete
+            if assessment.eligible and assessment.has_findings and not settled:
+                return True
+        return False
+
     group_id = (release.get("release-group") or {}).get("id")
-    if not wanted or not group_id:
+    if not group_id or not await jobs.io.run(wanted):
         return group
     try:
-        releases, total = mb_cache.fetch_release_group_editions(str(group_id))
+        releases, total = await jobs.read(
+            lambda: mb_cache.fetch_release_group_editions_async(str(group_id), jobs.io)
+        )
     except mb_lookup.MBError:
         log.warning(
             "update check: could not browse release group %s",
@@ -1702,10 +1725,12 @@ def _browse_siblings(release: Release, group: list[Album]) -> list[Album]:
             extra={"_diagnostic": True},
         )
         return group
-    return [
-        _publish_contribution(album, contributions.observe_group(album, releases, total))
-        for album in group
-    ]
+    return await jobs.io.run(
+        lambda: [
+            _publish_contribution(album, contributions.observe_group(album, releases, total))
+            for album in group
+        ]
+    )
 
 
 def _same_release(before: Release, after: Release) -> bool:

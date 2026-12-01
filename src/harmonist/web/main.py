@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import concurrent.futures
 import hashlib
 import html
 import json
@@ -18,7 +17,15 @@ import sys
 import unicodedata
 import zoneinfo
 from collections import Counter
-from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Coroutine,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -1008,6 +1015,7 @@ def create_app(
         await musicbrainz.start()
         _app.state.musicbrainz = musicbrainz
         scan_runner.jobs.musicbrainz = musicbrainz
+        scan_runner.jobs.attach_loop()
         # Opt-in allocation tracing for memory diagnosis (off by default — it
         # roughly doubles per-object overhead). Set HARMONIST_TRACEMALLOC=1, then
         # read the top allocations from GET /debug/memory.
@@ -3941,34 +3949,34 @@ def _chosen_artist_complete(
 
 def _artist_selection_writer(
     work: artist_work.ArtistWork, root: Path, runner: ScanRunner
-) -> Callable[[auto_apply.ChosenArtist], bool | str | None]:
-    """How an Inbox selection's pass, on a worker thread, writes one artist
+) -> Callable[[auto_apply.ChosenArtist], Awaitable[bool | str | None]]:
+    """How an Inbox selection's async pass writes one artist
     update (#1078): through the artist runtime, as the artist page's Apply
     does, never an album folder reservation, which would hold every album
     beneath the artist's folder. Each write is an action of its own, as the
     design has each album's be, so its audit lines and History entry are its
     own rather than the selection's.
 
-    Shutdown stops the runtime before the job pool, which refuses the write
+    Shutdown stops the runtime before the job owner, which refuses the write
     or cancels its wait: `background.Stopped`, which ends the pass. A write
     the runtime has accepted is finished by it."""
 
-    def write(chosen: auto_apply.ChosenArtist) -> bool | str | None:
+    async def write(chosen: auto_apply.ChosenArtist) -> bool | str | None:
         path = chosen.profile.path
         with activity_store.outside_action(), activity_store.action():
-            future = asyncio.run_coroutine_threadsafe(
-                work.write(
+            try:
+                return await work.write(
                     path,
                     lambda: _serialized_artist(
                         path, lambda: _chosen_artist_complete(root, runner, chosen)
                     ),
-                ),
-                work.loop,
-            )
-            try:
-                return future.result()
-            except (artist_work.Stopping, concurrent.futures.CancelledError) as exc:
+                )
+            except artist_work.Stopping as exc:
                 raise background.Stopped from exc
+            except asyncio.CancelledError:
+                if work.stopping:
+                    raise background.Stopped from None
+                raise
 
     return write
 
@@ -4048,32 +4056,32 @@ def _artist_check(
     work: artist_work.ArtistWork, runner: ScanRunner, asking: artist_fill.Asking
 ) -> gardener.Artists:
     """The identified artists the background update check may ask about, and
-    how its worker thread reads one (#1072): through the shared read on the
+    how its async pass reads one (#1072): through the shared read on the
     artist runtime's loop, so it and a page visit share one request. The read
     judges the current files carrying the ID, looks a biography up with
     `asking` where one is wanted (#1074), and
     what's new comes back for the check's digest.
 
-    Shutdown stops the runtime before the check's pool, which refuses the read
+    Shutdown stops the runtime before the check's owner, which refuses the read
     or cancels it part-way: `background.Stopped`, which ends the pass.
     """
 
-    def read(mbid: str) -> artist_updates.News | None:
-        future = asyncio.run_coroutine_threadsafe(
-            _shared_artist_read(
+    async def read(mbid: str) -> artist_updates.News | None:
+        try:
+            return await _shared_artist_read(
                 work,
                 mbid,
                 runner,
                 due=None,
                 announce=False,
                 asking=asking,
-            ),
-            work.loop,
-        )
-        try:
-            return future.result()
-        except (artist_work.Stopping, concurrent.futures.CancelledError) as exc:
+            )
+        except artist_work.Stopping as exc:
             raise background.Stopped from exc
+        except asyncio.CancelledError:
+            if work.stopping:
+                raise background.Stopped from None
+            raise
 
     return gardener.Artists(
         frozenset(
@@ -4441,9 +4449,8 @@ def _update_check_if_idle(
     report a library of nothing. And a pass still running refuses a second on top
     of itself, which would ask about the same albums twice.
 
-    A bounded application worker keeps network and file reads off the event
-    loop. Shutdown stops the pass between albums and owns the current call
-    until it returns, including its cache and Activity outcome.
+    The application owns an async pass, with native provider waits and bounded
+    workers for file/SQLite work. Shutdown stops reads and drains completion.
     """
     cfg: config_mod.Config = app.state.cfg
     if cfg.gardener.level == "off":
@@ -4467,23 +4474,18 @@ def _update_check_if_idle(
         log.warning("Skipping update check: the previous pass is still running")
         return "a check is already running"
 
-    def _run() -> None:
-        try:
-            # Identified artists share the pass's queue, read through the app's
-            # artist runtime (#1072). An embedder running without the ASGI
-            # lifespan has no runtime, and no timer to start this either.
-            work: artist_work.ArtistWork | None = getattr(app.state, "artist_work", None)
-            checked = _artist_check(work, scan_runner, _asking(cfg)) if work is not None else None
-            gardener.sweep(scan_runner.albums(), artists=checked)
-        except Exception:
-            # Boundary catch: the pass already absorbs the failures it expects
-            # — a fetch that errors, a file it cannot read — so anything
-            # arriving here is a defect rather than a bad night. Loud, and
-            # loud every time: at 3am the log is the only channel, and a pass
-            # that has been dying quietly for a month is worth repeating.
-            log.exception("update check failed")
+    async def _run() -> None:
+        # Identified artists share the pass's queue and runtime. The job owner
+        # reports unexpected failures through its off-loop Activity boundary.
+        work: artist_work.ArtistWork | None = getattr(app.state, "artist_work", None)
+        checked = (
+            await scan_runner.jobs.io.run(lambda: _artist_check(work, scan_runner, _asking(cfg)))
+            if work is not None
+            else None
+        )
+        await gardener.sweep(scan_runner.albums(), jobs=scan_runner.jobs, artists=checked)
 
-    if not scan_runner.jobs.start("update-check", _run):
+    if not scan_runner.jobs.start_async("update-check", _run):
         return "a check is already running or the application is stopping"
     return None
 
@@ -4641,24 +4643,41 @@ def _start_bulk_artist_apply(app: FastAPI, chosen: Mapping[str, str]) -> str | N
         if profile.mbid is not None
         and (file_key := id_registry.get_or_mint(profile.path)) in chosen
     ]
-    # Claimed here rather than in the thread, so the Inbox this response
+    # Claimed here rather than in the task, so the Inbox this response
     # refreshes already shows the selection queued.
     with album_writes.using(scan_runner.jobs.writes):
         if not auto_apply.claim_artists(c.file_key for c in todo):
             return "Updates are already being applied"
     write = _artist_selection_writer(work, state.cfg.paths.music_dir, scan_runner)
 
-    def _run() -> None:
-        try:
-            auto_apply.write_claimed_artists(todo, write)
-        except Exception:
-            # Boundary catch: the pass reports the artists it cannot write, so
-            # anything arriving here is a defect.
-            log.exception("bulk artist apply pass failed")
+    async def _run() -> None:
+        await auto_apply.write_claimed_artists(todo, write)
 
-    return _submit_apply_pass(
+    return _submit_async_apply_pass(
         scan_runner.jobs, "bulk-artist-apply", _run, auto_apply.release_artist_claim
     )
+
+
+def _submit_async_apply_pass(
+    jobs: background.Jobs,
+    name: str,
+    fn: Callable[[], Coroutine[Any, Any, None]],
+    release: Callable[[], None],
+) -> str | None:
+    action_id = activity_store.current_action()
+
+    async def run() -> None:
+        with activity_store.continued(action_id):
+            await fn()
+
+    accepted = False
+    try:
+        accepted = jobs.start_async(name, run)
+        return None if accepted else "the application is stopping or its job queue is full"
+    finally:
+        if not accepted:
+            with album_writes.using(jobs.writes):
+                release()
 
 
 def _submit_apply_pass(

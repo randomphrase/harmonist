@@ -31,9 +31,8 @@ class Stopping(Exception):
 
 class ArtistWork:
     def __init__(self) -> None:
-        # The loop this runtime belongs to, for work bridged from a thread:
-        # the background update check reads artists through `refresh` (#1072).
-        self.loop = asyncio.get_running_loop()
+        # Construction belongs on the application's running loop.
+        asyncio.get_running_loop()
         # Which answer each identified file was last judged against for news,
         # used on this loop only (#1072).
         self.judgements = artist_updates.Judgements()
@@ -71,7 +70,7 @@ class ArtistWork:
         A page going away must not cancel the answer another page is awaiting.
         The runtime owns the bounded lookup until completion or shutdown; an
         explicit Refresh uses `lookup` and always asks on its own behalf. The
-        background update check reads through here too, from its worker thread,
+        background update check awaits this same read,
         so it and a page visit share one request (#1072).
 
         `quiet` names the failures every reader reports for itself, as the page
@@ -176,6 +175,10 @@ class ArtistWork:
             # Last-resort boundary: expected write failures are outcomes, but a
             # programming error must remain visible after a request disappears.
             log.error("Accepted artist write failed", exc_info=error)
+
+    @property
+    def stopping(self) -> bool:
+        return self._stopping
 
     def stop(self) -> None:
         """Stop admissions synchronously with the other application jobs."""

@@ -173,6 +173,18 @@ def fetch_release(mbid: str) -> Release:
     return release
 
 
+async def fetch_release_async(mbid: str) -> Release:
+    """The live release lookup on the application's shared async client."""
+    try:
+        result = await mb_client.get_release_by_id_async(mbid, includes=list(RELEASE_INCLUDES))
+    except mb_client.NotFoundError as exc:
+        raise ReleaseGoneError(f"MusicBrainz no longer has release {mbid}") from exc
+    except (mb_client.ResponseError, mb_client.NetworkError) as exc:
+        raise MBError(f"MB request failed: {exc}") from exc
+    release: Release = result["release"]
+    return release
+
+
 def fetch_artist(mbid: str) -> dict[str, Any]:
     """Fetch one MusicBrainz artist: the ID, names, disambiguation, type,
     gender and life span an artist NFO maps (#981), and its links, among them
@@ -353,6 +365,20 @@ def browse_release_group_editions(release_group_mbid: str) -> tuple[list[Release
         mb_client.ResponseError,
         mb_client.AuthenticationError,
     ) as exc:
+        raise MBError(f"Could not check releases in the release group: {exc}") from exc
+    releases = result.get("release-list") or []
+    return releases, int(result.get("release-count", len(releases)))
+
+
+async def browse_release_group_editions_async(release_group_mbid: str) -> tuple[list[Release], int]:
+    """One fresh page of editions, sharing the synchronous browse's budget."""
+    try:
+        result = await mb_client.browse_releases_async(
+            release_group=release_group_mbid,
+            includes=list(RELEASE_GROUP_EDITION_INCLUDES),
+            limit=100,
+        )
+    except (mb_client.NetworkError, mb_client.ResponseError) as exc:
         raise MBError(f"Could not check releases in the release group: {exc}") from exc
     releases = result.get("release-list") or []
     return releases, int(result.get("release-count", len(releases)))

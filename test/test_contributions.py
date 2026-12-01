@@ -19,9 +19,13 @@ from harmonist.config import Config, PathsConfig
 from harmonist.models import Album, AlbumState, BandcampInfo, Sidecar
 from harmonist.web.main import _library_page_vars, create_app
 from harmonist.web.scan_runner import ScanRunner
+from test.async_sweep import async_release_stubs, sweep
 from test.helpers import ACCURATERIP_TAGS, write_provenance_tags
 from test.test_bandcamp_hook import _bare_syncer, _StubItem
 from test.test_gardener import _observed, _release
+
+pytestmark = pytest.mark.usefixtures("async_release_stubs")
+__all__ = ["async_release_stubs"]
 
 URL = "https://artist.bandcamp.com/album/record"
 MBID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
@@ -295,7 +299,7 @@ def test_gardener_updates_contributions_even_when_tags_are_unchanged(monkeypatch
         gardener, "plan_for", Mock(side_effect=AssertionError("no tag work needed"))
     )
     for _ in range(2):
-        checked = gardener.sweep([a], recheck_after=timedelta(0), limit=1)
+        checked = sweep([a], recheck_after=timedelta(0), limit=1)
         a = _observed(checked, a)
         assert contributions.assess(a).missing_url is False
     assert fetch.call_count == 2

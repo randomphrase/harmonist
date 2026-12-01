@@ -159,6 +159,31 @@ def get_release_by_id(mbid: str, *, includes: list[str]) -> dict[str, Any]:
     }
 
 
+async def get_release_by_id_async(mbid: str, *, includes: list[str]) -> dict[str, Any]:
+    return {
+        "release": mb_payload.normalize(
+            await current().request(lambda c: c.lookup("release", mbid, includes))
+        )
+    }
+
+
+async def browse_releases_async(
+    *, release_group: str, includes: list[str], limit: int
+) -> dict[str, Any]:
+    return mb_payload.page(
+        await current().request(
+            lambda c: c.browse(
+                "release",
+                linked_type="release-group",
+                linked_id=release_group,
+                includes=includes,
+                limit=limit,
+            )
+        ),
+        "release",
+    )
+
+
 async def get_artist_by_id_async(mbid: str, *, includes: list[str]) -> dict[str, Any]:
     return {
         "artist": mb_payload.normalize(

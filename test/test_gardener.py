@@ -40,7 +40,11 @@ from harmonist.formats import owned
 from harmonist.models import Album, AlbumState, Sidecar
 from harmonist.transforms import ArtistNames, TaggingChoices, TagTransform
 from harmonist.web.scan_runner import ScanRunner
+from test.async_sweep import async_release_stubs, sweep
 from test.helpers import finish_writes, write_picard_video
+
+pytestmark = pytest.mark.usefixtures("async_release_stubs")
+__all__ = ["async_release_stubs"]
 
 SINE_M4A = Path(__file__).parent / "fixtures" / "sine.m4a"
 
@@ -1564,7 +1568,7 @@ def test_a_pass_finds_an_update_nobody_went_looking_for(tmp_path, monkeypatch):
     _store(_release(), age=_stale())
     asked = _serving(monkeypatch, _release("Test Album (remastered)"))
 
-    result = gardener.sweep([album])
+    result = sweep([album])
     album = _observed(result, album)
 
     assert asked == ["rel-aaa"]
@@ -1616,7 +1620,7 @@ def test_a_pass_names_each_album_it_found_an_update_for(tmp_path, monkeypatch):
     # `limit`, because the paced slice is 1/144th of what's due (#349) and would
     # take one album a tick — the digest's shape is what's under test here, not
     # the rate.
-    gardener.sweep(albums, limit=2)
+    sweep(albums, limit=2)
 
     assert _named_updates() == [
         (a.id, a.label, "Update available from MusicBrainz (identity)") for a in albums
@@ -1636,7 +1640,7 @@ def test_a_pass_that_finds_more_than_it_can_name_leaves_one_summary(tmp_path, mo
         *(_release(f"Album {i} (remastered)", mbid=f"rel-{i:03d}") for i in range(count)),
     )
 
-    gardener.sweep(albums, limit=count)
+    sweep(albums, limit=count)
 
     # No pointer to the Inbox: since #1024 some of them may be in the Library.
     expected = f"Update check: {count} albums now have an update available"
@@ -1654,7 +1658,7 @@ def test_a_release_with_no_stored_baseline_is_not_news(tmp_path, monkeypatch):
     album = _tagged(tmp_path, _release())
     _serving(monkeypatch, _release("Test Album (remastered)"))
 
-    result = gardener.sweep([album])
+    result = sweep([album])
     album = _observed(result, album)
 
     assert album.update_available is True
@@ -1674,7 +1678,7 @@ def test_an_update_outstanding_before_the_warm_up_reached_it_is_not_news(tmp_pat
     assert album.update_available is False  # the warm-up has not got here
     _serving(monkeypatch, _release("Test Album (remastered, again)"))
 
-    result = gardener.sweep([album])
+    result = sweep([album])
     album = _observed(result, album)
 
     assert album.update_available is True
@@ -1691,7 +1695,7 @@ def test_a_pass_that_finds_nothing_writes_nothing_to_the_feed(tmp_path, monkeypa
     _store(_release(), age=_stale())
     _serving(monkeypatch, _release())
 
-    checked = gardener.sweep([album])
+    checked = sweep([album])
     album = _observed(checked, album)
 
     assert album.update_available is False
@@ -1714,7 +1718,7 @@ def test_an_album_already_flagged_is_not_announced_a_second_time(tmp_path, monke
     # the early exit does not get a turn: the pass reads the files and finds the
     # update still outstanding, which is not news.
     _serving(monkeypatch, _release("Test Album (remastered, again)"))
-    result = gardener.sweep([album])
+    result = sweep([album])
     album = _observed(result, album)
 
     assert (result.examined, result.flagged, len(result.newly_flagged)) == (1, 1, 0)
@@ -1739,7 +1743,7 @@ def test_a_settings_update_musicbrainz_caused_is_logged_only_if_chosen(
     gardener.configure(_disambiguating)
     gardener.configure_routing(lambda: GardenerConfig(activity_from=activity_from))
 
-    result = gardener.sweep([album])
+    result = sweep([album])
     album = _observed(result, album)
 
     assert album.update_significance == owned.Significance.SETTINGS
@@ -1762,7 +1766,7 @@ def test_a_waiting_settings_change_is_not_news_when_musicbrainz_moves_again(tmp_
     assert album.update_significance == owned.Significance.SETTINGS
     _serving(monkeypatch, {**release, "quality": "high"})
 
-    result = gardener.sweep([album])
+    result = sweep([album])
     album = _observed(result, album)
 
     assert (result.examined, len(result.newly_flagged)) == (1, 0)
@@ -1824,7 +1828,7 @@ def test_a_waiting_settings_change_does_not_hide_news_from_musicbrainz(tmp_path,
     retitled["medium-list"][0]["track-list"][0]["recording"]["title"] = "Track One"
     _serving(monkeypatch, retitled)
 
-    result = gardener.sweep([album])
+    result = sweep([album])
     album = _observed(result, album)
 
     assert album.update_significance == owned.Significance.IDENTITY
@@ -1848,7 +1852,7 @@ def test_an_unchanged_release_never_reaches_the_files(tmp_path, monkeypatch):
         tagger, "plan_album", lambda *a, **k: pytest.fail("the pass read the files")
     )
 
-    assert gardener.sweep([album]).examined == 0
+    assert sweep([album]).examined == 0
 
 
 def test_an_unchanged_release_does_not_clear_a_flag_already_raised(tmp_path, monkeypatch):
@@ -1865,7 +1869,7 @@ def test_an_unchanged_release_does_not_clear_a_flag_already_raised(tmp_path, mon
     assert album.update_available is True
 
     _serving(monkeypatch, moved)
-    checked = gardener.sweep([album])
+    checked = sweep([album])
     album = _observed(checked, album)
 
     assert album.update_available is True
@@ -1882,7 +1886,7 @@ def test_the_pass_writes_nothing_to_the_files(tmp_path, monkeypatch):
     _store(_release(), age=_stale())
     _serving(monkeypatch, _release("Test Album (remastered)"))
 
-    checked = gardener.sweep([album])
+    checked = sweep([album])
     album = _observed(checked, album)
 
     assert album.update_available is True  # it found the change ...
@@ -1901,9 +1905,9 @@ def test_a_second_pass_over_an_unchanged_library_does_nothing_at_all(tmp_path, m
     _store(_release(), age=_stale())
     asked = _serving(monkeypatch, _release("Test Album (remastered)"))
 
-    first = gardener.sweep([album])
+    first = sweep([album])
     album = _observed(first, album)
-    second = gardener.sweep([album])
+    second = sweep([album])
     album = _observed(second, album)
 
     assert (first.asked, first.examined) == (1, 1)
@@ -1921,7 +1925,7 @@ def test_an_album_asked_about_recently_is_not_asked_again(tmp_path, monkeypatch)
     _store(_release(), age=gardener.RECHECK_AFTER - timedelta(hours=1))
     asked = _serving(monkeypatch, _release())
 
-    assert gardener.sweep([album]).asked == 0
+    assert sweep([album]).asked == 0
     assert asked == []
 
 
@@ -1957,7 +1961,7 @@ def test_an_album_musicbrainz_was_never_asked_about_goes_first(tmp_path, monkeyp
     _store(_release(mbid="rel-seen"), age=_stale())
     asked = _serving(monkeypatch, _release(mbid="rel-seen"), _release(mbid="rel-never"))
 
-    checked = gardener.sweep([seen, never], limit=1)
+    checked = sweep([seen, never], limit=1)
     seen = _observed(checked, seen)
     never = _observed(checked, never)
 
@@ -1976,7 +1980,7 @@ def test_the_stalest_album_goes_first_when_the_cap_bites(tmp_path, monkeypatch):
     _store(_release(mbid="rel-ancient"), age=_stale() * 2)
     asked = _serving(monkeypatch, _release(mbid="rel-recent"), _release(mbid="rel-ancient"))
 
-    checked = gardener.sweep([recent, ancient], limit=1)
+    checked = sweep([recent, ancient], limit=1)
     recent = _observed(checked, recent)
     ancient = _observed(checked, ancient)
 
@@ -2006,7 +2010,7 @@ def test_a_tick_asks_about_its_share_of_the_window_and_no_more(tmp_path, monkeyp
     ]
     asked = _serving(monkeypatch, *(_release(mbid=f"rel-{i:03d}") for i in range(288)))
 
-    result = gardener.sweep(albums, tick=timedelta(minutes=10), window=timedelta(hours=24))
+    result = sweep(albums, tick=timedelta(minutes=10), window=timedelta(hours=24))
 
     assert len(asked) == 2
     assert result.asked == 2
@@ -2084,9 +2088,9 @@ def test_an_outage_is_not_met_with_a_fresh_slice_every_tick(tmp_path, monkeypatc
     monkeypatch.setattr(mb_lookup, "fetch_release", _down)
 
     for _ in range(gardener._GIVE_UP_AFTER):
-        gardener.sweep(albums, limit=1)
+        sweep(albums, limit=1)
     spent_getting_there = len(asked)
-    later = gardener.sweep(albums, limit=10)
+    later = sweep(albums, limit=10)
 
     assert spent_getting_there == gardener._GIVE_UP_AFTER
     assert later.gave_up is True
@@ -2117,12 +2121,12 @@ def test_musicbrainz_answering_again_ends_the_back_off(tmp_path, monkeypatch):
 
     monkeypatch.setattr(mb_lookup, "fetch_release", _flaky)
     for _ in range(gardener._GIVE_UP_AFTER):
-        gardener.sweep(albums, limit=1)
+        sweep(albums, limit=1)
 
     failing = False
-    gardener.sweep(albums, limit=3)  # MusicBrainz is back
+    sweep(albums, limit=3)  # MusicBrainz is back
     failing = True
-    wobble = gardener.sweep(albums, limit=3)
+    wobble = sweep(albums, limit=3)
 
     assert wobble.failed == 3  # all three tried: a new run, not a resumed one
     assert wobble.gave_up is False
@@ -2139,7 +2143,7 @@ def test_two_albums_on_one_release_cost_one_request(tmp_path, monkeypatch):
     _store(_release(), age=_stale())
     asked = _serving(monkeypatch, _release("Test Album (remastered)"))
 
-    result = gardener.sweep([one, two])
+    result = sweep([one, two])
     one = _observed(result, one)
     two = _observed(result, two)
 
@@ -2157,9 +2161,9 @@ def test_a_deleted_release_is_not_asked_about_again_next_pass(tmp_path, monkeypa
     album = _tagged(tmp_path, _release())
     asked = _serving(monkeypatch)  # nothing answers: MusicBrainz has deleted it
 
-    first = gardener.sweep([album])
+    first = sweep([album])
     album = _observed(first, album)
-    second = gardener.sweep([album])
+    second = sweep([album])
     album = _observed(second, album)
 
     assert first.gone == 1
@@ -2186,9 +2190,9 @@ def test_a_merged_release_is_not_asked_about_again_next_pass(tmp_path, monkeypat
 
     monkeypatch.setattr(mb_lookup, "fetch_release", _redirects)
 
-    checked = gardener.sweep([album])
+    checked = sweep([album])
     album = _observed(checked, album)
-    checked = gardener.sweep([album])
+    checked = sweep([album])
     album = _observed(checked, album)
 
     assert asked == ["rel-aaa"]
@@ -2216,7 +2220,7 @@ def test_a_musicbrainz_outage_stops_the_pass_rather_than_grinding_through_it(tmp
     # is counted, not about how big a tick is, and the derived slice for eight
     # albums is one — which would make the test pass without ever exercising the
     # counter.
-    result = gardener.sweep(albums, limit=len(albums))
+    result = sweep(albums, limit=len(albums))
 
     assert result.gave_up is True
     assert len(asked) == gardener._GIVE_UP_AFTER
@@ -2234,7 +2238,7 @@ def test_a_deleted_release_does_not_count_towards_giving_up(tmp_path, monkeypatc
     ]
     asked = _serving(monkeypatch)  # nothing answers for any of them
 
-    result = gardener.sweep(albums, limit=len(albums))  # see the outage test above
+    result = sweep(albums, limit=len(albums))  # see the outage test above
 
     assert result.gave_up is False
     assert result.gone == len(albums)
@@ -2250,7 +2254,7 @@ def test_an_album_with_no_release_of_its_own_is_never_asked_about(tmp_path, monk
     assert album.sidecar is None
     asked = _serving(monkeypatch)
 
-    assert gardener.sweep([album]).asked == 0
+    assert sweep([album]).asked == 0
     assert asked == []
 
 
@@ -2278,7 +2282,7 @@ def _sweep_signal(monkeypatch) -> threading.Event:
     """Set when the tick actually starts a pass."""
     done = threading.Event()
 
-    def _sweep(albums, **kwargs):
+    async def _sweep(albums, **kwargs):
         done.set()
         return gardener.PassResult(asked=0, assessments=(), newly_flagged=(), gone=0, failed=0)
 
@@ -2304,10 +2308,17 @@ def test_a_tick_starts_a_pass_when_nothing_else_is_working(monkeypatch):
 
     done = _sweep_signal(monkeypatch)
 
-    assert (
-        web_main._update_check_if_idle(_stub_app(), _stub_runner(), _stub_runner(), _stub_runner())
-        is None
-    )
+    async def run():
+        runner = _stub_runner()
+        runner.jobs.attach_loop()
+        assert (
+            web_main._update_check_if_idle(_stub_app(), _stub_runner(), _stub_runner(), runner)
+            is None
+        )
+        await asyncio.wait_for(runner.jobs.wait_idle(), 5)
+        await runner.jobs.close()
+
+    asyncio.run(run())
     assert done.wait(5) is True
 
 
@@ -2380,8 +2391,14 @@ def test_a_pass_still_running_is_not_started_on_top_of_itself(monkeypatch):
         asyncio.run(args[-1].jobs.wait_idle())
     assert not done.is_set()
     assert web_main._update_check_waiting(app, *args) is None
-    assert web_main._update_check_if_idle(app, *args) is None
-    asyncio.run(args[-1].jobs.wait_idle())
+
+    async def run_again():
+        args[-1].jobs.attach_loop()
+        assert web_main._update_check_if_idle(app, *args) is None
+        await asyncio.wait_for(args[-1].jobs.wait_idle(), 5)
+        await args[-1].jobs.close()
+
+    asyncio.run(run_again())
     assert done.is_set()
 
 
@@ -2711,7 +2728,7 @@ def test_the_pass_keeps_asking_about_an_ignored_album(tmp_path, monkeypatch):
     _store(_release(), age=_stale())
     moved = _release("Test Album (remastered)")
     _serving(monkeypatch, moved)
-    checked = gardener.sweep([album])
+    checked = sweep([album])
     album = _observed(checked, album)
     _ignore(album)
 
@@ -2719,7 +2736,7 @@ def test_the_pass_keeps_asking_about_an_ignored_album(tmp_path, monkeypatch):
     _store(moved, age=_stale())
     expanded = _release("Test Album (remastered, expanded)")
     asked = _serving(monkeypatch, expanded)
-    checked = gardener.sweep([album])
+    checked = sweep([album])
     album = _observed(checked, album)
 
     assert asked == ["rel-aaa"]  # it went and looked ...

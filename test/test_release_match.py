@@ -25,6 +25,7 @@ from harmonist import (
 from harmonist.config import Config, PathsConfig
 from harmonist.models import MismatchDismissal, Release, Sidecar
 from harmonist.web.main import _library_page_vars, create_app
+from test.async_sweep import async_release_stubs, sweep
 from test.test_contributions import (
     MBID,
     NOW,
@@ -35,6 +36,9 @@ from test.test_contributions import (
     make_files,
     release,
 )
+
+pytestmark = pytest.mark.usefixtures("async_release_stubs")
+__all__ = ["async_release_stubs"]
 
 # The White Clouds case: the download's store renamed its page, and the matched
 # release links a label's store instead.
@@ -192,7 +196,7 @@ def test_failed_group_browse_keeps_the_stored_one(monkeypatch):
     monkeypatch.setattr(
         mb_client, "browse_releases", Mock(side_effect=mb_client.NetworkError("down"))
     )
-    result = gardener.sweep([a], recheck_after=timedelta(0), limit=1)
+    result = sweep([a], recheck_after=timedelta(0), limit=1)
     a = result.assessments[0].album
     assert mb_cache.stored_release_group_editions("rg-kept") == (stored["release-list"], 1)
     assert contributions.possible_mismatch(contributions.assess(a))
@@ -390,7 +394,7 @@ def test_background_check_keeps_looking_after_provisional_dismissal(tmp_path, mo
         "release-count": 2,
     }
     browse.reset_mock()
-    result = gardener.sweep(albums, recheck_after=timedelta(0), limit=1)
+    result = sweep(albums, recheck_after=timedelta(0), limit=1)
     albums = [a.album for a in result.assessments]
     assert browse.call_count == 1
     assert contributions.possible_mismatch(contributions.assess(albums[0]))
@@ -680,7 +684,7 @@ def test_update_check_browses_a_group_only_while_it_could_place_an_album(monkeyp
     monkeypatch.setattr(gardener, "refresh_flag", lambda a, r: gardener.Assessment(None, None, a))
     browse = Mock(return_value={"release-list": [], "release-count": 0})
     monkeypatch.setattr(mb_client, "browse_releases", browse)
-    result = gardener.sweep(list(albums.values()), recheck_after=timedelta(0), limit=len(names))
+    result = sweep(list(albums.values()), recheck_after=timedelta(0), limit=len(names))
     observed = {a.album.revision: a.album for a in result.assessments}
     albums = {name: observed.get(a.revision, a) for name, a in albums.items()}
     browsed = {c.kwargs["release_group"] for c in browse.call_args_list}
