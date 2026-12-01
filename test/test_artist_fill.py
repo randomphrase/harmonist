@@ -21,6 +21,7 @@ from harmonist import (
     wikimedia,
 )
 from harmonist.web.artist_work import ArtistWork
+from test.test_artist_store import receipt
 
 MBID = "77777777-7777-4777-8777-777777777777"
 LINKED = {
@@ -56,7 +57,7 @@ def look_up(answer, found, languages=("en",)):
                 client=work.http,
                 deadline=asyncio.get_running_loop().time() + 5,
             )
-            await filled.keep([MBID], work.store)
+            await filled.keep(receipt(MBID), work.store)
             return filled
         finally:
             await work.close()
@@ -223,7 +224,7 @@ def fill(read, *, lacks_biography=False, lacks_picture=True):
                 client=work.http,
                 deadline=asyncio.get_running_loop().time() + 5,
             )
-            await filled.keep([str(answer["id"])], work.store)
+            await filled.keep(receipt(str(answer["id"])), work.store)
             return answer, filled
         finally:
             await work.close()

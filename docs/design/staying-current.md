@@ -187,6 +187,13 @@ on its own behalf rather than sharing the page's read, so two reads can keep
 the same change; the claim lets only the first to keep it announce it, as
 acceptance does for two checks of one album.
 
+News is judged against the scanner's current NFO evidence when it is claimed
+(#1083), since a scan or an accepted write can overtake the provider read.
+If that evidence changes while biography provenance is being read, the local
+judgement is retried from cache. It spends no further provider requests and
+does not walk the library again. A superseded provider read cannot claim news
+or replace a later claim (#1082).
+
 ### Applying without asking
 
 **Two thresholds on one scale.** Apply takes the chosen level and those below

@@ -358,6 +358,20 @@ class ScanRunner:
         """Immutable local NFO evidence from the last completed scan."""
         return self._nfos
 
+    def accept_artist_judgement[T](
+        self, mbid: str, profiles: Sequence[artist_nfo.Profile], judge: Callable[[], T]
+    ) -> tuple[bool, T | None]:
+        """Claim news only while its local evidence is still published (#1083).
+
+        `judge` runs on the caller's loop and must not perform I/O.
+        A rejected claim may be retried from the new snapshot and stored MB
+        answer. Unengaged embedders read their own files before calling here.
+        """
+        with self._snapshot_lock:
+            if self.is_engaged() and self._nfos.by_key.get(mbid, ()) != tuple(profiles):
+                return False, None
+            return True, judge()
+
     def scan_nfos_now(self) -> artist_nfo.Inventory:
         """Unengaged request fallback shares this scanner's diagnostic scope."""
         return artist_nfo.scan(self._music_dir, diagnostics=self._nfo_diagnostics)

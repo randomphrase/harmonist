@@ -50,7 +50,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from . import activity_store, library_titles, mb_lookup, timing
-from .artist_store import ArtistStore
+from .artist_store import ArtistRead, ArtistStore
 from .models import Release
 
 log = logging.getLogger(__name__)
@@ -299,16 +299,19 @@ def fetch_artist(mbid: str) -> dict[str, Any]:
     return artist
 
 
-async def fetch_artist_async(mbid: str, store: ArtistStore) -> dict[str, Any]:
+async def fetch_artist_async(mbid: str, store: ArtistStore) -> ArtistRead:
     """The same always-live artist policy, with persistence owned by aiosqlite.
 
     HTTP waits are native async; a failure never becomes a cache row.
     """
     with timing.warn_if_slow("MusicBrainz artist lookup", _SLOW_FETCH, mbid=mbid):
         artist = await mb_lookup.fetch_artist_async(mbid)
-    for key in artist_keys(mbid, artist):
-        await store.store_artist(key, artist)
-    return artist
+    read = ArtistRead(
+        artist, artist_keys(mbid, artist), datetime.now(UTC), activity_store.generation()
+    )
+    for key in read.keys:
+        await store.store_artist(key, artist, fetched_at=read.fetched_at)
+    return read
 
 
 def artist_keys(asked: str, artist: Mapping[str, Any]) -> tuple[str, ...]:

@@ -83,6 +83,13 @@ requests a new answer. A reviewed artist update checks the stored answer again
 after waiting for write capacity:
 the lock protects the file, but cannot make an older provider answer current.
 
+An optional lookup belongs to the particular read that started it (#1082).
+An older biography finishing late must not replace a newer read's biography,
+even when MusicBrainz returned the same payload twice. Publication therefore
+checks the cache row's existing read timestamp as well as its payload, inside
+the SQLite update. The file write still owns the results it accepted and their
+history; superseding a cached observation does not abandon an accepted write.
+
 **Who is served a stored answer:**
 
 - anything that only displays or compares: yes;

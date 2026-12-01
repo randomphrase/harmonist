@@ -447,15 +447,15 @@ class Judgements:
     made against, and a file already judged against it isn't judged again;
     one judged since against an answer newer than this read's baseline takes
     that judgement as its earlier verdict. Held in memory by the artist
-    runtime and used on its event loop only, with no await between a read
-    keeping the last of what it keeps, the answer or the biography it looked
-    up after it (#1074), and claiming it, so claims are made in the order the
-    answers were kept. A restart forgets the claims and judges from the stored
-    answer, as an album's check does from its stored release.
+    runtime and used on its event loop only. The caller revalidates the cache
+    read and the scanner's current files before claiming; a superseded read
+    must never rewind these claims (#1082, #1083). A restart forgets the claims
+    and judges from the stored answer, as an album's check does from its
+    stored release.
     """
 
     def __init__(self) -> None:
-        self._judged: dict[Path, tuple[str, Significance | None]] = {}
+        self._judged: dict[tuple[Path, str | None], tuple[str, Significance | None]] = {}
 
     def news(
         self,
@@ -479,8 +479,11 @@ class Judgements:
         for profile in profiles:
             credit = credits.get(profile.path)
             now = _level(profile, after, credit)
-            seen = self._judged.get(profile.path)
-            self._judged[profile.path] = (kept, now)
+            # Reidentifying a file must not carry the old artist's verdict
+            # into the new artist's transitions (#1083).
+            key = (profile.path, profile.mbid)
+            seen = self._judged.get(key)
+            self._judged[key] = (kept, now)
             if seen is not None and seen[0] == kept:
                 continue  # another read judged this file against this answer
             if seen is not None and seen[0] != baseline:

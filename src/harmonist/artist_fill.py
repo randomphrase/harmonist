@@ -22,14 +22,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 import httpx
 
 from . import activity_store, artist_nfo, fanart_tv, images, nfo_history, wikimedia
-from .artist_store import ArtistStore
+from .artist_store import ArtistRead, ArtistStore
 
 log = logging.getLogger(__name__)
 
@@ -72,16 +72,16 @@ class Filled:
     #: records beside the article (#1074).
     item: str | None = None
 
-    async def keep(self, mbids: Iterable[str], store: ArtistStore) -> None:
+    async def keep(self, read: ArtistRead, store: ArtistStore) -> None:
         """Publish lookup observations through SQLite with the accepted completion,
         beside each copy of the answer they were made for (`mb_cache.artist_keys`).
 
         Gathering inputs has a deadline; recording their explanation must not
         make a completed optional result disappear when that deadline expires.
         """
-        for mbid in mbids:
+        for mbid in read.keys:
             await store.keep_lookups(
-                mbid, biography=self.biography_lookup, picture=self.picture_lookup
+                mbid, read=read, biography=self.biography_lookup, picture=self.picture_lookup
             )
 
     @property

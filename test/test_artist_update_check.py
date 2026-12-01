@@ -268,14 +268,16 @@ def answering(lookup, answers: dict[str, dict]) -> None:
 def check_pass(client, **kwargs) -> gardener.PassResult:
     """One pass over the library's identified artists, run on a worker thread
     as the tick runs it, with the artist runtime on this test's loop."""
-    inventory = client.app.state.scan_runner.scan_nfos_now()
     asking = main._asking(client.app.state.cfg)
 
     async def run() -> gardener.PassResult:
         work = artist_work.ArtistWork()
         try:
             return await asyncio.to_thread(
-                gardener.sweep, [], artists=main._artist_check(work, inventory, asking), **kwargs
+                gardener.sweep,
+                [],
+                artists=main._artist_check(work, client.app.state.scan_runner, asking),
+                **kwargs,
             )
         finally:
             await work.close()
@@ -315,7 +317,6 @@ def test_a_check_and_a_visit_to_the_same_artist_share_one_request(carol, monkeyp
     client, _path, _file_key, _lookup = carol
     stale(CAROL, by=WEEK_AGO)
     activity_store.store_artist(ALICE, ALICE_MB)
-    inventory = client.app.state.scan_runner.scan_nfos_now()
     asked: list[str] = []
 
     async def run():
@@ -339,7 +340,9 @@ def test_a_check_and_a_visit_to_the_same_artist_share_one_request(carol, monkeyp
 
         work.refresh = refresh  # type: ignore[method-assign]
         try:
-            checks = main._artist_check(work, inventory, main._asking(client.app.state.cfg))
+            checks = main._artist_check(
+                work, client.app.state.scan_runner, main._asking(client.app.state.cfg)
+            )
             checking = asyncio.create_task(asyncio.to_thread(gardener.sweep, [], artists=checks))
             await asyncio.wait_for(entered.wait(), 5)
             async with httpx.AsyncClient(
@@ -503,7 +506,6 @@ def test_the_check_stops_cleanly_when_the_runtime_stops(carol, monkeypatch, when
     nothing."""
     client, _path, _file_key, _lookup = carol
     stale(CAROL, by=WEEK_AGO)  # due, after Alice, who was never read
-    inventory = client.app.state.scan_runner.scan_nfos_now()
     asked: list[str] = []
 
     async def run():
@@ -516,7 +518,9 @@ def test_the_check_stops_cleanly_when_the_runtime_stops(carol, monkeypatch, when
             await asyncio.Future()  # until the runtime cancels it
 
         monkeypatch.setattr(mb_lookup, "fetch_artist_async", held)
-        checks = main._artist_check(work, inventory, main._asking(client.app.state.cfg))
+        checks = main._artist_check(
+            work, client.app.state.scan_runner, main._asking(client.app.state.cfg)
+        )
         if when == "before":
             work.stop()
         checking = asyncio.create_task(

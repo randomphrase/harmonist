@@ -285,6 +285,19 @@ def test_two_reads_that_keep_the_same_answer_announce_it_once(tmp_path):
     assert read(judgements, [profile], CAROL_MB, CAROLINE) is None
 
 
+def test_a_previous_artists_claim_does_not_hide_news_after_reidentification(tmp_path):
+    path = tmp_path / "Carol" / "artist.nfo"
+    profile = write_nfo(path, AGREES)
+    judgements = artist_updates.Judgements()
+    assert read(judgements, [profile], CAROL_MB, CAROLINE) is not None
+    reidentified = write_nfo(path, AGREES.replace(CAROL, DAVE))
+    before, after = {**CAROL_MB, "id": DAVE}, {**CAROLINE, "id": DAVE}
+    assert read(judgements, [reidentified], before, after) == artist_updates.News(
+        DAVE, "Carol", Significance.IDENTITY
+    )
+    assert read(judgements, [reidentified], before, after) is None
+
+
 def test_a_read_judged_after_a_newer_one_doesn_t_announce_its_update_again(tmp_path):
     """The second read began before the first kept its answer, so its
     baseline is the answer from before both. The file has had an update
