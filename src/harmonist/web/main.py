@@ -18,7 +18,7 @@ import sys
 import unicodedata
 import zoneinfo
 from collections import Counter
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -481,6 +481,18 @@ def _ignored_updates() -> dict[str, activity_store.IgnoredUpdate]:
         return {}
 
 
+def _ignored_artist_updates() -> dict[str, activity_store.IgnoredArtistUpdate]:
+    """The user's ignored artist updates (#1078), or an empty map when the store
+    cannot answer: falls open, as `_ignored_updates` does and for its reasons."""
+    try:
+        return activity_store.ignored_artist_updates()
+    except activity_store.StoreUnavailableError:
+        log.exception(
+            "could not read which artist updates are ignored — listing them all this time"
+        )
+        return {}
+
+
 # When reading one album's tags is slow enough to say so (#300). Generous: this
 # is every file in the album opened and parsed, so a long album on a modest NAS
 # is legitimately a second or two, and #299 is the case where it is minutes.
@@ -923,6 +935,7 @@ def create_app(
     templates.env.globals["artwork_held_reason"] = auto_apply.artwork_held_reason
     templates.env.globals["artwork_queued"] = auto_apply.artwork_queued
     templates.env.globals["update_queued"] = auto_apply.queued
+    templates.env.globals["artist_update_queued"] = auto_apply.artist_queued
     templates.env.globals["applying_updates"] = auto_apply.is_applying
     templates.env.globals["album_writing"] = album_writes.writing
     templates.env.globals["store_name"] = store_name
@@ -3432,6 +3445,58 @@ def _artist_cards(request: Request, albums: list[Album]) -> list[artists.Unident
     )
 
 
+def _artist_update_cards(request: Request) -> list[artist_updates.Waiting] | None:
+    """The identified artists' updates that wait in the Inbox (#1078), a card
+    per file, judged from the stored answers read in one go, as the Artists
+    page's filter is, so drawing them asks nobody. None when the store can't
+    be read (it has logged why): no cards would claim there are no updates,
+    so the Inbox says it can't list them instead."""
+    inventory = _nfo_inventory(request)
+    identified = [p.mbid for p in inventory.profiles if p.mbid is not None]
+    if not identified:
+        return []
+    try:
+        found = artist_updates.waiting(
+            inventory,
+            activity_store.cached_artists(identified),
+            _ignored_artist_updates(),
+            credited=nfo_history.biography_credit,
+        )
+    except activity_store.StoreUnavailableError:
+        return None
+    return gardener.artists_for_review(found, request.app.state.cfg.gardener)
+
+
+def _artist_update_ctx(request: Request) -> dict[str, Any]:
+    """The Inbox's artist update cards, and whether they couldn't be listed."""
+    cards = _artist_update_cards(request)
+    return {"artist_update_cards": cards or [], "artist_updates_unavailable": cards is None}
+
+
+def _artist_ignore(
+    profile: artist_nfo.Profile | None,
+    stored: activity_store.CachedArtist | None,
+    updates: Iterable[artist_updates.Update],
+) -> bool | None:
+    """Whether the artist page's Ignore is ticked (#1078), or None where it
+    isn't offered: an identified page with an update that has a level. A
+    merge with nothing else has none, and nothing to wait for."""
+    levels = [u.significance for u in updates if u.significance is not None]
+    if profile is None or profile.mbid is None or stored is None or not levels:
+        return None
+    bookmark = _ignored_artist_updates().get(profile.mbid)
+    return artist_updates.held_by(bookmark, stored, levels[0])
+
+
+def _artist_ignore_oob(request: Request, key: str, mbid: str, ignore: bool | None) -> str:
+    """The artist page's Ignore block, as an out-of-band swap, as an album's
+    is (`_update_ignore_oob`)."""
+    template = _templates(request).env.get_template("partials/_artist_update_ignore.html")
+    return template.render(
+        _ctx(request, artist_key=key, artist_mbid=mbid, artist_ignore=ignore, oob=True)
+    )
+
+
 def _moved_artist(key: str, listed: Mapping[str, artists.Artist]) -> str | None:
     """Where an artist page whose key nothing is listed under went: the file
     an NFO write moved off it, to the first key along the way still listed
@@ -3717,6 +3782,160 @@ def _judged_now(profile: artist_nfo.Profile, data: bytes) -> artist_updates.Upda
     return artist_updates.judge(
         profile.mbid, held, stored, credited=partial(nfo_history.biography_credit, profile.key)
     )
+
+
+class _UpdateMoved(Exception):
+    """The update judged now isn't the one shown: the file or MusicBrainz's
+    answer has moved since. `caught_up` when there's no update left at all."""
+
+    def __init__(self, *, caught_up: bool) -> None:
+        super().__init__("the update has moved since it was shown")
+        self.caught_up = caught_up
+
+
+class _UpdateRefused(Exception):
+    """Why an artist update wasn't written, as the status bar says it."""
+
+    def __init__(self, verb: str, details: str, level: Level) -> None:
+        super().__init__(details)
+        self.verb = verb
+        self.details = details
+        self.level = level
+
+
+def _write_artist_update(
+    root: Path, profile: artist_nfo.Profile, data: bytes, token: str
+) -> tuple[nfo_history.Written | None, artist_updates.Update]:
+    """Write the update shown as `token` into the NFO that held `data`, with
+    History and Undo, for the artist page's Apply and an Inbox selection's
+    (#1054, #1078). Called under the file's serialization once the artist
+    runtime has admitted the write, so it judges the file again first: the
+    wait for write access can have let a refresh replace the answer.
+
+    A biography is written from the text its lookup kept, credited to the
+    article and the item it came through, asking Wikipedia nothing (#1074).
+    Writing ends the artist's Ignore, since there's then nothing to wait for
+    (#1078). Returns the write, None where it changed nothing, and the update
+    written; raises `_UpdateMoved` or `_UpdateRefused`."""
+    try:
+        latest = _judged_now(profile, data)
+        if latest is None or latest.token != token:
+            raise _UpdateMoved(caught_up=latest is None)
+        written = nfo_history.write(
+            profile.path,
+            root=root,
+            expected=data,
+            wanted=latest.wanted,
+            credits=latest.credits,
+        )
+    except activity_store.StoreUnavailableError as exc:
+        raise _UpdateRefused(
+            "Not updated", "the stored answer can't be read right now", Level.WARNING
+        ) from exc
+    except OSError as exc:
+        raise _UpdateRefused(
+            "Not updated",
+            f"couldn't write the file or read its folder: {exc.strerror}",
+            Level.ERROR,
+        ) from exc
+    except nfo_writer.NfoChangedError as exc:
+        raise _UpdateRefused(
+            "Not updated", "the file has just changed, so nothing was written", Level.WARNING
+        ) from exc
+    except nfo_writer.NfoWriteError as exc:
+        raise _UpdateRefused("Couldn't write the artist NFO", str(exc), Level.ERROR) from exc
+    if written is not None and profile.mbid is not None:
+        activity_store.unignore_artist_update(profile.mbid)
+    return written, latest
+
+
+def _updated_details(
+    root: Path, path: Path, update: artist_updates.Update, written: nfo_history.Written
+) -> tuple[str, Level]:
+    """What an artist update's write says, and how loud: the file, a merge
+    written with it, and History that couldn't be recorded."""
+    details = [_relative_path(path, root)]
+    if update.merged_to:
+        details.append(f"merged on MusicBrainz into {update.name or update.merged_to}")
+    if written.history_error:
+        details.append(written.history_error)
+    return "; ".join(details), Level.WARNING if written.history_error else Level.INFO
+
+
+def _chosen_artist_complete(
+    root: Path, runner: ScanRunner, chosen: auto_apply.ChosenArtist
+) -> bool | str | None:
+    """Write one artist update of an Inbox selection (#1078), as the artist
+    page's Apply writes it, once the artist runtime has admitted the write:
+    from the file as it is now, if it still holds the update its card showed.
+    True when written; the reason, recorded against the artist in Activity,
+    when not; None when nothing is left to write. Called under the file's
+    serialization."""
+    profile = chosen.profile
+    label = chosen.label
+
+    def refuse(reason: str, level: Level = Level.WARNING) -> str:
+        activity.record(
+            f"Artist update not applied: {reason}",
+            level,
+            artist_id=profile.key,
+            artist_label=label,
+        )
+        return reason
+
+    try:
+        data = profile.path.read_bytes()
+    except OSError as exc:
+        return refuse(f"couldn't read the file: {exc.strerror}", Level.ERROR)
+    if nfo_history.page_key(profile.path, data) != profile.key:
+        return refuse("the file names another artist now")
+    try:
+        written, update = _write_artist_update(root, profile, data, chosen.token)
+    except _UpdateMoved as moved:
+        if moved.caught_up:
+            return None  # applied, or caught up some other way, since it was selected
+        return refuse("MusicBrainz or the file changed after it was selected")
+    except _UpdateRefused as refused:
+        return refuse(refused.details, refused.level)
+    if written is None:
+        return None
+    details, level = _updated_details(root, profile.path, update, written)
+    _record_artist_written(runner, written, profile.path, "Updated", details, level)
+    return True
+
+
+def _artist_selection_writer(
+    work: artist_work.ArtistWork, root: Path, runner: ScanRunner
+) -> Callable[[auto_apply.ChosenArtist], bool | str | None]:
+    """How an Inbox selection's pass, on a worker thread, writes one artist
+    update (#1078): through the artist runtime, as the artist page's Apply
+    does, never an album folder reservation, which would hold every album
+    beneath the artist's folder. Each write is an action of its own, as the
+    design has each album's be, so its audit lines and History entry are its
+    own rather than the selection's.
+
+    Shutdown stops the runtime before the job pool, which refuses the write
+    or cancels its wait: `background.Stopped`, which ends the pass. A write
+    the runtime has accepted is finished by it."""
+
+    def write(chosen: auto_apply.ChosenArtist) -> bool | str | None:
+        path = chosen.profile.path
+        with activity_store.outside_action(), activity_store.action():
+            future = asyncio.run_coroutine_threadsafe(
+                work.write(
+                    path,
+                    lambda: _serialized_artist(
+                        path, lambda: _chosen_artist_complete(root, runner, chosen)
+                    ),
+                ),
+                work.loop,
+            )
+            try:
+                return future.result()
+            except (artist_work.Stopping, concurrent.futures.CancelledError) as exc:
+                raise background.Stopped from exc
+
+    return write
 
 
 def _artist_due(
@@ -4039,11 +4258,14 @@ def _artists_view(
     # read in one go. Unreadable answers leave the filter unavailable, never
     # empty: "no updates" would be a claim nobody checked (#104).
     update_levels: dict[str, owned.Significance | None] | None
+    ignored: frozenset[str] = frozenset()
     try:
         stored = activity_store.cached_artists(p.mbid for p in inventory.profiles if p.mbid)
         update_levels = artist_updates.by_artist(
             inventory.profiles, stored, credited=nfo_history.biography_credit
         )
+        # Ignored updates keep their badge and leave the filter (#1078).
+        ignored = artist_updates.muted(update_levels, stored, _ignored_artist_updates())
     except activity_store.StoreUnavailableError:
         update_levels = None
     return artists.page_vars(
@@ -4057,6 +4279,7 @@ def _artists_view(
         album_filter=album_filter,
         updates=updates,
         update_levels=update_levels,
+        ignored_updates=ignored,
         new=new,
         view=view,
     )
@@ -4360,6 +4583,53 @@ def _start_bulk_artwork_apply(app: FastAPI, chosen: Mapping[str, str]) -> str | 
 
     return _submit_apply_pass(
         scan_runner.jobs, "bulk-artwork-apply", _run, auto_apply.release_artwork_claim
+    )
+
+
+def _start_bulk_artist_apply(app: FastAPI, chosen: Mapping[str, str]) -> str | None:
+    """Write the Inbox artist updates the user selected (#1078), in the
+    background, standing aside as `_start_bulk_apply` does and sharing its
+    pass, so one pass runs at a time. `None` when the pass was started,
+    otherwise why not.
+
+    Each file is found by the key its card named it with, among the NFOs the
+    last scan read; one gone since is left out, as an album gone since is.
+    The writes go through the application's artist runtime."""
+    state = app.state
+    if state.sync_runner.is_running or state.reconcile_runner.is_running:
+        return "A sync or reconcile is running"
+    scan_runner: ScanRunner = state.scan_runner
+    if not scan_runner.has_completed():
+        return "The library hasn't finished scanning yet"
+    work: artist_work.ArtistWork | None = getattr(state, "artist_work", None)
+    if work is None:
+        return "Harmonist is starting or stopping"
+    inventory = (
+        scan_runner.nfo_inventory() if scan_runner.is_engaged() else scan_runner.scan_nfos_now()
+    )
+    todo = [
+        auto_apply.ChosenArtist(file_key, profile, chosen[file_key])
+        for profile in inventory.profiles
+        if profile.mbid is not None
+        and (file_key := id_registry.get_or_mint(profile.path)) in chosen
+    ]
+    # Claimed here rather than in the thread, so the Inbox this response
+    # refreshes already shows the selection queued.
+    with album_writes.using(scan_runner.jobs.writes):
+        if not auto_apply.claim_artists(c.file_key for c in todo):
+            return "Updates are already being applied"
+    write = _artist_selection_writer(work, state.cfg.paths.music_dir, scan_runner)
+
+    def _run() -> None:
+        try:
+            auto_apply.write_claimed_artists(todo, write)
+        except Exception:
+            # Boundary catch: the pass reports the artists it cannot write, so
+            # anything arriving here is a defect.
+            log.exception("bulk artist apply pass failed")
+
+    return _submit_apply_pass(
+        scan_runner.jobs, "bulk-artist-apply", _run, auto_apply.release_artist_claim
     )
 
 
@@ -5751,6 +6021,7 @@ def _register_routes(app: FastAPI) -> None:
             albums=_inbox_albums(albums, joined=_auto_filled(request, albums)),
             updates=_review_updates(request, albums),
             artwork_cards=_artwork_cards(request, albums),
+            **_artist_update_ctx(request),
             total_albums=len(albums),
             sync_status=request.app.state.sync_runner.status(),
             deep_link_missing=deep_link_missing,
@@ -6043,6 +6314,10 @@ def _register_routes(app: FastAPI) -> None:
                 artist_check_url=f"{location(grid['page'])}&check=1" if due else None,
                 artist_check_failed=check_failed,
                 nfo_updates=updates,
+                # Ignore until MusicBrainz changes, beneath the updates (#1078).
+                artist_ignore=_artist_ignore(result.profile, checked, updates.values()),
+                artist_mbid=result.profile.mbid if result.profile else None,
+                artist_key=artist.key,
                 biography_note=artist_fill.note(checked),
                 biography_unlinked=artist_fill.unlinked(checked),
                 artist_image=image is not None,
@@ -6426,60 +6701,26 @@ def _register_routes(app: FastAPI) -> None:
         artist = (profile.key, profile.name or profile.path.parent.name)
         try:
             # The write lock/capacity can have kept this proposal waiting while
-            # a refresh replaced its answer. Check after that wait, under the
-            # same serialization as the final file check and mutation (#1054).
-            latest = _judged_now(profile, data)
-            if latest is None or latest.token != update.token:
-                return _close_finder(
-                    request,
-                    _flash_response(
-                        "Not updated",
-                        "MusicBrainz's answer has changed since the page was drawn",
-                        level=Level.WARNING,
-                        tasks_changed=False,
-                        record_activity=False,
-                    ),
-                    profile.key,
-                )
-            # A biography is written from the text its lookup kept, credited to
-            # the article and the item it came through, asking Wikipedia
-            # nothing (#1074).
-            written = nfo_history.write(
-                profile.path,
-                root=root,
-                expected=data,
-                wanted=update.wanted,
-                credits=update.credits,
+            # a refresh replaced its answer, so the write judges it again, under
+            # the same serialization as the final file check and mutation (#1054).
+            written, _ = _write_artist_update(root, profile, data, update.token)
+        except _UpdateMoved:
+            return _close_finder(
+                request,
+                _flash_response(
+                    "Not updated",
+                    "MusicBrainz's answer has changed since the page was drawn",
+                    level=Level.WARNING,
+                    tasks_changed=False,
+                    record_activity=False,
+                ),
+                profile.key,
             )
-        except activity_store.StoreUnavailableError:
+        except _UpdateRefused as refused:
             return _flash_response(
-                "Not updated",
-                "the stored answer can't be read right now",
-                level=Level.WARNING,
-                tasks_changed=False,
-                artist=artist,
-            )
-        except OSError as exc:
-            return _flash_response(
-                "Not updated",
-                f"couldn't write the file or read its folder: {exc.strerror}",
-                level=Level.ERROR,
-                tasks_changed=False,
-                artist=artist,
-            )
-        except nfo_writer.NfoChangedError:
-            return _flash_response(
-                "Not updated",
-                "the file has just changed, so nothing was written",
-                level=Level.WARNING,
-                tasks_changed=False,
-                artist=artist,
-            )
-        except nfo_writer.NfoWriteError as exc:
-            return _flash_response(
-                "Couldn't write the artist NFO",
-                str(exc),
-                level=Level.ERROR,
+                refused.verb,
+                refused.details,
+                level=refused.level,
                 tasks_changed=False,
                 artist=artist,
             )
@@ -6487,18 +6728,110 @@ def _register_routes(app: FastAPI) -> None:
             # The bytes were checked under the same lock a moment ago, so only
             # a write that changes nothing gets here; there's nothing to say.
             return _close_finder(request, _quiet_response(tasks_changed=False), profile.key)
-        details = [_relative_path(profile.path, root)]
-        if update.merged_to:
-            details.append(f"merged on MusicBrainz into {update.name or update.merged_to}")
-        if written.history_error:
-            details.append(written.history_error)
-        return _artist_written(
-            request,
-            written,
-            profile.path,
-            "Updated",
-            "; ".join(details),
-            level=Level.WARNING if written.history_error else Level.INFO,
+        details, level = _updated_details(root, profile.path, update, written)
+        return _artist_written(request, written, profile.path, "Updated", details, level=level)
+
+    @app.post("/artist/{artist_key}/ignore-update", response_class=HTMLResponse)
+    def artist_ignore_update(
+        request: Request, artist_key: str, ignore: bool = Form(False)
+    ) -> Response:
+        """Ignore an identified artist's update until MusicBrainz changes the
+        artist, or take the ignore back (#1078), as an album's is (#271): a
+        ticked box posts `ignore=true`, an unticked one nothing.
+
+        A bookmark against the stored answer, by the artist's MBID, so it mutes
+        every file carrying the ID. Writes nothing to the files; the page keeps
+        its update, and the Inbox and the Artists page's filter leave it out."""
+        request.state.skip_rescan = True
+        inventory = _nfo_inventory(request)
+        key = artists.page_key(artist_key) or ""
+        profile = inventory.for_artist(key).profile
+        if profile is None or profile.mbid is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "this artist isn't identified")
+        mbid = profile.mbid
+        label = profile.name or profile.path.parent.name
+        artist = (profile.key, label)
+        if not ignore:
+            # Unconditional, as an album's is: refusing it while no update
+            # shows would leave a bookmark nothing could remove.
+            if not activity_store.unignore_artist_update(mbid):
+                return _flash_response(
+                    "Not ignored",
+                    "this artist's updates were already being listed",
+                    level=Level.WARNING,
+                    artist=artist,
+                    tasks_changed=False,
+                )
+            return _flash_response(
+                "Listing updates again",
+                artist=artist,
+                oob=_artist_ignore_oob(request, profile.key, mbid, False),
+            )
+        try:
+            stored = mb_cache.stored_artist(mbid)
+            updates = [
+                update
+                for p in inventory.by_key.get(profile.key, ())
+                if (
+                    update := artist_updates.for_profile(
+                        p, stored, credited=partial(nfo_history.biography_credit, p.key)
+                    )
+                )
+                is not None
+            ]
+        except activity_store.StoreUnavailableError:
+            return _flash_response(
+                "Not ignored",
+                "the stored answer can't be read right now",
+                level=Level.WARNING,
+                artist=artist,
+                tasks_changed=False,
+            )
+        version = artist_updates.answer_version(stored) if stored is not None else None
+        if version is None or _artist_ignore(profile, stored, updates) is None:
+            return _flash_response(
+                "Nothing to ignore",
+                "no update from MusicBrainz is outstanding for this artist",
+                level=Level.WARNING,
+                artist=artist,
+                tasks_changed=False,
+            )
+        activity_store.ignore_artist_update(mbid, answer_version=version)
+        return _flash_response(
+            "Ignored",
+            "listed again when MusicBrainz next changes the artist",
+            artist=artist,
+            oob=_artist_ignore_oob(request, profile.key, mbid, True),
+        )
+
+    @app.post("/artist-updates/apply", response_class=HTMLResponse)
+    def apply_artist_updates(request: Request, artist: list[str] = Form(default=[])) -> Response:
+        """Apply the Inbox artist updates the user selected (#1078), in the
+        background, as `/updates/apply` does for albums' tags.
+
+        Each `artist` is an NFO's file key and the token of the update its card
+        showed, as `key:token`: the update is what the user reviewed, and one
+        that has moved past it is left alone. Never a library rescan: each
+        write reads its own file again."""
+        request.state.skip_rescan = True
+        chosen: dict[str, str] = {}
+        for value in artist:
+            file_key, _, token = value.rpartition(":")
+            if file_key and token:
+                chosen[file_key] = token
+        if not chosen:
+            return _flash_response(
+                "Nothing applied",
+                "no artist updates were selected",
+                level=Level.WARNING,
+                tasks_changed=False,
+            )
+        refused = _start_bulk_artist_apply(request.app, chosen)
+        if refused is not None:
+            return _flash_response("Not applied", refused, level=Level.WARNING, tasks_changed=False)
+        count = len(chosen)
+        return _flash_response(
+            "Applying updates", f"{count} artist{'s' if count != 1 else ''} selected"
         )
 
     @app.post("/artist/{artist_key}/undo", response_class=HTMLResponse)
@@ -6643,6 +6976,7 @@ def _register_routes(app: FastAPI) -> None:
             updates=_review_updates(request, albums),
             artwork_cards=_artwork_cards(request, albums),
             artist_cards=_artist_cards(request, albums),
+            **_artist_update_ctx(request),
             total_albums=len(albums),
             pending=pending,
             redownloading=redownloads.all_pending(),
@@ -7122,6 +7456,9 @@ def _register_routes(app: FastAPI) -> None:
         # And the artwork updates routed to it (#852), each its own card: an
         # album with both a tag and an artwork update has two things to look at.
         counts["inbox"] += len(_review_artwork(request, albums))
+        # And identified artists' updates routed to it (#1078), a card per file.
+        # None counted while the store can't be read; the Inbox says so.
+        counts["inbox"] += len(_artist_update_cards(request) or [])
         # Less the folders shown only as a disc of another album's suggestion
         # (#876), which the Inbox doesn't list either.
         joined = _auto_filled(request, albums)
@@ -11079,14 +11416,29 @@ def _artist_written(
     album's does, so the next can be done in turn."""
     # Completion is recorded before constructing any HTTP response. The app
     # owns this worker after acceptance, even if its request has disappeared.
-    message = verb if not details else f"{verb} — {details}"
-    activity.record(message, level, artist_id=written.key, artist_label=written.label)
-    request.app.state.scan_runner.refresh_nfo(path)
+    _record_artist_written(request.app.state.scan_runner, written, path, verb, details, level)
     request.state.skip_rescan = True
     response = _flash_response(
         verb, details, level=level, artist=(written.key, written.label), record_activity=False
     )
     return _close_finder(request, response, written.key)
+
+
+def _record_artist_written(
+    runner: ScanRunner,
+    written: nfo_history.Written,
+    path: Path,
+    verb: str,
+    details: str,
+    level: Level,
+) -> None:
+    """Record an NFO write in Activity, against the artist it names now, and
+    read the file again, so pages and the Inbox list it under its new key: the
+    outcome of a write whether a page asked for it or an Inbox selection did
+    (#1078)."""
+    message = verb if not details else f"{verb} — {details}"
+    activity.record(message, level, artist_id=written.key, artist_label=written.label)
+    runner.refresh_nfo(path)
 
 
 def _close_finder(request: Request, response: HTMLResponse, key: str) -> HTMLResponse:

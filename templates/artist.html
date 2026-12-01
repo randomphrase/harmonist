@@ -175,6 +175,10 @@
         {% endif %}
         {% with update = nfo_updates[file_key] %}{% include 'partials/_artist_update.html' %}{% endwith %}
         {% endfor %}
+        {# Ignore until MusicBrainz changes, for every file carrying the ID
+           (#1078). Always drawn, empty when not offered, so the response to
+           ticking it has somewhere to swap. #}
+        {% if profile.mbid %}{% with oob = false %}{% include 'partials/_artist_update_ignore.html' %}{% endwith %}{% endif %}
         {# One rhythm for every row: the gap above Biography is the rows' own
            row gap (.5rem), not the section's, which set it apart (#1025). #}
         <div class="space-y-2">

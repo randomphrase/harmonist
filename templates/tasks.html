@@ -9,7 +9,7 @@
 {% set syncing = sync and sync.state == 'running' %}
 {# The tab badges come from /status `counts` (live_counts) now, not from a marker
    here. This `inbox_n` only feeds the in-page "N need attention" line below. #}
-{% set inbox_n = reconcile.inbox if reconciling else (albums|length + (pending|default([])|length) + (updates|default([])|length) + (artwork_cards|default([])|length) + (artist_cards|default([])|length)) %}
+{% set inbox_n = reconcile.inbox if reconciling else (albums|length + (pending|default([])|length) + (updates|default([])|length) + (artwork_cards|default([])|length) + (artist_cards|default([])|length) + (artist_update_cards|default([])|length)) %}
 <div class="flex justify-between items-baseline mb-3 text-sm flex-wrap gap-2">
     <p class="text-muted">
         <span class="font-bold text-ink">{{ inbox_n }}</span> need attention
@@ -50,7 +50,7 @@
     </p>
     <p class="text-2xs text-muted mt-1">Large libraries on a network mount can take a few minutes.</p>
 </div>
-{% elif not albums and not pending and not redownloading|default([]) and not updates|default([]) and not artwork_cards|default([]) and not artist_cards|default([]) %}
+{% elif not albums and not pending and not redownloading|default([]) and not updates|default([]) and not artwork_cards|default([]) and not artist_cards|default([]) and not artist_update_cards|default([]) and not artist_updates_unavailable|default(false) %}
 <div class="p-10 text-center border border-line rounded-lg">
     <p class="text-muted italic">
         {% if total_albums %}
@@ -61,8 +61,8 @@
     </p>
 </div>
 {% elif not albums %}
-{# Only potential downloads, re-downloads, updates (tag or artwork) and/or
-   artist NFOs remain — the sections around this show them. #}
+{# Only potential downloads, re-downloads, updates (tag, artwork or artist)
+   and/or artist NFOs remain — the sections around this show them. #}
 {% else %}
 
 {# Render albums grouped by state with a header + instruction per group.
@@ -320,9 +320,55 @@
 </section>
 {% endif %}
 
-{# The tag and artwork groups' shared behaviour: Show all, the selection, and
-   a card folding away once applied. #}
-{% if (updates|default([]) or artwork_cards|default([])) and not reconciling %}
+{# Identified artists' updates the Inbox takes (#1078), one group per level,
+   widest first, as the tag groups are, by the same threshold; each card can
+   be ticked and the group applied. Then a merge with nothing else, which has
+   no level for a threshold to place and waits here until merges are written
+   without asking. The artist page applies or ignores one too. #}
+{% if artist_updates_unavailable|default(false) and not reconciling %}
+<p id="inbox-artist-updates-unavailable" class="mt-6 text-xs text-amber-800" role="status">
+    Artist updates can't be listed right now: their stored answers from MusicBrainz can't be read.
+</p>
+{% endif %}
+{% if artist_update_cards|default([]) and not reconciling %}
+{% set applying = applying_updates() %}
+<section id="inbox-artist-updates" class="space-y-6 mt-6">
+    {% for level in update_levels | list + [none] %}
+    {% set group = artist_update_cards | selectattr('level', 'equalto', level) | list %}
+    {% if group %}
+    {% set slug = level.value if level else 'merged' %}
+    {# Its id keeps the morph matching each group to itself, as the tag
+       groups' do. #}
+    <form id="artist-update-group-{{ slug }}" class="update-group space-y-3" hx-post="/artist-updates/apply" hx-swap="none"
+          hx-disabled-elt="find .update-group__apply">
+        <div id="inbox-artist-updates-{{ slug }}" class="rounded-md border-l-4 border-mb-purple bg-mb-purple/10 px-3 py-2">
+            <h3 class="text-sm font-bold text-mb-purple flex flex-wrap items-center gap-2 min-h-7">
+                <input type="checkbox" class="update-group__all"
+                       aria-label="Select every {{ level.value if level else 'merged' }} artist update"{% if applying %} disabled{% endif %}>
+                Artist updates
+                {% if level %}{{ severity_chip(level) }}{% else %}<span class="text-xs font-semibold">Merged on MusicBrainz</span>{% endif %}
+                <span class="text-muted font-normal">· {{ group|length }}</span>
+                {% if applying %}
+                <span class="ml-auto text-xs font-normal text-muted" role="status">Applying…</span>
+                {% else %}
+                <button type="submit" class="album-finding__act update-group__apply ml-auto">
+                    Apply <span class="update-group__count"></span>
+                </button>
+                {% endif %}
+            </h3>
+        </div>
+        <div id="artist-update-cards-{{ slug }}" class="update-cards update-cards--pickable">
+            {% for card in group %}{% include 'partials/task_card_artist_update.html' %}{% endfor %}
+        </div>
+    </form>
+    {% endif %}
+    {% endfor %}
+</section>
+{% endif %}
+
+{# The tag, artwork and artist update groups' shared behaviour: Show all, the
+   selection, and a card folding away once applied. #}
+{% if (updates|default([]) or artwork_cards|default([]) or artist_update_cards|default([])) and not reconciling %}
 <script>
 (function () {
     // Show all / Show fewer on each update card (#801). Once per page load: the
@@ -408,7 +454,7 @@
     callbacks.beforeNodeRemoved = function (node) {
         if (before && before(node) === false) return false;
         if (!(node instanceof Element) || still.matches
-                || !node.matches('.update-card, .art-card, .update-group, #inbox-updates, #inbox-artwork')) return true;
+                || !node.matches('.update-card, .art-card, .update-group, #inbox-updates, #inbox-artwork, #inbox-artist-updates')) return true;
         if (node.dataset.leaving) return false;
         node.dataset.leaving = 'true';
         // Keeps its id: without one, a morph landing mid-fold could match it

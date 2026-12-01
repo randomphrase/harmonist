@@ -1623,6 +1623,22 @@ def for_review(
     return routed
 
 
+def artists_for_review(
+    waiting: Sequence[artist_updates.Waiting], routing: GardenerConfig
+) -> list[artist_updates.Waiting]:
+    """The artist updates that wait in the Inbox (#1078): those whose level the
+    review threshold takes, and a merge with nothing else, which has no level
+    for a threshold to place.
+
+    The review threshold alone, without the apply range taken out as
+    `for_review` takes it out: nothing writes an artist's update unattended
+    yet (#1034's fourth piece), so none is about to be applied. Activity's gate
+    makes the same exception (`_record_updates`). Until then a merge waits
+    here too, since nothing else would bring it to anyone: it's never
+    announced, having no level."""
+    return [w for w in waiting if w.level is None or reviews(w.level, routing.review_from)]
+
+
 def waiting_by_level(
     albums: Sequence[Album], ignored: Mapping[str, activity_store.IgnoredUpdate]
 ) -> dict[owned.Significance, int]:

@@ -457,6 +457,28 @@ _MIGRATIONS: tuple[tuple[str, ...], ...] = (
         "ALTER TABLE nfo_changes ADD COLUMN picture TEXT",
         "ALTER TABLE mb_artist_cache ADD COLUMN picture TEXT",
     ),
+    # 16 -> 17: artist updates the user has asked not to be shown again yet
+    # (#1078), as `gardener_ignores` holds albums' (7 -> 8), and for the same
+    # reasons: a bookmark against the answer the user is waiting to see change,
+    # not a rejection of particular changes, kept here rather than in the
+    # user's files, with nothing else about the update stored.
+    #
+    # Keyed by the artist's MBID, which is what every file identified as that
+    # artist carries, so one bookmark mutes them all. `answer_version` names
+    # the stored MusicBrainz answer alone (`artist_updates.answer_version`),
+    # not the biography lookup kept beside it: Wikipedia's next revision isn't
+    # MusicBrainz moving.
+    #
+    # A table of its own rather than rows in `gardener_ignores`, whose key is an
+    # album's ID: sharing it would need a mark on every artist row that every
+    # album reader filtered out. No index; tens of rows, not thousands.
+    (
+        """CREATE TABLE artist_ignores (
+            mbid           TEXT PRIMARY KEY,
+            answer_version TEXT NOT NULL,
+            ignored_at     TEXT NOT NULL
+        )""",
+    ),
 )
 
 SCHEMA_VERSION = len(_MIGRATIONS)  # the version this build expects/creates
@@ -2106,6 +2128,79 @@ def ignored_updates() -> dict[str, IgnoredUpdate]:
     return out
 
 
+@dataclass(frozen=True)
+class IgnoredArtistUpdate:
+    """An artist whose update the user has asked not to be shown yet (#1078),
+    as `IgnoredUpdate` is for an album: a bookmark, with no verdict."""
+
+    mbid: str
+    #: The stored MusicBrainz answer on offer when they ignored it
+    #: (`artist_updates.answer_version`). The ignore lapses once the stored
+    #: answer stops matching it.
+    answer_version: str
+    ignored_at: datetime
+
+
+def ignore_artist_update(mbid: str, *, answer_version: str) -> None:
+    """Stop showing the update of the artist `mbid` until MusicBrainz moves
+    past this answer. Replaces an earlier bookmark, and is best-effort and
+    loud on failure, as `ignore_update` is."""
+    try:
+        with _LOCK:
+            conn = _ensure()
+            conn.execute(
+                "INSERT OR REPLACE INTO artist_ignores "
+                "(mbid, answer_version, ignored_at) VALUES (?, ?, ?)",
+                (mbid, answer_version, datetime.now(UTC).isoformat()),
+            )
+            conn.commit()
+    except sqlite3.Error:
+        log.exception(
+            "activity_store ignore_artist_update(%s) failed — the artist will keep being listed",
+            mbid,
+            extra=_QUIET_MIRROR,
+        )
+
+
+def unignore_artist_update(mbid: str) -> bool:
+    """Stop ignoring the update of the artist `mbid`. True if it was being
+    ignored; False on a store failure too, as `unignore_update` says."""
+    try:
+        with _LOCK:
+            conn = _ensure()
+            cur = conn.execute("DELETE FROM artist_ignores WHERE mbid = ?", (mbid,))
+            conn.commit()
+            return cur.rowcount > 0
+    except sqlite3.Error:
+        log.exception("activity_store unignore_artist_update(%s) failed", mbid, extra=_QUIET_MIRROR)
+        return False
+
+
+def ignored_artist_updates() -> dict[str, IgnoredArtistUpdate]:
+    """Every ignored artist update, keyed by MBID. Raises
+    `StoreUnavailableError` on failure rather than returning `{}`, for the
+    reason `ignored_updates` gives."""
+    try:
+        with _LOCK:
+            conn = _ensure()
+            rows = conn.execute(
+                "SELECT mbid, answer_version, ignored_at FROM artist_ignores"
+            ).fetchall()
+    except sqlite3.Error as exc:
+        log.exception("activity_store ignored_artist_updates() failed", extra=_QUIET_MIRROR)
+        raise StoreUnavailableError("could not read ignored artist updates") from exc
+    out: dict[str, IgnoredArtistUpdate] = {}
+    for mbid, version, stamp in rows:
+        try:
+            ignored_at = datetime.fromisoformat(stamp)
+        except TypeError, ValueError:
+            # Kept, with the epoch, for the reason `ignored_updates` keeps one.
+            log.warning("artist_ignores row %s has an unreadable stamp", mbid)
+            ignored_at = datetime.fromtimestamp(0, UTC)
+        out[mbid] = IgnoredArtistUpdate(mbid=mbid, answer_version=version, ignored_at=ignored_at)
+    return out
+
+
 def record_derived_image(digest: str, *, original: str) -> None:
     """Remember that the image `digest` was squished from `original` (#888).
 
@@ -2187,7 +2282,8 @@ def clear() -> None:
     leaves none of that library's history behind.
 
     NFO changes and stored artists (#981, #1022) go for the reasons tag changes
-    and cached releases do.
+    and cached releases do, and ignored artist updates (#1078) for the reason
+    ignored album updates do.
     """
     try:
         with _LOCK:
@@ -2199,6 +2295,7 @@ def clear() -> None:
             conn.execute("DELETE FROM mb_release_cache")
             conn.execute("DELETE FROM mb_artist_cache")
             conn.execute("DELETE FROM gardener_ignores")
+            conn.execute("DELETE FROM artist_ignores")
             conn.execute("DELETE FROM derived_images")
             conn.commit()
     except sqlite3.Error:

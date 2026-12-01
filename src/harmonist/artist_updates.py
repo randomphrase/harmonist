@@ -40,9 +40,9 @@ from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 
-from . import artist_fill, nfo_writer
-from .activity_store import CachedArtist
-from .artist_nfo import Profile
+from . import artist_fill, id_registry, nfo_history, nfo_writer
+from .activity_store import CachedArtist, IgnoredArtistUpdate
+from .artist_nfo import Inventory, Profile, biography_text
 from .artists import mbid as normal_mbid
 from .formats.owned import Significance, ranked
 from .models import norm_title
@@ -146,6 +146,48 @@ class Update:
         since the page was drawn."""
         shown = [[c.field, c.before, c.after] for c in self.changes]
         return hashlib.sha256(json.dumps(shown).encode()).hexdigest()[:16]
+
+    @property
+    def rows(self) -> tuple[nfo_history.Change, ...]:
+        """Its changes as History will show them once written, so a waiting
+        update reads as its History entry will (#1078), as an album's Inbox
+        card does: a merged ID named as the artist MusicBrainz now serves."""
+        names = ((self.merged_to, self.name),) if self.merged_to else ()
+        return tuple(
+            nfo_history.Change(
+                change.field,
+                change.before,
+                change.after,
+                names=names if change.field == ID else (),
+                credit=change.credit,
+            )
+            for change in self.changes
+        )
+
+    @property
+    def lead(self) -> tuple[nfo_history.Change, ...]:
+        """The rows an Inbox card shows before Show all: up to three, and past
+        that two, as an album card's are."""
+        rows = self.rows
+        return rows if len(rows) <= 3 else rows[:2]
+
+    @property
+    def lengthy(self) -> bool:
+        """Whether a card shows less than the whole update before Show all:
+        more rows than lead, or a biography longer than its lead row's first
+        three lines. A card's value column holds about 45 characters a line on
+        a phone, so past 100, or with a line break, it may be cut off: a
+        button with nothing more to show costs less than text nobody can read
+        in full where it's agreed to."""
+        return len(self.changes) > len(self.lead) or any(
+            c.is_filled and c.after is not None and _long(biography_text(c.after))
+            for c in self.changes
+        )
+
+
+def _long(text: str) -> bool:
+    """Whether a biography may run past an Inbox card's three lead lines."""
+    return len(text) > 100 or "\n" in text
 
 
 def judge(
@@ -258,6 +300,112 @@ def by_artist(
         levels = [level for level in (found.get(key), update.significance) if level]
         found[key] = max(levels, key=ranked) if levels else None
     return found
+
+
+def answer_version(stored: CachedArtist) -> str | None:
+    """A short name for MusicBrainz's answer about an artist alone, which an
+    Ignore is bookmarked against (#1078). Unlike `version`, it leaves out the
+    biography lookup kept beside the answer: ↻ asks Wikipedia again and keeps
+    the article's newest revision, which isn't MusicBrainz changing, and
+    Wikipedia's edits aren't followed (#1018). The Wikidata link is in the
+    answer, so a new one does lapse an ignore. None when it won't serialise."""
+    try:
+        blob = json.dumps(stored.payload, sort_keys=True)
+    except TypeError, ValueError:
+        return None
+    return hashlib.sha256(blob.encode()).hexdigest()[:16]
+
+
+def held_by(
+    bookmark: IgnoredArtistUpdate | None, stored: CachedArtist | None, level: Significance | None
+) -> bool:
+    """Whether the user's Ignore still holds over an update reaching `level`,
+    judged from `stored`: exactly while MusicBrainz's answer is the one it was
+    ignored at, as an album's does (`gardener.is_ignored`).
+
+    Never over a merge with nothing else, whose level is None. The merge has
+    happened, so there's nothing to wait for, and the artist page offers no
+    box for one: a bookmark left from when the update reached further would
+    hide it with no way back."""
+    return (
+        bookmark is not None
+        and stored is not None
+        and level is not None
+        and bookmark.answer_version == answer_version(stored)
+    )
+
+
+def muted(
+    levels: Mapping[str, Significance | None],
+    stored: Mapping[str, CachedArtist],
+    ignores: Mapping[str, IgnoredArtistUpdate],
+) -> frozenset[str]:
+    """The artists among `levels` (`by_artist`) whose update the user has
+    ignored, which the Artists page's filter leaves out as the Library's does,
+    while each keeps its badge. An identified artist's page is keyed by its
+    MBID, as its ignore is."""
+    return frozenset(
+        key for key, level in levels.items() if held_by(ignores.get(key), stored.get(key), level)
+    )
+
+
+@dataclass(frozen=True)
+class Waiting:
+    """An identified file's update that the user hasn't ignored, for an Inbox
+    card (#1078)."""
+
+    profile: Profile
+    update: Update
+    #: The handle a selection names the file by (`id_registry`), as the
+    #: artist page's Apply does.
+    file_key: str
+    #: Whether the artist page has a picture to show.
+    pictured: bool
+
+    @property
+    def level(self) -> Significance | None:
+        return self.update.significance
+
+    @property
+    def label(self) -> str:
+        return self.profile.name or self.profile.path.parent.name
+
+
+def waiting(
+    inventory: Inventory,
+    stored: Mapping[str, CachedArtist],
+    ignores: Mapping[str, IgnoredArtistUpdate],
+    *,
+    credited: Callable[[str, str], Credit | None],
+) -> list[Waiting]:
+    """Each identified file with an update the user hasn't ignored, by its
+    artist's name. `stored` and `credited` as for `by_artist`, and `ignores`
+    by MBID (`activity_store.ignored_artist_updates`).
+
+    Not an artist whose ID two files carry: that's a conflict its page
+    reports, where neither file supplies the artist, and the page shows no
+    update to review or ignore."""
+    identified = [(p.mbid, p) for p in inventory.profiles if p.mbid is not None]
+    files: dict[str, int] = {}
+    for _mbid, profile in identified:
+        files[profile.key] = files.get(profile.key, 0) + 1
+    found: list[Waiting] = []
+    for mbid, profile in identified:
+        if files[profile.key] > 1:
+            continue
+        answer = stored.get(mbid)
+        update = for_profile(profile, answer, credited=partial(credited, profile.key))
+        if update is None or held_by(ignores.get(mbid), answer, update.significance):
+            continue
+        found.append(
+            Waiting(
+                profile,
+                update,
+                id_registry.get_or_mint(profile.path),
+                inventory.image_for(profile.key) is not None,
+            )
+        )
+    return sorted(found, key=lambda w: (norm_title(w.label), str(w.profile.path)))
 
 
 @dataclass(frozen=True)

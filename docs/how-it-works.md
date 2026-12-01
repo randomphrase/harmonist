@@ -157,7 +157,14 @@ it, is ever replaced. The Artists page's **Updates** filter lists the artists wi
 when each was last read. With **Check MusicBrainz for updates** in the
 background, identified artists are checked along with the albums, reading
 MusicBrainz, and Wikipedia where a biography is wanted, and a newly found
-update is added to Activity Log as an album's is. An identified NFO has the same finder
+update is added to Activity Log as an album's is. An update at a level ticked
+for the Inbox under **When a tag update is found** waits there too, under
+**Artist updates**, a card for each NFO, and cards can be ticked and applied
+together, as an album's tag updates can. One whose only change is a merge waits
+there whatever is ticked. Each card's update is written as it was shown, or not
+at all. **Ignore until MusicBrainz changes** under an artist page's update takes
+it out of the Inbox and the **Updates** filter until MusicBrainz next changes
+the artist. An identified NFO has the same finder
 behind the edit button beside its MusicBrainz artist, with its own ID already
 filled in: for an artist that turns out to be the wrong one, or to fill in what
 the file lacks. Where an artist has two NFOs, each is identified on its own.

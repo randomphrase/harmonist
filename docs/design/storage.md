@@ -121,7 +121,8 @@ notes and the write they explain together through request cancellation.
   the release (see [staying current](staying-current.md#ignoring-an-update)).
   Kept here rather than in the sidecar because muting fifty albums would
   otherwise be fifty audited writes into the music folders, each waking the file
-  watcher.
+  watcher. Artists' are kept beside them, by MBID and against the stored answer
+  (#1078), in a table of their own, since the albums' is keyed by album.
 - **Squished images**: which image each copy squished to fit was made from (see
   [artwork](artwork.md#an-image-over-the-size-limit-is-written-squished)). Keyed
   by image rather than album, since one front squished into every disc of a set

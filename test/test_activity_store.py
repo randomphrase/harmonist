@@ -1649,3 +1649,71 @@ def test_reading_artist_history_from_a_broken_store_is_an_error(monkeypatch, rea
     monkeypatch.setattr(activity_store, "_ensure", broken)
     with pytest.raises(activity_store.StoreUnavailableError):
         read()
+
+
+# ---------- ignored artist updates (#1078) ----------
+
+
+def test_an_ignored_artist_update_reads_back_with_the_answer_it_was_ignored_at():
+    """Keyed by MBID, beside the albums' ignores, and moved rather than added
+    to when the user ignores a newer answer."""
+    activity_store.ignore_artist_update("art-1", answer_version="v1")
+    activity_store.ignore_artist_update("art-1", answer_version="v2")
+
+    stored = activity_store.ignored_artist_updates()
+
+    assert list(stored) == ["art-1"]
+    assert (stored["art-1"].mbid, stored["art-1"].answer_version) == ("art-1", "v2")
+    # An album's ignores are a list of their own.
+    assert activity_store.ignored_updates() == {}
+
+
+def test_un_ignoring_an_artist_update_removes_the_bookmark():
+    activity_store.ignore_artist_update("art-1", answer_version="v1")
+
+    assert activity_store.unignore_artist_update("art-1") is True
+    assert activity_store.ignored_artist_updates() == {}
+    assert activity_store.unignore_artist_update("art-1") is False
+
+
+def test_a_failed_read_of_ignored_artist_updates_says_so():
+    activity_store.ignore_artist_update("art-1", answer_version="v1")
+    activity_store._conn.close()  # as a locked or corrupt database presents
+
+    with pytest.raises(activity_store.StoreUnavailableError):
+        activity_store.ignored_artist_updates()
+
+
+def test_clear_drops_ignored_artist_updates_too():
+    activity_store.ignore_artist_update("art-1", answer_version="v1")
+    activity_store.clear()
+    assert activity_store.ignored_artist_updates() == {}
+
+
+def test_migrates_a_v16_database_in_place_with_no_artist_ignores(tmp_path):
+    """The 16 -> 17 upgrade (#1078): nothing ignored yet, an album's ignore and
+    a stored artist kept, and ignoring an artist's update works."""
+    db = tmp_path / "v16.db"
+    conn = sqlite3.connect(db, isolation_level=None)
+    for statements in activity_store._MIGRATIONS[:16]:
+        for sql in statements:
+            conn.execute(sql)
+    conn.execute(
+        "INSERT INTO gardener_ignores (album_id, release_version, ignored_at) VALUES (?, ?, ?)",
+        ("rel-1", "v1", "2026-11-01T00:00:00+00:00"),
+    )
+    conn.execute(
+        "INSERT INTO mb_artist_cache (mbid, fetched_at, payload) VALUES (?, ?, ?)",
+        ("art-1", "2026-11-01T00:00:00+00:00", '{"id": "art-1"}'),
+    )
+    conn.execute("PRAGMA user_version = 16")
+    conn.close()
+
+    activity_store.init(db)
+
+    assert _user_version(db) == activity_store.SCHEMA_VERSION
+    assert activity_store.ignored_updates()["rel-1"].release_version == "v1"
+    assert activity_store.cached_artist("art-1") is not None
+    assert activity_store.ignored_artist_updates() == {}
+    activity_store.ignore_artist_update("art-1", answer_version="a1")
+    assert activity_store.ignored_artist_updates()["art-1"].answer_version == "a1"

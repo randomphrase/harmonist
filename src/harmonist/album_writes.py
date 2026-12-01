@@ -46,6 +46,11 @@ class Owner:
         self.queue_lock = threading.Lock()
         self.queue: dict[str, str] = {}
         self.artwork_queue: dict[str, str] = {}
+        # A selection of artist updates (#1078), by each NFO's file key. Kept
+        # here because it shares `pass_lock` with the albums' selections; its
+        # writes go through the artist runtime, never a reservation, which
+        # would hold every album beneath the artist's folder.
+        self.artist_queue: dict[str, str] = {}
 
     def reserve(self, folders: Iterable[Path], *, interactive: bool = True) -> Reservation:
         paths = frozenset(folder.absolute() for folder in folders)

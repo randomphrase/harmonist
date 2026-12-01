@@ -264,6 +264,18 @@ queued, since the Inbox it was made from may not survive that pass. The pass is
 claimed before the request returns, so the Inbox the response redraws already
 shows each selected card waiting its turn.
 
+**Artists' updates are selected the same way** (#1078). A card carries a token
+of the update it showed rather than a version of the answer, since an update is
+the file and the answer together and either can move; each write judges the
+file again once the artist runtime admits it, as the artist page's Apply does,
+and writes nothing if the token no longer matches. The selection takes the same
+pass, so artists and albums aren't written by two passes at once, but each
+write goes through the artist runtime rather than an album folder reservation:
+reserving an artist's folder would hold every album beneath it. A replacement
+biography may be selected, since a person is applying it. An artist whose ID
+two NFOs carry has no card: that's a conflict its page reports, and the page
+shows no update to review or ignore.
+
 ### Where an update waits
 
 **A threshold, not a choice per level.** The user picks the lowest level that
@@ -280,6 +292,15 @@ for. Everything else is a fact the Library already shows on demand.
 **Library albums only.** An album still in an Inbox state is listed under that
 state, which is the next thing to do about it, and listing it twice would
 suggest two separate jobs.
+
+**Identified artists' updates wait by the same threshold** (#1078), in a group
+of their own: one scale with one meaning, and a second threshold for artists
+would be a setting to keep in step with the first. Until artists' updates are
+applied without asking, the apply range isn't taken out of it, since none is
+about to be written; Activity makes the same exception. A merge with nothing
+else waits there too, whatever the threshold. It has no level to be placed by,
+and until merges are written without asking nothing else brings it to anyone,
+since an update with no level is never announced.
 
 **The setting applies immediately, so the timer always runs.** It checks the
 current setting on each tick. A timer created only when the check was enabled at
@@ -391,3 +412,19 @@ release never hides one either, since the album page would then offer no box to
 take it back. An album ignored for a MusicBrainz change is muted whole, its
 Settings change with it, which keeps a single bookmark keyed only on the release
 and so nothing to migrate.
+
+**An artist's update is ignored the same way** (#1078), on its page, by its
+MBID, so the bookmark mutes every file carrying the ID. It's kept against the
+stored MusicBrainz answer alone, not the biography lookup kept beside it: ↻
+asks Wikipedia again and keeps the article's newest revision, which isn't
+MusicBrainz moving, and Wikipedia's edits aren't followed
+([tagging](tagging.md#artist-nfos)). A new Wikidata link is in the answer, so it
+does lapse an ignore. Applying the update ends it, as re-tagging ends an
+album's. A merge with nothing else can't be ignored: it has happened, so there's
+nothing to wait for, and as with a Settings change, a bookmark is never allowed
+to hide one the page offers no box for.
+
+**A bookmark is a hash of what was stored**, for albums and artists alike, so a
+stored answer whose shape changes without MusicBrainz changing, such as a
+release or artist read again after an upgrade that stores it differently,
+lapses its ignore, and the update comes back once (#26).

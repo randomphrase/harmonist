@@ -1,0 +1,33 @@
+{# What to do about an artist's update other than take it (#1078), at the foot
+   of the updates in Artist info, as an album page's is (`_update_ignore.html`,
+   which says why it's a checkbox, why the label carries the promise, and why
+   the MusicBrainz link is quieter still). It applies to every file carrying
+   the artist's ID, since the ignore is keyed by it.
+
+   Not for a merge with nothing else (`artist_ignore` is None then): the merge
+   has happened, so there's nothing to wait for.
+
+   Expects `artist_key`, `artist_mbid`, `artist_ignore` and `oob`. #}
+<div id="artist-update-ignore"{% if oob %} hx-swap-oob="true"{% endif %}
+     class="album-update__answers">
+    {% if artist_ignore is not none and artist_mbid %}
+    <label class="album-update__ignore"
+           title="{% if artist_ignore %}Untick to have the Inbox and the Artists page list this artist's update again, whether or not MusicBrainz has changed since.{% else %}Stop listing this artist as having an update. It comes back by itself when MusicBrainz next changes the artist — so this is how you wait for an edit to land, not how you refuse one.{% endif %}">
+        <input type="checkbox" name="ignore" value="true" class="cursor-pointer"
+               {% if artist_ignore %}checked{% endif %}
+               hx-post="/artist/{{ artist_key }}/ignore-update"
+               hx-swap="none" hx-disabled-elt="this"
+               {# The response swaps this block out of band; a failed write
+                  swaps nothing, so put the tick back. #}
+               hx-on::after-request="if (!event.detail.successful) this.checked = !this.checked">
+        Ignore until MusicBrainz changes
+    </label>
+    <span class="album-update__upstream">
+        Wrong?
+        <a href="https://musicbrainz.org/artist/{{ artist_mbid }}/edit"
+           target="_blank" rel="noopener"
+           title="Edit this artist on MusicBrainz. Harmonist applies what MusicBrainz says and keeps no local exceptions, so a correction made there is what reaches your files — and everyone else's.">Fix it on MusicBrainz</a>
+        — the next check takes your edit.
+    </span>
+    {% endif %}
+</div>

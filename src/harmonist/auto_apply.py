@@ -36,7 +36,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
 
@@ -59,6 +59,7 @@ from . import (
 from . import config as config_mod
 from . import sidecar as sidecar_mod
 from . import tagger as tagger_mod
+from .artist_nfo import Profile
 from .formats import owned
 from .models import Album, AlbumState, Release
 
@@ -551,11 +552,12 @@ def release_claim() -> None:
 
 
 def is_applying() -> bool:
-    """Whether a selection, of tag or artwork updates, is being applied: the
-    Inbox offers no other while it is, since one would be refused."""
+    """Whether a selection, of tag, artwork or artist updates, is being
+    applied: the Inbox offers no other while it is, since one would be
+    refused."""
     owner = album_writes.current()
     with owner.queue_lock:
-        return bool(owner.queue or owner.artwork_queue)
+        return bool(owner.queue or owner.artwork_queue or owner.artist_queue)
 
 
 def queued(album: Album) -> str | None:
@@ -642,6 +644,96 @@ def release_artwork_claim() -> None:
     with owner.queue_lock:
         owner.artwork_queue.clear()
     owner.pass_lock.release()
+
+
+@dataclass(frozen=True)
+class ChosenArtist:
+    """An artist update the user selected in the Inbox (#1078): the file, by
+    the key its card named it with, and the token of the update the card
+    showed (`artist_updates.Update.token`), which is what they reviewed."""
+
+    file_key: str
+    profile: Profile
+    token: str
+
+    @property
+    def label(self) -> str:
+        return self.profile.name or self.profile.path.parent.name
+
+
+def claim_artists(file_keys: Iterable[str]) -> bool:
+    """Take the pass for the artist updates the user selected and mark them
+    queued, or False while another pass is writing, as `claim` does for
+    albums: the same lock, so one pass runs at a time whatever it writes.
+    `write_claimed_artists` must follow."""
+    owner = album_writes.current()
+    if not owner.pass_lock.acquire(blocking=False):
+        return False
+    with owner.queue_lock:
+        owner.artist_queue.update(dict.fromkeys(file_keys, "queued"))
+    return True
+
+
+def write_claimed_artists(
+    todo: Sequence[ChosenArtist], write: Callable[[ChosenArtist], bool | str | None]
+) -> ChosenResult:
+    """Write the artist updates `claim_artists` took, each through `write`,
+    and release the pass.
+
+    `write` makes the artist page's check and write for one file (#1054): True
+    when written, a reason already reported in Activity when not, None when
+    there was nothing left to write. It raises `background.Stopped` once
+    shutdown has stopped the artist runtime, which ends the pass between
+    artists. The selection is a review, so the apply threshold has no say, and
+    a failure is reported rather than held, as for albums.
+
+    Blocking, so call it from a worker thread."""
+    try:
+        applied = failed = 0
+        with progress.job("Applying updates", total=len(todo)) as job:
+            for chosen in background.items(job.items(todo, lambda c: c.label)):
+                owner = album_writes.current()
+                with owner.queue_lock:
+                    owner.artist_queue[chosen.file_key] = "applying"
+                try:
+                    outcome = write(chosen)
+                except background.Stopped:
+                    break
+                finally:
+                    with owner.queue_lock:
+                        owner.artist_queue.pop(chosen.file_key, None)
+                if outcome is True:
+                    applied += 1
+                elif outcome is not None:
+                    failed += 1
+            job.closing = _artists_summary(applied, failed)
+        log.info("bulk artist apply: %d artist(s) updated, %d not", applied, failed)
+        return ChosenResult(applied=applied, failed=failed)
+    finally:
+        release_artist_claim()
+
+
+def release_artist_claim() -> None:
+    """Release a selection of artist updates, including one shutdown refused
+    to admit."""
+    owner = album_writes.current()
+    with owner.queue_lock:
+        owner.artist_queue.clear()
+    owner.pass_lock.release()
+
+
+def artist_queued(file_key: str) -> str | None:
+    """`queued`, for an artist update's card (#1078), by its file key."""
+    owner = album_writes.current()
+    with owner.queue_lock:
+        return owner.artist_queue.get(file_key)
+
+
+def _artists_summary(applied: int, failed: int) -> str:
+    if not applied and not failed:
+        return "Nothing to apply: already up to date"
+    done = f"{applied} artist updated" if applied == 1 else f"{applied} artists updated"
+    return f"{done}, {failed} couldn't be: see Activity" if failed else done
 
 
 def _apply_chosen_artwork_one(

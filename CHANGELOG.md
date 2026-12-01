@@ -22,10 +22,14 @@ versions follow [semantic versioning](https://semver.org).
   without one, or, once MusicBrainz links the artist to another Wikidata item,
   that item's article in place of the biography Harmonist wrote, which is
   never applied without you (#1074).
+- **Artist updates wait in the Inbox** at the levels it takes for tag updates,
+  where they can be ticked and applied together, and **Ignore until MusicBrainz
+  changes** on an artist's page takes one out of the Inbox and the Artists
+  page's filter (#1078).
 
 ### Changed
 
-- Existing “Ignore until MusicBrainz changes” bookmarks may lapse on the first MusicBrainz refresh after upgrading, making ignored tag updates reappear once (#26).
+- Existing “Ignore until MusicBrainz changes” bookmarks may lapse on the first MusicBrainz refresh after upgrading, making ignored tag updates reappear once (#26). An ignored artist update made before its artist's first refresh after upgrading may likewise reappear once (#1078).
 - Release images use a committed Python dependency lockfile, including a pinned native async MusicBrainz client (#26).
 - Checking one album for tag updates no longer waits for another album's assessment to finish (#1050).
 - Album-page Apply, artwork changes and Undo finish in the background with progress, while unrelated albums remain writable during bulk updates (#1051).

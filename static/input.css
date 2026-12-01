@@ -708,6 +708,8 @@ button.library-update-option:focus-visible { background: var(--color-surface); c
    Artist info's own biography does. Only inside the value: a break before it
    would push it below the text it replaces. */
 .artist-update__prose .tag-fields__mb { white-space: pre-line; }
+/* And on an Inbox card's whole update (#1078), drawn through History's rows. */
+.artist-update__whole .tag-changes__after { white-space: pre-line; }
 /* A long biography shows its first lines until Show all (#1025). The toggle is
    a <details> holding only its summary, right after the text, so it keeps its
    state through the page's redraws (`hmt-group`) with no script; the text is

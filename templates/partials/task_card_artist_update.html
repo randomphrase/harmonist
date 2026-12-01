@@ -1,0 +1,54 @@
+{# An identified artist's update waiting in the Inbox (#1078), as an album's
+   update card is drawn (`task_card_update.html`): who, and what the write
+   would change. The name links to the artist page, which applies or ignores
+   it as well.
+
+   The rows are History's (`_nfo_changes.html`), so a waiting update reads as
+   its History entry will. Up to three lead; past that two do, and the whole
+   update sits behind Show all. A biography's lead row shows its first lines,
+   so the card has Show all for a long one too (`Update.lengthy`): the whole
+   text is what ticking the card agrees to.
+
+   The checkbox carries the update's token, so the selection writes what this
+   card shows or nothing. While a selection is applied the card says whether
+   it waits its turn or is being written.
+
+   Expects `card` (artist_updates.Waiting) and `applying`. #}
+{% set update = card.update %}
+{% set profile = card.profile %}
+{% set place = artist_update_queued(card.file_key) %}
+<div id="artist-update-{{ card.file_key }}" class="update-card{% if place %} update-card--{{ place }}{% endif %}">
+    <label class="update-card__pick">
+        <input type="checkbox" class="update-pick" name="artist" value="{{ card.file_key }}:{{ update.token }}"
+               data-pick="artist:{{ card.file_key }}"
+               aria-label="Select {{ card.label }}"{% if place %} checked{% endif %}{% if applying %} disabled{% endif %}>
+    </label>
+    {% if card.pictured %}
+    <img src="/artist/{{ profile.key }}/image" loading="lazy" onerror="this.style.visibility='hidden'" alt=""
+         width="88" height="88" class="update-card__cover">
+    {% else %}
+    <div class="update-card__cover" aria-hidden="true"></div>
+    {% endif %}
+    <div class="min-w-0">
+        <h3 class="text-sm truncate">
+            <a href="/artist/{{ profile.key }}" class="app-link font-bold text-ink transition">{{ card.label }}</a>
+            {% if place %}
+            <span class="update-card__place" role="status">{{ 'Applying…' if place == 'applying' else 'Queued' }}</span>
+            {% endif %}
+        </h3>
+        <div class="update-card__lead mt-1.5">
+            {% with write = {'changes': update.lead, 'picture': none, 'file': ''}, several_files = false %}{% include 'partials/_nfo_changes.html' %}{% endwith %}
+        </div>
+        {% if update.lengthy %}
+        {# Shown in place of the lead while the button below is expanded, as on
+           an album card; the button stays below the rows either way. #}
+        <div id="artist-update-changes-{{ card.file_key }}" class="update-card__all mt-1.5">
+            {% with write = {'changes': update.rows, 'picture': none, 'file': ''}, several_files = false, whole = true %}{% include 'partials/_nfo_changes.html' %}{% endwith %}
+        </div>
+        <button type="button" class="update-card__more" aria-expanded="false" aria-controls="artist-update-changes-{{ card.file_key }}">
+            <span class="update-card__more-show">{% if update.changes | length > update.lead | length %}Show all {{ update.changes | length }} changes{% else %}Show the whole biography{% endif %}</span>
+            <span class="update-card__more-hide">Show fewer</span>
+        </button>
+        {% endif %}
+    </div>
+</div>

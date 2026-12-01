@@ -505,6 +505,7 @@ def page_vars(
     album_filter: str | None = None,
     updates: str | None = None,
     update_levels: Mapping[str, Significance | None] | None = None,
+    ignored_updates: frozenset[str] = frozenset(),
     new: bool = False,
     now: datetime | None = None,
     view: str = "list",
@@ -512,7 +513,10 @@ def page_vars(
     """The Artists page. `update_levels` holds each artist with an update and
     how far it reaches (`artist_updates.by_artist`, #1054), or None when the
     stored answers couldn't be read, which leaves that filter unavailable
-    rather than empty."""
+    rather than empty. `ignored_updates` are the artists among them whose
+    update the user has ignored (#1078): each keeps its badge, since the
+    difference is still real, and the filter leaves it out, as the Library's
+    does."""
     # Across the whole library, not the page: a filter showing one Air still
     # shows an artist another Air shares a name with.
     all_artists = disambiguate(build_index(albums, inventory), stored, inventory)
@@ -559,7 +563,7 @@ def page_vars(
     def updated(a: Artist, wanted: str | None) -> bool:
         if not wanted:
             return True
-        if a.key not in leveled:
+        if a.key not in leveled or a.key in ignored_updates:
             return False
         level = leveled[a.key]
         return wanted == "any" or (level is not None and level.value == wanted)

@@ -15,19 +15,28 @@
    row of its own after the fields, by its file's name, with its source's
    credit under it as a biography's is.
 
-   Expects `write` (nfo_history.HistoryWrite) and `several_files`. #}
+   An Inbox card draws a waiting update through these rows too (#1078), so it
+   reads as its History entry will. Ticking the card agrees to the text the
+   write puts there, so behind its Show all the card passes `whole`: that
+   text shows in full, with its paragraphs, while what it replaces keeps to
+   its first lines, as the artist page's update row has them.
+
+   Expects `write` (nfo_history.HistoryWrite, or anything with its
+   `changes`, `picture` and `file`), `several_files`, and optionally
+   `whole`. #}
 {% from 'partials/_change_pair.html' import pair, value_of %}
+{% set clamp = 'artist-update__whole' if whole|default(false) else 'line-clamp-3' %}
 <dl class="tag-changes">
     {% for c in write.changes %}
     <dt>{{ c.label }}</dt>
     {% if c.is_filled and c.before is not none and c.after is not none %}
     <dd><div class="w-full">
             <div class="line-clamp-3">{{ value_of(c, biography_text(c.before), none) }}</div>
-            <div class="line-clamp-3"><span class="tag-changes__arrow" aria-label="became">→</span><span class="tag-changes__after">{{ value_of(c, biography_text(c.after), none) }}</span></div>
+            <div class="{{ clamp }}"><span class="tag-changes__arrow" aria-label="became">→</span><span class="tag-changes__after">{{ value_of(c, biography_text(c.after), none) }}</span></div>
         </div>
         {% if c.credit %}<p class="mt-1 text-xs">{% with credit = c.credit %}{% include 'partials/_wikipedia_credit.html' %}{% endwith %}</p>{% endif %}</dd>
     {% elif c.is_filled %}
-    <dd><div class="line-clamp-3">{{ pair(c, c.before and biography_text(c.before), c.after and biography_text(c.after), none, none, removed_by='this write') }}</div>
+    <dd><div class="{{ clamp }}">{{ pair(c, c.before and biography_text(c.before), c.after and biography_text(c.after), none, none, removed_by='this write') }}</div>
         {% if c.credit %}<p class="mt-1 text-xs">{% with credit = c.credit %}{% include 'partials/_wikipedia_credit.html' %}{% endwith %}</p>{% endif %}</dd>
     {% else %}
     <dd>{{ pair(c, c.before, c.after, none, none, removed_by='this write') }}</dd>
