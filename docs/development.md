@@ -6,6 +6,9 @@ It is defined by `.devcontainer/devcontainer.json`, so the
 run it the same way. Emacs stays on the host, including when managed by Nix Home
 Manager. The container user is `vscode`; on Linux hosts the CLI matches its
 UID/GID to yours, so files written in the checkout keep your ownership.
+This remapping happens after the Dockerfile's ownership setup. Full setup repairs
+ownership of `/opt/venv` and the reused download-cache volume for the resulting
+user; ordinary attachments only check dependencies.
 
 ## Host prerequisites
 
@@ -45,9 +48,13 @@ devcontainer exec zsh
 ```
 
 `devcontainer up` builds the image, starts the container `harmonist-dev`, and
-runs `.devcontainer/setup.sh` when the container is first created. Setup installs
-the dependencies in `/opt/venv`, which is on PATH for terminals, login shells, and
-Docker exec, and builds the browser assets. The checkout is mounted at
+runs `.devcontainer/setup.sh` on creation. Setup installs the locked dependencies
+in `/opt/venv`, which is on PATH for terminals, login shells, and Docker exec,
+plus Playwright browsers and browser assets. Attachments run the lightweight
+`.devcontainer/setup.sh --check`: it installs nothing and reports dependency drift
+with refresh instructions. Successful checks are silent; failures appear in the
+lifecycle output with a nonzero exit status.
+The checkout is mounted at
 `/workspaces/harmonist`; edits persist on the host. The production Dockerfile and
 root Compose file are for deploying the app.
 
@@ -92,14 +99,37 @@ devcontainer up
 # Rebuild after changing anything in .devcontainer/:
 devcontainer up --remove-existing-container
 
-# Reinstall after changing uv.lock or package-lock.json:
+# Check after a pull or lockfile change in an existing session:
+devcontainer exec bash .devcontainer/setup.sh --check
+
+# Refresh explicitly when needed:
 devcontainer exec bash .devcontainer/setup.sh
 ```
 
-Setup runs only when a container is created, so a dependency that changes while
-the container exists is not picked up on its own. `make check` starts by asking
-uv whether the installed packages still match `uv.lock`, and stops and
-names the ones that differ if they don't.
+The attachment check uses `uv sync --locked --extra dev --extra e2e --check
+--inexact --no-install-project` and `npm ls --depth=0`. The Python check compares
+the selected dependencies with `uv.lock`, tolerating unrelated installed tools
+and ignoring Harmonist's editable installation. The npm check detects missing or
+wrong versions of the exactly pinned direct dependencies in `package.json`; it
+does not verify the full npm lockfile. Neither check validates installed browser
+builds, system libraries, generated assets or the imported checkout.
+
+A pull or branch switch during a live session does not trigger a hook. Neither
+do ordinary `devcontainer exec`, `docker exec`, or Emacs/TRAMP connections.
+Another `devcontainer up` or VS Code attachment runs the checks. `make check`
+also starts with `make deps-check`, which checks Python runtime/dev dependencies
+without requiring e2e packages or npm in non-container environments.
+
+Explicit setup synchronizes Python, installs Playwright browsers and their
+system libraries, and rebuilds browser assets. A metadata mismatch fails without
+rewriting `uv.lock`. Exact sync removes unrelated Python packages; personal tools
+belong in separate environments. For only an npm update, `make browser-assets`
+inside the container installs and rebuilds the browser assets.
+
+Existing containers need one recreation to load changed lifecycle configuration
+and `HARMONIST_DEV_WORKSPACE`, which identifies the primary mounted checkout.
+The rebuild command replaces container-local environments and files, so finish
+sessions using them first and include any dotfiles options again.
 
 Python dependencies are resolved in the committed `uv.lock`. Development, CI
 and release images install with `uv sync --locked`, so a manifest change without
@@ -118,6 +148,30 @@ simultaneously.
 
 VS Code users can also use **Dev Containers: Reopen in Container**, which reads
 the same `devcontainer.json`.
+
+### Worktrees and shared environments
+
+Full setup belongs to the primary checkout. Running its setup script from a nested
+worktree is refused before dependencies change: syncing there would repoint the
+shared editable install and could replace another branch's dependencies. A
+rebuild installs the primary checkout's local lockfile; it does not update Git
+branches or synchronize other worktrees.
+
+Worktree-specific environments belong outside the mounted host `.venv`. For
+example, from a worktree inside the container:
+
+```sh
+UV_PROJECT_ENVIRONMENT=/tmp/harmonist-worktree-venv uv sync --locked --extra dev --extra e2e
+UV_PROJECT_ENVIRONMENT=/tmp/harmonist-worktree-venv PATH="/tmp/harmonist-worktree-venv/bin:$PATH" make check
+```
+
+Each worktree needs a distinct environment path. These temporary environments
+are lost on recreation. Check the imported `harmonist.__file__` when comparing
+runs; dependency versions alone do not establish which checkout is being tested.
+
+Attachment checks do not change shared dependencies. Before explicit setup,
+coordinate with other sessions and finish tests or servers using that environment;
+run one setup at a time. Restart long-running Python processes after an update.
 
 ## Browser dependencies
 

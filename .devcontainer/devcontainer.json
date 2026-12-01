@@ -13,6 +13,7 @@
   // appPort publishes from docker itself, so it works without VS Code's port forwarding.
   "appPort": ["127.0.0.1:8000:8000"],
   "containerEnv": {
+    "HARMONIST_DEV_WORKSPACE": "${containerWorkspaceFolder}",
     "HARMONIST_MUSIC_DIR": "${containerWorkspaceFolder}/music",
     "HARMONIST_CONFIG_DIR": "${containerWorkspaceFolder}/.dev-data/config"
   },
@@ -20,6 +21,8 @@
     "source=harmonist-uv-cache,target=/home/vscode/.cache/uv,type=volume"
   ],
   "postCreateCommand": "bash .devcontainer/setup.sh",
+  "postAttachCommand": "bash .devcontainer/setup.sh --check",
+  "waitFor": "postCreateCommand",
   "customizations": {
     "vscode": {
       "settings": {
