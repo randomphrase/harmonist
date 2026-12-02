@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from test.e2e.conftest import _run_demo_server
+from test.e2e.conftest import _run_demo_server, assert_hangs_from
 from test.test_artist_web import ALICE, BOB, RELEASE, make_album
 from test.test_nfo_inventory import write_nfo
 
@@ -516,12 +516,15 @@ def test_artwork_filter_and_open_menu_follow_local_picture_changes(
     picture = rows.locator("img")
     pw.expect(picture).to_be_visible()
     page.wait_for_function("document.querySelector('#artists-page img')?.naturalWidth > 0")
-    page.get_by_role("button", name="Artwork filters", exact=True).click()
+    trigger = page.get_by_role("button", name="Artwork filters", exact=True)
+    trigger.click()
     menu = page.locator("#artists-artwork-menu:popover-open")
     pw.expect(menu).to_be_visible()
+    assert_hangs_from(menu, trigger)
     image.unlink()
     pw.expect(rows).to_have_count(0, timeout=20000)
     pw.expect(menu).to_be_visible()
+    assert_hangs_from(menu, trigger)
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     nfo.unlink()
     page.context.close()

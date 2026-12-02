@@ -145,13 +145,14 @@ document.body.addEventListener('htmx:confirm', function (event) {
 // The Library's filter menus live inside #library-rows, which the background
 // refresh (a scan finishing, an artwork change) redraws. A menu open at that
 // moment must not come back closed, vanishing mid-choice (#823). The refresh
-// morphs (#1081), which keeps the open menu's node and so its open state; should
-// a morph ever replace the node, this reopens it on the fresh render, with its
-// fresh counts, and puts focus back where it was. Only for that refresh: a
-// choice made in a menu should close it. Reopened on afterSwap, in the same task
-// as the swap, so it never paints closed.
+// morphs (#1081), which keeps the open menu's node and so its open state, though
+// not its placement, which this puts back; should a morph ever replace the node,
+// this reopens it on the fresh render, with its fresh counts, and puts focus back
+// where it was. Only for that refresh: a choice made in a menu should close it.
+// Placed and reopened on afterSwap, in the same task as the swap, so it never
+// paints closed or out of place.
 {% with menu_root='library-rows', refresh_marker='[data-library-refresh]' %}
-{% include 'partials/_preserve_filter_menu.js' %}
+{% include 'partials/_filter_menus.js' %}
 {% endwith %}
 
 // Inbox / Library tabs. Both panels stay in the DOM; we only toggle which is

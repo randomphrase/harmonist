@@ -242,6 +242,20 @@ def htmx_ready():
     return ready
 
 
+def assert_hangs_from(menu, trigger) -> None:
+    """An open filter menu sits just under the button that opened it, across
+    from it. A menu the page stopped placing falls back to the corner of its
+    containing block, well clear of its button (#1081)."""
+    box, under = trigger.bounding_box(), menu.bounding_box()
+    assert box is not None and under is not None, "the menu or its button is not drawn"
+    gap = under["y"] - (box["y"] + box["height"])
+    assert 0 <= gap <= 8, f"the menu is {gap:.0f}px below its button's bottom edge"
+    assert under["x"] <= box["x"] + box["width"] and box["x"] <= under["x"] + under["width"], (
+        f"the menu spans x {under['x']:.0f}-{under['x'] + under['width']:.0f}, "
+        f"clear of its button at {box['x']:.0f}-{box['x'] + box['width']:.0f}"
+    )
+
+
 def review_dialog(page):
     """The release review, open or opening in the page's modal mount (#933)."""
     return page.locator("dialog.review-dialog")

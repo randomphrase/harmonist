@@ -6,13 +6,7 @@
     {% if selected %}<span class="font-normal tabular-nums">{{ selected.count }}</span>{% endif %}
     <svg class="library-update-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
 </button>
-<nav id="library-artwork-menu" popover aria-label="Artwork filters" class="library-update-menu"
-     onbeforetoggle="if (event.newState === 'open') {
-         const box = document.getElementById('library-artwork-button').getBoundingClientRect();
-         this.style.left = Math.max(8, Math.min(box.left, innerWidth - 232)) + 'px';
-         this.style.top = (box.bottom + 4) + 'px';
-         this.style.maxHeight = Math.max(80, innerHeight - box.bottom - 12) + 'px';
-     }">
+<nav id="library-artwork-menu" popover aria-label="Artwork filters" class="library-update-menu">
     {{ unrestricted('Any artwork status', artwork_filter_active, clear_facets.artwork, limit, q) }}
     <hr class="library-update-divider">
     {% for option in artwork_filters %}

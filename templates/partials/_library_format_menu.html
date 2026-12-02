@@ -6,13 +6,7 @@
     {% if selected or f.active %}<span class="font-normal tabular-nums">{{ total_shown }}</span>{% endif %}
     {{ chevron() }}
 </button>
-<nav id="library-format-menu" popover aria-label="Format filters" class="library-update-menu"
-     onbeforetoggle="if (event.newState === 'open') {
-         const box = document.getElementById('library-format-button').getBoundingClientRect();
-         this.style.left = Math.max(8, Math.min(box.left, innerWidth - 232)) + 'px';
-         this.style.top = (box.bottom + 4) + 'px';
-         this.style.maxHeight = Math.max(80, innerHeight - box.bottom - 12) + 'px';
-     }">
+<nav id="library-format-menu" popover aria-label="Format filters" class="library-update-menu">
     {{ unrestricted('Any codec', selected, clear_facets.codec, limit, q) }}
     {% for option in codec_filters %}{{ choice(option, limit, q) }}{% endfor %}
     <hr class="library-update-divider">

@@ -1,6 +1,6 @@
 {# Native popover: opening takes no layout space, Escape and outside clicks
-   dismiss it. Position from the trigger when opened, including in browsers
-   without CSS anchors. Links retain ordinary navigation without HTMX. #}
+   dismiss it. `_filter_menus.js` places it under its trigger, including in
+   browsers without CSS anchors. Links retain ordinary navigation without HTMX. #}
 {% from 'macros.html' import severity_icon, artwork_icon %}
 {% from 'partials/_library_filter_controls.html' import unrestricted %}
 {% macro option_contents(option, label, current) -%}
@@ -20,13 +20,7 @@
     <span class="font-normal tabular-nums">{{ selected.count if selected else rollup.count }}</span>
     <svg class="library-update-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
 </button>
-<nav id="library-{{ update_key }}-menu" popover aria-label="{{ update_title }} update filters" class="library-update-menu"
-     onbeforetoggle="if (event.newState === 'open') {
-         const box = document.getElementById('library-{{ update_key }}-button').getBoundingClientRect();
-         this.style.left = Math.max(8, Math.min(box.left, innerWidth - 232)) + 'px';
-         this.style.top = (box.bottom + 4) + 'px';
-         this.style.maxHeight = Math.max(80, innerHeight - box.bottom - 12) + 'px';
-     }">
+<nav id="library-{{ update_key }}-menu" popover aria-label="{{ update_title }} update filters" class="library-update-menu">
     {{ unrestricted('Any update status', update_active, update_clear, limit, q) }}
     <hr class="library-update-divider">
     {% for option in update_choices %}

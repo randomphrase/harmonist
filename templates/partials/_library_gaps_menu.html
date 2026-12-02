@@ -12,13 +12,7 @@
     <span class="font-normal tabular-nums">{{ selected.count if selected else rollup.count }}</span>
     {{ chevron() }}
 </button>
-<nav id="library-gaps-menu" popover aria-label="Structural gap filters" class="library-update-menu"
-     onbeforetoggle="if (event.newState === 'open') {
-         const box = document.getElementById('library-gaps-button').getBoundingClientRect();
-         this.style.left = Math.max(8, Math.min(box.left, innerWidth - 232)) + 'px';
-         this.style.top = (box.bottom + 4) + 'px';
-         this.style.maxHeight = Math.max(80, innerHeight - box.bottom - 12) + 'px';
-     }">
+<nav id="library-gaps-menu" popover aria-label="Structural gap filters" class="library-update-menu">
     {{ unrestricted('Any structure status', selected, clear_facets.gaps, limit, q) }}
     <hr class="library-update-divider">
     {% for option in gap_filters %}

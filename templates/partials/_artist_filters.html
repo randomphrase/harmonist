@@ -10,13 +10,7 @@
         {% if selected %}<span class="font-normal tabular-nums">{% if selected.partial %}≥ {% endif %}{{ selected.count }}</span>{% endif %}
         <svg class="library-update-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
     </button>
-    <nav id="artists-{{ facet.key }}-menu" popover aria-label="{{ facet.title }} options" class="library-update-menu"
-         onbeforetoggle="if (event.newState === 'open') {
-             const box = document.getElementById('artists-{{ facet.key }}-button').getBoundingClientRect();
-             this.style.left = Math.max(8, Math.min(box.left, innerWidth - 232)) + 'px';
-             this.style.top = (box.bottom + 4) + 'px';
-             this.style.maxHeight = Math.max(80, innerHeight - box.bottom - 12) + 'px';
-         }">
+    <nav id="artists-{{ facet.key }}-menu" popover aria-label="{{ facet.title }} options" class="library-update-menu">
         <a href="{{ facet.clear_url }}" hx-get="{{ facet.clear_url }}" hx-target="#artists-rows" hx-swap="innerHTML"
            hx-push-url="{{ facet.clear_url }}" class="library-update-option library-origin-option">{{ facet.clear_label }}</a>
         <hr class="library-update-divider">

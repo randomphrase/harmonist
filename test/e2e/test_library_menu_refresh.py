@@ -7,6 +7,7 @@ import re
 import urllib.request
 
 import pytest
+from test.e2e.conftest import assert_hangs_from
 
 pytestmark = pytest.mark.skipif(os.environ.get("RUN_E2E") != "1", reason="e2e disabled")
 pw = pytest.importorskip("playwright.sync_api")
@@ -90,6 +91,7 @@ def test_background_refresh_keeps_open_menu(
         page.evaluate("document.body.dispatchEvent(new Event('library-refresh'))")
     trigger.click()
     pw.expect(menu).to_be_visible()
+    assert_hangs_from(menu, trigger)
     option.focus()
     assert len(held) == 1
     held.pop().continue_()
@@ -97,6 +99,9 @@ def test_background_refresh_keeps_open_menu(
     page.wait_for_function("() => !document.querySelector('.htmx-request, .htmx-settling')")
 
     pw.expect(menu).to_be_visible()
+    # Still under its button: the morph keeps the open menu but drops what
+    # placed it when it opened (#1081).
+    assert_hangs_from(menu, trigger)
     pw.expect(option).to_be_focused()
     # A choice made in the menu still closes it.
     htmx_ready(option).click()
