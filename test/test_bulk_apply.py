@@ -31,6 +31,7 @@ from harmonist.config import GardenerConfig
 from harmonist.formats import owned
 from harmonist.models import AlbumState
 from harmonist.tagger import PicardCompatibleTagger
+from test.helpers import run_album_pass
 from test.test_auto_apply import _catalogue_number, _catalogued, _cfg, _flagged, _no_musicbrainz
 from test.test_gardener import _release
 from test.test_inbox_update_summary import _inbox_library, _row, web  # noqa: F401  (fixture)
@@ -48,13 +49,19 @@ def _clean():
 
 
 def _apply(tmp_path, albums, chosen=None, *, on_processed=None):
-    """As the route does it, without the thread: claim, then write."""
+    """As the route does it: claim, then await the complete pass."""
     chosen = {a.id: a.mb_version for a in albums} if chosen is None else chosen
     todo = auto_apply.claim(albums, chosen)
     if todo is None:
         return None
-    return auto_apply.write_claimed(
-        todo, chosen, _cfg(tmp_path), PicardCompatibleTagger(), {}, on_processed=on_processed
+    return run_album_pass(
+        auto_apply.write_claimed,
+        todo,
+        chosen,
+        _cfg(tmp_path),
+        PicardCompatibleTagger(),
+        {},
+        on_processed=on_processed,
     )
 
 
@@ -195,7 +202,8 @@ def test_a_selection_waits_for_no_pass_already_writing(tmp_path, monkeypatch):
     monkeypatch.setattr(retag_mod, "tag_with_release", _slow)
     cfg = _cfg(tmp_path, apply_up_to=S.ENRICHMENT)
     running = threading.Thread(
-        target=auto_apply.apply_due, args=([album], cfg, PicardCompatibleTagger(), {})
+        target=run_album_pass,
+        args=(auto_apply.apply_due, [album], cfg, PicardCompatibleTagger(), {}),
     )
     running.start()
     try:

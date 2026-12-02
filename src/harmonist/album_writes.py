@@ -4,11 +4,13 @@ Reservations exclude overlapping folders from acceptance through audit, History
 and inventory publication. Execution is separately bounded: queued interactive
 writes take the next slot before a background pass starts another item. The
 reservation travels with the operation, so nested tag/sidecar helpers share it.
-Filesystem work remains synchronous and must be called off the event loop.
+Async passes wait for execution capacity on the loop; complete filesystem
+operations still run on bounded workers, through recording and publication.
 """
 
 from __future__ import annotations
 
+import asyncio
 import contextvars
 import threading
 from collections.abc import Callable, Iterable, Iterator
@@ -18,6 +20,7 @@ from inspect import signature
 from pathlib import Path
 from typing import ParamSpec, TypeVar
 
+from . import async_workers
 from .models import Album
 
 P = ParamSpec("P")
@@ -36,6 +39,7 @@ class Owner:
     def __init__(self, *, capacity: int = 2, pending: int = 8) -> None:
         self._condition = threading.Condition()
         self._reservations: list[Reservation] = []
+        self._waiters: set[asyncio.Future[None]] = set()
         self._capacity = capacity
         self._limit = pending
         self._active = 0
@@ -55,6 +59,24 @@ class Owner:
     def reserve(self, folders: Iterable[Path], *, interactive: bool = True) -> Reservation:
         paths = frozenset(folder.absolute() for folder in folders)
         wanted = frozenset(folder.resolve() for folder in paths)
+        return self._reserve(paths, wanted, interactive)
+
+    async def reserve_async(
+        self, folders: Iterable[Path], io: async_workers.Workers, *, interactive: bool = False
+    ) -> Reservation:
+        paths = frozenset(folder.absolute() for folder in folders)
+        # Resolving aliases may touch a NAS. Cancellation here leaves no claim:
+        # the worker only returns paths, and admission happens back on the loop.
+        wanted = await io.run(lambda: frozenset(folder.resolve() for folder in paths))
+        waiter = asyncio.current_task()
+        assert waiter is not None
+        if waiter.cancelling():
+            raise asyncio.CancelledError
+        return self._reserve(paths, wanted, interactive)
+
+    def _reserve(
+        self, paths: frozenset[Path], wanted: frozenset[Path], interactive: bool
+    ) -> Reservation:
         if not wanted:
             raise ValueError("A write must name its folders")
         with self._condition:
@@ -67,6 +89,12 @@ class Owner:
             reservation = Reservation(self, wanted, paths, interactive)
             self._reservations.append(reservation)
             return reservation
+
+    def _notify(self) -> None:
+        """Wake both kinds of waiter while holding the shared condition."""
+        self._condition.notify_all()
+        for waiter in self._waiters:
+            waiter.get_loop().call_soon_threadsafe(_wake, waiter)
 
     def writing(self, folders: Iterable[Path]) -> bool:
         # Snapshot paths are already absolute. Do not resolve them on the loop
@@ -114,17 +142,69 @@ class Reservation:
         with self.executing():
             return fn()
 
+    def _ready(self) -> bool:
+        return self.owner._active < self.owner._capacity and (
+            self.interactive
+            or not any(r.interactive and not r._active for r in self.owner._reservations)
+        )
+
+    def _activate(self) -> None:
+        self._active = True
+        self.owner._active += 1
+        self.owner._notify()
+
+    async def _acquire(self) -> None:
+        while True:
+            with self.owner._condition:
+                if self._ready():
+                    self._activate()
+                    return
+                waiter = asyncio.get_running_loop().create_future()
+                self.owner._waiters.add(waiter)
+            try:
+                await waiter
+            finally:
+                with self.owner._condition:
+                    self.owner._waiters.discard(waiter)
+
+    async def run_async(self, fn: Callable[[], T], io: async_workers.Workers) -> T:
+        """Finish an accepted write even if its pass is cancelled.
+
+        Keep the pass's claim and progress alive until this album is published.
+        Cancellation is then delivered before it can accept another album.
+        The owned task also covers waiting for a worker and failed submission.
+        """
+        task = asyncio.create_task(self._complete(fn, io))
+        cancelled = False
+        while True:
+            try:
+                result = await asyncio.shield(task)
+                break
+            except asyncio.CancelledError:
+                # Acceptance promised completion. Defer the pass's cancellation,
+                # including repeated requests, without cancelling its write.
+                if task.cancelled():
+                    raise
+                cancelled = True
+        if cancelled:
+            raise asyncio.CancelledError
+        return result
+
+    async def _complete(self, fn: Callable[[], T], io: async_workers.Workers) -> T:
+        try:
+            await self._acquire()
+            return await io.run(lambda: self.run(fn))
+        finally:
+            self.release()
+
     @contextmanager
     def executing(self) -> Iterator[None]:
         owner = self.owner
         with owner._condition:
-            while owner._active >= owner._capacity or (
-                not self.interactive
-                and any(r.interactive and not r._active for r in owner._reservations)
-            ):
-                owner._condition.wait()
-            self._active = True
-            owner._active += 1
+            if not self._active:
+                while not self._ready():
+                    owner._condition.wait()
+                self._activate()
         token = _reservation.set(self)
         try:
             with using(owner):
@@ -145,7 +225,12 @@ class Reservation:
             if self._active:
                 self.owner._active -= 1
             self.owner._ended += 1
-            self.owner._condition.notify_all()
+            self.owner._notify()
+
+
+def _wake(waiter: asyncio.Future[None]) -> None:
+    if not waiter.done():
+        waiter.set_result(None)
 
 
 _standalone = Owner()

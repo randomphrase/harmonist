@@ -19,9 +19,14 @@ from harmonist.config import TestConfig as _TestConfig
 from harmonist.formats import owned
 from harmonist.models import AlbumState
 from harmonist.tagger import PicardCompatibleTagger
+from test.helpers import run_album_pass
 from test.test_gardener import _release, _tagged
 
 S = owned.Significance
+
+
+def _apply_due(*args, **kwargs):
+    return run_album_pass(auto_apply.apply_due, *args, **kwargs)
 
 
 @pytest.fixture(autouse=True)
@@ -114,7 +119,7 @@ def test_an_update_in_range_is_written_from_the_stored_release(tmp_path, monkeyp
     album = _flagged(tmp_path, _catalogued())
     _no_musicbrainz(monkeypatch)
 
-    result = auto_apply.apply_due(
+    result = _apply_due(
         [album], _cfg(tmp_path, apply_up_to=S.ENRICHMENT), PicardCompatibleTagger(), {}
     )
 
@@ -128,9 +133,7 @@ def test_an_applied_update_is_recorded_as_one_undoable_action(tmp_path, monkeypa
     album = _flagged(tmp_path, _catalogued())
     _no_musicbrainz(monkeypatch)
 
-    auto_apply.apply_due(
-        [album], _cfg(tmp_path, apply_up_to=S.ENRICHMENT), PicardCompatibleTagger(), {}
-    )
+    _apply_due([album], _cfg(tmp_path, apply_up_to=S.ENRICHMENT), PicardCompatibleTagger(), {})
 
     entries = [e for e in activity.recent(10) if e.album_label == album.label]
     assert [e.message for e in entries] == ["Tag update applied automatically (enrichment)"]
@@ -144,9 +147,9 @@ def test_a_second_pass_after_applying_is_a_no_op(tmp_path, monkeypatch):
     _no_musicbrainz(monkeypatch)
     cfg = _cfg(tmp_path, apply_up_to=S.ENRICHMENT)
 
-    auto_apply.apply_due([album], cfg, PicardCompatibleTagger(), {})
+    _apply_due([album], cfg, PicardCompatibleTagger(), {})
     entries = len(activity.recent(50, include_audit=True))
-    again = auto_apply.apply_due([album], cfg, PicardCompatibleTagger(), {})
+    again = _apply_due([album], cfg, PicardCompatibleTagger(), {})
 
     assert (again.applied, again.held) == (0, 0)
     assert len(activity.recent(50, include_audit=True)) == entries
@@ -156,7 +159,7 @@ def test_an_update_beyond_the_range_is_left_alone(tmp_path, monkeypatch):
     album = _flagged(tmp_path, _release("Test Album (remastered)"))  # a retitle: Identity
     _no_musicbrainz(monkeypatch)
 
-    result = auto_apply.apply_due(
+    result = _apply_due(
         [album], _cfg(tmp_path, apply_up_to=S.ENRICHMENT), PicardCompatibleTagger(), {}
     )
 
@@ -171,7 +174,7 @@ def test_an_ignored_update_is_never_applied(tmp_path, monkeypatch):
     activity_store.ignore_update(album.id, release_version=album.mb_version or "")
     ignored = activity_store.ignored_updates()
 
-    result = auto_apply.apply_due(
+    result = _apply_due(
         [album], _cfg(tmp_path, apply_up_to=S.ENRICHMENT), PicardCompatibleTagger(), ignored
     )
 
@@ -188,7 +191,7 @@ def test_an_update_that_reaches_further_by_write_time_is_held(tmp_path, monkeypa
     activity_store.store_release("rel-aaa", "+".join(sorted(mb_lookup.RELEASE_INCLUDES)), retitled)
     _no_musicbrainz(monkeypatch)
 
-    result = auto_apply.apply_due(
+    result = _apply_due(
         [album], _cfg(tmp_path, apply_up_to=S.ENRICHMENT), PicardCompatibleTagger(), {}
     )
 
@@ -203,7 +206,7 @@ def test_an_incomplete_album_is_held_for_its_page(tmp_path, monkeypatch):
     album.state = AlbumState.INCOMPLETE
     _no_musicbrainz(monkeypatch)
 
-    result = auto_apply.apply_due(
+    result = _apply_due(
         [album], _cfg(tmp_path, apply_up_to=S.ENRICHMENT), PicardCompatibleTagger(), {}
     )
 
@@ -221,7 +224,7 @@ def test_a_failed_write_is_held_and_logged_loudly(tmp_path, monkeypatch, caplog)
     monkeypatch.setattr(retag_mod, "tag_with_release", _disk_full)
 
     with caplog.at_level(logging.ERROR):
-        result = auto_apply.apply_due(
+        result = _apply_due(
             [album], _cfg(tmp_path, apply_up_to=S.ENRICHMENT), PicardCompatibleTagger(), {}
         )
 
@@ -242,12 +245,12 @@ def test_a_held_update_is_not_retried_until_musicbrainz_moves(tmp_path, monkeypa
     monkeypatch.setattr(retag_mod, "tag_with_release", _disk_full)
     cfg = _cfg(tmp_path, apply_up_to=S.ENRICHMENT)
 
-    auto_apply.apply_due([album], cfg, PicardCompatibleTagger(), {})
-    auto_apply.apply_due([album], cfg, PicardCompatibleTagger(), {})
+    _apply_due([album], cfg, PicardCompatibleTagger(), {})
+    _apply_due([album], cfg, PicardCompatibleTagger(), {})
     assert len(calls) == 1
 
     album.mb_version = "moved"
-    auto_apply.apply_due([album], cfg, PicardCompatibleTagger(), {})
+    _apply_due([album], cfg, PicardCompatibleTagger(), {})
     assert len(calls) == 2
 
 
@@ -255,9 +258,7 @@ def test_the_pass_shows_in_the_status_bar_and_says_what_it_did(tmp_path, monkeyp
     album = _flagged(tmp_path, _catalogued())
     _no_musicbrainz(monkeypatch)
 
-    auto_apply.apply_due(
-        [album], _cfg(tmp_path, apply_up_to=S.ENRICHMENT), PicardCompatibleTagger(), {}
-    )
+    _apply_due([album], _cfg(tmp_path, apply_up_to=S.ENRICHMENT), PicardCompatibleTagger(), {})
 
     finished = progress.status()["finished"]
     assert finished is not None
@@ -276,9 +277,7 @@ def test_the_pass_names_the_album_it_is_writing_with_its_tracks(tmp_path, monkey
 
     monkeypatch.setattr(formats, "write_tags", writing)
 
-    auto_apply.apply_due(
-        [album], _cfg(tmp_path, apply_up_to=S.ENRICHMENT), PicardCompatibleTagger(), {}
-    )
+    _apply_due([album], _cfg(tmp_path, apply_up_to=S.ENRICHMENT), PicardCompatibleTagger(), {})
 
     assert seen[0] == [
         {

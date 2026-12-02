@@ -7,7 +7,7 @@ name — conftest is loaded by pytest, not importable as `conftest` from a test.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Coroutine, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +29,20 @@ def finish_writes(app: Any) -> None:
     """Wait for the writes `app` accepted in the background, such as a
     confirmed review's (#1053), so a test can read what they did."""
     asyncio.run(app.state.scan_runner.jobs.wait_idle())
+
+
+def run_album_pass[T](fn: Callable[..., Coroutine[Any, Any, T]], *args: Any, **kwargs: Any) -> T:
+    """Run a domain pass with bounded file workers and drain them before return."""
+    from harmonist.async_workers import Workers
+
+    async def run() -> T:
+        io = Workers(2, "test-apply")
+        try:
+            return await fn(*args, io=io, **kwargs)
+        finally:
+            await io.close()
+
+    return asyncio.run(run())
 
 
 def finished_message() -> str:

@@ -4523,22 +4523,17 @@ def _auto_apply_if_idle(
         log.debug("Skipping auto-apply: the library has not been scanned yet")
         return "the library hasn't finished scanning yet"
 
-    def _run() -> None:
-        try:
-            auto_apply.apply_due(
-                scan_runner.albums(),
-                app.state.cfg,
-                app.state.tagger,
-                _ignored_updates(),
-                on_processed=_publish_processed,
-            )
-        except Exception:
-            # Boundary catch: the pass holds the albums it cannot write, so
-            # anything arriving here is a defect. Loud every time, since the
-            # log is the only channel for a pass nobody is watching.
-            log.exception("auto-apply pass failed")
+    async def _run() -> None:
+        await auto_apply.apply_due(
+            scan_runner.albums(),
+            app.state.cfg,
+            app.state.tagger,
+            await scan_runner.jobs.io.run(_ignored_updates),
+            io=scan_runner.jobs.io,
+            on_processed=_publish_processed,
+        )
 
-    if not scan_runner.jobs.start("auto-apply", _run):
+    if not scan_runner.jobs.start_async("auto-apply", _run):
         return "an apply pass is running or the application is stopping"
     return None
 
@@ -4562,29 +4557,31 @@ def _start_bulk_apply(app: FastAPI, chosen: Mapping[str, str | None]) -> str | N
     if not state.scan_runner.has_completed():
         return "The library hasn't finished scanning yet"
     scan_runner = state.scan_runner
-    # Claimed here rather than in the thread, so the Inbox this response
+    # Claimed here rather than in the task, so the Inbox this response
     # refreshes already shows the selection queued.
     with album_writes.using(scan_runner.jobs.writes):
         todo = auto_apply.claim(scan_runner.albums(), chosen)
     if todo is None:
         return "Updates are already being applied"
 
-    def _run() -> None:
+    async def _run() -> None:
         try:
-            auto_apply.write_claimed(
-                todo,
-                chosen,
-                state.cfg,
-                state.tagger,
-                _ignored_updates(),
-                on_processed=_publish_processed,
-            )
-        except Exception:
-            # Boundary catch: the pass reports the albums it cannot write, so
-            # anything arriving here is a defect.
-            log.exception("bulk apply pass failed")
+            ignored = await scan_runner.jobs.io.run(_ignored_updates)
+        except BaseException:
+            # The pass has not entered its cleanup scope yet.
+            auto_apply.release_claim()
+            raise
+        await auto_apply.write_claimed(
+            todo,
+            chosen,
+            state.cfg,
+            state.tagger,
+            ignored,
+            io=scan_runner.jobs.io,
+            on_processed=_publish_processed,
+        )
 
-    return _submit_apply_pass(scan_runner.jobs, "bulk-apply", _run, auto_apply.release_claim)
+    return _submit_async_apply_pass(scan_runner.jobs, "bulk-apply", _run, auto_apply.release_claim)
 
 
 def _start_bulk_artwork_apply(app: FastAPI, chosen: Mapping[str, str]) -> str | None:
@@ -4597,24 +4594,19 @@ def _start_bulk_artwork_apply(app: FastAPI, chosen: Mapping[str, str]) -> str | 
     if not state.scan_runner.has_completed():
         return "The library hasn't finished scanning yet"
     scan_runner = state.scan_runner
-    # Claimed here rather than in the thread, so the Inbox this response
+    # Claimed here rather than in the task, so the Inbox this response
     # refreshes already shows the selection queued.
     with album_writes.using(scan_runner.jobs.writes):
         todo = auto_apply.claim_artwork(scan_runner.albums(), chosen)
     if todo is None:
         return "Updates are already being applied"
 
-    def _run() -> None:
-        try:
-            auto_apply.write_claimed_artwork(
-                todo, chosen, state.cfg, on_processed=_publish_processed
-            )
-        except Exception:
-            # Boundary catch: the pass reports the albums it cannot write, so
-            # anything arriving here is a defect.
-            log.exception("bulk artwork apply pass failed")
+    async def _run() -> None:
+        await auto_apply.write_claimed_artwork(
+            todo, chosen, state.cfg, io=scan_runner.jobs.io, on_processed=_publish_processed
+        )
 
-    return _submit_apply_pass(
+    return _submit_async_apply_pass(
         scan_runner.jobs, "bulk-artwork-apply", _run, auto_apply.release_artwork_claim
     )
 
@@ -4676,28 +4668,6 @@ def _submit_async_apply_pass(
     accepted = False
     try:
         accepted = jobs.start_async(name, run)
-        return None if accepted else "the application is stopping or its job queue is full"
-    finally:
-        if not accepted:
-            with album_writes.using(jobs.writes):
-                release()
-
-
-def _submit_apply_pass(
-    jobs: background.Jobs,
-    name: str,
-    fn: Callable[[], None],
-    release: Callable[[], None],
-) -> str | None:
-    action_id = activity_store.current_action()
-
-    def run() -> None:
-        with activity_store.continued(action_id):
-            fn()
-
-    accepted = False
-    try:
-        accepted = jobs.start(name, run)
         return None if accepted else "the application is stopping or its job queue is full"
     finally:
         if not accepted:

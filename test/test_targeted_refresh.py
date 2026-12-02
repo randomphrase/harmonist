@@ -161,8 +161,16 @@ def test_automatic_tagging_refreshes_without_watcher(tmp_path, monkeypatch, part
         )
     )
     idle = Mock(is_running=False)
-    assert _auto_apply_if_idle(app, idle, idle, runner) is None
-    asyncio.run(runner.jobs.wait_idle())
+
+    async def run():
+        runner.jobs.attach_loop()
+        try:
+            assert _auto_apply_if_idle(app, idle, idle, runner) is None
+            await asyncio.wait_for(runner.jobs.wait_idle(), 5)
+        finally:
+            await runner.jobs.close()
+
+    asyncio.run(run())
     current = next(album for album in runner.albums() if album.path == original_album.path)
     assert current.title == "Updated title"
     assert auto_apply.is_held(current) == partial_failure

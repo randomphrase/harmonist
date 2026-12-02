@@ -14,6 +14,7 @@ from harmonist import sidecar as sidecar_mod
 from harmonist.background import Jobs
 from harmonist.tagger import PicardCompatibleTagger
 from harmonist.web import main
+from test.helpers import run_album_pass
 from test.test_auto_apply import _catalogue_number, _catalogued, _cfg, _flagged, _no_musicbrainz
 
 
@@ -30,8 +31,12 @@ def test_auto_apply_cannot_write_a_reserved_album(tmp_path, monkeypatch):
     before = _catalogue_number(album)
     reservation = album_writes.current().reserve(album.folders)
     try:
-        result = auto_apply.apply_due(
-            [album], _cfg(tmp_path, apply_up_to="enrichment"), PicardCompatibleTagger(), {}
+        result = run_album_pass(
+            auto_apply.apply_due,
+            [album],
+            _cfg(tmp_path, apply_up_to="enrichment"),
+            PicardCompatibleTagger(),
+            {},
         )
         assert (result.applied, _catalogue_number(album)) == (0, before)
     finally:
@@ -54,15 +59,15 @@ def test_pass_rechecks_identity_after_waiting_for_capacity(tmp_path, monkeypatch
     thread.start()
     assert entered.wait(5)
     cfg = _cfg(tmp_path, apply_up_to="enrichment")
-    original = owner.reserve
+    original = owner._reserve
     queued = threading.Event()
 
-    def reserved(folders, **kwargs):
-        result = original(folders, **kwargs)
+    def reserved(*args, **kwargs):
+        result = original(*args, **kwargs)
         queued.set()
         return result
 
-    monkeypatch.setattr(owner, "reserve", reserved)
+    monkeypatch.setattr(owner, "_reserve", reserved)
     outcomes: list[auto_apply.ChosenResult | auto_apply.PassResult] = []
 
     def run():
@@ -72,10 +77,14 @@ def test_pass_rechecks_identity_after_waiting_for_capacity(tmp_path, monkeypatch
                 todo = auto_apply.claim([album], chosen)
                 assert todo is not None
                 outcomes.append(
-                    auto_apply.write_claimed(todo, chosen, cfg, PicardCompatibleTagger(), {})
+                    run_album_pass(
+                        auto_apply.write_claimed, todo, chosen, cfg, PicardCompatibleTagger(), {}
+                    )
                 )
             else:
-                outcomes.append(auto_apply.apply_due([album], cfg, PicardCompatibleTagger(), {}))
+                outcomes.append(
+                    run_album_pass(auto_apply.apply_due, [album], cfg, PicardCompatibleTagger(), {})
+                )
 
     worker = threading.Thread(target=run)
     worker.start()
@@ -309,7 +318,7 @@ def test_failed_pass_submission_releases_the_visible_queue(tmp_path, monkeypatch
     def unavailable(*args, **kwargs):
         raise RuntimeError("cannot submit")
 
-    monkeypatch.setattr(jobs._pool, "submit", unavailable)
+    monkeypatch.setattr(jobs, "start_async", unavailable)
     start = main._start_bulk_artwork_apply if artwork else main._start_bulk_apply
     try:
         with pytest.raises(RuntimeError, match="cannot submit"):

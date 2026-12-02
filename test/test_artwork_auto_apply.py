@@ -40,6 +40,7 @@ from harmonist.config import TestConfig as _TestConfig
 from harmonist.models import Album, ArtworkWatch
 from harmonist.tagger import PicardCompatibleTagger
 from test import test_web
+from test.helpers import run_album_pass
 from test.test_artwork import png_bytes
 from test.test_gardener import _release, _tagged
 from test.test_update_routing import _FORM
@@ -134,7 +135,9 @@ def _no_requests(monkeypatch) -> None:
 
 
 def _pass(root: Path, routing: GardenerConfig, albums) -> auto_apply.PassResult:
-    return auto_apply.apply_due(list(albums), _config(root, routing), PicardCompatibleTagger(), {})
+    return run_album_pass(
+        auto_apply.apply_due, list(albums), _config(root, routing), PicardCompatibleTagger(), {}
+    )
 
 
 # ---- the threshold --------------------------------------------------------

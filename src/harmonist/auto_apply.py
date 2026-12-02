@@ -47,6 +47,7 @@ from . import (
     album_writes,
     artwork,
     artwork_updates,
+    async_workers,
     background,
     caa_cache,
     cover_art,
@@ -151,12 +152,13 @@ def due(
     ]
 
 
-def apply_due(
+async def apply_due(
     albums: Sequence[Album],
     cfg: config_mod.Config,
     tagger: tagger_mod.Tagger,
     ignored: Mapping[str, activity_store.IgnoredUpdate],
     *,
+    io: async_workers.Workers,
     on_processed: Callable[[Album], None] | None = None,
 ) -> PassResult:
     """Write every due update, shown in the status bar while it runs (#757).
@@ -164,7 +166,7 @@ def apply_due(
     A pass already running is left to finish, and this returns having done
     nothing: it is working through the same albums.
 
-    Blocking on the disk, so call it from a worker thread, never the event loop.
+    Coordination stays on the loop; each complete album runs on `io`.
     `on_processed` refreshes the snapshot after each attempt, even a failed one
     that may have written some of the files.
     """
@@ -189,7 +191,9 @@ def apply_due(
         with progress.job("Applying updates", total=len(todo) + len(art_todo)) as job:
             # Named, so the bar says which album its tracks belong to (#815).
             for album in background.items(job.items(todo, lambda a: a.label)):
-                result = _write_album(album, partial(_apply_one, album, cfg, tagger), on_processed)
+                result = await _write_album(
+                    album, partial(_apply_one, album, cfg, tagger), on_processed, io=io
+                )
                 if result is not None:
                     written, judged = result
                     if written:
@@ -197,7 +201,9 @@ def apply_due(
                     elif is_held(judged):
                         held += 1
             for album in background.items(job.items(art_todo, lambda a: a.label)):
-                if _write_album(album, partial(_apply_artwork_one, album, cfg), on_processed):
+                if await _write_album(
+                    album, partial(_apply_artwork_one, album, cfg), on_processed, io=io
+                ):
                     added += 1
                 elif is_artwork_held(album):
                     held += 1
@@ -213,20 +219,28 @@ def apply_due(
         owner.pass_lock.release()
 
 
-def _write_album[T](
+async def _write_album[T](
     album: Album,
     fn: Callable[[], T],
     on_processed: Callable[[Album], None] | None,
     *,
+    io: async_workers.Workers,
     selected: bool = False,
 ) -> T | None:
     try:
-        reservation = album_writes.current().reserve(album.folders, interactive=False)
+        reservation = await album_writes.current().reserve_async(album.folders, io)
     except album_writes.Busy as error:
         # Automatic work retries at the next tick. A selected item needs a
         # visible refusal, since its pass will not silently retry the selection.
         if selected:
-            activity.warning(f"Not applied — {error}", album_id=album.id, album_label=album.label)
+            await io.run(
+                partial(
+                    activity.warning,
+                    f"Not applied — {error}",
+                    album_id=album.id,
+                    album_label=album.label,
+                )
+            )
             raise
         return None
 
@@ -242,8 +256,10 @@ def _write_album[T](
             if on_processed is not None:
                 on_processed(album)
 
-    with activity_store.action():
-        return reservation.run(complete)
+    # A selection may inherit its initiating request's action. Each album is
+    # independently undoable, so its entire operation needs a fresh action.
+    with activity_store.outside_action(), activity_store.action():
+        return await reservation.run_async(complete, io)
 
 
 def _summary(applied: int, held: int, added: int = 0) -> str:
@@ -477,7 +493,7 @@ def claim(albums: Sequence[Album], chosen: Mapping[str, str | None]) -> list[Alb
     """Take the pass for the albums the user selected in the Inbox (#814) and
     mark them queued, or None while another pass is writing: it may be working
     through the same albums. `write_claimed` must follow. Two calls rather than
-    one so the caller can claim before handing the writing to a thread: the
+    one so the caller can claim before handing the writing to an owned task: the
     Inbox redrawn in between already shows the selection queued."""
     owner = album_writes.current()
     if not owner.pass_lock.acquire(blocking=False):
@@ -488,13 +504,14 @@ def claim(albums: Sequence[Album], chosen: Mapping[str, str | None]) -> list[Alb
     return todo
 
 
-def write_claimed(
+async def write_claimed(
     todo: Sequence[Album],
     chosen: Mapping[str, str | None],
     cfg: config_mod.Config,
     tagger: tagger_mod.Tagger,
     ignored: Mapping[str, activity_store.IgnoredUpdate],
     *,
+    io: async_workers.Workers,
     on_processed: Callable[[Album], None] | None = None,
 ) -> ChosenResult:
     """Write the selected updates `claim` returned, each against the
@@ -508,8 +525,7 @@ def write_claimed(
     not offer. A failure is reported in Activity rather than held: the user is
     there to try again.
 
-    Blocking on the disk, so call it from a worker thread; `on_processed` as for
-    `apply_due`.
+    Await each complete album operation; `on_processed` as for `apply_due`.
     """
     try:
         applied = failed = 0
@@ -519,10 +535,11 @@ def write_claimed(
                 with owner.queue_lock:
                     owner.queue[album.id] = "applying"
                 try:
-                    outcome = _write_album(
+                    outcome = await _write_album(
                         album,
                         partial(_apply_chosen_one, album, chosen[album.id], cfg, tagger, ignored),
                         on_processed,
+                        io=io,
                         selected=True,
                     )
                     if outcome is True:
@@ -588,11 +605,12 @@ def claim_artwork(albums: Sequence[Album], chosen: Mapping[str, str]) -> list[Al
     return todo
 
 
-def write_claimed_artwork(
+async def write_claimed_artwork(
     todo: Sequence[Album],
     chosen: Mapping[str, str],
     cfg: config_mod.Config,
     *,
+    io: async_workers.Workers,
     on_processed: Callable[[Album], None] | None = None,
 ) -> ChosenResult:
     """Write the selected artwork updates `claim_artwork` returned, each
@@ -606,8 +624,7 @@ def write_claimed_artwork(
     under a card that described something else. A failure is reported in
     Activity rather than held: the user is there to try again.
 
-    Blocking on the disk, so call it from a worker thread; `on_processed` as for
-    `apply_due`.
+    Await each complete album operation; `on_processed` as for `apply_due`.
     """
     try:
         applied = failed = 0
@@ -617,10 +634,11 @@ def write_claimed_artwork(
                 with owner.queue_lock:
                     owner.artwork_queue[album.id] = "applying"
                 try:
-                    outcome = _write_album(
+                    outcome = await _write_album(
                         album,
                         partial(_apply_chosen_artwork_one, album, chosen[album.id], cfg),
                         on_processed,
+                        io=io,
                         selected=True,
                     )
                     if outcome is True:

@@ -9,9 +9,9 @@ page. Failures are reported, not held.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
-import threading
 from dataclasses import replace
 from datetime import timedelta
 from unittest.mock import Mock
@@ -36,6 +36,7 @@ from harmonist import (
 from harmonist import sidecar as sidecar_mod
 from harmonist.models import ArtworkWatch
 from test import test_web
+from test.helpers import run_album_pass
 from test.test_artwork import png_bytes
 from test.test_artwork_auto_apply import (
     ARCHIVE,
@@ -78,7 +79,7 @@ def _apply(root, albums, chosen=None) -> auto_apply.ChosenResult:
         chosen = {a.id: artwork_updates.fingerprint(a) for a in albums}
     todo = auto_apply.claim_artwork(albums, chosen)
     assert todo is not None
-    return auto_apply.write_claimed_artwork(todo, chosen, _config(root, ROUTING))
+    return run_album_pass(auto_apply.write_claimed_artwork, todo, chosen, _config(root, ROUTING))
 
 
 def _entries(album) -> list[str]:
@@ -354,8 +355,6 @@ def test_the_bulk_artwork_pass_runs_off_the_request_thread(tmp_path, monkeypatch
     from harmonist.background import Jobs
     from harmonist.web.main import _start_bulk_artwork_apply
 
-    written = threading.Event()
-    monkeypatch.setattr(auto_apply, "write_claimed_artwork", lambda *a, **k: written.set())
     idle = Mock(is_running=False)
     runner = Mock(has_completed=lambda: True, albums=list, jobs=Jobs())
     app = Mock(
@@ -366,9 +365,20 @@ def test_the_bulk_artwork_pass_runs_off_the_request_thread(tmp_path, monkeypatch
             scan_runner=runner,
         )
     )
-    try:
-        assert _start_bulk_artwork_apply(app, {"x": "y"}) is None
-        assert written.wait(5)
-    finally:
-        if runner.jobs.writes.pass_lock.locked():
-            runner.jobs.writes.pass_lock.release()
+
+    async def run():
+        runner.jobs.attach_loop()
+        written = asyncio.Event()
+
+        async def write(*args, **kwargs):
+            auto_apply.release_artwork_claim()
+            written.set()
+
+        monkeypatch.setattr(auto_apply, "write_claimed_artwork", write)
+        try:
+            assert _start_bulk_artwork_apply(app, {"x": "y"}) is None
+            await asyncio.wait_for(written.wait(), 5)
+        finally:
+            await runner.jobs.close()
+
+    asyncio.run(run())
