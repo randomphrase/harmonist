@@ -19,6 +19,7 @@ import httpx
 
 from harmonist import artist_updates
 from harmonist.artist_store import ArtistStore
+from harmonist.async_shutdown import Shutdown
 from harmonist.async_workers import Workers
 
 log = logging.getLogger(__name__)
@@ -47,6 +48,7 @@ class ArtistWork:
         self._waiting: set[asyncio.Task[Any]] = set()
         self._accepted: set[asyncio.Task[Any]] = set()
         self._stopping = False
+        self._shutdown = Shutdown("artist work")
 
     async def lookup[T](self, fn: Callable[[], Coroutine[Any, Any, T]]) -> T:
         if self._stopping:
@@ -182,12 +184,17 @@ class ArtistWork:
 
     def stop(self) -> None:
         """Stop admissions synchronously with the other application jobs."""
+        if self._stopping:
+            return
         self._stopping = True
         for task in self._lookups | self._waiting:
             task.cancel()
 
     async def close(self) -> None:
         self.stop()
+        await self._shutdown.wait(self._close)
+
+    async def _close(self) -> None:
         pending = self._lookups | self._waiting
         if pending:
             await asyncio.gather(*pending, return_exceptions=True)

@@ -553,8 +553,9 @@ def test_lifespan_drains_cancelled_request_through_audit_history_and_inventory(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("cancel_close", [False, True])
 def test_cancelled_request_drains_a_queued_sqlite_observation_before_its_write(
-    artist_client, monkeypatch
+    artist_client, monkeypatch, cancel_close
 ):
     """A real SQLite write held on its worker survives cancellation and shutdown."""
     client, cfg, _network = artist_client
@@ -606,6 +607,11 @@ def test_cancelled_request_drains_a_queued_sqlite_observation_before_its_write(
                 await checkpoint()
                 assert not shutdown.done()
                 assert path.read_bytes() == b""
+                if cancel_close:
+                    shutdown.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await shutdown
+                    shutdown = asyncio.create_task(work.close())
                 release.set()
                 await asyncio.wait_for(shutdown, 5)
         finally:

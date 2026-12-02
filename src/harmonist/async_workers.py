@@ -8,6 +8,8 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
+from .async_shutdown import Shutdown
+
 
 class Workers:
     """Submit only after a slot is free; cancellation cannot free a running slot.
@@ -21,6 +23,7 @@ class Workers:
         self._slots = asyncio.Semaphore(count)
         self._running: set[asyncio.Future[Any]] = set()
         self._closed = False
+        self._shutdown = Shutdown(name)
 
     async def run[T](self, fn: Callable[[], T]) -> T:
         await self._slots.acquire()
@@ -47,6 +50,9 @@ class Workers:
 
     async def close(self) -> None:
         self._closed = True
+        await self._shutdown.wait(self._close)
+
+    async def _close(self) -> None:
         if self._running:
             await asyncio.gather(*self._running, return_exceptions=True)
         self._pool.shutdown(wait=False)

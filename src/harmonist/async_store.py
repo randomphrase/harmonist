@@ -15,6 +15,7 @@ from typing import Any
 import aiosqlite
 
 from . import activity_store
+from .async_shutdown import Shutdown
 
 log = logging.getLogger(__name__)
 
@@ -28,7 +29,7 @@ class Connection:
         self._serial = asyncio.Lock()
         self._pending: set[asyncio.Task[Any]] = set()
         self._closed = False
-        self._drain: asyncio.Task[None] | None = None
+        self._shutdown = Shutdown("database connection")
 
     async def run[T](self, fn: Callable[[aiosqlite.Connection], Coroutine[Any, Any, T]]) -> T:
         if self._closed:
@@ -60,12 +61,7 @@ class Connection:
     async def close(self) -> None:
         """Refuse new operations, then drain accepted work and close once."""
         self._closed = True
-        if self._drain is not None and self._drain.done():
-            self._drain.result()
-            return
-        if self._drain is None:
-            self._drain = asyncio.create_task(self._close())
-        await asyncio.shield(self._drain)
+        await self._shutdown.wait(self._close)
 
     async def _close(self) -> None:
         if self._pending:

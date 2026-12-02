@@ -146,6 +146,12 @@ until they actually return; cancelling an await cannot create spare capacity.
 An artist's read belongs to the artist runtime, which shutdown stops before
 draining the passes, so a pass waiting on one ends there rather than outliving it.
 
+Cancelling a shutdown waiter cannot abandon that ownership either. Repeated
+shutdown calls wait for the same completion, including its failure, rather than
+starting teardown again. Reissuing stop must not interrupt a cancelled read's
+cleanup. These guarantees belong to each owner, including temporary artist
+runtimes; relying only on the outer application shutdown leaves those exposed.
+
 **Waiting does not occupy a file worker.** Update checks and automatic and bulk
 Apply coordinate on the application loop: provider waits and write admission
 yield there, leaving bounded workers for synchronous file and SQLite work.

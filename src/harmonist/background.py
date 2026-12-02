@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from . import album_writes, async_workers, job_store, mb_client
+from .async_shutdown import Shutdown
 from .models import Album
 
 log = logging.getLogger(__name__)
@@ -65,7 +66,7 @@ class Jobs:
         self._active: set[str] = set()
         self._again: dict[str, Callable[[], object]] = {}
         self._running: set[Future[None]] = set()
-        self._drain: asyncio.Task[None] | None = None
+        self._shutdown = Shutdown("background jobs")
         self.io = async_workers.Workers(workers, "background-files")
         self.store = job_store.JobStore()
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -273,6 +274,8 @@ class Jobs:
 
     def stop(self) -> None:
         with self._lock:
+            if self._stop.is_set():
+                return
             self._stop.set()
             self._again.clear()
             self._async_again.clear()
@@ -287,12 +290,7 @@ class Jobs:
 
     async def close(self) -> None:
         self.stop()
-        if self._drain is not None and self._drain.done():
-            self._drain.result()
-            return
-        if self._drain is None:
-            self._drain = asyncio.create_task(self._close())
-        await asyncio.shield(self._drain)
+        await self._shutdown.wait(self._close)
 
     async def _close(self) -> None:
         await self.wait_idle()
