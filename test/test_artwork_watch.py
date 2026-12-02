@@ -5,7 +5,7 @@ import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from html import unescape
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -24,6 +24,7 @@ from harmonist import (
 from harmonist import sidecar as sc
 from harmonist.models import ArtworkWatch, Sidecar
 from test import test_web
+from test.artwork_helpers import sweep
 from test.helpers import finish_writes
 from test.test_artwork import png_bytes
 from test.test_gardener import _release, _stub_app, _stub_runner, _tagged
@@ -281,16 +282,16 @@ def test_sweep_shares_cache_and_failure_preserves_proposal(client, cfg, setup, m
     )
     monkeypatch.setattr(caa_cache, "front", Mock(return_value=front))
     listed.reset_mock()
-    assert artwork_updates.sweep([album, other], limit=10) == 1
+    assert sweep([album, other], limit=10) == 1
     assert listed.call_count == 2 and downloaded.call_count == 1
     assert artwork_updates.operation(album) == artwork.Operation.REPLACEMENT
     assert artwork_updates.operation(other) is None
-    assert artwork_updates.sweep([album], limit=10) == 0
+    assert sweep([album], limit=10) == 0
     artwork_updates._attempted.clear()
     listed.side_effect = cover_art.CoverArtError("offline")
-    assert artwork_updates.sweep([album], limit=10) == 0
+    assert sweep([album], limit=10) == 0
     assert artwork_updates.operation(album) == artwork.Operation.REPLACEMENT
-    assert artwork_updates.sweep([album], limit=10) == 0
+    assert sweep([album], limit=10) == 0
     assert before == {p.name: p.read_bytes() for p in album.path.iterdir() if p.is_file()}
 
 
@@ -303,13 +304,26 @@ def test_explicit_watch_runs_with_general_background_checks_off(client, cfg, set
     assert album.sidecar is not None
     other = replace(album, id="unwatched", sidecar=replace(album.sidecar, artwork_watch=None))
 
-    sweep = Mock()
-    monkeypatch.setattr(artwork_updates, "sweep", sweep)
-    scan = _stub_runner()
-    scan.albums = lambda: [album, other]
-    main._artwork_check_if_idle(_stub_app("off"), _stub_runner(), _stub_runner(), scan)
-    asyncio.run(scan.jobs.wait_idle())
-    sweep.assert_called_once_with([album])
+    checked = AsyncMock()
+    monkeypatch.setattr(artwork_updates, "sweep", checked)
+
+    async def run():
+        scan = _stub_runner()
+        scan.jobs.attach_loop()
+        scan.albums = lambda: [album, other]
+        scan.current = lambda a: a
+        app = _stub_app("off")
+        app.state.cover_archive = object()
+        try:
+            main._artwork_check_if_idle(app, _stub_runner(), _stub_runner(), scan)
+            await scan.jobs.wait_idle()
+            checked.assert_awaited_once_with(
+                [album], archive=app.state.cover_archive, current=scan.current
+            )
+        finally:
+            await scan.jobs.close()
+
+    asyncio.run(run())
 
 
 def test_watch_refills_lost_group_evidence_once(client, cfg, setup):

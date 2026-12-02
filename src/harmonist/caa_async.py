@@ -1,0 +1,210 @@
+"""Owned async archive reads; cache and image work stays on bounded workers.
+
+Only HTTP waits are cancellable on shutdown. Once a cache operation starts,
+the pass awaits its completion before publishing or disposing its resources.
+Synchronous consumers keep using the same cover_art files and caa_cache rows.
+"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from functools import partial
+from pathlib import Path
+
+import httpx
+
+from . import activity_store, background, caa_cache, cover_art, images, timing
+
+
+def create(jobs: background.Jobs) -> Archive:
+    """Lifespan factory; demo mode replaces it with an offline archive."""
+    return Archive(jobs)
+
+
+class Archive:
+    def __init__(self, jobs: background.Jobs, *, http: httpx.AsyncClient | None = None) -> None:
+        self.jobs = jobs
+        self.http = http or httpx.AsyncClient(
+            follow_redirects=True,
+            timeout=cover_art.DEFAULT_TIMEOUT,
+            limits=httpx.Limits(max_connections=2, max_keepalive_connections=2),
+        )
+
+    async def close(self) -> None:
+        """Called after the job owner has drained reads and cache workers."""
+        await self.http.aclose()
+
+    async def _get(self, url: str, *, headers: dict[str, str] | None = None) -> httpx.Response:
+        try:
+            return await self.jobs.read(partial(self.http.get, url, headers=headers))
+        except httpx.HTTPError as error:
+            raise cover_art.CoverArtError(f"CAA request failed for {url}: {error}") from error
+
+    async def fetch_bytes(self, url: str) -> tuple[bytes, str]:
+        response = await self._get(url)
+        if not response.is_success:
+            raise cover_art.CoverArtError(f"CAA returned {response.status_code} for {url}")
+        mime = (
+            "image/png"
+            if "png" in response.headers.get("content-type", "").lower()
+            else "image/jpeg"
+        )
+        return response.content, mime
+
+    async def fetch_head(self, url: str) -> tuple[bytes, int | None, str | None]:
+        response = await self._get(url, headers={"Range": f"bytes=0-{cover_art.MEASURE_BYTES - 1}"})
+        if not response.is_success:
+            raise cover_art.CoverArtError(f"CAA returned {response.status_code} for {url}")
+        return (
+            response.content,
+            cover_art._total_length(response),
+            response.headers.get("content-type"),
+        )
+
+    async def fetch_image(self, mbid: str, url: str) -> Path | None:
+        data, mime = await self.fetch_bytes(url)
+        return await self.jobs.io.run(partial(cover_art.cache_image, mbid, data, mime))
+
+    async def candidate_image(self, candidate: cover_art.Candidate) -> cover_art.Front:
+        known = await self.jobs.io.run(
+            partial(cover_art.cached_candidate_image, candidate.image_id)
+        )
+        if known is not None:
+            return known
+        data, mime = await self.fetch_bytes(candidate.image_url)
+        await self.jobs.io.run(
+            partial(cover_art.cache_image, f"image-{candidate.image_id}", data, mime)
+        )
+        return cover_art.Front(data=data, mime=mime)
+
+    async def _fetch_and_cache(self, mbid: str, url: str, mime: str | None) -> str | None:
+        # As in cover_art.check_front: the measurement remains useful if this
+        # optional download fails. Cancellation is not a service failure.
+        try:
+            data, fetched_mime = await self.fetch_bytes(url)
+        except cover_art.CoverArtError as error:
+            await self.jobs.io.run(
+                partial(
+                    cover_art.log.warning,
+                    "could not fetch the archive image for %s",
+                    mbid,
+                    exc_info=error,
+                )
+            )
+            return None
+
+        def keep() -> str:
+            cover_art.cache_image(mbid, data, mime or fetched_mime)
+            return images.digest(data)
+
+        return await self.jobs.io.run(keep)
+
+    async def check_front(
+        self,
+        mbid: str,
+        *,
+        release_group_mbid: str | None = None,
+        known: activity_store.CachedCoverArt | None = None,
+        keep_if_wider_than: int | None = None,
+    ) -> activity_store.CachedCoverArt:
+        now = datetime.now(UTC)
+        targets = [("release", mbid)]
+        if release_group_mbid:
+            targets.append(("release-group", release_group_mbid))
+        for kind, key in targets:
+            headers = (
+                {"If-None-Match": known.etag}
+                if known and known.etag and (known.source or "release") == kind
+                else {}
+            )
+            listing = await self._get(f"{cover_art.CAA_BASE}/{kind}/{key}", headers=headers)
+            if listing.status_code == 304 and known is not None:
+                url = await self.jobs.io.run(
+                    partial(cover_art.unfetched_winner, mbid, known, keep_if_wider_than)
+                )
+                fetched = await self._fetch_and_cache(mbid, url, known.mime) if url else None
+                return replace(known, fetched_at=now, digest=fetched or known.digest)
+            if listing.status_code == 404:
+                continue
+            if not listing.is_success:
+                raise cover_art.CoverArtError(f"CAA returned {listing.status_code} for {key}")
+            url = await self.jobs.io.run(partial(cover_art._front_url, listing))
+            if url is None:
+                continue
+            # Only a 304 validates old bytes, including when a URL stays the
+            # same. Retire them before measuring the new listing's candidate.
+            await self.jobs.io.run(partial(cover_art._discard_image, mbid))
+            head, length, mime = await self.fetch_head(url)
+            size = await self.jobs.io.run(partial(images.dimensions, head))
+            digest = None
+            if keep_if_wider_than is not None and (
+                keep_if_wider_than < 0 or (size is not None and size.width > keep_if_wider_than)
+            ):
+                digest = await self._fetch_and_cache(mbid, url, mime)
+            return activity_store.CachedCoverArt(
+                fetched_at=now,
+                etag=listing.headers.get("etag"),
+                image_url=url,
+                width=size.width if size else None,
+                height=size.height if size else None,
+                length=length,
+                mime=mime,
+                source=kind,
+                digest=digest,
+            )
+        await self.jobs.io.run(partial(cover_art._discard_image, mbid))
+        return activity_store.CachedCoverArt(fetched_at=now)
+
+    async def fetch_listing(self, kind: str, mbid: str) -> list[cover_art.Candidate]:
+        response = await self._get(f"{cover_art.CAA_BASE}/{kind}/{mbid}")
+        return await self.jobs.io.run(partial(cover_art._listing_answer, response, kind, mbid))
+
+    async def front(
+        self,
+        mbid: str,
+        *,
+        release_group_mbid: str | None = None,
+        keep_if_wider_than: int | None = None,
+    ) -> activity_store.CachedCoverArt:
+        query = await self.jobs.io.run(
+            partial(
+                caa_cache._front_query,
+                mbid,
+                release_group_mbid=release_group_mbid,
+                keep_if_wider_than=keep_if_wider_than,
+            )
+        )
+        if query.ready is not None:
+            if query.image_url:
+                with timing.warn_if_slow(
+                    "Cover Art Archive image fetch", caa_cache._SLOW_CHECK, mbid=mbid
+                ):
+                    await self.fetch_image(mbid, query.image_url)
+            return query.ready
+        with timing.warn_if_slow("Cover Art Archive check", caa_cache._SLOW_CHECK, mbid=mbid):
+            answer = await self.check_front(
+                mbid,
+                release_group_mbid=query.group,
+                known=query.known,
+                keep_if_wider_than=keep_if_wider_than,
+            )
+        return await self.jobs.io.run(partial(caa_cache._store_front, mbid, query, answer))
+
+    async def listing(
+        self, kind: str, mbid: str, *, max_age: timedelta | None = None
+    ) -> list[cover_art.Candidate]:
+        known = await self.jobs.io.run(partial(caa_cache._fresh_listing, kind, mbid, max_age))
+        if known is not None:
+            return known
+        with timing.warn_if_slow("Cover Art Archive listing", caa_cache._SLOW_CHECK, mbid=mbid):
+            candidates = await self.fetch_listing(kind, mbid)
+        await self.jobs.io.run(
+            partial(
+                activity_store.store_release,
+                mbid,
+                caa_cache._listing_key(kind),
+                caa_cache._as_listing(candidates),
+            )
+        )
+        return candidates

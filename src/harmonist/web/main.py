@@ -71,6 +71,7 @@ from harmonist import (
     audit,
     auto_apply,
     background,
+    caa_async,
     caa_cache,
     caa_listings,
     compare,
@@ -1016,6 +1017,8 @@ def create_app(
         _app.state.musicbrainz = musicbrainz
         scan_runner.jobs.musicbrainz = musicbrainz
         scan_runner.jobs.attach_loop()
+        cover_archive = caa_async.create(scan_runner.jobs)
+        _app.state.cover_archive = cover_archive
         # Opt-in allocation tracing for memory diagnosis (off by default — it
         # roughly doubles per-object overhead). Set HARMONIST_TRACEMALLOC=1, then
         # read the top allocations from GET /debug/memory.
@@ -1125,7 +1128,10 @@ def create_app(
                         try:
                             await scan_runner.close()
                         finally:
-                            await musicbrainz.close()
+                            try:
+                                await cover_archive.close()
+                            finally:
+                                await musicbrainz.close()
 
             # Keep the whole completion alive if the lifespan's waiter is
             # cancelled. In particular, scanner disposal follows write history
@@ -4374,20 +4380,17 @@ def _artwork_check_if_idle(
     ):
         return
 
-    def run() -> None:
-        try:
-            albums = scan_runner.albums()
-            artwork_updates.warm(albums)
-            if check:
-                if app.state.cfg.gardener.level == "off":
-                    albums = [a for a in albums if artwork_watch.active(a.sidecar)]
-                artwork_updates.sweep(albums)
-        except Exception:
-            # Worker boundary: a defect or failed cache must be visible, not
-            # silently terminate future discovery or clear existing findings.
-            log.exception("artwork update check failed")
+    async def run() -> None:
+        albums = scan_runner.albums()
+        await scan_runner.jobs.io.run(partial(artwork_updates.warm, albums))
+        if check:
+            if app.state.cfg.gardener.level == "off":
+                albums = [a for a in albums if artwork_watch.active(a.sidecar)]
+            await artwork_updates.sweep(
+                albums, archive=app.state.cover_archive, current=scan_runner.current
+            )
 
-    scan_runner.jobs.start("artwork-check", run)
+    scan_runner.jobs.start_async("artwork-check", run)
 
 
 UpdateCheckWait = Literal["off", "busy", "unscanned", "running"]

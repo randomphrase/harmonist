@@ -338,9 +338,12 @@ other ([below](#where-an-artwork-update-waits)): never written unattended, and
 Artwork has its own background check under the same opt-in as tag updates.
 Its clock belongs to the CAA observation, because a new cover need not change
 MusicBrainz's tag payload and visiting a tag comparison must not postpone an
-artwork check. Its worker is separate so the archive's long responses cannot
-hold up tag discovery. Work is divided into small oldest-first slices with a
-time budget; failed attempts back off without replacing the last observation.
+artwork check. Its pass is owned separately so the archive's long responses cannot
+hold up tag discovery. HTTP waits yield without occupying a worker; cache and
+image work stays bounded off the event loop. Shutdown cancels pending reads and
+drains cache work and recording before disposing their resources. Work is divided
+into small oldest-first slices with a time budget; failed attempts back off without
+replacing the last observation.
 
 A failure delays the worker across releases, because a delay for one release
 alone merely sends an outage to the next album. Successful checks restore the
@@ -358,6 +361,9 @@ the archive observation held in memory, so filtering spends no requests and
 opens no audio or image files. Restart rebuilds archive observations from the
 durable cache; local changes replace the scan's facts, and settings are read when
 the plan is judged. There is no persisted artwork status to invalidate.
+An update is announced only while the local reading and settings used to judge
+its arrival still stand; a check overtaken by a rescan or setting change may
+refresh the service cache, but cannot announce an old album's proposal.
 
 One CAA check serves every local copy of a release, but each copy has its own
 plan. The download threshold considers every copy's folder cover, rather than

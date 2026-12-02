@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 
 from . import (
     album_writes,
     artwork,
+    caa_async,
     caa_cache,
     cover_art,
     derived,
@@ -60,6 +62,19 @@ def check(mbid: str, *, fresh: bool = False) -> None:
         caa_cache.listing(kind, key, max_age=caa_cache.FRESH if fresh else None)
 
 
+async def check_async(mbid: str, archive: caa_async.Archive) -> None:
+    scope = await archive.jobs.io.run(partial(sources, mbid))
+    if len(scope) < 2:
+        release = await archive.jobs.read(
+            partial(mb_cache.fetch_release_async, mbid, archive.jobs.io, max_age=mb_cache.FRESH)
+        )
+        scope = await archive.jobs.io.run(partial(sources, mbid))
+        if release.get("id") != mbid or len(scope) < 2:
+            raise mb_lookup.MBError("The watched release or its group changed; refresh its match.")
+    for kind, key in scope:
+        await archive.listing(kind, key)
+
+
 def _listed(mbid: str) -> tuple[cover_art.Candidate, ...]:
     found: dict[str, cover_art.Candidate] = {}
     for kind, key in sources(mbid):
@@ -75,20 +90,40 @@ def prepare(albums: Sequence[Album]) -> None:
     sibling browse, measurements, or music writes are needed here.
     """
     for album in albums:
-        watch = active(album.sidecar)
-        local = album.artwork_local
-        if watch is None or album.sidecar is None or local is None or local.unreadable:
-            continue
-        carried = {a.digest for _, a in local.tracks if a}
-        if local.cover:
-            carried.add(local.cover.image.digest)
-        # A squished copy of an image is that image (#888).
-        carried = derived.carried(carried)
-        for candidate in _listed(watch.release):
-            if not candidate.front or candidate.image_id in album.sidecar.artwork_rejected:
-                continue
+        candidates, carried = _alternatives(album)
+        for candidate in candidates:
             original = cover_art.candidate_image(candidate)
             image = formats.EmbeddedArt.of(original.data, original.mime)
+            if image.digest not in carried:
+                break
+
+
+def _alternatives(album: Album) -> tuple[tuple[cover_art.Candidate, ...], set[str]]:
+    watch = active(album.sidecar)
+    local = album.artwork_local
+    if watch is None or album.sidecar is None or local is None or local.unreadable:
+        return (), set()
+    carried = {a.digest for _, a in local.tracks if a}
+    if local.cover:
+        carried.add(local.cover.image.digest)
+    return (
+        tuple(
+            c
+            for c in _listed(watch.release)
+            if c.front and c.image_id not in album.sidecar.artwork_rejected
+        ),
+        derived.carried(carried),
+    )
+
+
+async def prepare_async(albums: Sequence[Album], archive: caa_async.Archive) -> None:
+    for album in albums:
+        candidates, carried = await archive.jobs.io.run(partial(_alternatives, album))
+        for candidate in candidates:
+            original = await archive.candidate_image(candidate)
+            image = await archive.jobs.io.run(
+                partial(formats.EmbeddedArt.of, original.data, original.mime)
+            )
             if image.digest not in carried:
                 break
 

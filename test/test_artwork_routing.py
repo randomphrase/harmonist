@@ -32,6 +32,7 @@ from harmonist import (
 from harmonist.config import GardenerConfig
 from harmonist.models import Album, AlbumState, ArtworkWatch
 from test import test_web
+from test.artwork_helpers import sweep
 from test.test_artwork import png_bytes
 from test.test_gardener import _release, _tagged
 from test.test_update_routing import _FORM
@@ -412,7 +413,7 @@ def _announced(album: Album) -> list[str]:
 def _check_under(album: Album, routing: GardenerConfig) -> list[str]:
     artwork_updates.configure(lambda: artwork.FolderCoverPolicy.NEVER, lambda: routing)
     artwork_updates.warm([album])
-    assert artwork_updates.sweep([album], limit=5) == 1
+    assert sweep([album], limit=5) == 1
     assert artwork_updates.operation(album) is A.ADDITION
     return _announced(album)
 
@@ -425,7 +426,7 @@ def test_the_check_announces_an_album_it_sends_to_the_inbox_once(asked, monkeypa
     # Asked again, the archive says the same: still waiting, so not news.
     artwork_updates._attempted.clear()
     monkeypatch.setattr(caa_cache, "_ttl", timedelta(0))
-    assert artwork_updates.sweep([asked], limit=5) == 1
+    assert sweep([asked], limit=5) == 1
     assert len(_announced(asked)) == 1
 
 
@@ -461,10 +462,14 @@ def test_a_first_look_at_the_archive_is_not_news(unchecked):
 
 def test_a_watched_album_is_recorded_whatever_the_threshold(asked, monkeypatch):
     """The watch was a request to be told."""
+
     # The watch's own listing fetches, which reach MusicBrainz, aren't what
     # decides whether the update is recorded.
-    monkeypatch.setattr(artwork_watch, "check", lambda mbid, **kw: None)
-    monkeypatch.setattr(artwork_watch, "prepare", lambda albums: None)
+    async def no_lookup(*args):
+        return None
+
+    monkeypatch.setattr(artwork_watch, "check_async", no_lookup)
+    monkeypatch.setattr(artwork_watch, "prepare_async", no_lookup)
     assert asked.sidecar is not None
     watched = replace(asked, sidecar=replace(asked.sidecar, artwork_watch=ArtworkWatch(MBID)))
 

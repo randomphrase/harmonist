@@ -44,7 +44,7 @@ and the album page's control (#419) is the way to not wait.
 from __future__ import annotations
 
 import logging
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 
 from . import activity_store, cover_art, timing
@@ -182,24 +182,21 @@ def front(
     caller's job is to leave the stored answer — and its timestamp — exactly
     where they were, which is the honest signal that the check did not happen.
     """
-    known = stored(mbid, release_only=release_only)
-    if release_only:
-        release_group_mbid = None
-    elif release_group_mbid and known and not known.has_art and known.source == "release":
-        known = None
-    if known is not None and _fresh(known, _ttl if max_age is None else max_age):
+    query = _front_query(
+        mbid,
+        release_group_mbid=release_group_mbid,
+        keep_if_wider_than=keep_if_wider_than,
+        max_age=max_age,
+        release_only=release_only,
+    )
+    if query.ready is not None:
         # Fresh, but its winning picture may have been evicted from the image
         # cache since (#439). The measurement stands, so only the picture is
         # fetched — through the module attribute, for demo mode's patch.
-        if url := cover_art.unfetched_winner(mbid, known, keep_if_wider_than):
+        if url := query.image_url:
             with timing.warn_if_slow("Cover Art Archive image fetch", _SLOW_CHECK, mbid=mbid):
                 cover_art.fetch_image(mbid, url)
-        return known
-    # Before asking: a changed listing retires the cached bytes, and with them
-    # the only exact way to say what the old front was (#886).
-    prior = activity_store.cached_cover_art(mbid)
-    if prior is not None and prior.has_art and prior.digest is None:
-        prior = replace(prior, digest=cover_art.held_digest(mbid))
+        return query.ready
     with timing.warn_if_slow("Cover Art Archive check", _SLOW_CHECK, mbid=mbid):
         # Through the module attribute, so demo mode's patch lands.
         #
@@ -208,13 +205,59 @@ def front(
         # decides whether to ASK, not whether the previous answer is of any use.
         answer = cover_art.check_front(
             mbid,
-            release_group_mbid=release_group_mbid,
-            known=known,
+            release_group_mbid=query.group,
+            known=query.known,
             keep_if_wider_than=keep_if_wider_than,
         )
-    if release_only and not answer.has_art:
+    return _store_front(mbid, query, answer)
+
+
+@dataclass(frozen=True)
+class _FrontQuery:
+    known: activity_store.CachedCoverArt | None
+    prior: activity_store.CachedCoverArt | None
+    group: str | None
+    release_only: bool
+    ready: activity_store.CachedCoverArt | None = None
+    image_url: str | None = None
+
+
+def _front_query(
+    mbid: str,
+    *,
+    release_group_mbid: str | None = None,
+    keep_if_wider_than: int | None = None,
+    max_age: timedelta | None = None,
+    release_only: bool = False,
+) -> _FrontQuery:
+    """Shared cache policy, entirely off-loop for async callers."""
+    known = stored(mbid, release_only=release_only)
+    if release_only:
+        release_group_mbid = None
+    elif release_group_mbid and known and not known.has_art and known.source == "release":
+        known = None
+    if known is not None and _fresh(known, _ttl if max_age is None else max_age):
+        return _FrontQuery(
+            known,
+            None,
+            release_group_mbid,
+            release_only,
+            ready=known,
+            image_url=cover_art.unfetched_winner(mbid, known, keep_if_wider_than),
+        )
+    # Capture the old digest before a changed listing retires its cached bytes.
+    prior = activity_store.cached_cover_art(mbid)
+    if prior is not None and prior.has_art and prior.digest is None:
+        prior = replace(prior, digest=cover_art.held_digest(mbid))
+    return _FrontQuery(known, prior, release_group_mbid, release_only)
+
+
+def _store_front(
+    mbid: str, query: _FrontQuery, answer: activity_store.CachedCoverArt
+) -> activity_store.CachedCoverArt:
+    if query.release_only and not answer.has_art:
         answer = replace(answer, source="release")
-    answer = _with_replaced(prior, answer, release_only=release_only)
+    answer = _with_replaced(query.prior, answer, release_only=query.release_only)
     activity_store.store_cover_art(mbid, answer)
     return answer
 
@@ -310,14 +353,23 @@ def listing(kind: str, mbid: str, *, max_age: timedelta | None = None) -> list[c
     `CoverArtError` propagates and nothing is stored: "could not ask" must
     never be recorded as "the archive has no images".
     """
-    known = activity_store.cached_release(mbid, _listing_key(kind))
-    if known is not None and _fresh_since(known.fetched_at, _ttl if max_age is None else max_age):
-        return cover_art.parse_listing(known.payload)
+    known = _fresh_listing(kind, mbid, max_age)
+    if known is not None:
+        return known
     with timing.warn_if_slow("Cover Art Archive listing", _SLOW_CHECK, mbid=mbid):
         # Through the module attribute, so demo mode's patch lands.
         candidates = cover_art.fetch_listing(kind, mbid)
     activity_store.store_release(mbid, _listing_key(kind), _as_listing(candidates))
     return candidates
+
+
+def _fresh_listing(
+    kind: str, mbid: str, max_age: timedelta | None
+) -> list[cover_art.Candidate] | None:
+    known = activity_store.cached_release(mbid, _listing_key(kind))
+    if known is not None and _fresh_since(known.fetched_at, _ttl if max_age is None else max_age):
+        return cover_art.parse_listing(known.payload)
+    return None
 
 
 #: Where an image's measurement is kept, beside the listings: by the image's

@@ -19,6 +19,7 @@ import time
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 
 from . import (
@@ -27,6 +28,7 @@ from . import (
     artwork,
     artwork_watch,
     background,
+    caa_async,
     caa_cache,
     cover_art,
     derived,
@@ -597,17 +599,10 @@ def _out_of_step(
     ]
 
 
-def sweep(albums: Sequence[Album], *, limit: int | None = None) -> int:
-    """Refresh a bounded oldest-first slice on CAA's own clock. Never write music.
-
-    Attempts also pace failures and evicted images, which cannot advance the
-    durable observation date. Stop at the first service failure and back off
-    across releases so an outage cannot advance through the library each tick.
-    MusicBrainz is read from its cache except when a watch's release-group
-    identity needs refilling; its age never gates CAA work.
-    """
-    if time.monotonic() < _failures.retry_after:
-        return 0
+def _due(
+    albums: Sequence[Album], limit: int | None
+) -> tuple[dict[str, list[Album]], list[tuple[datetime, str, int | None]]]:
+    """Read cache dates and file presence off-loop, retaining the paced slice."""
     now = datetime.now(UTC)
     groups: dict[str, list[Album]] = {}
     for album in albums:
@@ -635,62 +630,109 @@ def sweep(albums: Sequence[Album], *, limit: int | None = None) -> int:
             due.append((max(known.fetched_at if known else floor, attempted or floor), mbid, width))
     due.sort()
     count = limit if limit is not None else math.ceil(len(due) * TICK / _WINDOW)
+    return groups, due[:count]
+
+
+async def sweep(
+    albums: Sequence[Album],
+    *,
+    archive: caa_async.Archive,
+    current: Callable[[Album], Album | None] = lambda a: a,
+    limit: int | None = None,
+) -> int:
+    """Refresh a bounded oldest-first slice on CAA's own clock. Never write music.
+
+    Provider waits yield; cache, image and recording work belongs to the job
+    owner's bounded workers. Stop at the first service failure and back off
+    across releases. MusicBrainz is read from its cache except when a watch's
+    release-group identity needs refilling; its age never gates CAA work.
+    """
+    if time.monotonic() < _failures.retry_after:
+        return 0
+    routing = _routing()
+    policy = _policy()
+    io = archive.jobs.io
+    groups, due = await io.run(partial(_due, albums, limit))
     deadline = time.monotonic() + TICK.total_seconds() / 2
     checked = 0
-    routing = _routing()
     found: list[tuple[Album, artwork.Operation]] = []
-    for _, mbid, width in background.items(due[:count]):
+    for _, mbid, width in background.items(due):
         if time.monotonic() >= deadline:
             break
         _attempted[mbid] = datetime.now(UTC)
         # Judged before anything this check learns reaches the plan, so the
         # digest names only albums whose update this check itself found.
-        before = _before(mbid, groups[mbid], routing)
-        release = mb_cache.stored_release(mbid)
+        before = await io.run(partial(_before, mbid, groups[mbid], routing))
+        release = await io.run(partial(mb_cache.stored_release, mbid))
         group = (release.get("release-group") or {}).get("id") if release else None
         try:
             if any(artwork_watch.active(a.sidecar) for a in groups[mbid]):
-                artwork_watch.check(mbid)
-                artwork_watch.prepare(groups[mbid])
-            front = caa_cache.front(
+                await artwork_watch.check_async(mbid, archive)
+                await artwork_watch.prepare_async(groups[mbid], archive)
+            front = await archive.front(
                 mbid,
                 release_group_mbid=group if isinstance(group, str) else None,
                 keep_if_wider_than=width,
             )
             # The picker beside the plan this check changes must offer what
             # it found, so a listing behind it is asked again now (#927).
-            for kind, key in _out_of_step(mbid, group if isinstance(group, str) else None, front):
-                caa_cache.listing(kind, key, max_age=caa_cache.FRESH)
+            outdated = await io.run(
+                partial(_out_of_step, mbid, group if isinstance(group, str) else None, front)
+            )
+            for kind, key in outdated:
+                await archive.listing(kind, key, max_age=caa_cache.FRESH)
+
             # The check was sized by what the albums carried before it learnt
             # one of those images is a front the archive has replaced (#886).
             # Its successor wins whatever it measures, so it is fetched now,
             # one image, rather than a whole check later.
-            observe(mbid)
-            wanted = min((w for a in groups[mbid] if (w := threshold(a)) is not None), default=None)
-            answer = caa_cache.stored(mbid)
-            if (
-                wanted != width
-                and answer is not None
-                and (url := cover_art.unfetched_winner(mbid, answer, wanted))
-            ):
-                cover_art.fetch_image(mbid, url)
-        except cover_art.CoverArtError, mb_lookup.MBError:
+            def successor(mbid: str = mbid, width: int | None = width) -> str | None:
+                observe(mbid)
+                wanted = min(
+                    (
+                        w
+                        for a in groups[mbid]
+                        if current(a) is not None and (w := threshold(a)) is not None
+                    ),
+                    default=None,
+                )
+                answer = caa_cache.stored(mbid)
+                return (
+                    cover_art.unfetched_winner(mbid, answer, wanted)
+                    if wanted != width and answer is not None
+                    else None
+                )
+
+            if url := await io.run(successor):
+                await archive.fetch_image(mbid, url)
+        except background.Stopped:
+            # Finish recording earlier discoveries before the owned pass exits.
+            break
+        except (cover_art.CoverArtError, mb_lookup.MBError) as error:
             _failures.failed()
             # Kept out of the Activity feed (`_diagnostic`, see `_Failures`);
             # the log keeps every attempt's traceback.
-            log.warning(
-                "background artwork check failed for %s; next attempt in at least %d minutes",
-                mbid,
-                _failures.delay // 60,
-                exc_info=True,
-                extra={"_diagnostic": True},
+            await io.run(
+                partial(
+                    log.warning,
+                    "background artwork check failed for %s; next attempt in at least %d minutes",
+                    mbid,
+                    _failures.delay // 60,
+                    exc_info=error,
+                    extra={"_diagnostic": True},
+                )
             )
             break
-        observe(mbid)
+        await io.run(partial(observe, mbid))
         _failures.succeeded()
         checked += 1
-        found.extend(_found(groups[mbid], routing, before))
-    _record_digest(found)
+        found.extend(_found([a for a in groups[mbid] if current(a) is not None], routing, before))
+
+    def record() -> None:
+        if _routing() == routing and _policy() == policy:
+            _record_digest([(a, op) for a, op in found if current(a) is not None])
+
+    await io.run(record)
     return checked
 
 

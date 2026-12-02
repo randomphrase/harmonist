@@ -3,7 +3,6 @@
 import asyncio
 import logging
 import shutil
-import threading
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -27,6 +26,7 @@ from harmonist import (
 )
 from harmonist.models import BorrowedArtwork
 from harmonist.web.main import _library_filter, _library_filters, _library_page_vars
+from test.artwork_helpers import sweep
 from test.test_artwork import png_bytes
 from test.test_gardener import _release, _stub_app, _stub_runner, _tagged
 
@@ -361,17 +361,17 @@ def test_sweep_asks_once_for_copies_even_when_musicbrainz_is_fresh(tmp_path, mon
 
     monkeypatch.setattr(cover_art, "check_front", check)
     monkeypatch.setattr(mb_lookup, "fetch_release", lambda *a, **kw: pytest.fail("MB request"))
-    assert artwork_updates.sweep(albums, limit=20) == 1
+    assert sweep(albums, limit=20) == 1
     assert calls[0][1]["release_group_mbid"] == "rg-aaa"
     assert calls[0][1]["keep_if_wider_than"] == -1
     assert all(artwork_updates.operation(a) is artwork.Operation.ADDITION for a in albums)
     assert before == {p: p.read_bytes() for a in albums for p in a.path.iterdir()}
-    assert artwork_updates.sweep(albums, limit=20) == 0
+    assert sweep(albums, limit=20) == 0
     assert len(calls) == 1
     # A restart uses durable evidence, without asking CAA or relying on an attempt timestamp.
     artwork_updates.configure(lambda: artwork.FolderCoverPolicy.NEVER)
     artwork_updates.warm(albums)
-    assert artwork_updates.sweep(albums, limit=20) == 0
+    assert sweep(albums, limit=20) == 0
     assert artwork_updates.operation(albums[0]) is artwork.Operation.ADDITION
     assert len(calls) == 1
 
@@ -387,14 +387,14 @@ def test_negative_answer_expires_and_failure_preserves_observation(tmp_path, mon
         raise cover_art.CoverArtError("offline")
 
     monkeypatch.setattr(cover_art, "check_front", check)
-    assert artwork_updates.sweep([album], limit=10) == 0
+    assert sweep([album], limit=10) == 0
     assert calls == []
     older = replace(negative, fetched_at=datetime.now(UTC) - timedelta(days=8))
     activity_store.store_cover_art(MBID, older)
-    assert artwork_updates.sweep([album], limit=10) == 0
+    assert sweep([album], limit=10) == 0
     assert calls == [MBID]
     assert caa_cache.stored(MBID) == older
-    assert artwork_updates.sweep([album], limit=10) == 0
+    assert sweep([album], limit=10) == 0
     assert calls == [MBID]
 
 
@@ -412,7 +412,7 @@ def test_copies_use_the_smallest_folder_threshold(tmp_path, monkeypatch):
         return _archive(png_bytes(100, 100))
 
     monkeypatch.setattr(cover_art, "check_front", check)
-    assert artwork_updates.sweep(albums, limit=10) == 1
+    assert sweep(albums, limit=10) == 1
     assert widths == [40]
     assert [a.path.name for a in albums if artwork_updates.operation(a)] == ["Small"]
 
@@ -431,9 +431,9 @@ def test_sweep_paces_new_releases_and_stops_at_first_failure(tmp_path, monkeypat
         return activity_store.CachedCoverArt(fetched_at=datetime.now(UTC))
 
     monkeypatch.setattr(cover_art, "check_front", check)
-    assert artwork_updates.sweep(albums) == 2
+    assert sweep(albums) == 2
     assert calls == ["release-000", "release-001"]
-    assert artwork_updates.sweep(albums) == 1
+    assert sweep(albums) == 1
     assert calls[-1] == "release-002"
 
     def fail(mbid, **kwargs):
@@ -441,7 +441,7 @@ def test_sweep_paces_new_releases_and_stops_at_first_failure(tmp_path, monkeypat
         raise cover_art.CoverArtError("offline")
 
     monkeypatch.setattr(cover_art, "check_front", fail)
-    assert artwork_updates.sweep(albums, limit=20) == 0
+    assert sweep(albums, limit=20) == 0
     assert calls == ["release-000", "release-001", "release-002", "release-003"]
 
 
@@ -484,15 +484,15 @@ def failing_archive(tmp_path, monkeypatch):
 
 def test_background_failure_backs_off_across_releases_and_caps_delay(failing_archive):
     albums, clock, calls, _ = failing_archive
-    assert artwork_updates.sweep(albums, limit=20) == 0
+    assert sweep(albums, limit=20) == 0
     assert calls == ["release-000"]
     for delay in (10, 20, 40, 60, 60):
         clock[0] += timedelta(minutes=delay) - timedelta(seconds=1)
         before = len(calls)
-        assert artwork_updates.sweep(albums, limit=20) == 0
+        assert sweep(albums, limit=20) == 0
         assert len(calls) == before
         clock[0] += timedelta(seconds=1)
-        assert artwork_updates.sweep(albums, limit=20) == 0
+        assert sweep(albums, limit=20) == 0
         assert len(calls) == before + 1
 
 
@@ -500,7 +500,7 @@ def test_background_failures_and_recovery_are_logged_not_posted(failing_archive,
     albums, clock, calls, failing = failing_archive
     caplog.set_level(logging.INFO, logger="harmonist.artwork_updates")
     for _ in range(7):
-        artwork_updates.sweep(albums, limit=1)
+        sweep(albums, limit=1)
         clock[0] += timedelta(hours=1)
     assert len(calls) == 7
     # Through the real log mirror: an archive outage is not the user's to act on.
@@ -511,11 +511,11 @@ def test_background_failures_and_recovery_are_logged_not_posted(failing_archive,
     assert "500" in str(failures[-1].exc_info[1])
 
     failing[0] = False
-    assert artwork_updates.sweep(albums, limit=1) == 1
+    assert sweep(albums, limit=1) == 1
     assert activity.recent() == []
     assert "after 7 failed checks" in caplog.records[-1].getMessage()
     # Recovery resets pacing; another release can be checked immediately.
-    assert artwork_updates.sweep(albums, limit=1) == 1
+    assert sweep(albums, limit=1) == 1
 
 
 def test_background_failure_preserves_observation_and_configure_resets_backoff(failing_archive):
@@ -523,12 +523,12 @@ def test_background_failure_preserves_observation_and_configure_resets_backoff(f
     previous = _archive(png_bytes(100, 100), age=timedelta(days=8))
     mbid = albums[0].sidecar.mb_release_id
     activity_store.store_cover_art(mbid, previous)
-    artwork_updates.sweep(albums[:1], limit=1)
+    sweep(albums[:1], limit=1)
     assert caa_cache.stored(mbid) == previous
-    assert artwork_updates.sweep(albums, limit=1) == 0
+    assert sweep(albums, limit=1) == 0
     assert len(calls) == 1
     artwork_updates.configure(lambda: artwork.FolderCoverPolicy.NEVER)
-    artwork_updates.sweep(albums, limit=1)
+    sweep(albums, limit=1)
     assert len(calls) == 2
 
 
@@ -570,7 +570,7 @@ def test_background_guards_do_not_launch_a_worker(monkeypatch, level, sync, reco
 
     monkeypatch.setattr(
         background.Jobs,
-        "start",
+        "start_async",
         lambda *args, **kw: pytest.fail("started a guarded artwork worker"),
     )
     web_main._artwork_check_if_idle(
@@ -586,36 +586,44 @@ def test_worker_warms_offline_and_has_an_independent_nonoverlapping_job(monkeypa
 
     calls = []
     monkeypatch.setattr(artwork_updates, "warm", lambda albums: calls.append("warm"))
-    tag_entered, art_entered = threading.Event(), threading.Event()
-    release_tag, release_art = threading.Event(), threading.Event()
 
-    def tag_check():
-        tag_entered.set()
-        assert release_tag.wait(5)
+    async def run():
+        tag_entered, art_entered = asyncio.Event(), asyncio.Event()
+        release_tag, release_art = asyncio.Event(), asyncio.Event()
 
-    def artwork_check(albums):
-        calls.append("sweep")
-        art_entered.set()
-        assert release_art.wait(5)
+        async def tag_check():
+            tag_entered.set()
+            await asyncio.wait_for(release_tag.wait(), 5)
 
-    monkeypatch.setattr(artwork_updates, "sweep", artwork_check)
+        async def artwork_check(albums, **kwargs):
+            calls.append("sweep")
+            art_entered.set()
+            await asyncio.wait_for(release_art.wait(), 5)
 
-    args = (_stub_runner(), _stub_runner(), _stub_runner())
-    web_main._artwork_check_if_idle(_stub_app("off"), *args, check=False)
-    asyncio.run(args[-1].jobs.wait_idle())
-    assert calls == ["warm"]
-    assert args[-1].jobs.start("update-check", tag_check)
-    try:
-        assert tag_entered.wait(5)
-        web_main._artwork_check_if_idle(_stub_app(), *args)
-        assert art_entered.wait(5)
-        assert args[-1].jobs.running("update-check")
-        web_main._artwork_check_if_idle(_stub_app(), *args)
-    finally:
-        release_art.set()
-        release_tag.set()
-        asyncio.run(args[-1].jobs.wait_idle())
-    assert calls == ["warm", "warm", "sweep"]
+        monkeypatch.setattr(artwork_updates, "sweep", artwork_check)
+        args = (_stub_runner(), _stub_runner(), _stub_runner())
+        scan = args[-1]
+        scan.jobs.attach_loop()
+        scan.current = lambda a: a
+        app = _stub_app()
+        app.state.cover_archive = object()
+        try:
+            web_main._artwork_check_if_idle(_stub_app("off"), *args, check=False)
+            await scan.jobs.wait_idle()
+            assert calls == ["warm"]
+            assert scan.jobs.start_async("update-check", tag_check)
+            await asyncio.wait_for(tag_entered.wait(), 5)
+            web_main._artwork_check_if_idle(app, *args)
+            await asyncio.wait_for(art_entered.wait(), 5)
+            assert scan.jobs.running("update-check")
+            web_main._artwork_check_if_idle(app, *args)
+        finally:
+            release_art.set()
+            release_tag.set()
+            await scan.jobs.close()
+        assert calls == ["warm", "warm", "sweep"]
+
+    asyncio.run(run())
 
 
 # ---------------------------------------------------------------------------
@@ -714,12 +722,12 @@ def test_the_check_that_sees_the_front_change_fetches_its_successor(tmp_path, mo
     monkeypatch.setattr(cover_art, "check_front", check)
     monkeypatch.setattr(cover_art, "fetch_image", fetch)
 
-    assert artwork_updates.sweep([album], limit=1) == 1
+    assert sweep([album], limit=1) == 1
 
     assert fetched == ["https://example.test/new.png"]
     assert artwork_updates.operation(album) is artwork.Operation.REPLACEMENT
     # Settled: the next pass asks nothing and still offers it.
-    assert artwork_updates.sweep([album], limit=1) == 0
+    assert sweep([album], limit=1) == 0
     assert fetched == ["https://example.test/new.png"]
     assert artwork_updates.operation(album) is artwork.Operation.REPLACEMENT
 
@@ -759,7 +767,7 @@ def test_the_check_that_sees_the_front_change_lists_the_release_again(
     monkeypatch.setattr(cover_art, "fetch_listing", fetch_listing)
     monkeypatch.setattr(cover_art, "check_front", check)
 
-    assert artwork_updates.sweep([album], limit=1) == 1
+    assert sweep([album], limit=1) == 1
 
     assert listings == ([("release", MBID)] if changed else [])
     stored = caa_cache.stored_listing("release", MBID)
@@ -804,7 +812,7 @@ def test_a_front_that_falls_back_to_the_group_lists_both_again(tmp_path, monkeyp
     monkeypatch.setattr(cover_art, "fetch_listing", fetch_listing)
     monkeypatch.setattr(cover_art, "check_front", check)
 
-    assert artwork_updates.sweep([album], limit=1) == 1
+    assert sweep([album], limit=1) == 1
 
     assert listings == [("release", MBID), ("release-group", "rg-aaa")]
     assert caa_cache.stored_listing("release", MBID) == []

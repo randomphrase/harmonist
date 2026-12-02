@@ -371,7 +371,7 @@ def test_every_background_entry_point_belongs_to_lifespan(cfg, monkeypatch, job)
         async def held_async(*args, **kwargs):
             await runner.jobs.io.run(partial(held, *args, **kwargs))
 
-        monkeypatch.setattr(*target, held_async if job == "tag-check" else held)
+        monkeypatch.setattr(*target, held_async if job in {"tag-check", "artwork-check"} else held)
         monkeypatch.setattr(runner.jobs, "stop", stop)
         lifespan = app.router.lifespan_context(app)
         await lifespan.__aenter__()
@@ -403,6 +403,8 @@ def test_every_background_entry_point_belongs_to_lifespan(cfg, monkeypatch, job)
             await asyncio.wait_for(stopping.wait(), 5)
             await asyncio.wait_for(draining.wait(), 5)
             assert not closing.done(), f"shutdown lost ownership of {job}"
+            if job == "artwork-check":
+                assert not app.state.cover_archive.http.is_closed
         finally:
             release.set()
             if closing is None:
@@ -410,5 +412,7 @@ def test_every_background_entry_point_belongs_to_lifespan(cfg, monkeypatch, job)
             await asyncio.wait_for(closing, 5)
             monkeypatch.setattr(runner.jobs, "stop", original_stop)
         assert completed == [job]
+        if job == "artwork-check":
+            assert app.state.cover_archive.http.is_closed
 
     asyncio.run(run())

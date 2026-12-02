@@ -451,18 +451,23 @@ def fetch_listing(kind: str, mbid: str, *, client: httpx.Client | None = None) -
             resp = http.get(f"{CAA_BASE}/{kind}/{mbid}")
         except httpx.HTTPError as e:
             raise CoverArtError(f"CAA listing request failed for {kind}/{mbid}: {e}") from e
-        if resp.status_code == 404:
-            return []
-        if not resp.is_success:
-            raise CoverArtError(f"CAA returned {resp.status_code} for {kind}/{mbid}")
-        try:
-            payload = resp.json()
-        except ValueError as e:
-            raise CoverArtError(f"CAA listing for {kind}/{mbid} was not JSON: {e}") from e
-        return parse_listing(payload)
+        return _listing_answer(resp, kind, mbid)
     finally:
         if owns_client:
             http.close()
+
+
+def _listing_answer(resp: httpx.Response, kind: str, mbid: str) -> list[Candidate]:
+    """Interpret the same archive response for sync and async consumers."""
+    if resp.status_code == 404:
+        return []
+    if not resp.is_success:
+        raise CoverArtError(f"CAA returned {resp.status_code} for {kind}/{mbid}")
+    try:
+        payload = resp.json()
+    except ValueError as e:
+        raise CoverArtError(f"CAA listing for {kind}/{mbid} was not JSON: {e}") from e
+    return parse_listing(payload)
 
 
 def parse_listing(payload: object) -> list[Candidate]:

@@ -32,6 +32,7 @@ from collections.abc import Callable, Sequence
 from contextvars import ContextVar
 from dataclasses import replace
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree as ET
@@ -47,6 +48,7 @@ from . import (
     artist_fill,
     audit,
     background,
+    caa_async,
     cover_art,
     fanart_tv,
     formats,
@@ -1406,6 +1408,10 @@ def fetch_listing(kind: str, mbid: str, *, client: Any = None) -> list[cover_art
     what gives the picker a second, different image to show. Each image's URL
     names its asset, so `fetch_bytes` below can serve it."""
     time.sleep(_delay())
+    return _listing(kind, mbid)
+
+
+def _listing(kind: str, mbid: str) -> list[cover_art.Candidate]:
     if kind == "release":
         path = _archive_asset(mbid) or _pressing_asset(mbid)
     else:
@@ -1479,6 +1485,12 @@ def check_front(
 ) -> activity_store.CachedCoverArt:
     """An offline archive answer backed by the exact preview image."""
     time.sleep(_delay())
+    return _front_answer(release_mbid, keep_if_wider_than)
+
+
+def _front_answer(
+    release_mbid: str, keep_if_wider_than: int | None
+) -> activity_store.CachedCoverArt:
     path = _archive_asset(release_mbid)
     if path is None:
         return activity_store.CachedCoverArt(fetched_at=datetime.now(UTC))
@@ -1497,6 +1509,35 @@ def check_front(
         mime=mime,
         source="release",
     )
+
+
+class DemoArchive(caa_async.Archive):
+    """The background archive uses the same assets, with cancellable pacing."""
+
+    async def check_front(
+        self,
+        mbid: str,
+        *,
+        release_group_mbid: str | None = None,
+        known: activity_store.CachedCoverArt | None = None,
+        keep_if_wider_than: int | None = None,
+    ) -> activity_store.CachedCoverArt:
+        await self.jobs.read(lambda: asyncio.sleep(_delay()))
+        return await self.jobs.io.run(partial(_front_answer, mbid, keep_if_wider_than))
+
+    async def fetch_listing(self, kind: str, mbid: str) -> list[cover_art.Candidate]:
+        await self.jobs.read(lambda: asyncio.sleep(_delay()))
+        return await self.jobs.io.run(partial(_listing, kind, mbid))
+
+    async def fetch_bytes(self, url: str) -> tuple[bytes, str]:
+        await self.jobs.read(lambda: asyncio.sleep(2 * _delay()))
+        return await self.jobs.io.run(partial(_asset_bytes, url))
+
+    async def fetch_head(self, url: str) -> tuple[bytes, int | None, str | None]:
+        return await self.jobs.io.run(partial(fetch_head, url))
+
+    async def fetch_image(self, mbid: str, url: str) -> Path | None:
+        return await self.jobs.io.run(partial(fetch_image, mbid, url))
 
 
 async def fetch_artist_async(mbid: str) -> dict[str, Any]:
@@ -1541,6 +1582,7 @@ def install() -> None:
     cover_art.fetch_listing = fetch_listing
     cover_art.fetch_bytes = fetch_bytes
     cover_art.fetch_head = fetch_head
+    caa_async.create = DemoArchive
     # Wikimedia is asked for a biography and a picture, and fanart.tv for a
     # picture, so these are the whole of them. The demo's fanart.tv answers
     # without a key.

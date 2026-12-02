@@ -11,7 +11,16 @@ from pathlib import Path
 
 import pytest
 
-from harmonist import artist_fill, cover_art, fanart_tv, formats, mb_lookup, mb_search, wikimedia
+from harmonist import (
+    artist_fill,
+    caa_async,
+    cover_art,
+    fanart_tv,
+    formats,
+    mb_lookup,
+    mb_search,
+    wikimedia,
+)
 from harmonist.background import Jobs
 
 _job_owners: list[Jobs] = []
@@ -60,6 +69,7 @@ _PRISTINE_GLOBALS = {
     (cover_art, "fetch_listing"): cover_art.fetch_listing,
     (cover_art, "fetch_bytes"): cover_art.fetch_bytes,
     (cover_art, "fetch_head"): cover_art.fetch_head,
+    (caa_async, "create"): caa_async.create,
     (wikimedia, "biography"): wikimedia.biography,
     (wikimedia, "picture"): wikimedia.picture,
     (fanart_tv, "artist_thumb"): fanart_tv.artist_thumb,
