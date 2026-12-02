@@ -188,6 +188,14 @@ def stored_release(mbid: str) -> Release | None:
     return cached.payload if cached is not None else None
 
 
+async def stored_release_async(mbid: str, store: CacheStore) -> Release | None:
+    """The stored baseline, whatever its age, without borrowing a file worker."""
+    cached = await store.cached_release(mbid, _key(mb_lookup.RELEASE_INCLUDES))
+    if cached is not None:
+        library_titles.observe(cached.payload)
+    return cached.payload if cached is not None else None
+
+
 def stored_release_snapshot(mbid: str) -> activity_store.CachedRelease | None:
     """A stored payload and its observation time from the same database read.
 
@@ -378,14 +386,6 @@ async def artist_due_async(mbid: str, store: ArtistStore) -> bool:
     return cached is None or not _fresh(cached, _ttl)
 
 
-def artist_fetch_times() -> dict[str, datetime]:
-    """When each stored artist was last read, in one query: what the background
-    check schedules identified artists off, beside `fetch_times` (#1072). A
-    merged artist's answer is kept under the ID its file still carries
-    (`artist_keys`), so that file finds the date of its last read here."""
-    return activity_store.artist_fetch_times()
-
-
 def fetched_at(mbid: str) -> datetime | None:
     """When the album's release payload was last read from MusicBrainz, or None
     if it never has been.
@@ -413,3 +413,8 @@ def fetch_times() -> dict[str, datetime]:
     `gardener._asked`.
     """
     return activity_store.release_fetch_times(_key(mb_lookup.RELEASE_INCLUDES))
+
+
+async def fetch_times_async(store: CacheStore) -> dict[str, datetime]:
+    """The same scheduling clock as `fetch_times`, on the pass owner's connection."""
+    return await store.release_fetch_times(_key(mb_lookup.RELEASE_INCLUDES))

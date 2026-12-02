@@ -1949,6 +1949,24 @@ def store_artist_picture(mbid: str, lookup: Mapping[str, Any]) -> None:
         log.exception("activity_store store_artist_picture(%s) failed", mbid, extra=_QUIET_MIRROR)
 
 
+RELEASE_FETCH_TIMES_SELECT = "SELECT mbid, fetched_at FROM mb_release_cache WHERE inc = ?"
+ARTIST_FETCH_TIMES_SELECT = "SELECT mbid, fetched_at FROM mb_artist_cache"
+
+
+def fetch_times_from_rows(rows: Iterable[Sequence[Any]], *, kind: str) -> dict[str, datetime]:
+    """Unreadable timestamps are unknown, so the scheduler treats them as due."""
+    times: dict[str, datetime] = {}
+    for mbid, stamp in rows:
+        try:
+            times[mbid] = datetime.fromisoformat(stamp)
+        except ValueError, TypeError:
+            # The cache-miss direction: ask again, and expose the extra cost.
+            log.warning(
+                "activity_store: unreadable fetched_at for %s %s", kind, mbid, extra=_QUIET_MIRROR
+            )
+    return times
+
+
 def release_fetch_times(inc: str) -> dict[str, datetime]:
     """When each cached release under `inc` was last read from MusicBrainz.
 
@@ -1956,8 +1974,7 @@ def release_fetch_times(inc: str) -> dict[str, datetime]:
     payload is stalest, which means reading every row's timestamp and none of
     their payloads. `cached_release` in a loop would answer the same question
     and `json.loads` a whole release per album to do it — the one cost this
-    query exists to avoid, and invisible in a test, because the answer is
-    identical either way.
+    query exists to avoid, even though the answer is identical either way.
 
     An unindexed scan of `WHERE inc = ?` on purpose. The table has one row per
     release the install has ever fetched, this runs once per pass rather than
@@ -1974,9 +1991,7 @@ def release_fetch_times(inc: str) -> dict[str, datetime]:
     try:
         with _LOCK:
             conn = _ensure()
-            rows = conn.execute(
-                "SELECT mbid, fetched_at FROM mb_release_cache WHERE inc = ?", (inc,)
-            ).fetchall()
+            rows = conn.execute(RELEASE_FETCH_TIMES_SELECT, (inc,)).fetchall()
     except sqlite3.Error:
         log.exception(
             "activity_store release_fetch_times() failed — the background update "
@@ -1985,48 +2000,7 @@ def release_fetch_times(inc: str) -> dict[str, datetime]:
             extra=_QUIET_MIRROR,
         )
         return {}
-    times: dict[str, datetime] = {}
-    for mbid, stamp in rows:
-        try:
-            times[mbid] = datetime.fromisoformat(stamp)
-        except ValueError, TypeError:
-            # A timestamp that cannot be read leaves its album out of the map,
-            # so it reads as never-fetched and gets asked about. Same direction
-            # as an unparseable payload in `cached_release`: go and look.
-            log.warning("activity_store: unreadable fetched_at for %s", mbid, extra=_QUIET_MIRROR)
-    return times
-
-
-def artist_fetch_times() -> dict[str, datetime]:
-    """When each stored artist was last read from MusicBrainz: the same clock
-    `release_fetch_times` is for releases, so identified artists share the
-    background check's queue (#1072). Every row's timestamp and none of their
-    payloads, in one query.
-
-    An empty dict on failure, for the reason `release_fetch_times` gives: every
-    artist then reads as due, which costs requests rather than skipping one.
-    """
-    try:
-        with _LOCK:
-            conn = _ensure()
-            rows = conn.execute("SELECT mbid, fetched_at FROM mb_artist_cache").fetchall()
-    except sqlite3.Error:
-        log.exception(
-            "activity_store artist_fetch_times() failed — the background update "
-            "check will treat every identified artist as due",
-            extra=_QUIET_MIRROR,
-        )
-        return {}
-    times: dict[str, datetime] = {}
-    for mbid, stamp in rows:
-        try:
-            times[mbid] = datetime.fromisoformat(stamp)
-        except ValueError, TypeError:
-            # Read as never read, so it's asked about: the direction a cache miss takes.
-            log.warning(
-                "activity_store: unreadable fetched_at for artist %s", mbid, extra=_QUIET_MIRROR
-            )
-    return times
+    return fetch_times_from_rows(rows, kind="release")
 
 
 # There is deliberately no `forget_release`. Three things would want one and

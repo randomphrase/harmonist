@@ -34,6 +34,46 @@ class CacheStore:
         """Refuse new operations, then drain accepted work and close once."""
         await self._db.close()
 
+    async def release_fetch_times(self, inc: str) -> dict[str, datetime]:
+        """Scheduling timestamps only; no release payloads are loaded."""
+
+        async def read(conn: aiosqlite.Connection) -> dict[str, datetime]:
+            async with conn.execute(activity_store.RELEASE_FETCH_TIMES_SELECT, (inc,)) as cursor:
+                return activity_store.fetch_times_from_rows(await cursor.fetchall(), kind="release")
+
+        try:
+            return await self._db.run(read)
+        except sqlite3.Error:
+            # Unknown dates make items due, under the existing per-tick budget.
+            log.exception(
+                "cache_store release_fetch_times() failed — the background update "
+                "check will treat every album as due",
+                extra=_LOG_ONLY,
+            )
+            return {}
+
+    async def artist_fetch_times(self) -> dict[str, datetime]:
+        """Artist timestamps share the release check's queue and connection.
+
+        No payloads are loaded. Merged artists are stored under the ID the file
+        still carries (`artist_keys`), so it finds the date of its last read.
+        Unknown dates make artists due, just as they do for releases.
+        """
+
+        async def read(conn: aiosqlite.Connection) -> dict[str, datetime]:
+            async with conn.execute(activity_store.ARTIST_FETCH_TIMES_SELECT) as cursor:
+                return activity_store.fetch_times_from_rows(await cursor.fetchall(), kind="artist")
+
+        try:
+            return await self._db.run(read)
+        except sqlite3.Error:
+            log.exception(
+                "cache_store artist_fetch_times() failed — the background update "
+                "check will treat every identified artist as due",
+                extra=_LOG_ONLY,
+            )
+            return {}
+
     async def cached_release(self, mbid: str, inc: str) -> activity_store.CachedRelease | None:
         async def read(conn: aiosqlite.Connection) -> activity_store.CachedRelease | None:
             async with conn.execute(activity_store.RELEASE_SELECT, (mbid, inc)) as cursor:

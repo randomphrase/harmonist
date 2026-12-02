@@ -1058,18 +1058,23 @@ async def sweep(
     own reads found for the digest. Its failures count as a release's do, and
     the runtime stopping ends the pass.
 
-    The pass awaits native HTTP; only SQLite and file assessment occupy its
-    owner's bounded workers. Shutdown cancels reads and stops between items.
+    The pass awaits HTTP and scheduling/baseline SQLite reads; file assessment
+    and recording use its owner's bounded workers. Shutdown cancels provider
+    reads and stops between items; the cache owner drains accepted SQLite work.
     """
     global _consecutive_failures
     now = datetime.now(UTC)
-    due = await jobs.io.run(
-        lambda: _queue(
-            albums,
-            artists.ids if artists is not None else frozenset(),
-            recheck_after=recheck_after,
-            now=now,
-        )
+    times = await mb_cache.fetch_times_async(jobs.cache)
+    artist_times = (
+        await jobs.cache.artist_fetch_times() if artists is not None and artists.ids else {}
+    )
+    due = _queue(
+        albums,
+        artists.ids if artists is not None else frozenset(),
+        times=times,
+        artist_times=artist_times,
+        recheck_after=recheck_after,
+        now=now,
     )
     slice_size = limit if limit is not None else _slice_size(len(due), tick=tick, window=window)
     # DEBUG, not INFO: at one tick every ten minutes this line is 144 a day on a
@@ -1130,7 +1135,7 @@ async def sweep(
         group = list(item.albums)
         # Read the baseline BEFORE the fetch: `fetch_release` replaces the row
         # on its way back, so afterwards there is nothing left to compare with.
-        before = await jobs.io.run(partial(mb_cache.stored_release, mbid))
+        before = await mb_cache.stored_release_async(mbid, jobs.cache)
         _asked[mbid] = datetime.now(UTC)
         asked += 1
         try:
@@ -1454,7 +1459,14 @@ def _due(
     MusicBrainz to move, and asking is the only way anyone finds out that it
     has.
     """
-    queue = _queue(albums, frozenset(), recheck_after=recheck_after, now=now)
+    queue = _queue(
+        albums,
+        frozenset(),
+        times=mb_cache.fetch_times(),
+        artist_times={},
+        recheck_after=recheck_after,
+        now=now,
+    )
     return [(item.mbid, list(item.albums)) for item in queue]
 
 
@@ -1470,14 +1482,19 @@ class _Due:
 
 
 def _queue(
-    albums: Sequence[Album], artists: frozenset[str], *, recheck_after: timedelta, now: datetime
+    albums: Sequence[Album],
+    artists: frozenset[str],
+    *,
+    times: Mapping[str, datetime],
+    artist_times: Mapping[str, datetime],
+    recheck_after: timedelta,
+    now: datetime,
 ) -> list[_Due]:
     """The releases and identified artists worth asking about, stalest first:
     `_due`'s releases, and the artists by the same clock, when each was last
     read (#1072). One queue, so one slice covers both and neither starves the
     other: identified NFOs are few beside albums, and an artist is one request.
     """
-    times = mb_cache.fetch_times()
     by_release: dict[str, list[Album]] = {}
     for album in albums:
         sc = album.sidecar
@@ -1488,7 +1505,6 @@ def _queue(
         _Due(mbid, _last_look(mbid, times), tuple(group)) for mbid, group in by_release.items()
     ]
     if artists:
-        artist_times = mb_cache.artist_fetch_times()
         candidates += [
             _Due(mbid, _last_look(mbid, artist_times), artist=True) for mbid in sorted(artists)
         ]
@@ -1661,7 +1677,7 @@ def waiting_by_level(
     return counts
 
 
-def _last_look(mbid: str, times: dict[str, datetime]) -> datetime | None:
+def _last_look(mbid: str, times: Mapping[str, datetime]) -> datetime | None:
     """When this release was last looked at, by either measure, or None if it
     never has been. See `_asked` for why there are two."""
     seen = [t for t in (times.get(mbid), _asked.get(mbid)) if t is not None]
