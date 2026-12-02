@@ -7925,26 +7925,40 @@ def test_an_album_with_nothing_to_act_on_gets_no_note_at_all(client, cfg, monkey
     assert "album-update__legend" not in body
 
 
-def _credit_lists(client, tl) -> list[dict[str, Any]]:
-    """Each track's rendered credit list, as {label: its <dd>}."""
+def _track_table(client, tl) -> Any:
+    """The rendered tracklist, parsed."""
     from bs4 import BeautifulSoup
 
     html = client.app.state.templates.env.get_template("partials/_track_list.html").render(
         tracklist=tl, mb_names={}, mb_credits={}, album={"id": "a1"}
     )
-    lists = []
-    for track in BeautifulSoup(html, "html.parser").select("tbody.track-diff__track"):
-        line = track.select_one("tr.track-diff__credits")
-        terms = line.select("dt") if line else []
-        lists.append({dt.get_text(strip=True): dt.find_next_sibling("dd") for dt in terms})
-    return lists
+    return BeautifulSoup(html, "html.parser")
 
 
-def test_a_tracks_credits_are_listed_under_it_one_line_per_tag(client):
-    """#948. Files that call a writer a composer: under the track, the files'
-    composer is a removal and MusicBrainz's writer an addition, each a line of
-    its own. In columns the removal was drawn nowhere, and the two names read as
-    one credit with a different label."""
+def _credit_cells(client, tl) -> list[Any]:
+    """Each track's cell in the Credits column (#1101), found at the index the
+    model gives the column, so a cell drawn anywhere else is not found."""
+    at = next(i for i, c in enumerate(tl.columns) if c.credits)
+    return [
+        track.select_one("tr").find_all("td", recursive=False)[at]
+        for track in _track_table(client, tl).select("tbody.track-diff__track")
+    ]
+
+
+def _credit_lists(client, tl) -> list[dict[str, Any]]:
+    """Each track's rendered credit list, as {label: its <dd>}."""
+    return [
+        {dt.get_text(strip=True): dt.find_next_sibling("dd") for dt in cell.select("dt")}
+        for cell in _credit_cells(client, tl)
+    ]
+
+
+def test_a_tracks_credits_are_listed_in_its_credits_cell_one_line_per_tag(client):
+    """#948, #1101. Files that call a writer a composer: in the track's Credits
+    cell, the files' composer is a removal and MusicBrainz's writer an
+    addition, each a line of its own. In columns of their own the removal was
+    drawn nowhere, and the two names read as one credit with a different
+    label."""
     from test.test_compare import _credit_album
 
     tl = _credit_album(
@@ -7960,6 +7974,67 @@ def test_a_tracks_credits_are_listed_under_it_one_line_per_tag(client):
     assert writer.get_text(strip=True) == "Robert Del Naja", "MusicBrainz's, and only that"
     assert writer.select_one(".mb-mark"), "marked as MusicBrainz's, not by colour alone"
     assert list(second) == ["Composer"]
+
+
+def test_a_credits_column_of_one_tag_names_it_once_in_the_heading(client):
+    """#1101. Every track credited to its composers and to nothing else: the
+    column is headed Composer, and its cells show the names alone. The label
+    the mixed album needs on every line would say the heading again on each,
+    so it is kept for assistive technology only."""
+    from test.test_compare import _credit_album
+
+    tl = _credit_album(
+        [{"composers": ["Alexandre Scheffer"]}, {"composers": ["Hidetoshi Koizumi"]}]
+    )
+    table = _track_table(client, tl)
+    at = next(i for i, c in enumerate(tl.columns) if c.credits)
+    heading = table.select_one("thead tr").find_all("th", recursive=False)[at]
+    cells = _credit_cells(client, tl)
+
+    assert heading.get_text(strip=True) == "Composer"
+    assert [" ".join(dd.get_text(" ", strip=True) for dd in c.select("dd")) for c in cells] == [
+        "Alexandre Scheffer",
+        "Hidetoshi Koizumi",
+    ]
+    terms = [dt for c in cells for dt in c.select("dt")]
+    assert [dt.get_text(strip=True) for dt in terms] == ["Composer", "Composer"]
+    assert all("sr-only" in dt.get_attribute_list("class") for dt in terms)
+    labelled = _credit_cells(
+        client,
+        _credit_album([{"composers": ["Ann Lee"]}, {"writers": ["Bo Day"]}]),
+    )
+    assert not any(
+        "sr-only" in dt.get_attribute_list("class") for c in labelled for dt in c.select("dt")
+    ), "a column of two tags shows each line's"
+
+
+def test_a_tracks_credits_cell_spans_its_musicbrainz_line(client):
+    """#1101. A track whose title differs has the MusicBrainz line under it,
+    and a Credits cell of two lines beside a one-line title would push that
+    line down, splitting the title's two readings. So the cell spans both
+    rows, and the MusicBrainz line draws the other columns only. A track with
+    no MusicBrainz line has nothing to span."""
+    from harmonist.compare import tracklist
+    from test.test_compare import _file, _mb_track
+
+    credited = {"composers": ["Ann Lee"], "lyricists": ["Bo Day"]}
+    tl = tracklist(
+        [_file(1, "Nightcall", **credited), _file(2, "Odd Look", writers=["Cy Fox"])],
+        [
+            _mb_track(1, "Nightcall (new title)", **credited),
+            _mb_track(2, "Odd Look", writers=["Cy Fox"]),
+        ],
+    )
+    first, second = _track_table(client, tl).select("tbody.track-diff__track")
+    row, mb = first.find_all("tr", recursive=False)
+    cell = _credit_cells(client, tl)[0]
+
+    assert cell.get("rowspan") == "2"
+    assert "track-diff__mb" in mb.get_attribute_list("class")
+    assert len(mb.find_all("td", recursive=False)) == len(tl.columns) - 1
+    assert len(row.find_all("td", recursive=False)) == len(tl.columns)
+    assert [tr.get("class") for tr in second.find_all("tr", recursive=False)] == [None]
+    assert not _credit_cells(client, tl)[1].has_attr("rowspan")
 
 
 def test_a_credit_is_quiet_beside_the_title_until_it_differs(client):
@@ -8013,7 +8088,8 @@ def test_the_pregap_note_leaves_a_row_beside_its_musicbrainz_line(client):
     """#953. A file that includes an accepted pregap says so on a row of its
     own, and that row was drawn straight under the track's, splitting the
     track's values from the MusicBrainz line stating what would replace them.
-    The MusicBrainz line comes next; the note follows it, then the credits."""
+    The MusicBrainz line comes next and the note follows it; the credits are a
+    cell beside the two (#1101)."""
     from bs4 import BeautifulSoup
 
     from harmonist.compare import tracklist
@@ -8037,14 +8113,15 @@ def test_the_pregap_note_leaves_a_row_beside_its_musicbrainz_line(client):
         classes = tr.get_attribute_list("class")
         if "track-diff__mb" in classes:
             return "mb"
-        if "track-diff__credits" in classes:
-            return "credits"
+        if "track-diff__overflow" in classes:
+            return "overflow"
         return "pregap" if tr.has_attr("data-pregap-row") else "row"
 
     first = BeautifulSoup(html, "html.parser").select_one("tbody.track-diff__track")
     assert first is not None
     kinds = [kind(tr) for tr in first.find_all("tr", recursive=False)]
-    assert kinds == ["row", "mb", "pregap", "credits"]
+    assert kinds == ["row", "mb", "pregap"]
+    assert "Ann Lee" in _credit_cells(client, tl)[0].get_text()
 
 
 def _marked(cells: Any) -> list[tuple[str, int]]:

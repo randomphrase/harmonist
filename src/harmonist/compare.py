@@ -1099,11 +1099,11 @@ class ComparedTrack:
     #: matching or not, as its credits are listed (#951). A line under the row
     #: rather than cells in it, since there are no columns for them to sit in.
     overflow: tuple[FieldComparison, ...] = ()
-    #: This track's credits, listed under it (#948): a line for each tag in
-    #: `_LISTED` without a column (#1035) the track has on either side, matching
-    #: or not, and a line for a companion only where it changes and its credit
-    #: doesn't. Empty for a track with no file, whose row already says the
-    #: whole of it.
+    #: This track's credit list (#948), drawn in the Credits column (#1101): a
+    #: line for each tag in `_LISTED` without a column (#1035) the track has on
+    #: either side, matching or not, and a line for a companion only where it
+    #: changes and its credit doesn't. Empty for a track with no file, whose
+    #: row already says the whole of it.
     credits: tuple[FieldComparison, ...] = ()
 
     @property
@@ -1328,9 +1328,10 @@ class TracklistComparison:
     # disagree. They were only ever set together, by `_album_disk_view`, which is
     # exactly the shape that holds right up until someone sets one of them.
     #: The table's columns, in order, matching each row's `fields` positionally
-    #: (#309). A property of THIS comparison rather than a module constant: which
-    #: per-track tags are worth a column is a fact about this album's tags, not
-    #: about Harmonist.
+    #: (#309), except the Credits column, which holds each row's `credits`
+    #: rather than a field (#1101); `cells` pairs them. A property of THIS
+    #: comparison rather than a module constant: which per-track tags are worth
+    #: a column is a fact about this album's tags, not about Harmonist.
     columns: tuple[TrackColumn, ...] = field(default_factory=tuple)
     #: The per-track tags with no column because every track agreed and matched
     #: MusicBrainz, each with the one value behind it. Named under the table so
@@ -1348,6 +1349,21 @@ class TracklistComparison:
     #: The per-track tags each track's credit list accounts for (#948), with the
     #: companions that ride on their lines — see `ComparedTrack.credits`.
     credited: frozenset[str] = frozenset()
+
+    def cells(self, track: ComparedTrack) -> tuple[tuple[TrackColumn, FieldComparison | None], ...]:
+        """Each column, with the track's cell in it (#1101).
+
+        The track's fields in order, and None in the Credits column, whose cell
+        is the track's credit list rather than one field. Paired here so a
+        caller walking the columns never has to count past that one.
+        """
+        fields = iter(track.fields)
+        cells = tuple((c, None if c.credits else next(fields, None)) for c in self.columns)
+        if next(fields, None) is not None or any(f is None for c, f in cells if not c.credits):
+            raise ValueError(
+                f"{len(track.fields)} fields for {sum(not c.credits for c in self.columns)} columns"
+            )
+        return cells
 
     @property
     def heading_fields(self) -> frozenset[str]:
@@ -1441,10 +1457,11 @@ class TracklistComparison:
         tracks. Different recording IDs on different tracks can all agree with
         MusicBrainz; their presence alone must not claim a mismatch.
         """
+        rows = [self.cells(t) for t in self.tracks]
         labels = [
             c.label
             for i, c in enumerate(self.columns)
-            if c.identifier and any(t.fields[i].differs for t in self.tracks)
+            if c.identifier and any((f := row[i][1]) is not None and f.differs for row in rows)
         ]
         if not labels:
             return ""
@@ -1876,7 +1893,7 @@ _MEDIUM_DERIVED: tuple[Owned, ...] = (Owned.DISC_SUBTITLE, Owned.MEDIA, Owned.TR
 #: column at all: `Work` and `Composer` state them as links (`_SUBSUMED_BY`).
 #: They get a column only when an id changes under an unchanged name in a
 #: column — a work merged into another of the same name, under Work (#1035);
-#: under a credit listed beneath its track, it is a line of its own (#948) —
+#: under a listed credit, it is a line of its own in the track's list (#948) —
 #: and that column is the files' old id in hex over the new one's name, an
 #: identifier like the rest. A row whose only change it is reveals it anyway
 #: (#339).
@@ -1921,15 +1938,16 @@ _SUBSUMED_BY: dict[Owned, Owned] = {
 }
 
 
-#: The relationship credits, listed under each track rather than given columns
-#: (#948), as MusicBrainz lists a recording's relationships under it.
+#: The relationship credits, listed per track rather than given a column each
+#: (#948), as MusicBrainz lists a recording's relationships. The lists share
+#: one Credits column (#1101), which `_with_credit_column` adds.
 #:
-#: As columns they were the worst fit in the table. An album credits some works
-#: to their writers and some to their composers, so each tag took one of the
-#: three earned slots for a column most rows left empty, and a track credited
-#: two ways had its credits split between a column, the MusicBrainz line under
-#: it and the overflow line under that. A list has a line for each tag a track
-#: has, and none for one it doesn't, and takes no slot.
+#: As a column each they were the worst fit in the table. An album credits some
+#: works to their writers and some to their composers, so each tag took one of
+#: the three earned slots for a column most rows left empty, and a track
+#: credited two ways had its credits split between a column, the MusicBrainz
+#: line under it and the overflow line under that. A list has a line for each
+#: tag a track has, and none for one it doesn't, and takes no slot.
 #:
 #: Their companions (`_SUBSUMED_BY`) ride on these lines as they rode in the
 #: columns, and get a line of their own only where they change alone.
@@ -1945,17 +1963,17 @@ _LISTED: frozenset[Owned] = frozenset(
 
 #: The listed credits that are a column instead while a slot is free (#1035).
 #:
-#: Work is often a track's only credit, and listed, it made every track two
-#: rows, its title and its work, with the table's width empty beside them. A
-#: track performs one work, as a rule, so unlike the people credited on it, a
-#: column of works has a value on most rows.
+#: Work is often a track's only credit, and listed under the track, it made
+#: every track two rows, its title and its work, with the table's width empty
+#: beside them. A track performs one work, as a rule, so unlike the people
+#: credited on it, a column of works has a value on most rows.
 #:
 #: It takes a slot only once every other tag has had its column, so it never
 #: puts a tag that answers "which track" onto the line under its track (#863).
-#: Without a slot it is listed, as it was. The people credited stay listed
-#: either way: a track can have several of each, and an album credits some
-#: works to their composers and some to their writers, the columns #948 took
-#: out.
+#: Without a slot it is listed in the Credits column (#1101). The people
+#: credited stay listed either way: a track can have several of each, and an
+#: album credits some works to their composers and some to their writers, the
+#: columns #948 took out.
 _COLUMN_IF_FREE: frozenset[Owned] = frozenset({Owned.WORKS})
 
 
@@ -2009,6 +2027,13 @@ class TrackColumn:
     #: #1035). A cell that differs from MusicBrainz keeps the full colour, so
     #: the muting never makes a difference quieter.
     quiet: bool = False
+    #: The Credits column (#1101): each track's credit list, from
+    #: `ComparedTrack.credits`, rather than one of its `fields`. See
+    #: `TracklistComparison.cells`.
+    credits: bool = False
+    #: Whether the Credits column's lines name their tags. Not where every
+    #: line on the album is the same tag: the heading names it once instead.
+    labelled: bool = False
 
 
 @dataclass(frozen=True)
@@ -2818,7 +2843,7 @@ def tracklist(
         overflowed=frozenset(c.owned.value for c in choice.overflowed),
         credited=choice.credited,
     )
-    return _with_formats(view, tracks)
+    return _with_credit_column(_with_formats(view, tracks), kept)
 
 
 def disk_tracklist(
@@ -2877,7 +2902,7 @@ def disk_tracklist(
         overflowed=frozenset(c.owned.value for c in choice.overflowed),
         credited=choice.credited,
     )
-    return _with_formats(view, tracks)
+    return _with_credit_column(_with_formats(view, tracks), kept)
 
 
 def _audio_label(codec: str | None, quality: str | None) -> str | None:
@@ -3150,6 +3175,42 @@ def _columns(
     )
 
 
+def _with_credit_column(
+    view: TracklistComparison, kept: Sequence[_Candidate]
+) -> TracklistComparison:
+    """`view` with a Credits column, where any track lists a credit (#1101).
+
+    Listed under each track (#948), the credits spanned every column, so their
+    names began at a point that lined up with nothing, and every track was two
+    rows or more. In a column, each track's list sits beside its title, in the
+    place `_COLUMN_ORDER` gives the credit tags: after Work, before the
+    identifiers. It spends none of the earned slots, as the list under the
+    track spent none, so it never pushes a tag that answers "which track" onto
+    the line under its track (#863).
+
+    Headed by the tag where every line on the album is the same one, which is
+    the Composer column a classical or soundtrack album wants, and its lines
+    then carry no label. "Credits" otherwise, each line labelled: a Composer
+    column is wrong about the track credited to its writer, which is what took
+    the columns of #940 out.
+
+    Added after `_with_formats`, which pairs columns with fields by position.
+    """
+    labels = {f.label for t in view.tracks for f in t.credits}
+    if not labels:
+        return view
+    labelled = len(labels) > 1
+    column = TrackColumn(
+        "Credits" if labelled else next(iter(labels)),
+        tuple(f.value for f in _in_column_order([Owned(f) for f in view.credited])),
+        credits=True,
+        labelled=labelled,
+    )
+    order = {f: i for i, f in enumerate(_COLUMN_ORDER)}
+    at = 1 + sum(order.get(c.owned, len(order)) < order[Owned.COMPOSERS] for c in kept)
+    return replace(view, columns=(*view.columns[:at], column, *view.columns[at:]))
+
+
 #: MusicBrainz's lengths, as a column of their own — EARNED, like the tag columns
 #: (#550), and appended by `tracklist` only where some row has one to show.
 #:
@@ -3200,7 +3261,7 @@ def _overflow(
 def _credit_lines(
     tags: TrackTags, mb: MBTrack | None, choice: _Choice
 ) -> tuple[FieldComparison, ...]:
-    """One track's credit list (#948), in column order.
+    """One track's credit list (#948), in column order, for its Credits cell (#1101).
 
     A line for each listed credit the track has on either side, matching or
     not, as MusicBrainz lists a recording's relationships: the list is the

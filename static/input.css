@@ -1240,19 +1240,44 @@ button.library-update-option:focus-visible { background: var(--color-surface); c
    taking something away. */
 .tag-fields__removed { font-weight: 600; }
 
-/* A track's credits, and its changes over the column cap, listed under it one
-   tag per line (#863, #948): the band's label and value grid, at the table's
-   size. Indented from the title and labelled lighter than the band, as
-   MusicBrainz sets a recording's relationships under it, so they belong to the
-   track rather than compete with its title.
+/* A track's changes over the column cap, listed under it one tag per line
+   (#863): the band's label and value grid, at the table's size. Indented from
+   the title and labelled lighter than the band, so they belong to the track
+   rather than compete with its title.
 
-   The gap between credits stays well above the gap inside a changed credit's
+   The gap between lines stays well above the gap inside a changed value's
    pair (`.tag-pair`), as in the album panel. Set close to it, MusicBrainz's
-   value read as a credit of its own with no label rather than as the second
+   value read as a line of its own with no label rather than as the second
    half of the file's. */
-.track-diff__credits .tag-fields { row-gap: .4rem; padding: 0 0 .3rem 1.5rem; }
-.track-diff__credits .tag-fields dt { font-weight: 500; letter-spacing: .06em; }
-.track-diff__credits .tag-fields dd { font-size: inherit; }
+.track-diff__overflow .tag-fields { row-gap: .4rem; padding: 0 0 .3rem 1.5rem; }
+.track-diff__overflow .tag-fields dt,
+.track-diff__credit-list dt { font-weight: 500; letter-spacing: .06em; }
+.track-diff__overflow .tag-fields dd,
+.track-diff__credit-list dd { font-size: inherit; }
+
+/* A track's credits, in the Credits column (#1101): the same grid, in a cell.
+   Listed under the track (#948) it spanned every column, so the names began
+   at a point that lined up with nothing.
+
+   The label column is at least as wide as "Composer", so the names of a
+   track credited only to its writers start where the next track's composers
+   do; a rare longer label ("Composer IDs") widens its own cell rather than
+   wrapping. Each name keeps to one line, so a list of them wraps between
+   names, at the "; ", never inside one. The gap between lines is kept above
+   a changed credit's pair, as under the track. */
+.track-diff__credit-list {
+  grid-template-columns: minmax(4.2rem, max-content) minmax(0, 1fr);
+  gap: .3rem .6rem;
+}
+/* One kind of credit on the album: the heading names it, and the label is
+   for assistive technology only. */
+.track-diff__credit-list--plain { grid-template-columns: minmax(0, 1fr); }
+.track-diff__credit-list .mbid { white-space: nowrap; }
+/* The cell spans the row and its MusicBrainz line. A table shares a spanning
+   cell's extra height between the rows it spans, which opened a gap between
+   a title and the MusicBrainz line restating it; held to its content, the
+   first row leaves the extra to the line, below both readings. */
+.track-diff__track--spanned > tr:first-child { height: 0; }
 
 .track-diff__absent,
 .track-diff__unreadable { font-style: italic; }

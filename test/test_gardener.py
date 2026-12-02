@@ -1100,9 +1100,9 @@ def test_a_credit_arriving_is_one_linked_line_per_credit(engaged, monkeypatch):
     """#863, #948. Files tagged before #680 carry no credits, so on an album
     whose tracks each have their own composer, all seven credit tags differ
     track by track. Composer sort and the two id tags are the same people and
-    works as Composer and Work, so the Composer line and the Work column
-    (#1035) state them: each name links to the id a re-tag would write, and the
-    sort name is on the link."""
+    works as Composer and Work, so the Composer line in the Credits column
+    (#1101) and the Work column (#1035) state them: each name links to the id a
+    re-tag would write, and the sort name is on the link."""
     cfg, engage = engaged
     _tagged(cfg.paths.music_dir, _release(tracks=2), tracks=2)
     credited = _credited(
@@ -1121,9 +1121,9 @@ def test_a_credit_arriving_is_one_linked_line_per_credit(engaged, monkeypatch):
         client.get(f"/library/{runner.albums()[0].id}/compare").text, "html.parser"
     )
 
-    assert _visible_headings(soup)[2:] == ["Work", "Length"], "the people take no columns"
+    assert _visible_headings(soup)[2:] == ["Work", "Credits", "Length"], "one for the people"
     track = soup.select("tbody.track-diff__track")[1]
-    second = track.select_one("tr.track-diff__credits")
+    second = track.select_one("td.track-diff__credit-cell")
     assert [dt.get_text(strip=True) for dt in second.select("dt")] == ["Composer", "Lyricist"]
     composer = second.select_one('a[href="https://musicbrainz.org/artist/art-cy"]')
     assert composer.get_text() == "Cy Fox"
@@ -1134,11 +1134,11 @@ def test_a_credit_arriving_is_one_linked_line_per_credit(engaged, monkeypatch):
     assert lyricist.get_text() == "Di Ray"
 
 
-def test_every_credit_is_stated_under_its_own_track(engaged, monkeypatch):
-    """#863, #948. Work, Composer, Lyricist and Writer each change per track
-    here. As columns, the table took three and the fourth went to a line under
-    each track; listed, the people are lines under it and compete for no
-    column, and Work takes the slot they leave (#1035)."""
+def test_every_credit_is_stated_beside_its_own_track(engaged, monkeypatch):
+    """#863, #948, #1101. Work, Composer, Lyricist and Writer each change per
+    track here. As a column each, the table took three and the fourth went to a
+    line under each track; listed, the people share one Credits column that
+    competes for no slot, and Work takes the slot they leave (#1035)."""
     cfg, engage = engaged
     _tagged(cfg.paths.music_dir, _release(tracks=2), tracks=2)
     credited = _credited(
@@ -1157,9 +1157,9 @@ def test_every_credit_is_stated_under_its_own_track(engaged, monkeypatch):
         client.get(f"/library/{runner.albums()[0].id}/compare").text, "html.parser"
     )
 
-    assert _visible_headings(soup)[2:] == ["Work", "Length"]
+    assert _visible_headings(soup)[2:] == ["Work", "Credits", "Length"]
     rows = soup.select("tbody.track-diff__track")
-    lists = [r.select_one("tr.track-diff__credits") for r in rows]
+    lists = [r.select_one("td.track-diff__credit-cell") for r in rows]
     assert [[dt.get_text(strip=True) for dt in dl.select("dt")] for dl in lists] == [
         ["Composer", "Lyricist", "Writer"],
     ] * 2

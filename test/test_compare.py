@@ -23,6 +23,7 @@ from harmonist.compare import (
     Kind,
     MBTrack,
     Medium,
+    TrackColumn,
     TracklistComparison,
     TrackState,
     advisory,
@@ -1710,7 +1711,7 @@ def test_a_credits_sort_names_and_ids_ride_on_its_names_line():
         ],
     )
 
-    assert _headings(tl) == ["#", "Title", "Work", "Length"], "the people take no columns"
+    assert _headings(tl) == ["#", "Title", "Work", "Credits", "Length"], "one for the people"
     assert _credits(tl)[1] == [
         ("Composer", None, "Cy Fox; Ann Lee"),
         ("Lyricist", None, "Di Ray"),
@@ -1758,7 +1759,7 @@ def test_a_credit_id_that_changes_on_its_own_gets_a_line_of_its_own():
     assert not tl.identifier_columns
 
 
-# ---------- each track's credits, listed under it (#948) ----------
+# ---------- each track's credits, in a column of their own (#948, #1101) ----------
 
 _WORKS = ("Protection", "Karmacoma", "Three", "Weather Storm")
 
@@ -1782,15 +1783,26 @@ def _credit_album(credits: list[dict], files: list[dict] | None = None, *, extra
     )
 
 
-def test_a_tracks_credits_are_listed_under_it():
-    """#948. Mezzanine's remixes credit three works to their writers and one to
-    its composers. As columns, Composer and Writer each took a slot that most
-    rows left empty, and a track credited both ways split them across a column,
-    the MusicBrainz line and the line under the track.
+def _credit_column(tl) -> TrackColumn | None:
+    """The tracklist's Credits column, if it has one."""
+    return next((c for c in tl.columns if c.credits), None)
 
-    Listed under each track instead, as MusicBrainz lists them: a line per tag
-    the track has, and none for a tag it doesn't. The work they are credited
-    on has a column, since a slot is free (#1035)."""
+
+def test_a_tracks_credits_are_listed_in_a_column_of_their_own():
+    """#948, #1101. Mezzanine's remixes credit three works to their writers and
+    one to its composers. As a column each, Composer and Writer took a slot
+    that most rows left empty, and a track credited both ways split them across
+    a column, the MusicBrainz line and the line under the track (#948).
+
+    Listed under each track instead, the list spanned every column, so its
+    names started at a point that lined up with nothing, and every track was
+    two rows or more (#1101). So the list has one column, holding a line per
+    tag the track has and none for a tag it doesn't, each labelled. It sits
+    where the credit tags sort, after the work they are credited on, which has
+    a column since a slot is free (#1035).
+
+    The column takes no field of its own: a row's cells are its fields with
+    the credits between them, which `cells` pairs with the headings."""
     tl = _credit_album(
         [
             {"writers": ["Robert Del Naja", "Grant Marshall"]},
@@ -1798,7 +1810,15 @@ def test_a_tracks_credits_are_listed_under_it():
         ]
     )
 
-    assert _headings(tl) == ["#", "Title", "Work", "Length"]
+    assert _headings(tl) == ["#", "Title", "Work", "Credits", "Length"]
+    column = _credit_column(tl)
+    assert column is not None and column.labelled
+    assert {"composers", "writers"} <= set(column.fields)
+    for t in tl.tracks:
+        cells = tl.cells(t)
+        assert [c.label for c, _ in cells] == _headings(tl)
+        assert [f for c, f in cells if not c.credits] == list(t.fields)
+        assert [f for c, f in cells if c.credits] == [None]
     assert _credits(tl) == [
         [
             ("Writer", "Robert Del Naja; Grant Marshall", "Robert Del Naja; Grant Marshall"),
@@ -1811,15 +1831,36 @@ def test_a_tracks_credits_are_listed_under_it():
     assert not any(t.differs for t in tl.tracks), "the files agree with MusicBrainz"
 
 
+def test_a_credits_column_of_one_tag_is_headed_by_it():
+    """#1101. An album whose tracks are each credited to their composers, and
+    to nothing else, has one kind of credit, so the column is headed Composer
+    and its names need no label: the column a Composer tag would have had. One
+    track credited to its writer instead makes it Credits, each name labelled,
+    rather than a Composer column that misnames that track's credit."""
+    composed = _credit_album(
+        [{"composers": ["Alexandre Scheffer"]}, {"composers": ["Hidetoshi Koizumi"]}]
+    )
+    written = _credit_album(
+        [{"composers": ["Alexandre Scheffer"]}, {"writers": ["Hidetoshi Koizumi"]}]
+    )
+
+    assert _headings(composed) == ["#", "Title", "Work", "Composer", "Length"]
+    assert not _credit_column(composed).labelled
+    assert _headings(written) == ["#", "Title", "Work", "Credits", "Length"]
+    assert _credit_column(written).labelled
+
+
 def test_a_credit_the_same_on_every_track_is_stated_once_below_the_table():
-    """A classical album credits one composer throughout. Listed under every
+    """A classical album credits one composer throughout. Listed beside every
     track, it would say "J.S. Bach" twenty times; it goes to the band under the
-    table instead, as any tag that reads the same on every track does (#309)."""
+    table instead, as any tag that reads the same on every track does (#309),
+    and the table has no Credits column with nothing in it."""
     bach = {"composers": ["Johann Sebastian Bach"]}
     tl = _credit_album([bach, bach])
 
     assert _credits(tl) == [[], []]
     assert "Composer" in {c.label for c in tl.collapsed}
+    assert _credit_column(tl) is None
 
 
 def test_a_credit_musicbrainz_lacks_is_listed_as_a_removal():
@@ -1845,8 +1886,8 @@ def test_a_credit_musicbrainz_lacks_is_listed_as_a_removal():
 def test_credits_take_no_column_slot():
     """Three columns are earned at most (`MAX_EARNED_COLUMNS`), and credits used
     to spend them, pushing the track's other tags onto the line under it (#863).
-    Listed, they compete for nothing; Work takes the slot the others leave
-    (#1035)."""
+    Their one column (#1101) competes for nothing; Work takes the slot the
+    others leave (#1035)."""
     tl = _credit_album(
         [
             {"artist": "Massive Attack", "writers": ["Robert Del Naja"]},
@@ -1854,7 +1895,7 @@ def test_credits_take_no_column_slot():
         ]
     )
 
-    assert _headings(tl) == ["#", "Title", "Artist", "Work", "Length"]
+    assert _headings(tl) == ["#", "Title", "Artist", "Work", "Credits", "Length"]
     assert not tl.overflowed
 
 
@@ -1873,11 +1914,13 @@ def test_a_track_nobody_ripped_lists_no_credits():
 
 def test_the_disk_only_view_lists_credits_as_the_files_have_them():
     """A release MusicBrainz deleted (#228) is compared against nothing, so its
-    credits are listed as the files carry them, and none is a change."""
+    credits are listed as the files carry them, in their column (#1101), and
+    none is a change."""
     tl = disk_tracklist(
         [_file(1, "Overture", writers=["Ann Lee"]), _file(2, "Aria", writers=["Bo Day"])]
     )
 
+    assert _headings(tl) == ["#", "Title", "Writer", "Length"]
     assert _credits(tl) == [[("Writer", "Ann Lee", None)], [("Writer", "Bo Day", None)]]
     assert not any(f.differs for t in tl.tracks for f in t.credits)
 
@@ -1890,10 +1933,10 @@ def test_work_takes_a_column_while_one_is_free():
     every track was two rows, its title and its work, with the table's width
     empty beside them. While a column slot is free, Work is a column beside the
     title, drawn quiet so the title still leads (#942). The people credited on
-    the work stay listed under the track."""
+    the work are listed in the Credits column beside it (#1101)."""
     tl = _credit_album([{"writers": ["Robert Del Naja"]}, {"composers": ["Craig Armstrong"]}])
 
-    assert _headings(tl) == ["#", "Title", "Work", "Length"]
+    assert _headings(tl) == ["#", "Title", "Work", "Credits", "Length"]
     assert [t.fields[2].disk for t in tl.tracks] == ["Protection", "Karmacoma"]
     assert [c.label for c in tl.columns if c.quiet] == ["Work"]
     assert _credits(tl) == [
@@ -1915,14 +1958,17 @@ def _works_beside(tags: list[dict]):
 def test_work_never_takes_a_column_another_tag_needs():
     """#1035. Work takes a slot only once every other tag has had its column:
     beside two earned columns it is the third, and beside three it is listed
-    under each track, as it was before, rather than push a tag that answers
-    "which track" onto the line under it (#863)."""
+    with the track's credits, as it was before, rather than push a tag that
+    answers "which track" onto the line under it (#863). The credits have a
+    column of their own (#1101), taking no slot, so with nothing else to list
+    it is headed Work, in the place the credits sort."""
     two = [{"artist": a, "artist_sort": f"{a},"} for a in "AB"]
     three = [{**t, "disc_subtitle": f"Side {a}"} for t, a in zip(two, "AB", strict=True)]
 
     beside_two = _works_beside(two)
     assert _headings(beside_two) == ["#", "Title", "Artist", "Artist sort", "Work", "Length"]
     assert not any(t.credits for t in beside_two.tracks)
+    assert _credit_column(beside_two) is None
 
     beside_three = _works_beside(three)
     assert _headings(beside_three) == [
@@ -1930,9 +1976,11 @@ def test_work_never_takes_a_column_another_tag_needs():
         "Title",
         "Artist",
         "Artist sort",
+        "Work",
         "Disc subtitle",
         "Length",
     ]
+    assert _credit_column(beside_three) is not None
     assert _credits(beside_three) == [
         [("Work", "Nightcall", "Nightcall")],
         [("Work", "Rampage", "Rampage")],

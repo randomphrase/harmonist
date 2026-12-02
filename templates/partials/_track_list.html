@@ -20,10 +20,13 @@
    past that is stated on a line under each track it changes on (#863).
 
    The relationship credits — work, composer, lyricist, writer — earn no
-   column: each track lists its own under it, one line per tag, as MusicBrainz
-   lists a recording's (#948). A credit's sort name and ids ride on its line,
-   drawn as links. Work is the exception while a column slot is free (#1035):
-   a column then, drawn quiet beside the title until it differs.
+   column each: each track lists its own, one line per tag, as MusicBrainz
+   lists a recording's (#948), and the lists share one Credits column (#1101),
+   headed by the tag where every line is the same one. A credit's sort name and
+   ids ride on its line, drawn as links. Work is the exception while a column
+   slot is free (#1035): a column of its own then, drawn quiet beside the title
+   until it differs. `tracklist.cells` pairs each column with a row's field, or
+   with nothing for the Credits column, whose cell is the row's credit list.
 
    The medium-derived three — disc subtitle, media, track total — are a fourth
    case, and they go to the DISC HEADING (#320). They vary per track only in the
@@ -210,13 +213,45 @@
 
         {# One <tbody> per track, so the rule between tracks sits between the
            PAIRS of rows. A border on <tr> would draw one through the middle of
-           every stacked pair, splitting the two halves of one difference. #}
+           every stacked pair, splitting the two halves of one difference.
+
+           `spanned`: the track's Credits cell spans its row and the
+           MusicBrainz line under it (#1101). A list of two credits beside a
+           one-line title would otherwise push the line down, away from the
+           title it restates. #}
         {% for t in group.tracks %}
-        <tbody class="track-diff__track">
+        {% set spanned = t.state == 'present' and t.shows_mb %}
+        <tbody class="track-diff__track{{ ' track-diff__track--spanned' if spanned }}">
             {% if t.state == 'present' or t.state == 'extra' %}
             <tr>
-                {% for f in t.fields %}
-                {%- set col = tracklist.columns[loop.index0] -%}
+                {% for col, f in tracklist.cells(t) %}
+                {% if col.credits %}
+                <td class="track-diff__credit-cell"{% if spanned %} rowspan="2"{% endif %}>
+                    {#- The track's credit list (#948), one line per tag. A line
+                        that matches is muted, so the title leads the row (#942);
+                        one that differs is drawn as the band draws one, by the
+                        same partial: the file's value with MusicBrainz's under
+                        it, sharing its left edge, and a removal said as one.
+
+                        Where every line on the album is the same tag the
+                        heading names it, and each line's label is left to
+                        assistive technology alone (#1101). -#}
+                    {%- if t.credits -%}
+                    <dl class="tag-fields track-diff__credit-list{{ ' track-diff__credit-list--plain' if not col.labelled }}">
+                        {% for line in t.credits %}
+                        <dt{% if not col.labelled %} class="sr-only"{% endif %}>{{ line.label }}</dt>
+                        <dd{% if not line.differs %} class="track-diff__quiet"{% endif %}>
+                            {% with value = line.disk, mb = line.mb, differs = line.differs,
+                                    runs = line.disk_runs, mb_runs = line.mb_runs, kind = line.kind,
+                                    entity = line.entity, credit = line.credit %}
+                            {% include 'partials/_compared_value.html' %}
+                            {% endwith %}
+                        </dd>
+                        {% endfor %}
+                    </dl>
+                    {%- endif -%}
+                </td>
+                {% else %}
                 <td class="{{ 'track-diff__num' if loop.first else ('track-diff__len' if col.numeric else '') }}{{ ' track-diff__id' if col.identifier }}{{ ' track-diff__advisory' if col.advisory }}{{ ' track-diff__lead' if col.label == 'Title' }}{{ ' track-diff__quiet' if col.quiet and not f.differs }}"{#
                     The title leads the row, and a Work column beside it is
                     quiet unless it differs (#942, #1035).
@@ -311,6 +346,7 @@
                     </span><span class="track-filename" title="{{ t.file_name }}">{{ t.file_name }}</span>
                     {%- endif -%}
                 </td>
+                {% endif %}
                 {% endfor %}
             </tr>
 
@@ -375,10 +411,16 @@
                in an identifier column hides with the column. #}
             {#- The whole line hides with the identifier columns when they are
                 the only thing on it (#319). Leaving it visible would draw the
-                empty purple row `shows_mb` exists to prevent. -#}
+                empty purple row `shows_mb` exists to prevent.
+
+                No cell of its own in the Credits column where the row's spans
+                down beside it (#1101); a missing or unreadable track's row has
+                no such cell, so its line draws an empty one. -#}
             <tr class="track-diff__mb{{ ' track-diff__id' if t.mb_only_identifiers }}">
-                {% for f in t.fields %}
-                {%- set col = tracklist.columns[loop.index0] -%}
+                {% for col, f in tracklist.cells(t) %}
+                {% if col.credits %}
+                {% if not spanned %}<td></td>{% endif %}
+                {% else %}
                 <td class="{{ 'track-diff__num' if loop.first else ('track-diff__len' if col.numeric else '') }}{{ ' track-diff__id' if col.identifier }}{{ ' track-diff__advisory' if col.advisory }}{{ ' track-diff__lead' if col.label == 'Title' }}">
                     {#- `not f.advisory`: an unclearable difference is stated in
                         its own cell above (#550), and this line states what a
@@ -389,6 +431,7 @@
                     {%- with runs = f.mb_runs, value = f.mb, entity = f.entity, credit = f.credit, why = "MusicBrainz's value" %}{% include 'partials/_mb_value.html' %}{% endwith -%}
                     {%- endif -%}
                 </td>
+                {% endif %}
                 {% endfor %}
             </tr>
             {% endif %}
@@ -409,23 +452,16 @@
             </tr>
             {% endif %}
 
-            {% set listed = t.credits + t.overflow %}
-            {% if listed %}
-            {# Under the track, one line per tag (#948): its credits, as
-               MusicBrainz lists a recording's relationships under it, then any
-               change to a tag that earned a column and did not fit (#863).
-
-               The credits are listed whether they match or not, since they are
-               the track's credits rather than only its changes; a line that
-               matches is muted, so the title leads the row (#942). A line that
-               differs is drawn the way the band draws one, by the same partial:
-               the file's value with MusicBrainz's under it, sharing its left
-               edge, and a removal said as one. #}
-            <tr class="track-diff__credits">
+            {% if t.overflow %}
+            {# Under the track, one line per tag that earned a column and did
+               not fit (#863), each the track has, matching or not (#951). A line
+               that matches is muted, as a credit is; one that differs is drawn
+               by the same partial as the credits and the band. #}
+            <tr class="track-diff__overflow">
                 <td class="track-diff__num"></td>
                 <td colspan="{{ tracklist.columns|length - 1 }}">
                     <dl class="tag-fields">
-                        {% for f in listed %}
+                        {% for f in t.overflow %}
                         <dt>{{ f.label }}</dt>
                         <dd{% if not f.differs %} class="track-diff__quiet"{% endif %}>
                             {% with value = f.disk, mb = f.mb, differs = f.differs,

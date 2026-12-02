@@ -37,7 +37,10 @@ versions follow [semantic versioning](https://semver.org).
 - Background jobs finish accepted album writes, history and library refreshes during graceful shutdown (#1048).
 - Artist Identify and Refresh give lookups 30 seconds, preserve completed optional results, and finish accepted writes and their history during graceful shutdown (#1040).
 - **A track's work has a column in the track list** when the other tags leave
-  one free, rather than a line under the track (#1035).
+  one free, and is otherwise listed with its credits (#1035).
+- **A track's credits have a column of their own** in the track list rather
+  than lines under the track, headed by the tag when the album has only one
+  kind, such as Composer (#1101).
 - **An album page's Apply updates writes the update it showed**, without asking
   MusicBrainz again; if the release has changed since, nothing is written and
   the page shows the new update (#1060).
