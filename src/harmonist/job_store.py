@@ -1,9 +1,11 @@
-"""Application-owned aiosqlite access to the existing provider caches.
+"""Application-owned aiosqlite access for background work in the existing database.
 
 Each accepted operation owns its connection/cursor through completion. A caller
 may stop waiting, but opening or writing cannot outlive this owner's close.
 Whole operations serialize, so a demo reset cannot close a connection underneath
 another cursor. Single-statement writes use the store's existing autocommit mode.
+Provider-cache failures can fall back to a live request. Ignore bookmarks are
+user decisions: an unreadable map raises so a writer cannot silently ignore them.
 """
 
 from __future__ import annotations
@@ -33,6 +35,19 @@ class JobStore:
     async def close(self) -> None:
         """Refuse new operations, then drain accepted work and close once."""
         await self._db.close()
+
+    async def ignored_updates(self) -> dict[str, activity_store.IgnoredUpdate]:
+        """Strict bookmark read: unavailable is distinct from nothing ignored."""
+
+        async def read(conn: aiosqlite.Connection) -> dict[str, activity_store.IgnoredUpdate]:
+            async with conn.execute(activity_store.IGNORED_UPDATES_SELECT) as cursor:
+                return activity_store.ignored_updates_from_rows(await cursor.fetchall())
+
+        try:
+            return await self._db.run(read)
+        except sqlite3.Error as exc:
+            log.exception("job_store ignored_updates() failed", extra=_LOG_ONLY)
+            raise activity_store.StoreUnavailableError("could not read ignored updates") from exc
 
     async def release_fetch_times(self, inc: str) -> dict[str, datetime]:
         """Scheduling timestamps only; no release payloads are loaded."""

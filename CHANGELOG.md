@@ -47,6 +47,7 @@ versions follow [semantic versioning](https://semver.org).
 
 ### Fixed
 
+- Automatic and bulk album Apply stop without writing when ignored updates cannot be read, and report the failure in Activity (#1104).
 - Background artwork checks no longer announce updates judged against albums or settings that changed during the check (#1089).
 - Album pages no longer unexpectedly reload or report an external change after their own artwork preference changes (#1069).
 - An album page whose track list shows nothing wrong now says what its Structural update is, instead of an Ignore box with nothing above it (#1057).

@@ -28,6 +28,7 @@ what to do. For the ideas behind the answers, see
   [wrong origin](#an-albums-origin-is-wrong) ·
   [release has more tracks](#applying-an-update-says-the-release-has-more-tracks-than-my-files) ·
   [unwanted update](#i-dont-want-an-update-harmonist-is-offering) ·
+  [ignored updates unavailable](#activity-says-ignored-updates-could-not-be-read) ·
   [everything has an update](#almost-every-album-shows-update-available) ·
   [composer disappeared](#a-composer-disappeared-after-an-update) ·
   [artwork in Plex/Navidrome](#plex-or-navidrome-shows-no-cover-or-the-wrong-one) ·
@@ -340,6 +341,17 @@ into line with a setting under **Settings → Tagging**. For example, with
 names** at its default, a single credited to *Florence and the Machine* is
 offered *Florence + the Machine*. To keep the other spelling, change the setting; the update disappears
 from every album it affects.
+
+### Activity says ignored updates could not be read
+
+Automatic and bulk album Apply stop before writing if they cannot read the
+Ignore bookmarks in `activity.db`. Treating an unreadable bookmark as absent
+could apply an update you chose to leave alone.
+
+Check the server log for the database error and whether the configured config
+directory is accessible. Once the database is readable, automatic Apply can
+proceed on its next pass, or you can retry the Inbox selection. Library listings
+remain available and may include ignored updates while that read is failing.
 
 ### Almost every album shows Update available
 

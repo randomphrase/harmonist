@@ -2089,6 +2089,9 @@ def unignore_update(album_id: str) -> bool:
         return False
 
 
+IGNORED_UPDATES_SELECT = "SELECT album_id, release_version, ignored_at FROM gardener_ignores"
+
+
 def ignored_updates() -> dict[str, IgnoredUpdate]:
     """Every ignored album, keyed by album id.
 
@@ -2108,12 +2111,15 @@ def ignored_updates() -> dict[str, IgnoredUpdate]:
     try:
         with _LOCK:
             conn = _ensure()
-            rows = conn.execute(
-                "SELECT album_id, release_version, ignored_at FROM gardener_ignores"
-            ).fetchall()
+            rows = conn.execute(IGNORED_UPDATES_SELECT).fetchall()
     except sqlite3.Error as exc:
         log.exception("activity_store ignored_updates() failed", extra=_QUIET_MIRROR)
         raise StoreUnavailableError("could not read ignored updates") from exc
+    return ignored_updates_from_rows(rows)
+
+
+def ignored_updates_from_rows(rows: Iterable[Sequence[Any]]) -> dict[str, IgnoredUpdate]:
+    """Keep the user's bookmark even when its informational timestamp is unreadable."""
     out: dict[str, IgnoredUpdate] = {}
     for album_id, version, stamp in rows:
         try:
@@ -2123,7 +2129,11 @@ def ignored_updates() -> dict[str, IgnoredUpdate]:
             # ignored, which is the load-bearing half, so it is kept with the
             # epoch rather than dropped — dropping it would silently un-ignore
             # an album the user asked to be left alone.
-            log.warning("gardener_ignores row %s has an unreadable stamp", album_id)
+            # Shared with async readers: never mirror a database-read diagnostic
+            # into a synchronous database write on the application loop.
+            log.warning(
+                "gardener_ignores row %s has an unreadable stamp", album_id, extra=_QUIET_MIRROR
+            )
             ignored_at = datetime.fromtimestamp(0, UTC)
         out[album_id] = IgnoredUpdate(
             album_id=album_id, release_version=version, ignored_at=ignored_at

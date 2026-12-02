@@ -298,13 +298,6 @@ def test_bulk_submission_runs_with_busy_general_pool_and_separate_album_actions(
                 loop.call_soon_threadsafe(published.set)
 
         jobs.writes.on_completed = publish
-        ignored = main._ignored_updates
-
-        def read_ignored():
-            assert threading.get_ident() != loop_thread
-            return ignored()
-
-        monkeypatch.setattr(main, "_ignored_updates", read_ignored)
         idle = SimpleNamespace(is_running=False)
         app = FastAPI()
         app.state.cfg = _cfg(tmp_path)
@@ -357,14 +350,13 @@ def test_failed_prerequisite_read_releases_submitted_selection(tmp_path, monkeyp
     albums = _albums(tmp_path)
     _no_musicbrainz(monkeypatch)
 
-    def failed_read():
+    async def failed_read():
         raise OSError("cannot read ignored updates")
-
-    monkeypatch.setattr(main, "_ignored_updates", failed_read)
 
     async def run():
         jobs = Jobs(workers=1)
         jobs.attach_loop()
+        monkeypatch.setattr(jobs.store, "ignored_updates", failed_read)
         app = FastAPI()
         app.state.cfg = _cfg(tmp_path)
         app.state.tagger = PicardCompatibleTagger()

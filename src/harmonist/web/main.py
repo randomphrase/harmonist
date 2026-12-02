@@ -490,6 +490,25 @@ def _ignored_updates() -> dict[str, activity_store.IgnoredUpdate]:
         return {}
 
 
+async def _apply_ignored_updates(
+    jobs: background.Jobs,
+) -> dict[str, activity_store.IgnoredUpdate] | None:
+    """Read before admitting writes; None means the pass must stop, never an empty map."""
+    try:
+        return await jobs.store.ignored_updates()
+    except activity_store.StoreUnavailableError as error:
+        # Unlike a listing, a writer cannot assume no updates are ignored.
+        # The log mirror records this outcome in Activity, off the event loop.
+        await jobs.io.run(
+            partial(
+                log.error,
+                "Updates not applied: could not read which updates are ignored",
+                exc_info=error,
+            )
+        )
+        return None
+
+
 def _ignored_artist_updates() -> dict[str, activity_store.IgnoredArtistUpdate]:
     """The user's ignored artist updates (#1078), or an empty map when the store
     cannot answer: falls open, as `_ignored_updates` does and for its reasons."""
@@ -4518,11 +4537,14 @@ def _auto_apply_if_idle(
         return "the library hasn't finished scanning yet"
 
     async def _run() -> None:
+        ignored = await _apply_ignored_updates(scan_runner.jobs)
+        if ignored is None:
+            return
         await auto_apply.apply_due(
             scan_runner.albums(),
             app.state.cfg,
             app.state.tagger,
-            await scan_runner.jobs.io.run(_ignored_updates),
+            ignored,
             io=scan_runner.jobs.io,
             on_processed=_publish_processed,
         )
@@ -4560,11 +4582,14 @@ def _start_bulk_apply(app: FastAPI, chosen: Mapping[str, str | None]) -> str | N
 
     async def _run() -> None:
         try:
-            ignored = await scan_runner.jobs.io.run(_ignored_updates)
+            ignored = await _apply_ignored_updates(scan_runner.jobs)
         except BaseException:
             # The pass has not entered its cleanup scope yet.
             auto_apply.release_claim()
             raise
+        if ignored is None:
+            auto_apply.release_claim()
+            return
         await auto_apply.write_claimed(
             todo,
             chosen,

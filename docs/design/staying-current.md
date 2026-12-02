@@ -425,6 +425,12 @@ the difference is still real. Re-tagging clears the ignore, since there's then
 nothing to wait for. It's stored in `activity.db` rather than the sidecar (see
 [storage](storage.md#activitydb)).
 
+An unreadable bookmark store cannot authorize a write. Automatic and selected
+album Apply stop before writing and report the failure; the next pass or a retry
+can proceed once the store is readable. Listings may still show every update on
+that failure: showing an ignored update is recoverable, whereas applying it
+would discard the user's decision to wait.
+
 **Ignore is about MusicBrainz**, so it isn't offered for an update that only
 brings an album into line with the user's settings: nothing upstream is in
 question, and the remedy is the setting. An ignore that still matches the
