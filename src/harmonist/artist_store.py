@@ -79,7 +79,7 @@ class ArtistStore:
                 # The public constructor runs this connector on its own worker,
                 # including any lazy in-memory initialization, never on the loop.
                 self._connection = await aiosqlite.Connection(
-                    activity_store.open_artist_connection, iter_chunk_size=64
+                    activity_store.open_async_connection, iter_chunk_size=64
                 )
                 self._generation = generation
             return self._connection

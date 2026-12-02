@@ -17,7 +17,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from . import album_writes, async_workers, mb_client
+from . import album_writes, async_workers, cache_store, mb_client
 from .models import Album
 
 log = logging.getLogger(__name__)
@@ -67,6 +67,7 @@ class Jobs:
         self._running: set[Future[None]] = set()
         self._drain: asyncio.Task[None] | None = None
         self.io = async_workers.Workers(workers, "background-files")
+        self.cache = cache_store.CacheStore()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._async_names: set[str] = set()
         self._async_again: dict[str, Callable[[], Coroutine[Any, Any, object]]] = {}
@@ -299,6 +300,7 @@ class Jobs:
         # Their accepted writes still own audit/history and publication, so
         # application resources must outlive those reservations as well.
         await asyncio.to_thread(self.writes.wait_idle)
+        await self.cache.close()
         await self.io.close()
         self._pool.shutdown(wait=False)
         self._write_pool.shutdown(wait=False)

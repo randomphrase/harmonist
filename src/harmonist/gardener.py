@@ -1135,7 +1135,7 @@ async def sweep(
         asked += 1
         try:
             release = await jobs.read(
-                partial(mb_cache.fetch_release_async, mbid, jobs.io, max_age=mb_cache.FRESH)
+                partial(mb_cache.fetch_release_async, mbid, jobs.cache, max_age=mb_cache.FRESH)
             )
         except background.Stopped:
             break  # Shutdown cancelled/refused the read; this is not a failure.
@@ -1715,7 +1715,7 @@ async def _browse_siblings(
         return group
     try:
         releases, total = await jobs.read(
-            lambda: mb_cache.fetch_release_group_editions_async(str(group_id), jobs.io)
+            lambda: mb_cache.fetch_release_group_editions_async(str(group_id), jobs.cache)
         )
     except mb_lookup.MBError:
         log.warning(

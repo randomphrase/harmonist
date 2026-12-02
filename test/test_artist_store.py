@@ -148,7 +148,7 @@ def test_async_store_connection_failure_is_loud_and_does_not_fail_the_lookup(
     monkeypatch.setattr(mb_lookup, "fetch_artist_async", AsyncMock(return_value={"id": "artist"}))
     monkeypatch.setattr(
         activity_store,
-        "open_artist_connection",
+        "open_async_connection",
         Mock(side_effect=sqlite3.OperationalError("locked")),
     )
 

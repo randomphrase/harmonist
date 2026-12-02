@@ -1,7 +1,6 @@
 """Real async archive transport with offline responses and deterministic barriers."""
 
 import asyncio
-import threading
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -18,6 +17,7 @@ from harmonist import (
     background,
     caa_async,
     caa_cache,
+    cache_store,
     cover_art,
     demo,
     formats,
@@ -288,19 +288,17 @@ def test_shutdown_drains_cache_storage_and_activity_before_disposal(tmp_path, mo
         lambda: artwork.FolderCoverPolicy.NEVER,
         lambda: GardenerConfig(artwork_activity_from=artwork.Operation.ADDITION),
     )
-    original = caa_cache._store_front
-    release = threading.Event()
+    original = cache_store.CacheStore.store_cover_art
 
     async def run():
-        entered, closing = asyncio.Event(), asyncio.Event()
-        loop = asyncio.get_running_loop()
+        entered, closing, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
 
-        def store(*args):
-            loop.call_soon_threadsafe(entered.set)
-            assert release.wait(5)
-            return original(*args)
+        async def store(self, *args):
+            entered.set()
+            await asyncio.wait_for(release.wait(), 5)
+            return await original(self, *args)
 
-        monkeypatch.setattr(caa_cache, "_store_front", store)
+        monkeypatch.setattr(cache_store.CacheStore, "store_cover_art", store)
         data = png_bytes(100, 100)
 
         def serve(request):

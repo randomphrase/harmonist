@@ -230,8 +230,27 @@ def _front_query(
     max_age: timedelta | None = None,
     release_only: bool = False,
 ) -> _FrontQuery:
-    """Shared cache policy, entirely off-loop for async callers."""
-    known = stored(mbid, release_only=release_only)
+    return _query_front(
+        mbid,
+        activity_store.cached_cover_art(mbid),
+        release_group_mbid=release_group_mbid,
+        keep_if_wider_than=keep_if_wider_than,
+        max_age=max_age,
+        release_only=release_only,
+    )
+
+
+def _query_front(
+    mbid: str,
+    prior: activity_store.CachedCoverArt | None,
+    *,
+    release_group_mbid: str | None = None,
+    keep_if_wider_than: int | None = None,
+    max_age: timedelta | None = None,
+    release_only: bool = False,
+) -> _FrontQuery:
+    """Shared cache policy and file checks, using one stored observation."""
+    known = None if release_only and prior and prior.from_release_group else prior
     if release_only:
         release_group_mbid = None
     elif release_group_mbid and known and not known.has_art and known.source == "release":
@@ -246,7 +265,6 @@ def _front_query(
             image_url=cover_art.unfetched_winner(mbid, known, keep_if_wider_than),
         )
     # Capture the old digest before a changed listing retires its cached bytes.
-    prior = activity_store.cached_cover_art(mbid)
     if prior is not None and prior.has_art and prior.digest is None:
         prior = replace(prior, digest=cover_art.held_digest(mbid))
     return _FrontQuery(known, prior, release_group_mbid, release_only)
@@ -255,11 +273,17 @@ def _front_query(
 def _store_front(
     mbid: str, query: _FrontQuery, answer: activity_store.CachedCoverArt
 ) -> activity_store.CachedCoverArt:
-    if query.release_only and not answer.has_art:
-        answer = replace(answer, source="release")
-    answer = _with_replaced(query.prior, answer, release_only=query.release_only)
+    answer = _front_answer(query, answer)
     activity_store.store_cover_art(mbid, answer)
     return answer
+
+
+def _front_answer(
+    query: _FrontQuery, answer: activity_store.CachedCoverArt
+) -> activity_store.CachedCoverArt:
+    if query.release_only and not answer.has_art:
+        answer = replace(answer, source="release")
+    return _with_replaced(query.prior, answer, release_only=query.release_only)
 
 
 def _with_replaced(
@@ -367,6 +391,12 @@ def _fresh_listing(
     kind: str, mbid: str, max_age: timedelta | None
 ) -> list[cover_art.Candidate] | None:
     known = activity_store.cached_release(mbid, _listing_key(kind))
+    return _listing_from_cache(known, max_age)
+
+
+def _listing_from_cache(
+    known: activity_store.CachedRelease | None, max_age: timedelta | None
+) -> list[cover_art.Candidate] | None:
     if known is not None and _fresh_since(known.fetched_at, _ttl if max_age is None else max_age):
         return cover_art.parse_listing(known.payload)
     return None

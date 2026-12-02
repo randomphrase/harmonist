@@ -10,8 +10,8 @@ A *separate* store, not sidecar fields — consistent with sidecar-minimalism.
 
 Thread-safe: the sync / reconcile / scan runners append from worker threads while
 request handlers read. Synchronous callers share a locked connection; the artist
-runtime has an aiosqlite-owned connection to the same database. File-backed stores
-use WAL mode so a reader never blocks a writer at the SQLite level.
+runtime and async provider caches own aiosqlite connections to the same database.
+File-backed stores use WAL mode so a reader never blocks a writer at the SQLite level.
 
 Until `init()` points it at a file (done once at app start), the store falls back to
 an in-memory database so `record()` still works in unit tests and non-web contexts —
@@ -717,14 +717,14 @@ def generation() -> int:
     return _generation
 
 
-def open_artist_connection() -> sqlite3.Connection:
+def open_async_connection() -> sqlite3.Connection:
     """Connect on aiosqlite's worker to the already-initialized store (#1045).
 
     Initialization owns migrations and downgrade fallback. Using its actual
-    target keeps async artist observations in that same store even in demo mode
-    or after a failed disk open. The artist runtime closes this connection before
-    the next app can replace the store, and reconnects when Reset demo replaces it
-    under a running app (#1054); it never owns the synchronous connection.
+    target keeps async observations in that same store even in demo mode or after
+    a failed disk open. Each async owner drains and closes its own connection,
+    and reconnects when Reset demo replaces the store under a running app;
+    it never owns the synchronous connection.
     """
     with _LOCK:
         _ensure()
@@ -1325,6 +1325,19 @@ class CachedCoverArt:
         return self.image_url is not None
 
 
+COVER_ART_SELECT = (
+    "SELECT fetched_at, etag, image_url, width, height, length, mime, source, "
+    "digest, replaced_url, replaced_digest, replaced_width, replaced_height, "
+    "replaced_length FROM caa_cache WHERE mbid = ?"
+)
+COVER_ART_UPSERT = (
+    "INSERT OR REPLACE INTO caa_cache "
+    "(mbid, fetched_at, etag, image_url, width, height, length, mime, source, "
+    "digest, replaced_url, replaced_digest, replaced_width, replaced_height, "
+    "replaced_length) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+)
+
+
 def cached_cover_art(mbid: str) -> CachedCoverArt | None:
     """The stored Cover Art Archive answer for `mbid`, or None if never asked.
 
@@ -1335,15 +1348,15 @@ def cached_cover_art(mbid: str) -> CachedCoverArt | None:
     try:
         with _LOCK:
             conn = _ensure()
-            row = conn.execute(
-                "SELECT fetched_at, etag, image_url, width, height, length, mime, source, "
-                "digest, replaced_url, replaced_digest, replaced_width, replaced_height, "
-                "replaced_length FROM caa_cache WHERE mbid = ?",
-                (mbid,),
-            ).fetchone()
+            row = conn.execute(COVER_ART_SELECT, (mbid,)).fetchone()
     except sqlite3.Error:
         log.exception("activity_store cached_cover_art failed", extra=_QUIET_MIRROR)
         return None
+    return cover_art_from_row(row)
+
+
+def cover_art_from_row(row: tuple[Any, ...] | sqlite3.Row | None) -> CachedCoverArt | None:
+    """One representation for synchronous and aiosqlite cache readers."""
     if row is None:
         return None
     (
@@ -1390,37 +1403,34 @@ def cached_cover_art(mbid: str) -> CachedCoverArt | None:
 def store_cover_art(mbid: str, answer: CachedCoverArt) -> None:
     """Remember what the archive said. REPLACEs, so re-asking overwrites —
     which is why the caller carries `replaced` forward (`caa_cache.front`)."""
-    replaced = answer.replaced
     try:
         with _LOCK:
             conn = _ensure()
-            conn.execute(
-                "INSERT OR REPLACE INTO caa_cache "
-                "(mbid, fetched_at, etag, image_url, width, height, length, mime, source, "
-                "digest, replaced_url, replaced_digest, replaced_width, replaced_height, "
-                "replaced_length) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    mbid,
-                    answer.fetched_at.isoformat(),
-                    answer.etag,
-                    answer.image_url,
-                    answer.width,
-                    answer.height,
-                    answer.length,
-                    answer.mime,
-                    answer.source,
-                    answer.digest,
-                    replaced.image_url if replaced else None,
-                    replaced.digest if replaced else None,
-                    replaced.width if replaced else None,
-                    replaced.height if replaced else None,
-                    replaced.length if replaced else None,
-                ),
-            )
+            conn.execute(COVER_ART_UPSERT, cover_art_parameters(mbid, answer))
             conn.commit()
     except sqlite3.Error:
         log.exception("activity_store store_cover_art failed", extra=_QUIET_MIRROR)
+
+
+def cover_art_parameters(mbid: str, answer: CachedCoverArt) -> tuple[Any, ...]:
+    replaced = answer.replaced
+    return (
+        mbid,
+        answer.fetched_at.isoformat(),
+        answer.etag,
+        answer.image_url,
+        answer.width,
+        answer.height,
+        answer.length,
+        answer.mime,
+        answer.source,
+        answer.digest,
+        replaced.image_url if replaced else None,
+        replaced.digest if replaced else None,
+        replaced.width if replaced else None,
+        replaced.height if replaced else None,
+        replaced.length if replaced else None,
+    )
 
 
 def already_discovered(album_ids: list[str]) -> set[str]:
@@ -1675,6 +1685,12 @@ class CachedRelease:
     fetched_at: datetime
 
 
+RELEASE_SELECT = "SELECT payload, fetched_at FROM mb_release_cache WHERE mbid = ? AND inc = ?"
+RELEASE_UPSERT = (
+    "INSERT OR REPLACE INTO mb_release_cache (mbid, inc, fetched_at, payload) VALUES (?, ?, ?, ?)"
+)
+
+
 def cached_release(mbid: str, inc: str) -> CachedRelease | None:
     """The cached payload for this (release, includes) pair, or None if there
     isn't one.
@@ -1695,10 +1711,7 @@ def cached_release(mbid: str, inc: str) -> CachedRelease | None:
     try:
         with _LOCK:
             conn = _ensure()
-            row = conn.execute(
-                "SELECT payload, fetched_at FROM mb_release_cache WHERE mbid = ? AND inc = ?",
-                (mbid, inc),
-            ).fetchone()
+            row = conn.execute(RELEASE_SELECT, (mbid, inc)).fetchone()
     except sqlite3.Error:
         log.exception(
             "activity_store cached_release(%s) failed — falling back to a live "
@@ -1707,6 +1720,11 @@ def cached_release(mbid: str, inc: str) -> CachedRelease | None:
             extra=_QUIET_MIRROR,
         )
         return None
+    return release_from_row(mbid, row)
+
+
+def release_from_row(mbid: str, row: tuple[Any, ...] | sqlite3.Row | None) -> CachedRelease | None:
+    """Decode a cache answer with the same loud fallback for either connection."""
     if row is None:
         return None
     blob, stamp = row
@@ -1752,11 +1770,7 @@ def store_release(mbid: str, inc: str, payload: Mapping[str, Any]) -> None:
     try:
         with _LOCK:
             conn = _ensure()
-            conn.execute(
-                "INSERT OR REPLACE INTO mb_release_cache (mbid, inc, fetched_at, payload) "
-                "VALUES (?, ?, ?, ?)",
-                (mbid, inc, datetime.now(UTC).isoformat(), blob),
-            )
+            conn.execute(RELEASE_UPSERT, (mbid, inc, datetime.now(UTC).isoformat(), blob))
             conn.commit()
     except sqlite3.Error:
         log.exception(

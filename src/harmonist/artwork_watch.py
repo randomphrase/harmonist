@@ -66,7 +66,7 @@ async def check_async(mbid: str, archive: caa_async.Archive) -> None:
     scope = await archive.jobs.io.run(partial(sources, mbid))
     if len(scope) < 2:
         release = await archive.jobs.read(
-            partial(mb_cache.fetch_release_async, mbid, archive.jobs.io, max_age=mb_cache.FRESH)
+            partial(mb_cache.fetch_release_async, mbid, archive.jobs.cache, max_age=mb_cache.FRESH)
         )
         scope = await archive.jobs.io.run(partial(sources, mbid))
         if release.get("id") != mbid or len(scope) < 2:
