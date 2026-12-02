@@ -36,6 +36,7 @@ from typing import Annotated, Any, Literal, Protocol, get_args
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 
 from fastapi import (
+    Depends,
     FastAPI,
     File,
     Form,
@@ -1843,12 +1844,27 @@ def _update_ignore_oob(request: Request, album: Album, *, ignored: bool) -> str:
     return template.render(_ctx(request, album=album, update_ignored=ignored, oob=True))
 
 
-def _update_check_ctx(request: Request) -> dict[str, Any]:
+async def _update_check_times(request: Request) -> dict[str, datetime] | None:
+    """Read before entering a synchronous Settings renderer or save handler.
+
+    Those handlers still own unrelated filesystem work. Their status query
+    awaits the application's connection without occupying a request/file worker.
+    """
+    try:
+        return await mb_cache.fetch_times_async(request.app.state.scan_runner.jobs.store)
+    except activity_store.StoreUnavailableError:
+        # Logged by the store. Keep the page usable and the status poll alive.
+        return None
+
+
+def _update_check_ctx(request: Request, times: Mapping[str, datetime] | None) -> dict[str, Any]:
     """What the background check's status line reads (#623): the pass's counts
-    and schedule, and why a batch would not start now. One database read."""
+    and schedule, and why a batch would not start now. No I/O."""
     state = request.app.state
     return {
-        "update_status": gardener.status(state.scan_runner.albums()),
+        "update_status": (
+            gardener.status(state.scan_runner.albums(), times=times) if times is not None else None
+        ),
         "update_wait": _update_check_waiting(
             request.app, state.sync_runner, state.reconcile_runner, state.scan_runner
         ),
@@ -7204,7 +7220,13 @@ def _register_routes(app: FastAPI) -> None:
         ctx = _ctx(request, app_version=_app_version(), git_sha=_git_sha(), credits=_credits())
         return _templates(request).TemplateResponse(request, "about.html", ctx)
 
-    def _settings_ctx(request: Request, cfg: config_mod.Config, **extra: Any) -> dict[str, Any]:
+    def _settings_ctx(
+        request: Request,
+        cfg: config_mod.Config,
+        *,
+        update_times: Mapping[str, datetime] | None,
+        **extra: Any,
+    ) -> dict[str, Any]:
         """The settings page's context, in one place.
 
         Three routes render this template — the page, a save, and a rejected
@@ -7236,15 +7258,18 @@ def _register_routes(app: FastAPI) -> None:
                 op: artwork_updates.records(op, cfg.gardener.artwork_activity_from)
                 for op in artwork_updates.ORDER
             },
-            **_update_check_ctx(request),
+            **_update_check_ctx(request, update_times),
             **extra,
         )
 
     @app.get("/settings", response_class=HTMLResponse)
-    def settings_page(request: Request) -> Response:
+    def settings_page(
+        request: Request,
+        update_times: Annotated[dict[str, datetime] | None, Depends(_update_check_times)],
+    ) -> Response:
         cfg: config_mod.Config = request.app.state.cfg
         return _templates(request).TemplateResponse(
-            request, "settings.html", _settings_ctx(request, cfg)
+            request, "settings.html", _settings_ctx(request, cfg, update_times=update_times)
         )
 
     @app.post("/settings/erase-sidecars", response_class=HTMLResponse)
@@ -7277,6 +7302,7 @@ def _register_routes(app: FastAPI) -> None:
     @app.post("/settings", response_class=HTMLResponse)
     def settings_save(
         request: Request,
+        update_times: Annotated[dict[str, datetime] | None, Depends(_update_check_times)],
         download_format: str = Form(...),
         max_downloads_per_sync: int = Form(...),
         user_agent: str = Form(...),
@@ -7375,7 +7401,9 @@ def _register_routes(app: FastAPI) -> None:
             )
         except (PydanticValidationError, ValueError) as e:
             return _templates(request).TemplateResponse(
-                request, "settings.html", _settings_ctx(request, cfg, error=str(e))
+                request,
+                "settings.html",
+                _settings_ctx(request, cfg, update_times=update_times, error=str(e)),
             )
 
         config_mod.write_settings(
@@ -7445,11 +7473,16 @@ def _register_routes(app: FastAPI) -> None:
         activity.info("Settings updated")
 
         return _templates(request).TemplateResponse(
-            request, "settings.html", _settings_ctx(request, new_cfg, saved=True)
+            request,
+            "settings.html",
+            _settings_ctx(request, new_cfg, update_times=update_times, saved=True),
         )
 
     @app.get("/settings/update-check", response_class=HTMLResponse)
-    def update_check_status(request: Request) -> Response:
+    async def update_check_status(
+        request: Request,
+        update_times: Annotated[dict[str, datetime] | None, Depends(_update_check_times)],
+    ) -> Response:
         """The background check's status line, which polls this (#623).
 
         It replaced **Check now**, which ran one ordinary batch — a couple of
@@ -7460,8 +7493,10 @@ def _register_routes(app: FastAPI) -> None:
 
         Read-only: one database read for the counts, and no request.
         """
-        return _templates(request).TemplateResponse(
-            request, "partials/_update_check.html", _ctx(request, **_update_check_ctx(request))
+        context = _ctx(request, **_update_check_ctx(request, update_times))
+        # Template loading can read files; only rendering needs a worker.
+        return await run_in_threadpool(
+            _templates(request).TemplateResponse, request, "partials/_update_check.html", context
         )
 
     @app.get("/sync/status")

@@ -6,10 +6,13 @@
    Rendered inline by settings.html, and by GET /settings/update-check, which the
    line polls so the counts and the countdown stay current while the page is
    open. Nothing is rendered while the check is off: the level already says so. #}
-{% if cfg.gardener.level != 'off' and update_status %}
-{% set s = update_status %}
+{% if cfg.gardener.level != 'off' %}
 <p id="update-check-status" class="text-xs text-muted hx-poll"
    hx-get="/settings/update-check" hx-trigger="every 60s" hx-swap="outerHTML">
+    {% if update_status is none %}
+    Update-check status unavailable. Retrying automatically.
+    {% else %}
+    {% set s = update_status %}
     {{ s.checked }} of {{ s.matched }} albums checked for tag updates in the last week{% if s.due %}, {{ s.due }} waiting{% endif %}.
     {% if update_wait == 'running' %}
     Checking a batch now.
@@ -20,6 +23,7 @@
     {% else %}
         {% if s.backing_off %}MusicBrainz isn't answering, so each batch stops at its first failure.{% endif %}
         {% if s.next_pass %}Next batch {{ until(s.next_pass) }}.{% endif %}
+    {% endif %}
     {% endif %}
 </p>
 {% endif %}

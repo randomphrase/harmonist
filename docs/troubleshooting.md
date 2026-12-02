@@ -29,6 +29,7 @@ what to do. For the ideas behind the answers, see
   [release has more tracks](#applying-an-update-says-the-release-has-more-tracks-than-my-files) ·
   [unwanted update](#i-dont-want-an-update-harmonist-is-offering) ·
   [ignored updates unavailable](#activity-says-ignored-updates-could-not-be-read) ·
+  [update-check status unavailable](#settings-says-update-check-status-unavailable) ·
   [everything has an update](#almost-every-album-shows-update-available) ·
   [composer disappeared](#a-composer-disappeared-after-an-update) ·
   [artwork in Plex/Navidrome](#plex-or-navidrome-shows-no-cover-or-the-wrong-one) ·
@@ -352,6 +353,16 @@ Check the server log for the database error and whether the configured config
 directory is accessible. Once the database is readable, automatic Apply can
 proceed on its next pass, or you can retry the Inbox selection. Library listings
 remain available and may include ignored updates while that read is failing.
+
+### Settings says update-check status unavailable
+
+The check's stored timestamps could not be read from `activity.db`, so the
+number of recently checked albums is unknown. Settings remains usable, and
+the status line retries automatically every minute.
+
+Check the server log for the database error and whether the configured config
+directory is accessible. This message describes the local history read; it
+does not establish whether MusicBrainz is reachable.
 
 ### Almost every album shows Update available
 

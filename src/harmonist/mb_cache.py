@@ -398,23 +398,11 @@ def fetched_at(mbid: str) -> datetime | None:
     return None if cached is None else cached.fetched_at
 
 
-def fetch_times() -> dict[str, datetime]:
-    """`fetched_at` for every release this install has fetched, in one query.
-
-    What the background pass schedules off (#270): it wants the stalest albums
-    first, which is a question about the whole table rather than about one
-    album, and asking `fetched_at` per album would parse a release payload each
-    time to reach a timestamp beside it.
-
-    Keyed by the id the release ACTUALLY has, because that is how the rows are
-    keyed (#268) — so an album whose release has been merged away has no entry
-    here even though it has been fetched, and reads as never-asked. That is the
-    caller's problem to solve rather than this function's to hide: see
-    `gardener._asked`.
-    """
-    return activity_store.release_fetch_times(_key(mb_lookup.RELEASE_INCLUDES))
-
-
 async def fetch_times_async(store: JobStore) -> dict[str, datetime]:
-    """The same scheduling clock as `fetch_times`, on the pass owner's connection."""
+    """Release timestamps only, on the application owner's connection.
+
+    Keyed by the release's canonical ID. The gardener's merged-ID cooldown
+    handles files still carrying an old ID. Unavailable reads raise so status
+    displays can distinguish failure from a genuinely empty history.
+    """
     return await store.release_fetch_times(_key(mb_lookup.RELEASE_INCLUDES))

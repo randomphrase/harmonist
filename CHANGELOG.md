@@ -51,6 +51,7 @@ versions follow [semantic versioning](https://semver.org).
 
 ### Fixed
 
+- Settings reports unavailable update-check status when its history cannot be read, and retries automatically (#1109).
 - The track list marks a tag that a re-tag would remove from a track, which it showed as if it matched (#1103).
 - Automatic and bulk album Apply stop without writing when ignored updates cannot be read, and report the failure in Activity (#1104).
 - Background artwork checks no longer announce updates judged against albums or settings that changed during the check (#1089).

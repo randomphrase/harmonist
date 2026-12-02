@@ -898,11 +898,14 @@ class SweepStatus:
         return self.matched - self.due
 
 
-def status(albums: Sequence[Album], *, now: datetime | None = None) -> SweepStatus:
-    """Counts from the same stored fetch times the pass schedules off: one
-    database read, no MusicBrainz request."""
+def status(
+    albums: Sequence[Album], *, times: Mapping[str, datetime], now: datetime | None = None
+) -> SweepStatus:
+    """Derive counts from a timestamp snapshot using the pass's scheduling rules."""
     now = now or datetime.now(UTC)
-    due = sum(len(group) for _, group in _due(albums, recheck_after=RECHECK_AFTER, now=now))
+    due = sum(
+        len(group) for _, group in _due(albums, times=times, recheck_after=RECHECK_AFTER, now=now)
+    )
     matched = sum(1 for a in albums if a.sidecar is not None and a.sidecar.mb_release_id)
     return SweepStatus(
         matched=matched,
@@ -1064,7 +1067,12 @@ async def sweep(
     """
     global _consecutive_failures
     now = datetime.now(UTC)
-    times = await mb_cache.fetch_times_async(jobs.store)
+    try:
+        times = await mb_cache.fetch_times_async(jobs.store)
+    except activity_store.StoreUnavailableError:
+        # The store logged the failure. Unknown dates make albums due under
+        # this pass's existing budget; a status display must not use this fallback.
+        times = {}
     artist_times = (
         await jobs.store.artist_fetch_times() if artists is not None and artists.ids else {}
     )
@@ -1445,7 +1453,11 @@ def _record_updates(
 
 
 def _due(
-    albums: Sequence[Album], *, recheck_after: timedelta, now: datetime
+    albums: Sequence[Album],
+    *,
+    times: Mapping[str, datetime],
+    recheck_after: timedelta,
+    now: datetime,
 ) -> list[tuple[str, list[Album]]]:
     """The releases worth asking about, stalest first, grouped by release id.
 
@@ -1462,7 +1474,7 @@ def _due(
     queue = _queue(
         albums,
         frozenset(),
-        times=mb_cache.fetch_times(),
+        times=times,
         artist_times={},
         recheck_after=recheck_after,
         now=now,

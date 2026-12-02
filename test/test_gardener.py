@@ -1942,13 +1942,14 @@ def test_status_counts_what_the_pass_would_ask_about(tmp_path):
     next_pass = datetime.now(UTC) + timedelta(minutes=4)
     gardener.note_next_pass(next_pass)
 
-    status = gardener.status([fresh, stale, never])
+    times = activity_store.release_fetch_times(_inc())
+    status = gardener.status([fresh, stale, never], times=times)
 
     assert (status.matched, status.due, status.checked) == (3, 2, 1)
     assert status.next_pass == next_pass
     assert status.backing_off is False
     gardener._consecutive_failures = gardener._GIVE_UP_AFTER
-    assert gardener.status([fresh]).backing_off is True
+    assert gardener.status([fresh], times=times).backing_off is True
 
 
 def test_an_album_musicbrainz_was_never_asked_about_goes_first(tmp_path, monkeypatch):

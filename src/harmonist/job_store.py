@@ -50,7 +50,7 @@ class JobStore:
             raise activity_store.StoreUnavailableError("could not read ignored updates") from exc
 
     async def release_fetch_times(self, inc: str) -> dict[str, datetime]:
-        """Scheduling timestamps only; no release payloads are loaded."""
+        """Strict timestamp snapshot; callers choose how to handle an unavailable read."""
 
         async def read(conn: aiosqlite.Connection) -> dict[str, datetime]:
             async with conn.execute(activity_store.RELEASE_FETCH_TIMES_SELECT, (inc,)) as cursor:
@@ -58,14 +58,11 @@ class JobStore:
 
         try:
             return await self._db.run(read)
-        except sqlite3.Error:
-            # Unknown dates make items due, under the existing per-tick budget.
-            log.exception(
-                "job_store release_fetch_times() failed — the background update "
-                "check will treat every album as due",
-                extra=_LOG_ONLY,
-            )
-            return {}
+        except sqlite3.Error as exc:
+            log.exception("job_store release_fetch_times() failed", extra=_LOG_ONLY)
+            raise activity_store.StoreUnavailableError(
+                "could not read release fetch times"
+            ) from exc
 
     async def artist_fetch_times(self) -> dict[str, datetime]:
         """Artist timestamps share the release check's queue and connection.
