@@ -572,7 +572,9 @@ def test_cancelled_request_drains_a_queued_sqlite_observation_before_its_write(
         release = threading.Event()
         work = artist_work.ArtistWork()
         app.state.artist_work = work
-        conn = await work.store._connect()
+        await work.store.cached_artist(MBID)
+        conn = work.store._db._connection
+        assert conn is not None
 
         def hold():
             loop.call_soon_threadsafe(entered.set)

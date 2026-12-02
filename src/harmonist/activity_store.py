@@ -562,7 +562,7 @@ def current_action() -> str | None:
     return _current_action.get()
 
 
-#: The columns every event query selects, in the order `_event` unpacks them.
+#: The columns every event query selects, in the order `event_from_row` unpacks them.
 #: One definition rather than four copies of the same list: the id was added
 #: for #86's history join, and adding it to three of four call sites would have
 #: been an unpleasant way to find out which one was missed.
@@ -594,7 +594,7 @@ class StoredEvent:
     artist_label: str | None = None
 
 
-def _event(row: tuple[Any, ...]) -> StoredEvent:
+def event_from_row(row: tuple[Any, ...] | sqlite3.Row) -> StoredEvent:
     """One `_EVENT_COLUMNS` row as a StoredEvent."""
     row_id, ts, level, src, msg, album_id, label, action_id, artist_id, artist_label = row
     return StoredEvent(
@@ -967,6 +967,14 @@ def record_nfo_changes(
         return False
 
 
+def nfo_changes_query(event_ids: Sequence[int]) -> str:
+    placeholders = ",".join("?" * len(event_ids))
+    return (
+        "SELECT event_id, file, key_before, changes, sources, picture "
+        f"FROM nfo_changes WHERE event_id IN ({placeholders})"
+    )
+
+
 def nfo_changes_for(event_ids: Sequence[int]) -> dict[int, NfoChanges]:
     """The stored NFO write detail for `event_ids`, keyed by event id.
 
@@ -977,18 +985,21 @@ def nfo_changes_for(event_ids: Sequence[int]) -> dict[int, NfoChanges]:
     """
     if not event_ids:
         return {}
-    placeholders = ",".join("?" * len(event_ids))
     try:
         with _LOCK:
             conn = _ensure()
             rows = conn.execute(
-                "SELECT event_id, file, key_before, changes, sources, picture "
-                f"FROM nfo_changes WHERE event_id IN ({placeholders})",
+                nfo_changes_query(event_ids),
                 list(event_ids),
             ).fetchall()
     except sqlite3.Error as exc:
         log.exception("activity_store nfo_changes_for failed", extra=_QUIET_MIRROR)
         raise StoreUnavailableError("could not read the artist NFO changes") from exc
+    return nfo_changes_from_rows(rows)
+
+
+def nfo_changes_from_rows(rows: Iterable[Sequence[Any]]) -> dict[int, NfoChanges]:
+    """One representation for synchronous history and async provenance reads."""
     out: dict[int, NfoChanges] = {}
     for event_id, file, key_before, payload, sourced, pictured in rows:
         try:
@@ -1043,6 +1054,14 @@ def _nfo_sources(event_id: int, sourced: str | None) -> dict[str, dict[str, str]
     }
 
 
+ARTIST_HISTORY_SELECT = (
+    f"SELECT {_EVENT_COLUMNS} FROM events WHERE artist_id = ? OR action_id IN ("
+    "SELECT e.action_id FROM nfo_changes n JOIN events e ON e.id = n.event_id "
+    "WHERE n.key_before = ? AND e.action_id IS NOT NULL"
+    ") ORDER BY id DESC LIMIT ?"
+)
+
+
 def artist_history(key: str, limit: int = 200) -> list[StoredEvent]:
     """Everything recorded about one artist page, newest first (#981).
 
@@ -1053,20 +1072,14 @@ def artist_history(key: str, limit: int = 200) -> list[StoredEvent]:
     Raises `StoreUnavailableError`, as `album_history` does, so the page can say
     "unavailable" rather than "nothing recorded".
     """
-    q = (
-        f"SELECT {_EVENT_COLUMNS} FROM events WHERE artist_id = ? OR action_id IN ("
-        "SELECT e.action_id FROM nfo_changes n JOIN events e ON e.id = n.event_id "
-        "WHERE n.key_before = ? AND e.action_id IS NOT NULL"
-        ") ORDER BY id DESC LIMIT ?"
-    )
     try:
         with _LOCK:
             conn = _ensure()
-            rows = conn.execute(q, (key, key, limit)).fetchall()
+            rows = conn.execute(ARTIST_HISTORY_SELECT, (key, key, limit)).fetchall()
     except sqlite3.Error as exc:
         log.exception("activity_store artist_history(%s) failed", key, extra=_QUIET_MIRROR)
         raise StoreUnavailableError("could not read this artist's history") from exc
-    return [_event(row) for row in rows]
+    return [event_from_row(row) for row in rows]
 
 
 def artist_successors(key: str, *, max_hops: int = 20) -> list[str]:
@@ -1142,7 +1155,7 @@ def recent(
             "activity_store recent() failed — the feed cannot be read", extra=_QUIET_MIRROR
         )
         raise StoreUnavailableError("could not read the activity store") from exc
-    return [_event(row) for row in rows]
+    return [event_from_row(row) for row in rows]
 
 
 def version() -> str:
@@ -1487,7 +1500,7 @@ def audit_by_action(action_ids: list[str]) -> dict[str, list[StoredEvent]]:
         raise StoreUnavailableError("could not read the audit detail") from exc
     out: dict[str, list[StoredEvent]] = {}
     for row in rows:
-        event = _event(row)
+        event = event_from_row(row)
         # action_id can't be None here — the WHERE clause matched it against a
         # supplied id — but mypy doesn't know that, and the key must be a str.
         assert event.action_id is not None
@@ -1523,7 +1536,7 @@ def audit_without_action(since: datetime, limit: int = 200) -> list[StoredEvent]
     except sqlite3.Error as exc:
         log.exception("activity_store audit_without_action() failed", extra=_QUIET_MIRROR)
         raise StoreUnavailableError("could not read the unscoped audit rows") from exc
-    return [_event(row) for row in rows]
+    return [event_from_row(row) for row in rows]
 
 
 def record_alias(old_id: str, new_id: str) -> None:
@@ -1636,7 +1649,7 @@ def album_history(
     except sqlite3.Error as exc:
         log.exception("activity_store album_history(%s) failed", album_id, extra=_QUIET_MIRROR)
         raise StoreUnavailableError("could not read this album's history") from exc
-    return [_event(row) for row in rows]
+    return [event_from_row(row) for row in rows]
 
 
 def _alias_ancestors(album_id: str, *, max_hops: int = 20) -> list[str]:
@@ -1796,6 +1809,9 @@ class CachedArtist:
     picture: dict[str, Any] | None = None
 
 
+ARTIST_SELECT = "SELECT payload, fetched_at, biography, picture FROM mb_artist_cache WHERE mbid = ?"
+
+
 def cached_artist(mbid: str) -> CachedArtist | None:
     """The stored answer for the artist `mbid`, or None if it was never read.
 
@@ -1808,15 +1824,11 @@ def cached_artist(mbid: str) -> CachedArtist | None:
     try:
         with _LOCK:
             conn = _ensure()
-            row = conn.execute(
-                "SELECT payload, fetched_at, biography, picture "
-                "FROM mb_artist_cache WHERE mbid = ?",
-                (mbid,),
-            ).fetchone()
+            row = conn.execute(ARTIST_SELECT, (mbid,)).fetchone()
     except sqlite3.Error as exc:
         log.exception("activity_store cached_artist(%s) failed", mbid, extra=_QUIET_MIRROR)
         raise StoreUnavailableError("could not read the stored artist") from exc
-    return None if row is None else _cached_artist(mbid, row)
+    return artist_from_row(mbid, row)
 
 
 def cached_artists(mbids: Iterable[str]) -> dict[str, CachedArtist]:
@@ -1836,7 +1848,7 @@ def cached_artists(mbids: Iterable[str]) -> dict[str, CachedArtist]:
                     chunk,
                 ).fetchall()
                 for mbid, *row in rows:
-                    if (cached := _cached_artist(mbid, row)) is not None:
+                    if (cached := artist_from_row(mbid, row)) is not None:
                         found[mbid] = cached
     except sqlite3.Error as exc:
         log.exception("activity_store cached_artists failed", extra=_QUIET_MIRROR)
@@ -1844,7 +1856,10 @@ def cached_artists(mbids: Iterable[str]) -> dict[str, CachedArtist]:
     return found
 
 
-def _cached_artist(mbid: str, row: Sequence[Any]) -> CachedArtist | None:
+def artist_from_row(mbid: str, row: Sequence[Any] | None) -> CachedArtist | None:
+    """Decode a stored artist identically for sync and async readers."""
+    if row is None:
+        return None
     blob, stamp, lookup, pictured = row
     try:
         payload = json.loads(blob)

@@ -115,7 +115,7 @@ from harmonist import retag as retag_mod
 from harmonist import sidecar as sidecar_mod
 from harmonist import tagger as tagger_mod
 from harmonist.activity_store import Level
-from harmonist.artist_store import ArtistRead
+from harmonist.artist_store import ArtistRead, ArtistStore
 from harmonist.bandcamp_hook import HarmonistSyncer, album_slug
 from harmonist.formats import owned
 from harmonist.match import Ranking, match_releases
@@ -3635,7 +3635,7 @@ async def _observe_artist(
     """
     async with asyncio.timeout_at(deadline):
         profiles = await work.io.run(lambda: _artist_profiles(runner, mbid))
-        before, credits = await work.io.run(lambda: _baseline(mbid, profiles))
+        before, credits = await _baseline(work.store, mbid, profiles)
         read = await mb_cache.fetch_artist_async(mbid, work.store)
     answer = read.payload
     lookup: Mapping[str, Any] | None = before.biography if before is not None else None
@@ -3678,17 +3678,9 @@ async def _current_artist_news(
     either provider again. An obsolete MB read never claims news (#1082).
     """
 
-    def inputs() -> tuple[
-        tuple[artist_nfo.Profile, ...],
-        activity_store.CachedArtist | None,
-        dict[Path, nfo_history.Credit | None],
-    ]:
-        profiles = _artist_profiles(runner, mbid)
-        after, credits = _baseline(mbid, profiles)
-        return profiles, after, credits
-
     while True:
-        profiles, after, credits = await work.io.run(inputs)
+        profiles = await work.io.run(lambda: _artist_profiles(runner, mbid))
+        after, credits = await _baseline(work.store, mbid, profiles)
         if not read.matches(after) or not work.store.current(read):
             return None
         assert after is not None
@@ -3699,8 +3691,8 @@ async def _current_artist_news(
             return news
 
 
-def _baseline(
-    mbid: str, profiles: Sequence[artist_nfo.Profile]
+async def _baseline(
+    store: ArtistStore, mbid: str, profiles: Sequence[artist_nfo.Profile]
 ) -> tuple[activity_store.CachedArtist | None, dict[Path, nfo_history.Credit | None]]:
     """What a read is judged against: the answer stored for `mbid` before it,
     with the biography lookup kept beside it, and whose biography each of
@@ -3708,7 +3700,7 @@ def _baseline(
     where History says Harmonist wrote it, so this is read for every file with
     a biography, though few have Harmonist's."""
     try:
-        stored = mb_cache.stored_artist(mbid)
+        stored = await store.cached_artist(mbid)
     except activity_store.StoreUnavailableError:
         # The store has logged it. Without a baseline nothing is news, which
         # is the direction an update check fails in: under-reporting.
@@ -3717,7 +3709,7 @@ def _baseline(
     for profile in profiles:
         biography = dict(profile.held or ()).get("biography")
         try:
-            credits[profile.path] = nfo_history.biography_credit(profile.key, biography)
+            credits[profile.path] = await store.biography_credit(profile.key, biography)
         except activity_store.StoreUnavailableError:
             # Logged by the store. A biography nobody can say is Harmonist's
             # isn't replaced, so the replacement waits for History to be
@@ -3987,17 +3979,19 @@ def _artist_selection_writer(
     return write
 
 
-def _artist_due(request: Request, artist_key: str) -> str | None:
+async def _artist_due(
+    request: Request, artist_key: str, work: artist_work.ArtistWork
+) -> str | None:
     """The ID an artist page's read behind it should ask about (#1054): the page's
     identified artist, while its stored answer is missing or past the TTL.
     None once it isn't, so a second read inside the TTL asks nobody, and None
     where the store can't say, as the page then has no date to judge."""
-    inventory = _nfo_inventory(request)
+    inventory = await work.io.run(lambda: _nfo_inventory(request))
     profile = inventory.for_artist(artists.page_key(artist_key)).profile
     if profile is None or profile.mbid is None:
         return None
     try:
-        due = mb_cache.artist_due(profile.mbid)
+        due = await mb_cache.artist_due_async(profile.mbid, work.store)
     except activity_store.StoreUnavailableError:
         return None
     return profile.mbid if due else None
@@ -4008,7 +4002,7 @@ async def _shared_artist_read(
     mbid: str,
     runner: ScanRunner,
     *,
-    due: Callable[[], bool] | None,
+    due: Callable[[], Awaitable[bool]] | None,
     announce: bool,
     asking: artist_fill.Asking,
 ) -> artist_updates.News | None:
@@ -4043,7 +4037,7 @@ async def _shared_artist_read(
         deadline = asyncio.get_running_loop().time() + artist_work.LOOKUP_SECONDS
         if due is not None:
             async with asyncio.timeout_at(deadline):
-                if not await work.io.run(due):
+                if not await due():
                     return
         _answer, _looked, news = await _observe_artist(
             work, mbid, runner, asking=asking, deadline=deadline, ask=False
@@ -4110,7 +4104,7 @@ async def _check_artist(request: Request, artist_key: str) -> str | None:
     mbid: str | None = None
     async with _artist_runtime(request) as work:
         try:
-            due = await work.io.run(lambda: _artist_due(request, artist_key))
+            due = await _artist_due(request, artist_key, work)
             if due is None:
                 return None
             mbid = due
@@ -4121,7 +4115,7 @@ async def _check_artist(request: Request, artist_key: str) -> str | None:
                 request.app.state.scan_runner,
                 # Another reader may have finished between this page's due
                 # check and the shared read's admission.
-                due=lambda: mb_cache.artist_due(asked),
+                due=lambda: mb_cache.artist_due_async(asked, work.store),
                 announce=True,
                 asking=_asking(request.app.state.cfg),
             )

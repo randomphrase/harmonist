@@ -91,15 +91,19 @@ belongs in a music folder.
 
 Async provider caches, artist lookups and synchronous file writers share that
 database. Separate connections let a SQLite wait release the request's event loop
-without holding a file or MusicBrainz worker. They also share the same RAM-only database in
-demo mode or after startup falls back from an unavailable store: an observation
-written into a private second database would be invisible to the page reading
-it. Accepted work finishes before its async connection closes, keeping lookup
+without holding a file or MusicBrainz worker. They also share the same RAM-only
+database in demo mode or after startup falls back from an unavailable store: an
+observation written into a private second database would be invisible to the page
+reading it. Accepted work finishes before its async connection closes, keeping lookup
 notes and the write they explain together through request cancellation.
-Cache operations also remain owned while their connection opens or SQLite waits
-for another writer. Cancelling the caller cannot turn a queued write into an
-unowned task or let shutdown close its connection early. Keeping these waits
+Artist observations and cache operations remain owned while their connection
+opens or SQLite waits for another writer. Cancelling the caller cannot turn a
+queued write into an unowned task or let shutdown close its connection early. Keeping these waits
 out of the file pool leaves its capacity available for NAS and image work.
+Biography provenance used by an async artist read follows the same history and
+exact-text attribution as the page. A failed history read cannot justify
+replacing a biography, and a scan that overtakes provenance requires a fresh
+local judgement before publishing news.
 
 - **Events**: the Activity feed and the audit log, append-only (see
   [history](history.md)).

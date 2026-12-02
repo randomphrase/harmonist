@@ -372,6 +372,12 @@ def artist_due(mbid: str) -> bool:
     return cached is None or not _fresh(cached, _ttl)
 
 
+async def artist_due_async(mbid: str, store: ArtistStore) -> bool:
+    """The passive read's same freshness policy without borrowing a file worker."""
+    cached = await store.cached_artist(mbid)
+    return cached is None or not _fresh(cached, _ttl)
+
+
 def artist_fetch_times() -> dict[str, datetime]:
     """When each stored artist was last read, in one query: what the background
     check schedules identified artists off, beside `fetch_times` (#1072). A

@@ -1,7 +1,6 @@
 """Artist results are published against current provider and local evidence."""
 
 import asyncio
-import threading
 
 import pytest
 
@@ -97,17 +96,16 @@ def test_scan_overtaking_provenance_retries_only_the_local_judgement(carol, monk
     async def run():
         work = artist_work.ArtistWork()
         entered = asyncio.Event()
-        release = threading.Event()
-        loop = asyncio.get_running_loop()
+        release = asyncio.Event()
         baselines = calls = 0
 
-        def baseline(*args):
+        async def baseline(*args):
             nonlocal baselines
-            result = original(*args)
+            result = await original(*args)
             baselines += 1
             if baselines == 2:
-                loop.call_soon_threadsafe(entered.set)
-                assert release.wait(5), "publication did not release the provenance read"
+                entered.set()
+                await asyncio.wait_for(release.wait(), 5)
             return result
 
         async def read(_mbid):

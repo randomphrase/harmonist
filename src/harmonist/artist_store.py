@@ -7,7 +7,6 @@ and accepted observations before closing this connection.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import sqlite3
@@ -18,7 +17,7 @@ from typing import Any
 
 import aiosqlite
 
-from . import activity_store
+from . import activity_store, async_store, nfo_history
 
 log = logging.getLogger(__name__)
 # A cache-write failure must not make the log mirror re-enter the same store.
@@ -51,10 +50,7 @@ class ArtistStore:
     """One lazily opened connection, owned and closed by the artist runtime."""
 
     def __init__(self) -> None:
-        self._connection: aiosqlite.Connection | None = None
-        self._generation: int | None = None
-        self._opening = asyncio.Lock()
-        self._closed = False
+        self._db = async_store.Connection()
         self._latest: dict[str, datetime] = {}
 
     def current(self, read: ArtistRead) -> bool:
@@ -63,26 +59,43 @@ class ArtistStore:
             self._latest.get(key) == read.fetched_at for key in read.keys
         )
 
-    async def _connect(self) -> aiosqlite.Connection:
-        async with self._opening:
-            if self._closed:
-                raise RuntimeError("artist store is closed")
-            # Read before connecting: a store replaced in between leaves a
-            # mismatch, so the next call reconnects rather than trusting this one.
-            generation = activity_store.generation()
-            if self._connection is not None and generation != self._generation:
-                # Reset demo replaced the store under this runtime; answers
-                # written to the old one would land where no page reads them.
-                stale, self._connection = self._connection, None
-                await stale.close()
-            if self._connection is None:
-                # The public constructor runs this connector on its own worker,
-                # including any lazy in-memory initialization, never on the loop.
-                self._connection = await aiosqlite.Connection(
-                    activity_store.open_async_connection, iter_chunk_size=64
-                )
-                self._generation = generation
-            return self._connection
+    async def cached_artist(self, mbid: str) -> activity_store.CachedArtist | None:
+        """A stored observation; an unreadable store raises, never means missing."""
+
+        async def read(conn: aiosqlite.Connection) -> activity_store.CachedArtist | None:
+            async with conn.execute(activity_store.ARTIST_SELECT, (mbid,)) as cursor:
+                return activity_store.artist_from_row(mbid, await cursor.fetchone())
+
+        try:
+            return await self._db.run(read)
+        except sqlite3.Error as exc:
+            log.exception("artist_store cached_artist(%s) failed", mbid, extra=_LOG_ONLY)
+            raise activity_store.StoreUnavailableError("could not read the stored artist") from exc
+
+    async def biography_credit(self, key: str, value: str | None) -> nfo_history.Credit | None:
+        """The same bounded history and exact text attribution as the artist page."""
+        if not (value or "").strip():
+            return None
+
+        async def read(conn: aiosqlite.Connection) -> nfo_history.Credit | None:
+            async with conn.execute(
+                activity_store.ARTIST_HISTORY_SELECT, (key, key, 200)
+            ) as cursor:
+                events = [activity_store.event_from_row(row) for row in await cursor.fetchall()]
+            ids = [e.id for e in events if e.source is activity_store.Source.AUDIT]
+            if not ids:
+                return None
+            async with conn.execute(activity_store.nfo_changes_query(ids), ids) as cursor:
+                detail = activity_store.nfo_changes_from_rows(await cursor.fetchall())
+            return nfo_history.biography_credit_from(detail, value)
+
+        try:
+            return await self._db.run(read)
+        except sqlite3.Error as exc:
+            log.exception("artist_store biography_credit(%s) failed", key, extra=_LOG_ONLY)
+            raise activity_store.StoreUnavailableError(
+                "could not read this artist's history"
+            ) from exc
 
     async def store_artist(
         self, mbid: str, payload: Mapping[str, Any], *, fetched_at: datetime | None = None
@@ -92,12 +105,13 @@ class ArtistStore:
         self._latest[mbid] = fetched_at
         try:
             blob = json.dumps(payload, sort_keys=True)
-            conn = await self._connect()
-            async with conn.execute(
-                activity_store.ARTIST_UPSERT,
-                (mbid, fetched_at.isoformat(), blob),
-            ):
-                pass  # isolation_level=None: the statement commits before returning.
+            parameters = (mbid, fetched_at.isoformat(), blob)
+
+            async def write(conn: aiosqlite.Connection) -> None:
+                async with conn.execute(activity_store.ARTIST_UPSERT, parameters):
+                    pass  # Autocommit completes before execute returns.
+
+            await self._db.run(write)
         except sqlite3.Error, TypeError, ValueError:
             log.exception("artist_store store_artist(%s) failed", mbid, extra=_LOG_ONLY)
 
@@ -120,28 +134,35 @@ class ArtistStore:
         ):
             if lookup is None:
                 continue
-            try:
-                blob = json.dumps(dict(lookup), sort_keys=True)
-                conn = await self._connect()
-                if self._generation != read.generation:
-                    continue  # The store was replaced while this lookup was in flight.
-                async with conn.execute(
-                    sql + " AND fetched_at = ? AND payload = ?",
-                    (
-                        blob,
-                        mbid,
-                        read.fetched_at.isoformat(),
-                        json.dumps(read.payload, sort_keys=True),
-                    ),
-                ):
+            await self._keep_lookup(mbid, read, sql, lookup, name)
+
+    async def _keep_lookup(
+        self,
+        mbid: str,
+        read: ArtistRead,
+        sql: str,
+        lookup: Mapping[str, Any],
+        name: str,
+    ) -> None:
+        try:
+            blob = json.dumps(dict(lookup), sort_keys=True)
+            parameters = (
+                blob,
+                mbid,
+                read.fetched_at.isoformat(),
+                json.dumps(read.payload, sort_keys=True),
+            )
+
+            async def write(conn: aiosqlite.Connection) -> None:
+                if self._db.generation != read.generation:
+                    return  # A replaced demo store must not receive an old lookup.
+                async with conn.execute(sql + " AND fetched_at = ? AND payload = ?", parameters):
                     pass
-            except sqlite3.Error, TypeError, ValueError:
-                log.exception("artist_store %s lookup(%s) failed", name, mbid, extra=_LOG_ONLY)
+
+            await self._db.run(write)
+        except sqlite3.Error, TypeError, ValueError:
+            log.exception("artist_store %s lookup(%s) failed", name, mbid, extra=_LOG_ONLY)
 
     async def close(self) -> None:
-        """Drain aiosqlite's queue after the runtime has drained accepted work."""
-        async with self._opening:
-            self._closed = True
-            if self._connection is not None:
-                await self._connection.close()
-                self._connection = None
+        """Drain accepted observations and reads after the runtime's file work."""
+        await self._db.close()

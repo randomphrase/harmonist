@@ -536,6 +536,13 @@ def biography_credit(key: str, value: str | None) -> Credit | None:
         return None
     events = activity_store.artist_history(key)
     detail = activity_store.nfo_changes_for([e.id for e in events if e.source is Source.AUDIT])
+    return biography_credit_from(detail, value)
+
+
+def biography_credit_from(
+    detail: Mapping[int, activity_store.NfoChanges], value: str | None
+) -> Credit | None:
+    """Judge the same stored writes after either a synchronous or async read."""
     return _credited(
         (
             (event_id, changes_of(record.changes, credits=_credits(record)))

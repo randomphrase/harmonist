@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import threading
 from datetime import datetime, timedelta
 
 import httpx
@@ -277,12 +276,12 @@ def test_the_artists_page_filters_and_marks_artists_with_an_update(carol):
 def test_simultaneous_passive_checks_share_one_lookup(carol, monkeypatch):
     client, _path, _file_key, lookup = carol
     stale(CAROL)
-    barrier = threading.Barrier(2)
+    barrier = asyncio.Barrier(2)
     original = main._artist_due
 
-    def due(request, key):
-        result = original(request, key)
-        barrier.wait(timeout=5)
+    async def due(request, key, work):
+        result = await original(request, key, work)
+        await asyncio.wait_for(barrier.wait(), 5)
         return result
 
     monkeypatch.setattr(main, "_artist_due", due)

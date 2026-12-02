@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import sqlite3
 from unittest.mock import AsyncMock, Mock
 
@@ -47,12 +46,8 @@ def test_artist_connections_share_the_initialized_store(tmp_path, monkeypatch, d
             assert saved.biography == {"status": "missing"}
             assert saved.picture == {"status": "found"}
             activity_store.store_artist("artist", {"name": "Sync writer"})
-            conn = await store._connect()
-            async with conn.execute(
-                "SELECT payload FROM mb_artist_cache WHERE mbid = 'artist'"
-            ) as cursor:
-                row = await cursor.fetchone()
-            assert row is not None and json.loads(row[0]) == {"name": "Sync writer"}
+            cached = await store.cached_artist("artist")
+            assert cached is not None and cached.payload == {"name": "Sync writer"}
         finally:
             await store.close()
 
@@ -188,15 +183,17 @@ def test_queued_lookup_checks_each_merged_alias_at_the_sqlite_write(tmp_path, mo
         stale = artist_fill.Filled(
             biography_lookup={"status": "failed"}, picture_lookup={"status": "failed"}
         )
-        connect = store._connect
+        execute = store._db.run
 
-        async def held():
-            connection = await connect()
-            queued.set()
-            await release.wait()
-            return connection
+        async def held(fn):
+            async def operation(connection):
+                queued.set()
+                await asyncio.wait_for(release.wait(), 5)
+                return await fn(connection)
 
-        monkeypatch.setattr(store, "_connect", held)
+            return await execute(operation)
+
+        monkeypatch.setattr(store._db, "run", held)
         pending = asyncio.create_task(stale.keep(read, store))
         try:
             await asyncio.wait_for(queued.wait(), 5)

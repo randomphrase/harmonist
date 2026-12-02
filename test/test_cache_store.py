@@ -12,6 +12,7 @@ import httpx
 import pytest
 
 from harmonist import activity_store, background, caa_async, caa_cache, mb_cache, mb_lookup
+from harmonist.artist_store import ArtistStore
 from harmonist.cache_store import CacheStore
 
 
@@ -140,7 +141,7 @@ def test_cache_waits_leave_file_workers_free_and_shutdown_finishes_cancelled_wri
         # Open before taking SQLite's write lock. The trace observes execution,
         # before SQLite waits for the external writer to commit.
         await jobs.cache.cached_release("release", "inc")
-        conn = jobs.cache._connection
+        conn = jobs.cache._db._connection
         assert conn is not None
         await conn.set_trace_callback(
             lambda sql: loop.call_soon_threadsafe(writing.set) if "INSERT" in sql else None
@@ -167,18 +168,21 @@ def test_cache_waits_leave_file_workers_free_and_shutdown_finishes_cancelled_wri
             external.close()
             await asyncio.wait_for(closing if closing is not None else jobs.close(), 5)
         assert activity_store.cached_release("release", "inc").payload == {"version": 2}
-        assert not jobs.cache._pending and jobs.cache._connection is None
+        assert not jobs.cache._db._pending and jobs.cache._db._connection is None
         with pytest.raises(RuntimeError, match="closed"):
             await jobs.cache.cached_release("release", "inc")
 
     asyncio.run(run())
 
 
-def test_cancelled_open_and_close_waiters_do_not_orphan_a_connection(tmp_path, monkeypatch):
+@pytest.mark.parametrize("store_type", [CacheStore, ArtistStore])
+def test_cancelled_open_and_close_waiters_do_not_orphan_a_connection(
+    tmp_path, monkeypatch, store_type
+):
     activity_store.init(tmp_path / "activity.db")
 
     async def run():
-        store = CacheStore()
+        store = store_type()
         loop = asyncio.get_running_loop()
         entered, closed = asyncio.Event(), asyncio.Event()
         release = threading.Event()
@@ -199,7 +203,11 @@ def test_cancelled_open_and_close_waiters_do_not_orphan_a_connection(tmp_path, m
 
         monkeypatch.setattr(activity_store, "open_async_connection", open_held)
         monkeypatch.setattr(aiosqlite.Connection, "close", observed_close)
-        reading = asyncio.create_task(store.cached_release("release", "inc"))
+        reading = asyncio.create_task(
+            store.cached_artist("artist")
+            if store_type is ArtistStore
+            else store.cached_release("release", "inc")
+        )
         try:
             await asyncio.wait_for(entered.wait(), 5)
             reading.cancel()
@@ -215,7 +223,7 @@ def test_cancelled_open_and_close_waiters_do_not_orphan_a_connection(tmp_path, m
             release.set()
             await asyncio.wait_for(store.close(), 5)
         assert closed.is_set() and len(connections) == 1
-        assert not store._pending and store._connection is None
+        assert not store._db._pending and store._db._connection is None
 
     asyncio.run(run())
 
@@ -301,11 +309,12 @@ def test_cache_connection_failures_are_loud_and_preserve_live_fetches(
     )
 
 
-def test_cancelled_cache_failure_is_still_reported(tmp_path, monkeypatch, caplog):
+@pytest.mark.parametrize("store_type", [CacheStore, ArtistStore])
+def test_cancelled_cache_failure_is_still_reported(tmp_path, monkeypatch, caplog, store_type):
     activity_store.init(tmp_path / "activity.db")
 
     async def run():
-        store = CacheStore()
+        store = store_type()
         loop = asyncio.get_running_loop()
         entered = asyncio.Event()
         release = threading.Event()
@@ -316,7 +325,11 @@ def test_cancelled_cache_failure_is_still_reported(tmp_path, monkeypatch, caplog
             raise sqlite3.OperationalError("cache open failed after cancellation")
 
         monkeypatch.setattr(activity_store, "open_async_connection", unavailable)
-        reading = asyncio.create_task(store.cached_release("release", "inc"))
+        reading = asyncio.create_task(
+            store.cached_artist("artist")
+            if store_type is ArtistStore
+            else store.cached_release("release", "inc")
+        )
         try:
             await asyncio.wait_for(entered.wait(), 5)
             reading.cancel()
@@ -325,11 +338,11 @@ def test_cancelled_cache_failure_is_still_reported(tmp_path, monkeypatch, caplog
         finally:
             release.set()
             await asyncio.wait_for(store.close(), 5)
-        assert not store._pending
+        assert not store._db._pending
 
     asyncio.run(run())
     assert any(
-        "abandoned cache operation failed" in r.message
+        "abandoned database operation failed" in r.message
         and r.exc_info
         and "cache open failed after cancellation" in str(r.exc_info[1])
         for r in caplog.records
