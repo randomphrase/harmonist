@@ -247,23 +247,36 @@ def test_inbox_refresh_keeps_the_preserved_editor_and_its_focus(
 
 @pytest.mark.parametrize("engine_name", ["chromium", "webkit"])
 def test_inbox_refresh_during_an_editor_settle_leaves_it_ready(
-    browser_factory, reset_demo_server, htmx_ready, engine_name
+    browser_factory, reset_demo_server, htmx_ready, htmx_complete, engine_name
 ):
     browser = browser_factory(engine_name)
     page = browser.new_page()
+    page.clock.install(time="2026-01-01")
     _, review = _review(page, reset_demo_server)
     editor = review.locator(".assignment-editor")
-    # Widen htmx's 20 ms settle so the refresh reliably lands inside it.
-    page.evaluate("htmx.config.defaultSettleDelay = 1500")
-    reread = "Read this release from MusicBrainz again and reset assignment changes"
-    with page.expect_response(lambda r: "reread=true" in r.url):
-        editor.get_by_role("button", name=reread, exact=True).click()
-    pw.expect(editor.locator(".htmx-added")).not_to_have_count(0)
+    # Pause well ahead of startup, then finish the poll fired by that jump
+    # and its Inbox refresh. Setup responses settle without advancing time.
+    page.evaluate("htmx.config.defaultSettleDelay = 0")
+    with htmx_complete(page, "app-status"):
+        page.clock.pause_at("2026-01-02")
     _refresh_inbox(page)
     page.evaluate("htmx.config.defaultSettleDelay = 20")
+    # Own the overlap: periodic polls must not start during the reread click,
+    # and a slow Inbox response must still land before the editor settles.
+    reread = "Read this release from MusicBrainz again and reset assignment changes"
+    with page.expect_response(lambda r: "reread=true" in r.url):
+        htmx_ready(editor.get_by_role("button", name=reread, exact=True)).click()
+    pw.expect(editor.locator(".htmx-added")).not_to_have_count(0)
+    # The Inbox can settle immediately while the editor's original 20 ms
+    # timer remains paused. Prove the refresh really overlapped that timer.
+    page.evaluate("htmx.config.defaultSettleDelay = 0")
+    _refresh_inbox(page)
+    pw.expect(editor.locator(".htmx-added")).not_to_have_count(0)
+    page.evaluate("htmx.config.defaultSettleDelay = 20")
+    page.clock.run_for(20)
     edit = editor.get_by_role("button", name="Edit track assignments", exact=True)
-    pw.expect(edit).to_be_visible()
-    pw.expect(htmx_ready(edit)).to_be_visible(timeout=5_000)
+    htmx_ready(edit).click(timeout=5_000)
+    pw.expect(editor.get_by_role("button", name="Done", exact=True)).to_be_visible()
     page.context.close()
 
 
