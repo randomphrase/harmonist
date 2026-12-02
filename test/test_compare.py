@@ -1481,7 +1481,7 @@ def test_included_pregap_is_content_of_track_one_without_masking_other_differenc
     ]
     review = tracklist(files, changed, included_pregaps={"gap": "first"})
     assert review.tracks[0].shows_mb
-    assert review.tracks[1].shows_mb
+    assert review.tracks[1].differs  # its added recording, told in its own cell (#1103)
     assert review.identifier_summary == "Recording differs here."
     assert review.length_note.startswith("One track is a different length")
     assert review.tracks[0].fields[-1].disk is None
@@ -1503,7 +1503,7 @@ def test_a_row_whose_only_difference_is_hidden_hides_its_musicbrainz_line_too():
     drawn the moment the identifiers are revealed.
     """
     hidden = tracklist(
-        [_file(1, "Nightcall"), _file(2, "Odd Look")],
+        [_file(1, "Nightcall", mb_track_id="old-1"), _file(2, "Odd Look", mb_track_id="old-2")],
         [
             _mb_track(i, t, mb_track_id=f"rec-{i}")
             for i, t in enumerate(["Nightcall", "Odd Look"], 1)
@@ -1515,13 +1515,81 @@ def test_a_row_whose_only_difference_is_hidden_hides_its_musicbrainz_line_too():
     # A readable difference on the same row and the line stays: it has something
     # to show without the identifiers being revealed.
     mixed = tracklist(
-        [_file(1, "Nightcall"), _file(2, "Odd Look")],
+        [_file(1, "Nightcall", mb_track_id="old-1"), _file(2, "Odd Look", mb_track_id="old-2")],
         [
             _mb_track(1, "Nightcall", mb_track_id="rec-1"),
             _mb_track(2, "Odd Look (radio edit)", mb_track_id="rec-2"),
         ],
     )
     assert [t.mb_only_identifiers for t in mixed.tracks] == [True, False]
+
+
+def test_an_added_or_removed_tag_is_told_on_its_row_and_a_change_under_it():
+    """#1103. A change has two readings, and the MusicBrainz line under the row
+    is where the second lines up under the first. An addition or a removal has
+    one. Drawn on that line, a track's added work sat a row below its title
+    while its added composer, in the Credits cell, sat on the title's row; and
+    a removal, which the line has no value for, was drawn nowhere. Told whole in
+    its own cell, as a credit is, each reads alike wherever it is."""
+    tl = tracklist(
+        [
+            _file(1, "Nightcall", works=["Nightcall"]),
+            _file(2, "Odd Look"),
+            _file(3, "Roadgame", works=["Roadgame"]),
+        ],
+        [
+            _mb_track(1, "Nightcall (edit)", works=["Nightcall"]),
+            _mb_track(2, "Odd Look", works=["Odd Look"]),
+            _mb_track(3, "Roadgame"),
+        ],
+    )
+    nightcall, odd_look, roadgame = tl.tracks
+    changed, added, removed = (
+        {c.label: f for c, f in tl.cells(t) if f is not None} for t in tl.tracks
+    )
+
+    assert changed["Title"].agreement is Agreement.DIFFERS
+    assert not nightcall.whole_in_cell(changed["Title"])
+    assert added["Work"].agreement is Agreement.ONLY_MB
+    assert odd_look.whole_in_cell(added["Work"])
+    assert removed["Work"].agreement is Agreement.ONLY_DISK
+    assert roadgame.whole_in_cell(removed["Work"])
+    assert [t.shows_mb for t in tl.tracks] == [True, False, False]
+
+
+def test_a_line_left_holding_only_hidden_changes_hides_with_them():
+    """#319, #1103. An added work told in its own cell is in view, so it does
+    not keep the MusicBrainz line up: the line's only change is the hidden ISRC,
+    and a line of nothing but hidden cells is the empty purple row `shows_mb`
+    exists to prevent. The work accounts for the row's difference, so the
+    identifiers stay hidden."""
+    tl = tracklist(
+        [_file(1, "Nightcall", isrcs=["GBAAA0000001"]), _file(2, "Odd Look", works=["Odd Look"])],
+        [
+            _mb_track(1, "Nightcall", isrcs=["GBAAA0000002"], works=["Nightcall"]),
+            _mb_track(2, "Odd Look", works=["Odd Look"]),
+        ],
+    )
+    first = tl.tracks[0]
+
+    assert first.shows_mb and first.mb_only_identifiers
+    assert not tl.reveal_identifiers
+
+
+def test_identifiers_start_shown_when_an_added_one_is_all_a_row_differs_by():
+    """#339, #1103. An added recording id is told in its own cell, so there is
+    no MusicBrainz line to hide, but the cell hides with its column: hidden,
+    every difference on the row is out of sight while the summary counts it."""
+    tl = tracklist(
+        [_file(1, "Nightcall"), _file(2, "Odd Look")],
+        [
+            _mb_track(i, t, mb_track_id=f"rec-{i}")
+            for i, t in enumerate(["Nightcall", "Odd Look"], 1)
+        ],
+    )
+
+    assert not any(t.shows_mb for t in tl.tracks)
+    assert tl.reveal_identifiers
 
 
 def test_the_table_stops_at_the_cap_and_the_rest_goes_under_its_own_track():

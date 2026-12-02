@@ -15,7 +15,8 @@
    shown whole, with its paragraphs: it's what the user agrees to, and the
    hexagon after it, which says whose it is without relying on colour, would
    be clipped by a clamp. A replacement stacks the first lines of Harmonist's
-   text over it, enough to recognise what goes.
+   text over it, enough to recognise what goes; a new one stacks the
+   placeholder an added value has (#1103).
 
    The form carries the update's token, so Apply writes what is shown here or
    nothing. `#artist-detail` disinherits, hence the full set of attributes.
@@ -56,10 +57,11 @@
         {% if change.is_filled %}
         <dd class="artist-update__prose">
             <span class="tag-pair">
-                {% if change.replacement %}<span class="line-clamp-3">{{ biography_text(change.before) }}</span>{% endif %}
+                {% if change.replacement %}<span class="line-clamp-3">{{ biography_text(change.before) }}</span>
+                {% else %}{% with absent = "Not in the NFO" %}{% include 'partials/_absent_value.html' %}{% endwith %}{% endif %}
                 {% with value = biography_text(change.after), runs = none, entity = none, credit = false,
                         why = "Wikipedia's article for the Wikidata item MusicBrainz now links" if change.replacement
-                              else "Not in the NFO — Wikipedia's article, through MusicBrainz's link" %}
+                              else "Wikipedia's article, through MusicBrainz's link" %}
                 {% include 'partials/_mb_value.html' %}
                 {% endwith %}
             </span>
@@ -71,11 +73,8 @@
                     entity = 'artist' if change.field == 'musicbrainzartistid' else none,
                     kind = 'id' if change.field == 'musicbrainzartistid' else 'scalar',
                     runs = none, mb_runs = none, credit = false %}
-            {% if change.before is none %}
-            {% with value = change.after, why = "Not in the NFO — this is MusicBrainz's value" %}{% include 'partials/_mb_value.html' %}{% endwith %}
-            {% else %}
-            {% with value = change.before, mb = change.after, why = "MusicBrainz's value" %}{% include 'partials/_value_pair.html' %}{% endwith %}
-            {% endif %}
+            {% with value = change.before, mb = change.after, why = "MusicBrainz's value",
+                    absent = "Not in the NFO" %}{% include 'partials/_value_pair.html' %}{% endwith %}
             {% endwith %}
         </dd>
         {% endif %}

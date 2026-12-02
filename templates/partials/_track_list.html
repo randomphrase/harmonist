@@ -327,7 +327,14 @@
                     {%- endif -%}
                     {%- endif -%}
                     {%- if col.label == 'Title' and t.file_name -%}<span class="track-title">{%- endif -%}
-                    {%- if f.disk -%}
+                    {%- if t.whole_in_cell(f) -%}
+                    {#- An addition or a removal: one reading, told whole here as
+                        the Credits cell beside it tells one, rather than on the
+                        MusicBrainz line, which lines up two (#1103). -#}
+                    {%- with value = f.disk, mb = f.mb or none, runs = f.disk_runs, mb_runs = f.mb_runs,
+                            kind = f.kind, entity = f.entity, credit = f.credit,
+                            why = "MusicBrainz's value" %}{% include 'partials/_value_pair.html' %}{% endwith -%}
+                    {%- elif f.disk -%}
                     {#- Through `_field_value`, not `_diff_runs` directly (#309).
                         That is what makes an id column a named link instead of a
                         column of hex, and an artist column the artists it names
@@ -398,9 +405,11 @@
             </tr>
 
             {% elif t.shows_mb %}
-            {# The MusicBrainz line. Only the cells that differ carry anything;
+            {# The MusicBrainz line. Only the cells that changed carry anything;
                the rest stay blank so the eye lands on the difference instead of
-               re-reading values it already agreed with.
+               re-reading values it already agreed with. On a track with a file,
+               an addition or a removal is told on the row above (#1103), so the
+               line holds the second reading of a change and nothing else.
 
                Each value is drawn through `_mb_value`, hexagon and all, as every
                other MusicBrainz value on this page is (#967). The line used to
@@ -427,7 +436,7 @@
                         re-tag would write. Drawing it in both places would put
                         MusicBrainz's length twice on one row, once as a fact and
                         once as a pending change it can never be. -#}
-                    {%- if f.agreement in ('differs', 'only_mb', 'unreadable') and f.mb and not f.advisory -%}
+                    {%- if f.agreement in ('differs', 'only_mb', 'unreadable') and f.mb and not f.advisory and not t.whole_in_cell(f) -%}
                     {%- with runs = f.mb_runs, value = f.mb, entity = f.entity, credit = f.credit, why = "MusicBrainz's value" %}{% include 'partials/_mb_value.html' %}{% endwith -%}
                     {%- endif -%}
                 </td>

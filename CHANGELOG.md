@@ -41,12 +41,17 @@ versions follow [semantic versioning](https://semver.org).
 - **A track's credits have a column of their own** in the track list rather
   than lines under the track, headed by the tag when the album has only one
   kind, such as Composer (#1101).
+- **A value your files don't have is shown after an empty outline**, as in
+  "▭ → Demo Records", and the track list shows an added or removed tag on the
+  track's own row, as its credits are, keeping the line under a track for
+  changed values (#1103).
 - **An album page's Apply updates writes the update it showed**, without asking
   MusicBrainz again; if the release has changed since, nothing is written and
   the page shows the new update (#1060).
 
 ### Fixed
 
+- The track list marks a tag that a re-tag would remove from a track, which it showed as if it matched (#1103).
 - Automatic and bulk album Apply stop without writing when ignored updates cannot be read, and report the failure in Activity (#1104).
 - Background artwork checks no longer announce updates judged against albums or settings that changed during the check (#1089).
 - Album pages no longer unexpectedly reload or report an external change after their own artwork preference changes (#1069).

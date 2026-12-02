@@ -1,0 +1,20 @@
+{# The place of a value the files don't have, before the one MusicBrainz adds
+   (#1103).
+
+   Drawn by MusicBrainz's value alone, an addition read as a value the files
+   already carried: the hexagon says whose value it is, which every changed
+   value carries too, and nothing said it was new. A removal says so in words
+   (#552); this is the other end of the same pair.
+
+   An outline rather than a dash. #552 briefly gave an addition `— →`, and a
+   panel of them became a column of arrows pointing out of nowhere: a dash
+   reads as a value, punctuation standing where the file's would be. A dashed
+   box says the slot is empty, in the voice the missing-track mark already
+   uses. Wider than it is tall, as a word is: the no-artwork mark beside a
+   track's number is a dashed square, a picture-shaped hole. It keeps the
+   arrow beside it, though: without one, a list of credits read as a column of
+   unticked checkboxes.
+
+   Named, since an empty box says nothing to a reader who can't see it.
+   `absent` names where the value is missing from; the files by default. #}
+<span class="tag-absent" role="img" aria-label="{{ absent | default('Not in your files') }}" title="{{ absent | default('Not in your files') }}"></span>

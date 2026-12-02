@@ -1128,7 +1128,8 @@ def test_a_credit_arriving_is_one_linked_line_per_credit(engaged, monkeypatch):
     composer = second.select_one('a[href="https://musicbrainz.org/artist/art-cy"]')
     assert composer.get_text() == "Cy Fox"
     assert "Fox, Cy" in str(composer.get("title")), "the sort name a re-tag would write"
-    work = track.select_one('tr.track-diff__mb a[href="https://musicbrainz.org/work/work-2"]')
+    # Added, so on the track's own row as its credits are, not the line under it (#1103).
+    work = track.find("tr").select_one('a[href="https://musicbrainz.org/work/work-2"]')
     assert work.get_text() == "Track 2"
     lyricist = second.select_one('a[href="https://musicbrainz.org/artist/art-di"]')
     assert lyricist.get_text() == "Di Ray"

@@ -163,7 +163,12 @@ def test_the_page_shows_what_the_stored_answer_says_that_the_file_doesn_t(carol)
         dt.get_text(strip=True): dd.get_text(" ", strip=True)
         for dt, dd in zip(shown.select("dl dt"), shown.select("dl dd"), strict=True)
     }
-    assert rows == {"Name": "Carol → Caroline", "Disambiguation": "UK"}
+    # The disambiguation is new: drawn against a placeholder for the NFO's
+    # missing value, as an album's added tag is (#1103).
+    assert rows == {"Name": "Carol → Caroline", "Disambiguation": "→ UK"}
+    absent = shown.select_one("dl .tag-absent")
+    assert absent["aria-label"] == "Not in the NFO"
+    assert absent.find_parent("dd").find_previous_sibling("dt").get_text() == "Disambiguation"
     form = shown.select_one("form[hx-post]")
     assert form["hx-post"] == f"/artist/{CAROL}/update"
     assert form.select_one('[name="token"]')["value"] == update.token

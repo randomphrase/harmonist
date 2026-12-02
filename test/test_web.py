@@ -7433,6 +7433,8 @@ def _release_with_metadata(mbid="rel-cmp"):
 def test_album_page_compares_tags_field_by_field(client, cfg, monkeypatch):
     """#106: the album panel shows each field against what tagging would write.
     Absent-on-disk fields render as MusicBrainz values, not as conflicts."""
+    from bs4 import BeautifulSoup
+
     d = _make_tagged_album(cfg, "Obreel", mbid="rel-cmp", tagged_at=datetime.now(UTC))
     audio = MP4(d / "01 Track.m4a")
     audio["----:com.apple.iTunes:MusicBrainz Release Track Id"] = [b"t1"]
@@ -7445,9 +7447,14 @@ def test_album_page_compares_tags_field_by_field(client, cfg, monkeypatch):
 
     assert "tags differ" in body  # the note's count, now in the album panel
     assert "Dial Records" in body and "DIAL 042" in body
-    # A MusicBrainz-only value says so without relying on its colour — someone
-    # who can't distinguish the purple still gets the mark and its tooltip.
-    assert "Not in your files" in body
+    # A MusicBrainz-only value says so without relying on its colour: a
+    # placeholder stands for the file's missing value, named for a reader who
+    # can't see it, before MusicBrainz's (#1103).
+    label: Any = BeautifulSoup(body, "html.parser").find("dt", string="Label")
+    label = label.find_next_sibling("dd")
+    assert _pair_shape(label) == ["tag-absent", "tag-fields__arrow", "tag-fields__mb"]
+    assert label.select_one(".tag-absent")["aria-label"] == "Not in your files"
+    assert label.select_one(".tag-fields__mb").get_text(strip=True) == "Dial Records"
     for label in ("Album", "Album artist", "Date", "Label", "Cat. no."):
         assert f"<dt>{label}</dt>" in body, f"missing field row: {label}"
 
@@ -8035,6 +8042,58 @@ def test_a_tracks_credits_cell_spans_its_musicbrainz_line(client):
     assert len(row.find_all("td", recursive=False)) == len(tl.columns)
     assert [tr.get("class") for tr in second.find_all("tr", recursive=False)] == [None]
     assert not _credit_cells(client, tl)[1].has_attr("rowspan")
+
+
+def _pair_shape(cell) -> list[str]:
+    """The parts of a difference drawn in `cell`, in order, by class."""
+    parts = cell.select(".tag-absent, .tag-fields__arrow, .tag-fields__mb, .tag-fields__removed")
+    return [p.get_attribute_list("class")[0] for p in parts]
+
+
+def test_an_added_or_removed_tag_is_told_in_its_own_cell_as_a_credit_is(client):
+    """#1103. A track whose files carry no work and no composer, where
+    MusicBrainz has both: the work sat on the MusicBrainz line, a row under
+    the composer beside it in the Credits cell. Each is now the same pair on
+    the track's own row, a placeholder for the file's missing value before
+    MusicBrainz's. A removal is said on the row as well, and only a change,
+    with a reading on each side, keeps a line under the track."""
+    from harmonist.compare import tracklist
+    from test.test_compare import _file, _mb_track
+
+    tl = tracklist(
+        [
+            _file(1, "Nightcall", works=["Nightcall"]),
+            _file(2, "Odd Look"),
+            _file(3, "Roadgame", works=["Roadgame"]),
+        ],
+        [
+            _mb_track(1, "Nightcall (edit)", works=["Nightcall"]),
+            _mb_track(2, "Odd Look", works=["Odd Look"], composers=["Ann Lee"]),
+            _mb_track(3, "Roadgame"),
+        ],
+    )
+    work = [c.label for c in tl.columns].index("Work")
+    changed, added, removed = _track_table(client, tl).select("tbody.track-diff__track")
+    rows = [t.find_all("tr", recursive=False) for t in (changed, added, removed)]
+    added_work = rows[1][0].find_all("td", recursive=False)[work]
+    added_credit = _credit_cells(client, tl)[1]
+    removed_work = rows[2][0].find_all("td", recursive=False)[work]
+
+    assert [len(r) for r in rows] == [2, 1, 1]
+    pair = ["tag-absent", "tag-fields__arrow", "tag-fields__mb"]
+    assert _pair_shape(added_work) == _pair_shape(added_credit) == pair
+    assert added_work.select_one(".tag-absent")["aria-label"] == "Not in your files"
+    assert added_work.select_one(".tag-fields__mb").get_text(strip=True) == "Odd Look"
+    assert "Ann Lee" in added_credit.select_one(".tag-fields__mb").get_text()
+    assert _pair_shape(removed_work) == [
+        "tag-fields__arrow",
+        "tag-fields__removed",
+        "tag-fields__mb",
+    ]
+    assert removed_work.get_text(" ", strip=True).startswith("Roadgame →")
+    # A change keeps its two readings on two lines, with nothing standing in.
+    assert "Nightcall (edit)" in rows[0][1].get_text()
+    assert not changed.select(".tag-absent")
 
 
 def test_a_credit_is_quiet_beside_the_title_until_it_differs(client):

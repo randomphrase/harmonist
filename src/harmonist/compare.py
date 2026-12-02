@@ -87,8 +87,8 @@ class Agreement(StrEnum):
     MATCHES = "matches"
     DIFFERS = "differs"
     #: Absent from the files, present on MusicBrainz (label, catalogue number).
-    #: Rendered exactly like a change — a lone MusicBrainz line. It is not a
-    #: conflict and must not be dressed as one.
+    #: Drawn as MusicBrainz's value after a placeholder for the files' missing
+    #: one (#1103). It is not a conflict and must not be dressed as one.
     ONLY_MB = "only_mb"
     #: On disk with no MusicBrainz counterpart — the comment carrying the
     #: Bandcamp URL, and eventually arbitrary tags. MusicBrainz has no opinion,
@@ -1078,8 +1078,10 @@ class ComparedTrack:
     #: re-rendered by responses that build no artwork view at all (#485) and a
     #: mark that came from the view would disappear on a MusicBrainz re-read.
     art: TrackMark | None = None
-    #: Whether every difference on this row is in an identifier column, and so
-    #: hidden until the reader asks for it (#319).
+    #: Whether every difference on this row's MusicBrainz line is in an
+    #: identifier column, and so hidden until the reader asks for it (#319).
+    #: An addition or removal told in its own cell (#1103) is not on the line,
+    #: and in view it doesn't make a line of hidden cells worth showing.
     #:
     #: The MusicBrainz line has to hide with them. `shows_mb` exists to stop a
     #: row being given "an empty purple row carrying only a hexagon — a
@@ -1127,8 +1129,34 @@ class ComparedTrack:
         matched no MusicBrainz track, have nothing on the MusicBrainz side to
         put there. Drawing the line anyway would give them an empty purple row
         carrying only a hexagon — a difference marked against nothing.
+
+        Nor does a track whose only differences are told in their own cells.
         """
-        return any(f.differs and f.mb for f in self.fields)
+        return any(self.on_mb_line(f) for f in self.fields)
+
+    def on_mb_line(self, field: FieldComparison) -> bool:
+        """Whether `field` is a difference the MusicBrainz line beneath this row draws."""
+        return field.differs and bool(field.mb) and not self.whole_in_cell(field)
+
+    def whole_in_cell(self, field: FieldComparison) -> bool:
+        """Whether `field` is an addition or a removal, told in this row's own cell (#1103).
+
+        A change has two readings, and the MusicBrainz line is where the second
+        lines up under the first. An addition or a removal has one. On the
+        line, a track's added work sat a row below its title while the added
+        composer beside it, in the Credits cell (#1101), sat on the title's row,
+        and a removal, with no MusicBrainz value to draw there, was not drawn at
+        all. In its own cell it is the pair a credit is: a placeholder before
+        MusicBrainz's value, or the file's value before "removed".
+
+        Only on a track with a file. A missing track's line is what says which
+        track is gone, and an extra file's values are no finding.
+        """
+        return (
+            self.state is TrackState.PRESENT
+            and field.differs
+            and field.agreement in (Agreement.ONLY_MB, Agreement.ONLY_DISK)
+        )
 
 
 @dataclass(frozen=True)
@@ -1436,9 +1464,10 @@ class TracklistComparison:
 
         True exactly when hiding them would leave a stated difference with
         nothing visible behind it: at least one row whose every difference is in
-        a hidden column. That row's own MusicBrainz line is suppressed too — by
+        a hidden column. A change's MusicBrainz line is suppressed too — by
         `mb_only_identifiers`, which exists so a row cannot get "an empty purple
-        row carrying only a hexagon" — so the table shows the reader nothing at
+        row carrying only a hexagon" — and an addition or a removal is told in
+        the hidden cell itself (#1103), so the table shows the reader nothing at
         all while the summary above it counts the row as differing.
 
         Deliberately narrower than "any identifier differs". A track differing on
@@ -1447,7 +1476,12 @@ class TracklistComparison:
         stays narrow — which is what #319 was for. Revealing on any identifier
         difference would undo it on most albums that have one.
         """
-        return any(t.mb_only_identifiers for t in self.tracks)
+        return any(self._differs_out_of_sight(t) for t in self.tracks)
+
+    def _differs_out_of_sight(self, track: ComparedTrack) -> bool:
+        """Whether `track` has a difference, and every one is in an identifier column."""
+        found = [c.identifier for c, f in self.cells(track) if f is not None and f.differs]
+        return bool(found) and all(found)
 
     @property
     def identifier_summary(self) -> str:
@@ -2198,8 +2232,9 @@ def _earns_column(candidate: _Candidate, present: Sequence[_Present], multi_disc
     )
 
 
-def _only_identifiers(fields: Sequence[FieldComparison], kept: Sequence[_Candidate]) -> bool:
-    """Whether every difference on one row sits in an identifier column (#319).
+def _only_identifiers(track: ComparedTrack, kept: Sequence[_Candidate]) -> bool:
+    """Whether every difference on one row's MusicBrainz line sits in an
+    identifier column (#319).
 
     By POSITION, not by label: `fields` is `[#, *kept, Length]`, and the index is
     what the table itself uses to line a cell up with its heading. Matching on the
@@ -2207,7 +2242,7 @@ def _only_identifiers(fields: Sequence[FieldComparison], kept: Sequence[_Candida
     answer it wrongly the day two columns share a name.
     """
     identifiers = {i + 1 for i, c in enumerate(kept) if c.owned in _IDENTIFIERS}
-    marked = [i for i, f in enumerate(fields) if f.differs and f.mb]
+    marked = [i for i, f in enumerate(track.fields) if track.on_mb_line(f)]
     return bool(marked) and all(i in identifiers for i in marked)
 
 
@@ -2825,7 +2860,7 @@ def tracklist(
         tracks=tuple(
             replace(
                 r,
-                mb_only_identifiers=_only_identifiers(r.fields, kept),
+                mb_only_identifiers=_only_identifiers(r, kept),
                 # By name, so a row with no file — a track MusicBrainz lists that
                 # nobody ripped — can't be given one (#404). `marks` holds only
                 # readable audio, which is what leaves an unreadable file unmarked

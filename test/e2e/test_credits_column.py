@@ -14,27 +14,25 @@ import pytest
 pytestmark = pytest.mark.skipif(os.environ.get("RUN_E2E") != "1", reason="e2e disabled")
 pw = pytest.importorskip("playwright.sync_api")
 
-# Every Dingoes track differs from its release in a MusicBrainz id, so each one
-# has a MusicBrainz line and a spanning Credits cell. The second track's credits
-# fit within its two rows; the third's run to a third line.
+# `credits_app` retitles Dingoes' second and third tracks, so each has a
+# MusicBrainz line and a spanning Credits cell. The second track's credits fit
+# within its two rows; the third's run to a third line. Not the first track:
+# WebKit draws the rule between tracks inside the lower track's first row, a
+# pixel the first track lacks.
 ALBUM_ID = "demo-rel-dingoes"
 
 
 @pytest.mark.parametrize("engine", ["chromium", "webkit"])
 def test_a_long_credits_cell_leaves_the_title_row_its_own_height(
-    browser_factory, public_demo_server, engine
+    browser_factory, credits_server, engine
 ):
-    base, _ = public_demo_server
     page = browser_factory(engine).new_page(viewport={"width": 1280, "height": 900})
-    page.goto(f"{base}/album/{ALBUM_ID}")
+    page.goto(f"{credits_server}/album/{ALBUM_ID}")
     tracks = page.locator("tbody.track-diff__track--spanned")
-    pw.expect(tracks).to_have_count(3)
-    page.locator("label:has-text('Show identifiers') input[type=checkbox]").check()
+    pw.expect(tracks).to_have_count(2)
     pw.expect(tracks.locator("tr.track-diff__mb").first).to_be_visible()
 
-    # The second track rather than the first: WebKit draws the rule between
-    # tracks inside the lower track's first row, a pixel the first track lacks.
-    _, fits, long = tracks.evaluate_all(
+    fits, long = tracks.evaluate_all(
         """tbodies => tbodies.map(tbody => ({
             row: tbody.rows[0].getBoundingClientRect().height,
             line: tbody.rows[1].getBoundingClientRect().height,

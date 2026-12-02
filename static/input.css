@@ -1240,6 +1240,26 @@ button.library-update-option:focus-visible { background: var(--color-surface); c
    taking something away. */
 .tag-fields__removed { font-weight: 600; }
 
+/* The place of a value the files don't have, before the one MusicBrainz adds
+   (#1103): an empty outline, dashed and muted as the missing-track mark is.
+   Sized in `em`, wider than tall, so it is a word-shaped hole in whatever text
+   it sits in. Centred on that text: a `.tag-fields dd` is a baseline-aligned
+   flex row, where an empty box's baseline is its bottom edge, which lifted it
+   above the line; in running text, as in a track's cell, it drops by the same
+   measure. A stacked pair (the biography) is a column, where centring would
+   move it sideways instead. */
+.tag-absent {
+  display: inline-block;
+  flex-shrink: 0;
+  width: 2.4em;
+  height: 1.05em;
+  border: 1px dashed var(--color-muted);
+  border-radius: 3px;
+  vertical-align: -.2em;
+  align-self: center;
+}
+.tag-pair > .tag-absent { align-self: flex-start; }
+
 /* A track's changes over the column cap, listed under it one tag per line
    (#863): the band's label and value grid, at the table's size. Indented from
    the title and labelled lighter than the band, so they belong to the track

@@ -15,8 +15,12 @@
    instead, by `_field_value`'s runs, which is a statement about the text rather
    than about the person who wrote it.
 
+   Three shapes: a change, with a reading on each side; a removal, where
+   MusicBrainz has none; and an addition, where the files have none (#1103).
+
    Expects `value`, `mb`, `runs`, `mb_runs`, `kind`, `entity` and `credit` from an
-   enclosing {% with %}, plus `why` for the hexagon. #}
+   enclosing {% with %}, plus `why` for the hexagon, and optionally `absent` for
+   where an added value is missing from (`_absent_value`). #}
 {% if mb is none %}
 {# A REMOVAL: MusicBrainz holds nothing, and a re-tag takes what the files carry
    away (#552). Drawn here rather than by each caller, for the reason the rest of
@@ -56,6 +60,18 @@
     {% include 'partials/_mb_value.html' %}
     {%- endwith -%}
 </span>
+
+{% elif not value %}
+{# AN ADDITION: the files hold nothing, and a re-tag writes MusicBrainz's value
+   (#1103). Always inline, whatever the `kind`, for the reason a removal is:
+   the stacked layout below lines up two readings, and the placeholder is not a
+   reading. In the track table, inline is also what puts an added work on its
+   track's row beside an added composer, rather than a row below it. #}
+{% include 'partials/_absent_value.html' %}
+<span class="tag-fields__arrow" aria-label="becomes">→</span>
+{% with value = mb, runs = none, entity = entity, credit = credit, why = why %}
+{% include 'partials/_mb_value.html' %}
+{% endwith %}
 
 {% elif kind == 'scalar' %}
 {# Short values sit inline — an arrow reads correctly when MusicBrainz is simply
