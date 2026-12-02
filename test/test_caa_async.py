@@ -17,10 +17,10 @@ from harmonist import (
     background,
     caa_async,
     caa_cache,
-    cache_store,
     cover_art,
     demo,
     formats,
+    job_store,
     mb_cache,
     mb_lookup,
 )
@@ -288,7 +288,7 @@ def test_shutdown_drains_cache_storage_and_activity_before_disposal(tmp_path, mo
         lambda: artwork.FolderCoverPolicy.NEVER,
         lambda: GardenerConfig(artwork_activity_from=artwork.Operation.ADDITION),
     )
-    original = cache_store.CacheStore.store_cover_art
+    original = job_store.JobStore.store_cover_art
 
     async def run():
         entered, closing, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
@@ -298,7 +298,7 @@ def test_shutdown_drains_cache_storage_and_activity_before_disposal(tmp_path, mo
             await asyncio.wait_for(release.wait(), 5)
             return await original(self, *args)
 
-        monkeypatch.setattr(cache_store.CacheStore, "store_cover_art", store)
+        monkeypatch.setattr(job_store.JobStore, "store_cover_art", store)
         data = png_bytes(100, 100)
 
         def serve(request):

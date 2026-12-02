@@ -283,21 +283,21 @@ def test_async_release_cache_preserves_canonical_ids_freshness_and_browse_pages(
         try:
             async with running(client):
                 fetched = await mb_cache.fetch_release_async(
-                    "old", jobs.cache, max_age=mb_cache.FRESH
+                    "old", jobs.store, max_age=mb_cache.FRESH
                 )
-                cached = await mb_cache.fetch_release_async("canonical", jobs.cache)
+                cached = await mb_cache.fetch_release_async("canonical", jobs.store)
                 assert fetched == cached and fetched["id"] == "canonical"
                 assert await jobs.io.run(partial(mb_cache.stored_release, "old")) is None
                 assert calls == ["/ws/2/release/old"]
-                await mb_cache.fetch_release_async("canonical", jobs.cache, max_age=mb_cache.FRESH)
-                page = await mb_cache.fetch_release_group_editions_async("group", jobs.cache)
+                await mb_cache.fetch_release_async("canonical", jobs.store, max_age=mb_cache.FRESH)
+                page = await mb_cache.fetch_release_group_editions_async("group", jobs.store)
                 assert [r["id"] for r in page[0]] == ["edition"] and page[1] == 3
                 assert (
                     await jobs.io.run(partial(mb_cache.stored_release_group_editions, "group"))
                     == page
                 )
                 with pytest.raises(mb_lookup.ReleaseGoneError):
-                    await mb_cache.fetch_release_async("gone", jobs.cache)
+                    await mb_cache.fetch_release_async("gone", jobs.store)
                 assert await jobs.io.run(partial(mb_cache.stored_release, "gone")) is None
                 assert calls == [
                     "/ws/2/release/old",
@@ -319,11 +319,11 @@ def test_demo_async_release_and_browse_stay_offline():
         jobs = background.Jobs()
         try:
             release = await mb_cache.fetch_release_async(
-                "demo-rel-thamesmen", jobs.cache, max_age=mb_cache.FRESH
+                "demo-rel-thamesmen", jobs.store, max_age=mb_cache.FRESH
             )
             assert release["title"] == "Gimme Some Money"
             group = release["release-group"]["id"]
-            editions, total = await mb_cache.fetch_release_group_editions_async(group, jobs.cache)
+            editions, total = await mb_cache.fetch_release_group_editions_async(group, jobs.store)
             assert any(r["id"] == release["id"] for r in editions)
             assert total >= len(editions) > 0
             assert await jobs.io.run(partial(mb_cache.stored_release, release["id"])) == release

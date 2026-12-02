@@ -13,7 +13,7 @@ import pytest
 
 from harmonist import activity_store, background, caa_async, caa_cache, mb_cache, mb_lookup
 from harmonist.artist_store import ArtistStore
-from harmonist.cache_store import CacheStore
+from harmonist.job_store import JobStore
 
 
 def _cover():
@@ -54,7 +54,7 @@ def test_provider_connections_share_rows_with_sync_callers(tmp_path, database):
     activity_store.store_cover_art("release", cover)
 
     async def run():
-        store = CacheStore()
+        store = JobStore()
         try:
             assert (await store.cached_release("release", "inc")).payload["title"] == "Before"
             assert await store.cached_release("release", "different") is None
@@ -111,7 +111,7 @@ def test_cache_operations_follow_a_replaced_demo_database(tmp_path, memory):
     reset()
 
     async def run():
-        store = CacheStore()
+        store = JobStore()
         try:
             await store.store_release("release", "inc", {"before": True})
             await store.store_cover_art("release", _cover())
@@ -140,19 +140,19 @@ def test_cache_waits_leave_file_workers_free_and_shutdown_finishes_cancelled_wri
         writing = asyncio.Event()
         # Open before taking SQLite's write lock. The trace observes execution,
         # before SQLite waits for the external writer to commit.
-        await jobs.cache.cached_release("release", "inc")
-        conn = jobs.cache._db._connection
+        await jobs.store.cached_release("release", "inc")
+        conn = jobs.store._db._connection
         assert conn is not None
         await conn.set_trace_callback(
             lambda sql: loop.call_soon_threadsafe(writing.set) if "INSERT" in sql else None
         )
         external = sqlite3.connect(path, isolation_level=None)
         external.execute("BEGIN IMMEDIATE")
-        first = asyncio.create_task(jobs.cache.store_release("release", "inc", {"version": 1}))
+        first = asyncio.create_task(jobs.store.store_release("release", "inc", {"version": 1}))
         closing = second = None
         try:
             await asyncio.wait_for(writing.wait(), 5)
-            second = asyncio.create_task(jobs.cache.store_release("release", "inc", {"version": 2}))
+            second = asyncio.create_task(jobs.store.store_release("release", "inc", {"version": 2}))
             await _turn()
             first.cancel()
             second.cancel()
@@ -168,14 +168,14 @@ def test_cache_waits_leave_file_workers_free_and_shutdown_finishes_cancelled_wri
             external.close()
             await asyncio.wait_for(closing if closing is not None else jobs.close(), 5)
         assert activity_store.cached_release("release", "inc").payload == {"version": 2}
-        assert not jobs.cache._db._pending and jobs.cache._db._connection is None
+        assert not jobs.store._db._pending and jobs.store._db._connection is None
         with pytest.raises(RuntimeError, match="closed"):
-            await jobs.cache.cached_release("release", "inc")
+            await jobs.store.cached_release("release", "inc")
 
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("store_type", [CacheStore, ArtistStore])
+@pytest.mark.parametrize("store_type", [JobStore, ArtistStore])
 def test_cancelled_open_and_close_waiters_do_not_orphan_a_connection(
     tmp_path, monkeypatch, store_type
 ):
@@ -261,7 +261,7 @@ def test_native_cache_hits_do_not_need_the_busy_file_pool(tmp_path, monkeypatch)
         try:
             await asyncio.wait_for(busy.wait(), 5)
             assert await asyncio.wait_for(
-                mb_cache.fetch_release_async("release", jobs.cache), 5
+                mb_cache.fetch_release_async("release", jobs.store), 5
             ) == {"id": "release"}
             assert await asyncio.wait_for(archive.listing("release", "release"), 5) == []
             assert fetch.await_count == 0 and calls == []
@@ -287,7 +287,7 @@ def test_cache_connection_failures_are_loud_and_preserve_live_fetches(
     monkeypatch.setattr(activity_store, "open_async_connection", unavailable)
 
     async def run():
-        store = CacheStore()
+        store = JobStore()
         try:
             assert await mb_cache.fetch_release_async("old", store) == {"id": "canonical"}
             assert await store.cached_cover_art("canonical") is None
@@ -301,7 +301,7 @@ def test_cache_connection_failures_are_loud_and_preserve_live_fetches(
         activity_store.cached_release("canonical", mb_cache._key(mb_lookup.RELEASE_INCLUDES))
         is None
     )
-    failures = [r for r in caplog.records if r.name == "harmonist.cache_store"]
+    failures = [r for r in caplog.records if r.name == "harmonist.job_store"]
     assert len(failures) == 4
     assert all(
         r.levelno == logging.ERROR and r.exc_info and getattr(r, "_activity", False)
@@ -309,7 +309,7 @@ def test_cache_connection_failures_are_loud_and_preserve_live_fetches(
     )
 
 
-@pytest.mark.parametrize("store_type", [CacheStore, ArtistStore])
+@pytest.mark.parametrize("store_type", [JobStore, ArtistStore])
 def test_cancelled_cache_failure_is_still_reported(tmp_path, monkeypatch, caplog, store_type):
     activity_store.init(tmp_path / "activity.db")
 

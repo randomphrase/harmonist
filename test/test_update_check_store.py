@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from harmonist import activity_store, background, gardener, library_titles, mb_cache, mb_lookup
-from harmonist.cache_store import CacheStore
+from harmonist.job_store import JobStore
 from harmonist.transforms import TaggingChoices
 from test.test_gardener import _forget_what_was_asked, _inc, _release, _store, _tagged
 
@@ -59,7 +59,7 @@ def test_update_check_reaches_provider_with_file_worker_and_sync_store_busy(
         monkeypatch.setattr(mb_lookup, "fetch_release_async", fetch)
         # Connection opening has its own ownership tests. Hold the legacy
         # store lock only after this connection is ready to execute queries.
-        await jobs.cache.cached_release("rel-aaa", _inc())
+        await jobs.store.cached_release("rel-aaa", _inc())
         if hold_at == "scheduling":
             await occupy()
         check = asyncio.create_task(
@@ -116,7 +116,7 @@ def test_scheduling_reads_only_timestamps_and_follows_database_replacement(
     seed("before-reset")
 
     async def run():
-        store = CacheStore()
+        store = JobStore()
         try:
             assert await mb_cache.fetch_times_async(store) == {"before-reset": stamp}
             assert await store.artist_fetch_times() == {"before-reset": stamp}
@@ -172,8 +172,8 @@ def test_timestamp_query_failure_is_loud_and_keeps_the_shared_tick_budget(
         jobs = background.Jobs()
         jobs.attach_loop()
         try:
-            await jobs.cache.cached_release("rel-aaa", _inc())
-            conn = jobs.cache._db._connection
+            await jobs.store.cached_release("rel-aaa", _inc())
+            conn = jobs.store._db._connection
             assert conn is not None
 
             def no_timestamp_queries(action, table, column, database, trigger):
@@ -217,7 +217,7 @@ def test_stored_baseline_observes_release_groups_without_fetching_expired_or_mis
     monkeypatch.setattr(mb_lookup, "fetch_release_async", fetch)
 
     async def run():
-        store = CacheStore()
+        store = JobStore()
         try:
             assert await mb_cache.stored_release_async("missing", store) is None
             assert await mb_cache.stored_release_async("urls-only", store) is None
@@ -240,7 +240,7 @@ def test_shutdown_drains_cancelled_timestamp_reads(tmp_path, monkeypatch, hold_a
     open_connection = activity_store.open_async_connection
 
     async def run():
-        store = CacheStore()
+        store = JobStore()
         loop = asyncio.get_running_loop()
         held, queued, closing = asyncio.Event(), asyncio.Event(), asyncio.Event()
         release = threading.Event()

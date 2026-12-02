@@ -167,7 +167,7 @@ class Archive:
         release_group_mbid: str | None = None,
         keep_if_wider_than: int | None = None,
     ) -> activity_store.CachedCoverArt:
-        known = await self.jobs.cache.cached_cover_art(mbid)
+        known = await self.jobs.store.cached_cover_art(mbid)
         query = await self.jobs.io.run(
             partial(
                 caa_cache._query_front,
@@ -192,19 +192,19 @@ class Archive:
                 keep_if_wider_than=keep_if_wider_than,
             )
         answer = caa_cache._front_answer(query, answer)
-        await self.jobs.cache.store_cover_art(mbid, answer)
+        await self.jobs.store.store_cover_art(mbid, answer)
         return answer
 
     async def listing(
         self, kind: str, mbid: str, *, max_age: timedelta | None = None
     ) -> list[cover_art.Candidate]:
-        cached = await self.jobs.cache.cached_release(mbid, caa_cache._listing_key(kind))
+        cached = await self.jobs.store.cached_release(mbid, caa_cache._listing_key(kind))
         known = caa_cache._listing_from_cache(cached, max_age)
         if known is not None:
             return known
         with timing.warn_if_slow("Cover Art Archive listing", caa_cache._SLOW_CHECK, mbid=mbid):
             candidates = await self.fetch_listing(kind, mbid)
-        await self.jobs.cache.store_release(
+        await self.jobs.store.store_release(
             mbid, caa_cache._listing_key(kind), caa_cache._as_listing(candidates)
         )
         return candidates

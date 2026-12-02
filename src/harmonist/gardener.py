@@ -1064,9 +1064,9 @@ async def sweep(
     """
     global _consecutive_failures
     now = datetime.now(UTC)
-    times = await mb_cache.fetch_times_async(jobs.cache)
+    times = await mb_cache.fetch_times_async(jobs.store)
     artist_times = (
-        await jobs.cache.artist_fetch_times() if artists is not None and artists.ids else {}
+        await jobs.store.artist_fetch_times() if artists is not None and artists.ids else {}
     )
     due = _queue(
         albums,
@@ -1135,12 +1135,12 @@ async def sweep(
         group = list(item.albums)
         # Read the baseline BEFORE the fetch: `fetch_release` replaces the row
         # on its way back, so afterwards there is nothing left to compare with.
-        before = await mb_cache.stored_release_async(mbid, jobs.cache)
+        before = await mb_cache.stored_release_async(mbid, jobs.store)
         _asked[mbid] = datetime.now(UTC)
         asked += 1
         try:
             release = await jobs.read(
-                partial(mb_cache.fetch_release_async, mbid, jobs.cache, max_age=mb_cache.FRESH)
+                partial(mb_cache.fetch_release_async, mbid, jobs.store, max_age=mb_cache.FRESH)
             )
         except background.Stopped:
             break  # Shutdown cancelled/refused the read; this is not a failure.
@@ -1731,7 +1731,7 @@ async def _browse_siblings(
         return group
     try:
         releases, total = await jobs.read(
-            lambda: mb_cache.fetch_release_group_editions_async(str(group_id), jobs.cache)
+            lambda: mb_cache.fetch_release_group_editions_async(str(group_id), jobs.store)
         )
     except mb_lookup.MBError:
         log.warning(

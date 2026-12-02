@@ -51,7 +51,7 @@ from typing import Any
 
 from . import activity_store, library_titles, mb_lookup, timing
 from .artist_store import ArtistRead, ArtistStore
-from .cache_store import CacheStore
+from .job_store import JobStore
 from .models import Release
 
 log = logging.getLogger(__name__)
@@ -128,7 +128,7 @@ def _fresh(
 
 
 async def fetch_release_async(
-    mbid: str, store: CacheStore, *, max_age: timedelta | None = None
+    mbid: str, store: JobStore, *, max_age: timedelta | None = None
 ) -> Release:
     """The same cache policy with native HTTP and aiosqlite-owned cache work."""
     inc = _key(mb_lookup.RELEASE_INCLUDES)
@@ -188,7 +188,7 @@ def stored_release(mbid: str) -> Release | None:
     return cached.payload if cached is not None else None
 
 
-async def stored_release_async(mbid: str, store: CacheStore) -> Release | None:
+async def stored_release_async(mbid: str, store: JobStore) -> Release | None:
     """The stored baseline, whatever its age, without borrowing a file worker."""
     cached = await store.cached_release(mbid, _key(mb_lookup.RELEASE_INCLUDES))
     if cached is not None:
@@ -291,7 +291,7 @@ def fetch_release_group_editions(release_group_mbid: str) -> tuple[list[Release]
 
 
 async def fetch_release_group_editions_async(
-    release_group_mbid: str, store: CacheStore
+    release_group_mbid: str, store: JobStore
 ) -> tuple[list[Release], int]:
     """Always browse live; keep the page for the same comparison-only readers."""
     with timing.warn_if_slow(
@@ -415,6 +415,6 @@ def fetch_times() -> dict[str, datetime]:
     return activity_store.release_fetch_times(_key(mb_lookup.RELEASE_INCLUDES))
 
 
-async def fetch_times_async(store: CacheStore) -> dict[str, datetime]:
+async def fetch_times_async(store: JobStore) -> dict[str, datetime]:
     """The same scheduling clock as `fetch_times`, on the pass owner's connection."""
     return await store.release_fetch_times(_key(mb_lookup.RELEASE_INCLUDES))

@@ -24,7 +24,7 @@ log = logging.getLogger(__name__)
 _LOG_ONLY = {"_activity": True}
 
 
-class CacheStore:
+class JobStore:
     """One lazy connection, owned by Jobs alongside its bounded file workers."""
 
     def __init__(self) -> None:
@@ -46,7 +46,7 @@ class CacheStore:
         except sqlite3.Error:
             # Unknown dates make items due, under the existing per-tick budget.
             log.exception(
-                "cache_store release_fetch_times() failed — the background update "
+                "job_store release_fetch_times() failed — the background update "
                 "check will treat every album as due",
                 extra=_LOG_ONLY,
             )
@@ -68,7 +68,7 @@ class CacheStore:
             return await self._db.run(read)
         except sqlite3.Error:
             log.exception(
-                "cache_store artist_fetch_times() failed — the background update "
+                "job_store artist_fetch_times() failed — the background update "
                 "check will treat every identified artist as due",
                 extra=_LOG_ONLY,
             )
@@ -84,7 +84,7 @@ class CacheStore:
         except sqlite3.Error:
             # A cache miss can fetch again; failures must still expose the cost.
             log.exception(
-                "cache_store cached_release(%s) failed — a live request may be needed",
+                "job_store cached_release(%s) failed — a live request may be needed",
                 mbid,
                 extra=_LOG_ONLY,
             )
@@ -94,9 +94,7 @@ class CacheStore:
         try:
             blob = json.dumps(payload, sort_keys=True)
         except TypeError, ValueError:
-            log.exception(
-                "cache_store store_release(%s) could not serialise", mbid, extra=_LOG_ONLY
-            )
+            log.exception("job_store store_release(%s) could not serialise", mbid, extra=_LOG_ONLY)
             return
         parameters = (mbid, inc, datetime.now(UTC).isoformat(), blob)
 
@@ -108,7 +106,7 @@ class CacheStore:
             await self._db.run(write)
         except sqlite3.Error:
             # Cache recording cannot turn a successful provider fetch into failure.
-            log.exception("cache_store store_release(%s) failed", mbid, extra=_LOG_ONLY)
+            log.exception("job_store store_release(%s) failed", mbid, extra=_LOG_ONLY)
 
     async def cached_cover_art(self, mbid: str) -> activity_store.CachedCoverArt | None:
         async def read(conn: aiosqlite.Connection) -> activity_store.CachedCoverArt | None:
@@ -118,7 +116,7 @@ class CacheStore:
         try:
             return await self._db.run(read)
         except sqlite3.Error:
-            log.exception("cache_store cached_cover_art(%s) failed", mbid, extra=_LOG_ONLY)
+            log.exception("job_store cached_cover_art(%s) failed", mbid, extra=_LOG_ONLY)
             return None
 
     async def store_cover_art(self, mbid: str, answer: activity_store.CachedCoverArt) -> None:
@@ -131,4 +129,4 @@ class CacheStore:
         try:
             await self._db.run(write)
         except sqlite3.Error:
-            log.exception("cache_store store_cover_art(%s) failed", mbid, extra=_LOG_ONLY)
+            log.exception("job_store store_cover_art(%s) failed", mbid, extra=_LOG_ONLY)
