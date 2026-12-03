@@ -15,8 +15,9 @@
    instead, by `_field_value`'s runs, which is a statement about the text rather
    than about the person who wrote it.
 
-   Three shapes: a change, with a reading on each side; a removal, where
-   MusicBrainz has none; and an addition, where the files have none (#1103).
+   Three shapes, each with an arrow: a change, with a reading on each side; a
+   removal, where MusicBrainz has none; and an addition, where the files have
+   none (#1103). The empty side of a removal or an addition is the same outline.
 
    Expects `value`, `mb`, `runs`, `mb_runs`, `kind`, `entity` and `credit` from an
    enclosing {% with %}, plus `why` for the hexagon, and optionally `absent` for
@@ -29,35 +30,28 @@
    on one half of the page and an unmarked plain line on the other. The panel's
    half is what #552 is about: it counted the row and drew it as a match.
 
-   Always inline, whatever the `kind`. "removed" is one short word, and stacking
-   it under a long value would put the two halves of a change on separate lines
-   to no purpose — the stacked layout below exists so two comparable READINGS
-   share a left edge, and "removed" is not a reading.
+   Always inline, whatever the `kind`: the stacked layout below lines up two
+   readings, and the placeholder on MusicBrainz's side is not a reading.
 
-   Said as a removal rather than as an empty value, because "not set" elsewhere
-   means the opposite — nobody has one, and that is agreement — and the two must
-   not read alike (#373). The word and its tooltip are what carry this to a
-   reader who sees no colour at all. #}
+   An addition the other way round (#1124): the file's value, the arrow, and
+   the empty outline an addition starts from, standing where MusicBrainz's
+   value would. It was the word "removed", in MusicBrainz's purple and bold,
+   and beside "▭ → value" a word in a value's place read as one. The outline
+   says the slot will be empty, in the voice the addition already uses.
+
+   Still not the "not set" of an agreeing row, which means the opposite —
+   nobody has one, and that is agreement — and the two must not read alike
+   (#373). That is muted text standing alone; this is an outline after an
+   arrow, a pending change, and its name says what goes, for a reader who
+   can't see it. No hexagon: MusicBrainz has nothing here to mark.
+
+   `tag-fields__removed` names the slot, so the page's markup says which rows
+   a re-tag takes something from. #}
 <span>{% with runs = none, value = value, entity = entity, credit = credit %}{% include 'partials/_field_value.html' %}{% endwith %}</span>
 <span class="tag-fields__arrow" aria-label="becomes">→</span>
-{# "removed" is MusicBrainz's side of the arrow, so it wears MusicBrainz's voice
-   — the purple and the hexagon `_mb_value` gives every other value on that side
-   (#552). It is not a fact about the file; it is what MusicBrainz makes of the
-   file, and the removal happens precisely BECAUSE MusicBrainz is canonical and
-   holds no value here. Drawn in ink it read as the page's own editorial.
-
-   Bold on top of that, which no other MusicBrainz value gets, because this one
-   is a deletion: the rest of the right-hand column proposes writing something,
-   and this proposes taking something away.
-
-   `entity` and `credit` are deliberately NOT passed down. They describe the
-   FIELD's values, and this side no longer holds one — an id row would otherwise
-   send the word "removed" through `_field_value`'s id branch and render it as a
-   link to musicbrainz.org/artist/removed. #}
 <span class="tag-fields__removed">
-    {%- with value = "removed", runs = none, entity = none, credit = false,
-            why = "MusicBrainz has no value for this, so a re-tag would remove it from your files" -%}
-    {% include 'partials/_mb_value.html' %}
+    {%- with absent = "Not in MusicBrainz, so a re-tag would remove it from your files" -%}
+    {% include 'partials/_absent_value.html' %}
     {%- endwith -%}
 </span>
 
@@ -92,11 +86,19 @@
    on either line: that shared left edge is what makes the difference a glance
    rather than a comparison. The hexagon goes after the value instead.
 
+   And the file's line ends in a turn (#1124): an arrow running right, then
+   down to MusicBrainz's value. With nothing between them, the pair read as a
+   value of two lines — a credit for the track's artist and then its
+   composers — beside rows that each said "▭ → value". After the value, like
+   the hexagon, so neither line gains a prefix; and on it with nothing
+   between, not even a newline, so it goes down with the last word (see
+   `.tag-pair__turn`).
+
    An id row lands here too, and this is the layout it wants (#298): the old name
    over the new one, or a raw MBID over a name when MusicBrainz has moved the
    entity out from under it. #}
 <span class="tag-pair">
-    <span>{% with runs = runs, value = value, entity = entity, credit = credit %}{% include 'partials/_field_value.html' %}{% endwith %}</span>
+    <span>{% with runs = runs, value = value, entity = entity, credit = credit %}{% include 'partials/_field_value.html' %}{% endwith %}<span class="tag-pair__turn" role="img" aria-label="becomes"></span></span>
     {% with value = mb, runs = mb_runs, entity = entity, credit = credit, why = why %}
     {% include 'partials/_mb_value.html' %}
     {% endwith %}

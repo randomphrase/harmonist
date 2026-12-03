@@ -7976,12 +7976,36 @@ def test_a_tracks_credits_are_listed_in_its_credits_cell_one_line_per_tag(client
     first, second = _credit_lists(client, tl)
 
     assert list(first) == ["Composer", "Writer"]
-    composer = first["Composer"].get_text(" ", strip=True)
-    assert composer.startswith("Robert Del Naja") and composer.endswith("removed")
+    assert first["Composer"].get_text(" ", strip=True) == "Robert Del Naja →"
+    assert first["Composer"].select_one(".tag-fields__removed .tag-absent"), "and marked as going"
     writer = first["Writer"].select_one(".tag-fields__mb")
     assert writer.get_text(strip=True) == "Robert Del Naja", "MusicBrainz's, and only that"
     assert writer.select_one(".mb-mark"), "marked as MusicBrainz's, not by colour alone"
     assert list(second) == ["Composer"]
+
+
+def test_a_changed_credit_ends_the_files_line_in_a_turn_to_musicbrainzs(client):
+    """#1124. Black Dog Productions' *Bytes*: a file whose composer tag holds
+    the track's artist, where MusicBrainz credits three people. Stacked with
+    nothing between them, the two lines read as one credit of four names. The
+    file's line ends in the turn, named as the other arrows are, with nothing
+    between it and the value's last word for a line to break at."""
+    from test.test_compare import _credit_album
+
+    tl = _credit_album(
+        [{"composers": ["Ken Downie", "Ed Handley", "Andy Turner"]}, {"composers": ["Plaid"]}],
+        files=[{"composers": ["Close up Over"]}, {"composers": ["Plaid"]}],
+    )
+    changed, _ = _credit_lists(client, tl)
+
+    files_line, mb_line = changed["Composer"].select_one(".tag-pair").find_all(recursive=False)
+    turn = files_line.select_one(".tag-pair__turn")
+    assert turn is not None, "the file's line says where its value goes"
+    assert files_line.contents[-1] is turn, "after the value, as the hexagon is"
+    assert turn["aria-label"] == "becomes"
+    assert files_line.get_text() == "Close up Over", "no space for a line to break at"
+    assert "tag-fields__mb" in mb_line.get_attribute_list("class")
+    assert "Ken Downie" in mb_line.get_text()
 
 
 def test_a_credits_column_of_one_tag_names_it_once_in_the_heading(client):
@@ -8091,12 +8115,11 @@ def test_an_added_or_removed_tag_is_told_in_its_own_cell_as_a_credit_is(client):
     assert added_work.select_one(".tag-absent")["aria-label"] == "Not in your files"
     assert added_work.select_one(".tag-fields__mb").get_text(strip=True) == "Odd Look"
     assert "Ann Lee" in added_credit.select_one(".tag-fields__mb").get_text()
-    assert _pair_shape(removed_work) == [
-        "tag-fields__arrow",
-        "tag-fields__removed",
-        "tag-fields__mb",
-    ]
-    assert removed_work.get_text(" ", strip=True).startswith("Roadgame →")
+    # A removal is an addition the other way round (#1124): the file's value,
+    # the arrow, and the same outline, named for what goes.
+    assert _pair_shape(removed_work) == ["tag-fields__arrow", "tag-fields__removed", "tag-absent"]
+    assert removed_work.select_one(".tag-absent")["aria-label"].startswith("Not in MusicBrainz")
+    assert removed_work.get_text(" ", strip=True) == "Roadgame →"
     # A change keeps its two readings on two lines, with nothing standing in.
     assert "Nightcall (edit)" in rows[0][1].get_text()
     assert not changed.select(".tag-absent")

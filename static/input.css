@@ -750,6 +750,28 @@ button.library-update-option:focus-visible { background: var(--color-surface); c
 .tag-pair { display: flex; flex-direction: column; gap: .05rem; }
 .tag-fields__mb { color: var(--color-mb-purple); }
 
+/* The turn that ends the file's line of a pair (#1124): an arrow running
+   right, then down to MusicBrainz's value. The pair's own "→", bent because
+   the value it points at is below rather than beside; a line with no mark
+   between its readings read as one value of two lines.
+
+   Drawn as `.mb-mark` draws its hexagon, and for its reasons: a background on
+   a word joiner, so it goes down with the value's last word rather than alone,
+   and looks the same whatever the font. Not a glyph: U+2935 is also an emoji,
+   and U+21B4's square corner reads as "continued on the next line", which is
+   the misreading this is here to stop. Its foot dips just below the baseline,
+   toward the line below.
+
+   An image can't take `currentColor`, so the muted grey of the other arrows is
+   spelt out: keep it in step with `--color-muted`. */
+.tag-pair__turn { margin-left: .3rem; }
+.tag-pair__turn::before {
+  content: "\2060";
+  padding-left: .95em;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%236B7280' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1 4H6A6 6 0 0 1 12 10V14.5'/%3E%3Cpath d='M9 11.5L12 14.5L15 11.5'/%3E%3C/svg%3E")
+    0 calc(.969em - .8em) / .95em .95em no-repeat;
+}
+
 /* The hexagon beside a MusicBrainz value. Carries the meaning that colour alone
    can't — someone who can't distinguish the purple still sees a mark, and its
    tooltip says which KIND of MusicBrainz value it is ("not in your files"
@@ -1245,28 +1267,9 @@ button.library-update-option:focus-visible { background: var(--color-surface); c
    templates — or in a test that compares them — can see a rule scoped to this
    ancestor. If the band ever needs its own voice, that is a decision to make in
    the open, not to inherit. */
-/* "A re-tag drops this" — a CHANGE, and it must not wear `__absent`'s muted
-   italic, which on this same <dl> means "nobody has one, and that is agreement"
-   (#373). The page's own ink rather than purple: purple means a MusicBrainz
-   reading, and a removal has none to print. The word and its tooltip are what
-   carry it to a reader who sees no colour at all.
-
-   In the `tag-fields__` namespace since #552, because it is no longer the
-   tracklist band's: `_value_pair` draws every pending removal on the page, in
-   the album panel as well as here, and a class named after one of the two
-   surfaces would be the same drift in the stylesheet that #552 was in the
-   markup. `tag-fields__arrow` beside it was always shared this way.
-
-   It is now a WRAPPER around `_mb_value`, not a value of its own: the word sits
-   on MusicBrainz's side of the arrow and wears MusicBrainz's purple and hexagon,
-   because the removal is a consequence of MusicBrainz being canonical and
-   holding no value here. All this class adds is the weight, which marks it out
-   from the additions beside it -- they propose writing something, this proposes
-   taking something away. */
-.tag-fields__removed { font-weight: 600; }
-
 /* The place of a value the files don't have, before the one MusicBrainz adds
-   (#1103): an empty outline, dashed and muted as the missing-track mark is.
+   (#1103), and of one MusicBrainz doesn't, after the value a re-tag removes
+   (#1124): an empty outline, dashed and muted as the missing-track mark is.
    Sized in `em`, wider than tall, so it is a word-shaped hole in whatever text
    it sits in. Dropped into that text: an empty box's baseline is its bottom
    edge, which would lift it above the line. */

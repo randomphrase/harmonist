@@ -29,6 +29,10 @@ versions follow [semantic versioning](https://semver.org).
 
 ### Changed
 
+- **Every difference from MusicBrainz has an arrow**: a changed value's line
+  ends in one turning down to MusicBrainz's value below it, and a value a
+  re-tag would remove points at an empty outline, as in "Demo Records → ▭",
+  instead of saying "removed" (#1124).
 - Existing “Ignore until MusicBrainz changes” bookmarks may lapse on the first MusicBrainz refresh after upgrading, making ignored tag updates reappear once (#26). An ignored artist update made before its artist's first refresh after upgrading may likewise reappear once (#1078).
 - Release images use a committed Python dependency lockfile, including a pinned native async MusicBrainz client (#26).
 - Checking one album for tag updates no longer waits for another album's assessment to finish (#1050).
