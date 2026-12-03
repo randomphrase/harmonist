@@ -15,6 +15,7 @@ from pathlib import Path
 import httpx
 
 from . import activity_store, background, caa_cache, cover_art, images, timing
+from .models import Release
 
 
 def create(jobs: background.Jobs) -> Archive:
@@ -25,6 +26,7 @@ def create(jobs: background.Jobs) -> Archive:
 class Archive:
     def __init__(self, jobs: background.Jobs, *, http: httpx.AsyncClient | None = None) -> None:
         self.jobs = jobs
+        jobs.cover_archive = self
         self.http = http or httpx.AsyncClient(
             follow_redirects=True,
             timeout=cover_art.DEFAULT_TIMEOUT,
@@ -158,7 +160,9 @@ class Archive:
 
     async def fetch_listing(self, kind: str, mbid: str) -> list[cover_art.Candidate]:
         response = await self._get(f"{cover_art.CAA_BASE}/{kind}/{mbid}")
-        return await self.jobs.io.run(partial(cover_art._listing_answer, response, kind, mbid))
+        # This only parses the response already in memory. A sync caller may
+        # itself occupy a file worker while awaiting this listing's bridge.
+        return cover_art._listing_answer(response, kind, mbid)
 
     async def front(
         self,
@@ -198,13 +202,26 @@ class Archive:
     async def listing(
         self, kind: str, mbid: str, *, max_age: timedelta | None = None
     ) -> list[cover_art.Candidate]:
-        cached = await self.jobs.store.cached_release(mbid, caa_cache._listing_key(kind))
-        known = caa_cache._listing_from_cache(cached, max_age)
-        if known is not None:
-            return known
-        with timing.warn_if_slow("Cover Art Archive listing", caa_cache._SLOW_CHECK, mbid=mbid):
-            candidates = await self.fetch_listing(kind, mbid)
-        await self.jobs.store.store_release(
-            mbid, caa_cache._listing_key(kind), caa_cache._as_listing(candidates)
-        )
-        return candidates
+        age = caa_cache._ttl if max_age is None else max_age
+        inc = caa_cache._listing_key(kind)
+        generation = activity_store.generation()
+
+        async def fetch() -> Release:
+            cached = await self.jobs.store.cached_release(mbid, inc)
+            known = caa_cache._listing_from_cache(cached, age)
+            if known is not None:
+                return caa_cache._as_listing(known)
+            with timing.warn_if_slow("Cover Art Archive listing", caa_cache._SLOW_CHECK, mbid=mbid):
+                candidates = await self.fetch_listing(kind, mbid)
+            payload = caa_cache._as_listing(candidates)
+            if generation == activity_store.generation():
+                await self.jobs.store.store_release(mbid, inc, payload, generation=generation)
+            return payload
+
+        if age <= caa_cache.FRESH:
+            payload = await fetch()
+        else:
+            payload = await self.jobs.store.refreshes.run(
+                (mbid, inc, age, generation), fetch, quiet=(background.Stopped,)
+            )
+        return cover_art.parse_listing(payload)

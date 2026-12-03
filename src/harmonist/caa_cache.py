@@ -47,7 +47,7 @@ import logging
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 
-from . import activity_store, cover_art, timing
+from . import activity_store, background, cover_art, timing
 
 log = logging.getLogger(__name__)
 
@@ -377,6 +377,13 @@ def listing(kind: str, mbid: str, *, max_age: timedelta | None = None) -> list[c
     `CoverArtError` propagates and nothing is stored: "could not ask" must
     never be recorded as "the archive has no images".
     """
+    age = _ttl if max_age is None else max_age
+    if (
+        age > FRESH
+        and (jobs := background.current()) is not None
+        and (archive := jobs.cover_archive) is not None
+    ):
+        return jobs.sync(lambda: archive.listing(kind, mbid, max_age=age))
     known = _fresh_listing(kind, mbid, max_age)
     if known is not None:
         return known

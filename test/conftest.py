@@ -71,6 +71,7 @@ _PRISTINE_GLOBALS = {
     (mb_lookup, "fetch_release"): mb_lookup.fetch_release,
     (mb_lookup, "fetch_release_async"): mb_lookup.fetch_release_async,
     (mb_lookup, "fetch_release_urls"): mb_lookup.fetch_release_urls,
+    (mb_lookup, "fetch_release_urls_async"): mb_lookup.fetch_release_urls_async,
     (mb_lookup, "fetch_artist"): mb_lookup.fetch_artist,
     (mb_lookup, "fetch_artist_async"): mb_lookup.fetch_artist_async,
     (mb_lookup, "fetch_video_media"): mb_lookup.fetch_video_media,

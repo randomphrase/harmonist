@@ -334,7 +334,7 @@ def test_a_check_and_a_visit_to_the_same_artist_share_one_request(carol, monkeyp
         shared = work.refresh
 
         async def refresh(key, fn, **kwargs):
-            if key in work._refreshes:
+            if key in work._refreshes._tasks:
                 joined.set()
             await shared(key, fn, **kwargs)
 

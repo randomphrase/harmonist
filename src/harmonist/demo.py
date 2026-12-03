@@ -1527,7 +1527,7 @@ class DemoArchive(caa_async.Archive):
 
     async def fetch_listing(self, kind: str, mbid: str) -> list[cover_art.Candidate]:
         await self.jobs.read(lambda: asyncio.sleep(_delay()))
-        return await self.jobs.io.run(partial(_listing, kind, mbid))
+        return _listing(kind, mbid)  # Catalogue data only; no filesystem access.
 
     async def fetch_bytes(self, url: str) -> tuple[bytes, str]:
         await self.jobs.read(lambda: asyncio.sleep(2 * _delay()))
@@ -1549,6 +1549,10 @@ async def fetch_release_async(mbid: str) -> Release:
     return fetch_release(mbid)
 
 
+async def fetch_release_urls_async(mbid: str) -> list[str]:
+    return fetch_release_urls(mbid)
+
+
 async def browse_release_group_editions_async(release_group_mbid: str) -> tuple[list[Release], int]:
     return browse_release_group_editions(release_group_mbid)
 
@@ -1563,6 +1567,7 @@ def install() -> None:
     mb_lookup.fetch_release = fetch_release
     mb_lookup.fetch_release_async = fetch_release_async
     mb_lookup.fetch_release_urls = fetch_release_urls
+    mb_lookup.fetch_release_urls_async = fetch_release_urls_async
     mb_lookup.fetch_artist = fetch_artist
     mb_lookup.fetch_artist_async = fetch_artist_async
     mb_lookup.fetch_video_media = fetch_video_media

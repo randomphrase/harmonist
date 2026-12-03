@@ -12,19 +12,42 @@ import contextvars
 import logging
 import threading
 from collections.abc import Callable, Coroutine, Iterable, Iterator
+from concurrent.futures import CancelledError as FutureCancelledError
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from . import album_writes, async_workers, job_store, mb_client
 from .async_shutdown import Shutdown
 from .models import Album
 
+if TYPE_CHECKING:
+    from .caa_async import Archive
+
 log = logging.getLogger(__name__)
 _stop: contextvars.ContextVar[threading.Event | None] = contextvars.ContextVar(
     "background_stop", default=None
 )
+_current: contextvars.ContextVar[Jobs | None] = contextvars.ContextVar(
+    "background_jobs", default=None
+)
+
+
+@contextmanager
+def using(jobs: Jobs | None) -> Iterator[None]:
+    token = _current.set(jobs)
+    try:
+        yield
+    finally:
+        _current.reset(token)
+
+
+def current() -> Jobs | None:
+    """The lifespan's owner, absent for standalone synchronous callers."""
+    jobs = _current.get()
+    return jobs if jobs is not None and jobs._loop is not None else None
 
 
 class Stopped(Exception):
@@ -63,6 +86,7 @@ class Jobs:
         # admission, so an active write never queues behind unrelated reads.
         self.write_io = async_workers.Workers(self.writes.capacity, "album-write")
         self.musicbrainz: mb_client.Client | None = None
+        self.cover_archive: Archive | None = None
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._active: set[str] = set()
@@ -80,11 +104,31 @@ class Jobs:
     def attach_loop(self) -> None:
         self._loop = asyncio.get_running_loop()
 
+    def sync[T](self, fn: Callable[[], Coroutine[Any, Any, T]]) -> T:
+        """Join application-loop cache work from an existing synchronous worker."""
+        if self._stop.is_set():
+            raise Stopped
+        if self._loop is None or not self._loop.is_running():
+            raise RuntimeError("Provider caches require the application lifespan")
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None  # A synchronous worker has no running event loop.
+        if loop is self._loop:
+            raise RuntimeError("Use the async cache API on the application event loop")
+        try:
+            return asyncio.run_coroutine_threadsafe(fn(), self._loop).result()
+        except FutureCancelledError:
+            if self._stop.is_set():
+                raise Stopped from None
+            raise
+
     def _context(self) -> contextvars.Context:
         context = contextvars.Context()
         context.run(_stop.set, self._stop)
         context.run(album_writes._owner.set, self.writes)
         context.run(mb_client._current.set, self.musicbrainz)
+        context.run(_current.set, self)
         return context
 
     def start_async(
@@ -189,6 +233,7 @@ class Jobs:
             self._reads.discard(task)
 
     def _stop_reads(self) -> None:
+        self.store.refreshes.stop()
         for task in self._reads:
             task.cancel()
 
@@ -247,6 +292,8 @@ class Jobs:
         while True:
             try:
                 fn()
+            except Stopped:
+                pass  # Shutdown cancelled an obsolete passive read, not a failed write.
             except Exception:
                 # Application job boundary: a defect must be visible, and must
                 # not strand admission or silently retire subsequent passes.

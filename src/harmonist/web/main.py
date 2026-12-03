@@ -1251,6 +1251,7 @@ def create_app(
     @app.middleware("http")
     async def _write_owner(request: Request, call_next: Any) -> Response:
         with (
+            background.using(scan_runner.jobs if hasattr(app.state, "musicbrainz") else None),
             album_writes.using(scan_runner.jobs.writes),
             mb_client.using(getattr(app.state, "musicbrainz", None)),
         ):

@@ -84,7 +84,7 @@ def test_shutdown_cancels_the_shared_passive_refresh():
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(reader, 5)
         assert stopped == [True]
-        assert not work._refreshes
+        assert not work._refreshes._tasks
 
     asyncio.run(run())
 

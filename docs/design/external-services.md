@@ -104,6 +104,25 @@ history; superseding a cached observation does not abandon an accepted write.
 A forced fetch still goes through the cache, so it refreshes the stored row
 rather than leaving an older one behind.
 
+Concurrent passive reads of a release or archive listing share one operation
+through cache publication, including readers on synchronous workers. Sharing
+only the HTTP request would leave a gap before the row was visible, allowing
+another reader to spend the same request again. Freshness is checked inside
+that operation, so a newly published answer can satisfy it without fetching.
+The key includes the entity, requested includes or listing kind, freshness
+policy and database generation; different questions cannot borrow each other's
+answers. Explicit Refresh, nonpositive TTLs and always-live browsing retain
+their own requests. Complete artwork checks also remain separate because their
+fallbacks, validators and image-download thresholds describe different work.
+
+A reader leaving does not cancel a shared fetch, even when it was the last
+reader: the answer still refreshes the cache. Shutdown cancels unfinished reads
+and drains any cache write already accepted by SQLite. Failures are observed
+even when every reader has left, and the next request may try again. Shared
+release payloads are copied for each reader, so annotating one comparison
+cannot change another. A demo reset separates in-flight operations and rejects
+an old observation again at the database write boundary.
+
 **The cache key includes what was asked for.** The same release fetched with
 different parts included is a different payload, and serving one to a caller
 expecting the other would be wrong data that still parses. The key is derived

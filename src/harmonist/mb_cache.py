@@ -46,10 +46,11 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
+from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from . import activity_store, library_titles, mb_lookup, timing
+from . import activity_store, background, library_titles, mb_lookup, timing
 from .artist_store import ArtistRead, ArtistStore
 from .job_store import JobStore
 from .models import Release
@@ -132,15 +133,31 @@ async def fetch_release_async(
 ) -> Release:
     """The same cache policy with native HTTP and aiosqlite-owned cache work."""
     inc = _key(mb_lookup.RELEASE_INCLUDES)
-    cached = await store.cached_release(mbid, inc)
-    if cached is not None and _fresh(cached, _ttl if max_age is None else max_age):
-        library_titles.observe(cached.payload)
-        return cached.payload
-    with timing.warn_if_slow("MusicBrainz release fetch", _SLOW_FETCH, mbid=mbid):
-        release = await mb_lookup.fetch_release_async(mbid)
-    await store.store_release(str(release["id"]), inc, release)
-    library_titles.observe(release)
-    return release
+    age = _ttl if max_age is None else max_age
+    generation = activity_store.generation()
+
+    async def fetch() -> Release:
+        # Decide freshness inside the winning operation, including an answer
+        # another operation published before this task started executing.
+        known = await store.cached_release(mbid, inc)
+        if known is not None and _fresh(known, age):
+            library_titles.observe(known.payload)
+            return known.payload
+        with timing.warn_if_slow("MusicBrainz release fetch", _SLOW_FETCH, mbid=mbid):
+            release = await mb_lookup.fetch_release_async(mbid)
+        if generation == activity_store.generation():
+            await store.store_release(str(release["id"]), inc, release, generation=generation)
+            if generation == activity_store.generation():
+                library_titles.observe(release)
+        return release
+
+    if age <= FRESH:
+        return await fetch()
+    answer = await store.refreshes.run(
+        (mbid, inc, age, generation), fetch, quiet=(mb_lookup.ReleaseGoneError,)
+    )
+    # Each reader can annotate its own comparison without changing another's.
+    return deepcopy(answer)
 
 
 def fetch_release(mbid: str, *, max_age: timedelta | None = None) -> Release:
@@ -154,6 +171,9 @@ def fetch_release(mbid: str, *, max_age: timedelta | None = None) -> Release:
     that a 404 is an *answer*, and the album page has a whole response built for
     it (#194/#210).
     """
+    age = _ttl if max_age is None else max_age
+    if age > FRESH and (jobs := background.current()) is not None:
+        return jobs.sync(lambda: fetch_release_async(mbid, jobs.store, max_age=age))
     inc = _key(mb_lookup.RELEASE_INCLUDES)
     cached = activity_store.cached_release(mbid, inc)
     if cached is not None and _fresh(cached, _ttl if max_age is None else max_age):
@@ -232,6 +252,9 @@ def fetch_release_urls(mbid: str, *, max_age: timedelta | None = None) -> list[s
     different `inc=` and therefore a different payload — the whole reason the
     key is composite.
     """
+    age = _ttl if max_age is None else max_age
+    if age > FRESH and (jobs := background.current()) is not None:
+        return jobs.sync(lambda: _fetch_release_urls_async(mbid, jobs.store, age))
     inc = _key(mb_lookup.RELEASE_URL_INCLUDES)
     cached = activity_store.cached_release(mbid, inc)
     if cached is not None and _fresh(cached, _ttl if max_age is None else max_age):
@@ -242,6 +265,23 @@ def fetch_release_urls(mbid: str, *, max_age: timedelta | None = None) -> list[s
     # and a list of targets has already thrown away the relationship types.
     activity_store.store_release(mbid, inc, {"url-relation-list": [{"target": u} for u in urls]})
     return urls
+
+
+async def _fetch_release_urls_async(mbid: str, store: JobStore, age: timedelta) -> list[str]:
+    inc = _key(mb_lookup.RELEASE_URL_INCLUDES)
+    generation = activity_store.generation()
+
+    async def fetch() -> Release:
+        known = await store.cached_release(mbid, inc)
+        if known is not None and _fresh(known, age):
+            return known.payload
+        urls = await mb_lookup.fetch_release_urls_async(mbid)
+        payload: Release = {"url-relation-list": [{"target": url} for url in urls]}
+        if generation == activity_store.generation():
+            await store.store_release(mbid, inc, payload, generation=generation)
+        return payload
+
+    return _urls_of(await store.refreshes.run((mbid, inc, age, generation), fetch))
 
 
 def stored_release_urls(mbid: str) -> list[str]:

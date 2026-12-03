@@ -106,10 +106,14 @@ class Connection:
                 _operations.reset(token)
                 self._running = None
 
-    async def close(self) -> None:
-        """Refuse new operations, then drain accepted work and close once."""
+    def stop(self) -> None:
+        """Refuse admissions before an enclosing owner's teardown first awaits."""
         self._check_nested()
         self._closed = True
+
+    async def close(self) -> None:
+        """Refuse new operations, then drain accepted work and close once."""
+        self.stop()
         await self._shutdown.wait(self._close)
 
     async def _close(self) -> None:

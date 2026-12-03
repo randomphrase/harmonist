@@ -309,6 +309,21 @@ def fetch_release_urls(mbid: str) -> list[str]:
     return [r["target"] for r in rels if isinstance(r, dict) and r.get("target")]
 
 
+async def fetch_release_urls_async(mbid: str) -> list[str]:
+    """The URL-only query through the same native client and request budget."""
+    try:
+        result = await mb_client.get_release_by_id_async(mbid, includes=list(RELEASE_URL_INCLUDES))
+    except (
+        mb_client.NetworkError,
+        mb_client.ResponseError,
+        mb_client.AuthenticationError,
+    ) as error:
+        raise MBError(f"MB request failed: {error}") from error
+    release = result.get("release") or {}
+    rels = release.get("url-relation-list") or []
+    return [r["target"] for r in rels if isinstance(r, dict) and r.get("target")]
+
+
 def browse_release_group_releases(release_group_mbid: str) -> list[tuple[str, list[str]]]:
     """Return the sibling releases in a release group, each as
     ``(release_mbid, [url targets])``.

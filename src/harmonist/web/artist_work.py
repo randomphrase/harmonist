@@ -20,6 +20,7 @@ import httpx
 
 from harmonist import artist_updates
 from harmonist.artist_store import ArtistStore
+from harmonist.async_shared import Shared
 from harmonist.async_shutdown import Shutdown
 from harmonist.async_workers import Workers
 
@@ -45,7 +46,7 @@ class ArtistWork:
         self._write_slots = asyncio.Semaphore(2)
         self._paths: weakref.WeakValueDictionary[Path, asyncio.Lock] = weakref.WeakValueDictionary()
         self._lookups: set[asyncio.Task[Any]] = set()
-        self._refreshes: dict[str, asyncio.Task[None]] = {}
+        self._refreshes = Shared[str, None]("Passive artist refresh")
         self._waiting: set[asyncio.Task[Any]] = set()
         self._accepted: set[asyncio.Task[Any]] = set()
         self._stopping = False
@@ -83,32 +84,7 @@ class ArtistWork:
         """
         if self._stopping:
             raise Stopping
-        task = self._refreshes.get(key)
-        if task is None:
-            task = asyncio.create_task(fn())
-            self._refreshes[key] = task
-            self._lookups.add(task)
-
-            def finished(done: asyncio.Task[None]) -> None:
-                self._lookups.discard(done)
-                if self._refreshes.get(key) is done:
-                    del self._refreshes[key]
-                # Retrieve the exception even when every reader has disappeared.
-                if done.cancelled() or (error := done.exception()) is None:
-                    return
-                if isinstance(error, quiet):
-                    # Reported by the readers, if any are still waiting.
-                    log.debug("Passive artist refresh for %s failed: %s", key, error)
-                else:
-                    log.error(
-                        "Passive artist refresh failed for %s",
-                        key,
-                        exc_info=error,
-                        extra={"_activity": True},
-                    )
-
-            task.add_done_callback(finished)
-        await asyncio.shield(task)
+        await self._refreshes.run(key, fn, quiet=quiet)
 
     async def write[T](
         self,
@@ -193,6 +169,7 @@ class ArtistWork:
         if self._stopping:
             return
         self._stopping = True
+        self._refreshes.stop()
         for task in self._lookups | self._waiting:
             task.cancel()
 
@@ -201,6 +178,7 @@ class ArtistWork:
         await self._shutdown.wait(self._close)
 
     async def _close(self) -> None:
+        await self._refreshes.close()
         pending = self._lookups | self._waiting
         if pending:
             await asyncio.gather(*pending, return_exceptions=True)

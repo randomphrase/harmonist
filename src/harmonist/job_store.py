@@ -1,4 +1,4 @@
-"""Application-owned aiosqlite access for background work in the existing database.
+"""Owned provider-cache operations and aiosqlite access to the existing database.
 
 Queued reads may be cancelled; accepted writes and executing reads own their
 connection/cursor through completion. Neither can outlive this owner's close.
@@ -6,6 +6,8 @@ Whole operations serialize, so a demo reset cannot close a connection underneath
 another cursor. Single-statement writes use the store's existing autocommit mode.
 Provider-cache failures can fall back to a live request. Ignore bookmarks are
 user decisions: an unreadable map raises so a writer cannot silently ignore them.
+Passive provider operations share through publication; their HTTP policy stays
+with the caller. Shutdown cancels those reads before draining accepted SQL.
 """
 
 from __future__ import annotations
@@ -14,12 +16,15 @@ import json
 import logging
 import sqlite3
 from collections.abc import Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import aiosqlite
 
 from . import activity_store, async_store
+from .async_shared import Shared
+from .async_shutdown import Shutdown
+from .models import Release
 
 log = logging.getLogger(__name__)
 # Never mirror a cache failure back into the database that just failed.
@@ -31,10 +36,22 @@ class JobStore:
 
     def __init__(self) -> None:
         self._db = async_store.Connection()
+        # Cache policy remains with each provider. This owner keeps equivalent
+        # passive misses together until their answer is published to this store.
+        self.refreshes = Shared[tuple[str, str, timedelta, int], Release]("Passive cache refresh")
+        self._shutdown = Shutdown("job store")
 
     async def close(self) -> None:
         """Refuse new operations, then drain accepted work and close once."""
-        await self._db.close()
+        self.refreshes.stop()
+        self._db.stop()
+        await self._shutdown.wait(self._close)
+
+    async def _close(self) -> None:
+        try:
+            await self.refreshes.close()
+        finally:
+            await self._db.close()
 
     async def ignored_updates(self) -> dict[str, activity_store.IgnoredUpdate]:
         """Strict bookmark read: unavailable is distinct from nothing ignored."""
@@ -102,7 +119,9 @@ class JobStore:
             )
             return None
 
-    async def store_release(self, mbid: str, inc: str, payload: Mapping[str, Any]) -> None:
+    async def store_release(
+        self, mbid: str, inc: str, payload: Mapping[str, Any], *, generation: int | None = None
+    ) -> None:
         try:
             blob = json.dumps(payload, sort_keys=True)
         except TypeError, ValueError:
@@ -111,6 +130,8 @@ class JobStore:
         parameters = (mbid, inc, datetime.now(UTC).isoformat(), blob)
 
         async def write(conn: aiosqlite.Connection) -> None:
+            if generation is not None and self._db.generation != generation:
+                return  # A reset must not receive an older in-flight observation.
             async with conn.execute(activity_store.RELEASE_UPSERT, parameters):
                 pass  # Autocommit completes before execute returns.
 
