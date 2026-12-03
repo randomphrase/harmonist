@@ -308,7 +308,7 @@ def test_full_scan_cannot_overwrite_a_more_recent_album_refresh(tmp_path, monkey
     asyncio.run(run())
 
 
-def test_real_watcher_delivers_paths_to_targeted_refresh(tmp_path, monkeypatch):
+def test_real_watcher_delivers_paths_to_targeted_refresh(tmp_path, monkeypatch, io_workers):
     from harmonist import sidecar
     from harmonist.models import Sidecar
 
@@ -333,7 +333,9 @@ def test_real_watcher_delivers_paths_to_targeted_refresh(tmp_path, monkeypatch):
             runner.request_refresh(paths)
 
         watcher = asyncio.create_task(
-            watch_music_dir(tmp_path, changed, settle=timedelta(seconds=0.1), stop_event=stop)
+            watch_music_dir(
+                tmp_path, changed, settle=timedelta(seconds=0.1), stop_event=stop, io=io_workers
+            )
         )
         try:
             await asyncio.sleep(0.3)
@@ -365,7 +367,7 @@ def test_real_watcher_delivers_paths_to_targeted_refresh(tmp_path, monkeypatch):
     asyncio.run(run())
 
 
-def test_writing_an_nfo_in_an_artist_folder_does_not_walk(tmp_path, monkeypatch):
+def test_writing_an_nfo_in_an_artist_folder_does_not_walk(tmp_path, monkeypatch, io_workers):
     # The writer goes through a temporary file beside the NFO, and the watcher
     # reports that too. An artist's folder is no album, so read as a change of
     # layout it would cost a walk of the library on every Identify (#981).
@@ -392,7 +394,9 @@ def test_writing_an_nfo_in_an_artist_folder_does_not_walk(tmp_path, monkeypatch)
             runner.request_refresh(paths)
 
         watcher = asyncio.create_task(
-            watch_music_dir(tmp_path, changed, settle=timedelta(seconds=0.1), stop_event=stop)
+            watch_music_dir(
+                tmp_path, changed, settle=timedelta(seconds=0.1), stop_event=stop, io=io_workers
+            )
         )
         try:
             # The watcher has no ready signal, so change something until it says so.
@@ -422,7 +426,7 @@ def test_writing_an_nfo_in_an_artist_folder_does_not_walk(tmp_path, monkeypatch)
     asyncio.run(run())
 
 
-def test_watcher_combines_paths_and_ignores_demo_database(tmp_path, monkeypatch):
+def test_watcher_combines_paths_and_ignores_demo_database(tmp_path, monkeypatch, io_workers):
     from watchfiles import Change
 
     from harmonist.web import dir_watcher
@@ -449,7 +453,7 @@ def test_watcher_combines_paths_and_ignores_demo_database(tmp_path, monkeypatch)
 
         monkeypatch.setattr(dir_watcher, "awatch", events)
         watcher = asyncio.create_task(
-            watch_music_dir(tmp_path, changed, settle=timedelta(seconds=0.05))
+            watch_music_dir(tmp_path, changed, settle=timedelta(seconds=0.05), io=io_workers)
         )
         try:
             await asyncio.wait_for(delivered.wait(), 2)

@@ -20,6 +20,9 @@ import asyncio
 import logging
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from functools import partial
+
+from harmonist.async_workers import Workers
 
 log = logging.getLogger(__name__)
 
@@ -29,6 +32,7 @@ async def run_periodically(
     action: Callable[[], object],
     *,
     name: str,
+    io: Workers,
     stop_event: asyncio.Event | None = None,
     on_schedule: Callable[[datetime], None] | None = None,
 ) -> None:
@@ -80,10 +84,12 @@ async def run_periodically(
             pass  # the interval elapsed: that IS the tick
         try:
             action()
-        except Exception:
+        except Exception as error:
             failures += 1
             if failures == 1:
-                log.exception("Periodic %s failed; continuing", name)
+                await io.run(
+                    partial(log.error, "Periodic %s failed; continuing", name, exc_info=error)
+                )
             else:
                 log.debug("Periodic %s failed again (%d in a row)", name, failures)
         else:

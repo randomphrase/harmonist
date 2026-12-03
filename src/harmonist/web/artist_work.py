@@ -12,6 +12,7 @@ import asyncio
 import logging
 import weakref
 from collections.abc import Awaitable, Callable, Coroutine
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -167,16 +168,21 @@ class ArtistWork:
             if prepare is not None:
                 await prepare()
             return await self._writes.run(fn)
+        except Exception as error:
+            # This accepted completion owns failure recording too. A done
+            # callback would enter the SQLite-backed Activity handler on-loop.
+            await self.io.run(partial(log.error, "Accepted artist write failed", exc_info=error))
+            raise
         finally:
             self._write_slots.release()
             lock.release()
 
     def _completed(self, task: asyncio.Task[Any]) -> None:
         self._accepted.discard(task)
-        if not task.cancelled() and (error := task.exception()) is not None:
-            # Last-resort boundary: expected write failures are outcomes, but a
-            # programming error must remain visible after a request disappears.
-            log.error("Accepted artist write failed", exc_info=error)
+        if not task.cancelled():
+            # Failures were reported inside the completion, even if its caller
+            # disappeared. Retrieve the outcome without another Activity write.
+            task.exception()
 
     @property
     def stopping(self) -> bool:

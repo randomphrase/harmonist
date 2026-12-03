@@ -51,6 +51,7 @@ versions follow [semantic versioning](https://semver.org).
 
 ### Fixed
 
+- Slow history storage no longer stalls unrelated requests during background scans or error reporting, and saving Bandcamp cookies stays responsive (#1113).
 - Settings reports unavailable update-check status when its history cannot be read, and retries automatically (#1109).
 - The track list marks a tag that a re-tag would remove from a track, which it showed as if it matched (#1103).
 - Automatic and bulk album Apply stop without writing when ignored updates cannot be read, and report the failure in Activity (#1104).

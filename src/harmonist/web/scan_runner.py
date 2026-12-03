@@ -28,9 +28,9 @@ import logging
 import threading
 import time
 from collections.abc import Callable, Sequence
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any, cast
 
@@ -49,6 +49,8 @@ from harmonist import (
     nfo_writer,
     scanner,
 )
+from harmonist.async_shutdown import Shutdown
+from harmonist.async_workers import Workers
 from harmonist.models import Album
 
 log = logging.getLogger(__name__)
@@ -174,7 +176,8 @@ class ScanRunner:
         # sharing `scan_now` already relies on from FastAPI's threadpool — a
         # dict, GIL-atomic per entry, worst case a redundant re-read of one
         # album. The snapshot and the status stay loop-thread-only.
-        self._executor: ThreadPoolExecutor | None = None
+        self._io: Workers | None = None
+        self._shutdown = Shutdown("library scan")
 
     # ----- engagement (lifespan) -----
 
@@ -182,7 +185,7 @@ class ScanRunner:
         """Capture the running loop and kick the initial scan. Call from the
         lifespan startup (inside the event loop)."""
         self._loop = asyncio.get_running_loop()
-        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="harmonist-scan")
+        self._io = Workers(1, "harmonist-scan")
         self._kick()
 
     def set_on_first_complete(self, callback: Callable[[], object]) -> None:
@@ -341,15 +344,20 @@ class ScanRunner:
 
     async def close(self) -> None:
         self.stop()
+        await self._shutdown.wait(self._close)
+
+    async def _close(self) -> None:
         if self._task is not None:
             await asyncio.shield(self._task)
-        if self._dirty and self._executor is not None:
+        if self._dirty and self._io is not None:
             # A drained sync/reconcile can owe publication of files it already
             # wrote. Finish that completion before disposing of the scanner.
             self._dirty = False
-            await self._scan_once(visible=False, finishing=True)
-        if self._executor is not None:
-            self._executor.shutdown(wait=False)
+            await asyncio.create_task(
+                self._scan_once(visible=False, finishing=True), context=contextvars.Context()
+            )
+        if self._io is not None:
+            await self._io.close()
 
     def has_completed(self) -> bool:
         return self._completed_once
@@ -809,6 +817,8 @@ class ScanRunner:
     # ----- the scan itself -----
 
     async def _run(self) -> None:
+        io = self._io
+        assert io is not None
         # Coalesce: if more changes land while scanning, scan again after.
         while not self._stopping and (self._dirty or self._changed_paths):
             full_scan = self._dirty
@@ -823,14 +833,11 @@ class ScanRunner:
                 if full_scan:
                     await self._scan_once(visible=visible)
                 else:
-                    loop = asyncio.get_running_loop()
-                    refreshed = await loop.run_in_executor(
-                        self._executor, self._refresh_changed, paths
-                    )
+                    refreshed = await io.run(partial(self._refresh_changed, paths))
                     if not refreshed:
                         self._kick()
             except Exception as e:  # never let the task die silently
-                log.exception("library scan failed")
+                await io.run(partial(log.error, "library scan failed", exc_info=e))
                 self._status.state = "idle"
                 self._status.last_error = str(e)
                 if not full_scan:
@@ -839,9 +846,8 @@ class ScanRunner:
                 self._current = None
 
     async def _scan_once(self, *, visible: bool, finishing: bool = False) -> None:
-        loop = asyncio.get_running_loop()
-        executor = self._executor
-        assert executor is not None  # set in attach_loop before any scan
+        io = self._io
+        assert io is not None  # set in attach_loop before any scan
 
         started = time.monotonic()
         with self._snapshot_lock:
@@ -875,7 +881,7 @@ class ScanRunner:
             if self._stopping and not finishing:
                 return
             # Blocking walk+stat for the next album → worker; loop stays free.
-            item = await loop.run_in_executor(executor, next, walk, _DONE)
+            item = await io.run(partial(next, walk, _DONE))
             if item is _DONE:
                 break
             album_dir, files, videos, signature = cast(
@@ -889,8 +895,8 @@ class ScanRunner:
             # of external-re-tag detection (#230). One resolver, no drift.
             # It swallows a bad album itself (logging it) and returns None, so
             # one unreadable directory still can't abort the scan.
-            entry = await loop.run_in_executor(
-                executor, scanner.resolve_dir, album_dir, files, videos, signature, self._cache
+            entry = await io.run(
+                partial(scanner.resolve_dir, album_dir, files, videos, signature, self._cache)
             )
             if entry is not None:
                 scanned.append(entry)
@@ -908,9 +914,7 @@ class ScanRunner:
                 )
                 last_log = now
 
-        inventory = await loop.run_in_executor(
-            executor, discovery.finish, [entry.album for entry in scanned]
-        )
+        inventory = await io.run(partial(discovery.finish, [entry.album for entry in scanned]))
         # Fold the directories that hold parts of one release into single albums.
         # Pure CPU over tags already read, so it stays on the loop thread.
         # Under the lock so it can't interleave with a per-album refresh
@@ -936,11 +940,17 @@ class ScanRunner:
             library_index.reset_from(results)
             if changed:
                 self._scan_seq += 1
-        artist_nfo.report_failures(failures)
-        self._report_rebuilt(rebuilt)
+
+        def record_publication() -> None:
+            # Diagnostics and callbacks can record Activity too. Keep the whole
+            # recording boundary on the scan worker, after releasing the lock.
+            artist_nfo.report_failures(failures)
+            self._report_rebuilt(rebuilt)
+            self._announce_discoveries(results)
+
+        await io.run(record_publication)
         status.albums_found = len(results)
         status.artists_found = artists.library_count(results, inventory)
-        self._announce_discoveries(results)
         first = not self._completed_once
         self._completed_once = True
         # Only a scan that produced a DIFFERENT snapshot advances the counter the
@@ -972,8 +982,10 @@ class ScanRunner:
         if first and self._on_first_complete is not None:
             try:
                 self._on_first_complete()
-            except Exception:
-                log.exception("on-first-scan-complete callback failed")
+            except Exception as error:
+                await io.run(
+                    partial(log.error, "on-first-scan-complete callback failed", exc_info=error)
+                )
 
     def _announce_discoveries(self, albums: list[Album]) -> None:
         """Record albums Harmonist has never touched before (#107).

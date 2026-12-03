@@ -17,7 +17,7 @@ async def _wait(predicate, *, timeout_ticks: int = 400) -> None:
         await asyncio.sleep(0.01)
 
 
-def test_watcher_rescans_after_change(tmp_path):
+def test_watcher_rescans_after_change(tmp_path, io_workers):
     music = tmp_path / "music"
     music.mkdir()
     calls: list[set[Path]] = []
@@ -25,7 +25,9 @@ def test_watcher_rescans_after_change(tmp_path):
 
     async def go() -> None:
         task = asyncio.create_task(
-            watch_music_dir(music, calls.append, settle=timedelta(seconds=0.2), stop_event=stop)
+            watch_music_dir(
+                music, calls.append, settle=timedelta(seconds=0.2), stop_event=stop, io=io_workers
+            )
         )
         await asyncio.sleep(0.3)  # let awatch start watching
         (music / "Artist").mkdir()
@@ -42,7 +44,7 @@ def test_watcher_rescans_after_change(tmp_path):
     assert {music, music / "Artist", music / "Artist" / "track.flac"} & observed
 
 
-def test_watcher_coalesces_a_burst_into_one_rescan(tmp_path):
+def test_watcher_coalesces_a_burst_into_one_rescan(tmp_path, io_workers):
     """Several changes in quick succession settle into a single rescan."""
     music = tmp_path / "music"
     music.mkdir()
@@ -51,7 +53,9 @@ def test_watcher_coalesces_a_burst_into_one_rescan(tmp_path):
 
     async def go() -> None:
         task = asyncio.create_task(
-            watch_music_dir(music, calls.append, settle=timedelta(seconds=0.4), stop_event=stop)
+            watch_music_dir(
+                music, calls.append, settle=timedelta(seconds=0.4), stop_event=stop, io=io_workers
+            )
         )
         await asyncio.sleep(0.3)
         # A burst of writes well within the settle window.
@@ -70,7 +74,7 @@ def test_watcher_coalesces_a_burst_into_one_rescan(tmp_path):
     assert calls[0]
 
 
-def test_watcher_no_op_when_dir_missing(tmp_path):
+def test_watcher_no_op_when_dir_missing(tmp_path, io_workers):
     calls: list[int] = []
 
     async def go() -> None:
@@ -78,6 +82,7 @@ def test_watcher_no_op_when_dir_missing(tmp_path):
         await watch_music_dir(
             tmp_path / "does-not-exist",
             lambda paths: calls.append(1),
+            io=io_workers,
             settle=timedelta(seconds=0.1),
         )
 

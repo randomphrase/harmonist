@@ -17,7 +17,7 @@ import pytest
 from harmonist.web.periodic import run_periodically
 
 
-def test_a_non_positive_interval_raises_rather_than_spinning():
+def test_a_non_positive_interval_raises_rather_than_spinning(io_workers):
     """`wait_for(..., timeout=0)` returns instantly, so a zero interval would
     turn this into a busy loop calling the action as fast as the machine
     allows. No caller legitimately wants that, so it is a programming error and
@@ -26,7 +26,8 @@ def test_a_non_positive_interval_raises_rather_than_spinning():
 
     async def go() -> None:
         await asyncio.wait_for(
-            run_periodically(timedelta(0), lambda: calls.append(1), name="test"), timeout=1
+            run_periodically(timedelta(0), lambda: calls.append(1), name="test", io=io_workers),
+            timeout=1,
         )
 
     with pytest.raises(ValueError, match="must be positive"):
@@ -34,7 +35,7 @@ def test_a_non_positive_interval_raises_rather_than_spinning():
     assert calls == []
 
 
-def test_fires_on_the_interval_until_stopped():
+def test_fires_on_the_interval_until_stopped(io_workers):
     """Ticks repeat, and setting the stop event ends the loop rather than
     leaving a task the lifespan has to cancel out from under a running action."""
     stop = asyncio.Event()
@@ -47,14 +48,17 @@ def test_fires_on_the_interval_until_stopped():
 
     async def go() -> None:
         await asyncio.wait_for(
-            run_periodically(timedelta(seconds=0.01), tick, name="test", stop_event=stop), timeout=5
+            run_periodically(
+                timedelta(seconds=0.01), tick, name="test", stop_event=stop, io=io_workers
+            ),
+            timeout=5,
         )
 
     asyncio.run(go())
     assert len(calls) == 3
 
 
-def test_says_when_each_tick_is_due():
+def test_says_when_each_tick_is_due(io_workers):
     """A status line reads the next tick off the timer itself (#623): each wait
     reports its end, before the action it leads to."""
     from datetime import UTC, datetime
@@ -74,6 +78,7 @@ def test_says_when_each_tick_is_due():
                 interval,
                 tick,
                 name="test",
+                io=io_workers,
                 stop_event=stop,
                 on_schedule=lambda at: events.append(("due", at)),
             ),
@@ -87,7 +92,7 @@ def test_says_when_each_tick_is_due():
     assert abs((events[1][1] - events[0][1]).total_seconds()) < 0.05
 
 
-def test_a_failing_tick_does_not_end_the_loop():
+def test_a_failing_tick_does_not_end_the_loop(io_workers):
     """One transient failure — an unmounted volume, a moment of EIO — must not
     retire the rescan, or the library stays stale until the next restart."""
     stop = asyncio.Event()
@@ -102,14 +107,17 @@ def test_a_failing_tick_does_not_end_the_loop():
 
     async def go() -> None:
         await asyncio.wait_for(
-            run_periodically(timedelta(seconds=0.01), tick, name="test", stop_event=stop), timeout=5
+            run_periodically(
+                timedelta(seconds=0.01), tick, name="test", stop_event=stop, io=io_workers
+            ),
+            timeout=5,
         )
 
     asyncio.run(go())
     assert len(calls) == 3  # it kept going after two raising ticks
 
 
-def test_a_persistent_failure_is_reported_once_not_every_tick(caplog):
+def test_a_persistent_failure_is_reported_once_not_every_tick(caplog, io_workers):
     """WARNING+ on the `harmonist` logger is mirrored into the user's Activity
     feed, so a condition that doesn't clear on its own — an unmounted volume —
     must not post an identical entry there every interval until someone
@@ -128,7 +136,10 @@ def test_a_persistent_failure_is_reported_once_not_every_tick(caplog):
 
     async def go() -> None:
         await asyncio.wait_for(
-            run_periodically(timedelta(seconds=0.01), tick, name="test", stop_event=stop), timeout=5
+            run_periodically(
+                timedelta(seconds=0.01), tick, name="test", stop_event=stop, io=io_workers
+            ),
+            timeout=5,
         )
 
     asyncio.run(go())

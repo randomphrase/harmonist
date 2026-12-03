@@ -105,6 +105,14 @@ exact-text attribution as the page. A failed history read cannot justify
 replacing a biography, and a scan that overtakes provenance requires a fresh
 local judgement before publishing news.
 
+Legacy event recording is also runtime I/O: even a warning can enter SQLite
+through the Activity log mirror. Async callers await these writes on bounded,
+owned workers until the recording interfaces themselves migrate. Discovery
+records and accepted-write failures stay part of their owner's completion,
+so abandoning a request cannot leave their history behind. Diagnostics excluded
+from Activity are filtered before its handler lock; otherwise a message that
+needs no database could still wait for another thread's write.
+
 - **Events**: the Activity feed and the audit log, append-only (see
   [history](history.md)).
 - **Tag changes**: per-file before-and-after values for every tagging, which is

@@ -195,12 +195,14 @@ def test_background_passes_share_diagnostics(failing_inventory, caplog):
 
     async def scan():
         runner.attach_loop()
-        await asyncio.wait_for(runner._task, timeout=5)
-        runner._kick()
-        await asyncio.wait_for(runner._task, timeout=5)
+        try:
+            await asyncio.wait_for(runner._task, timeout=5)
+            runner._kick()
+            await asyncio.wait_for(runner._task, timeout=5)
+        finally:
+            await runner.close()
 
     asyncio.run(scan())
-    runner._executor.shutdown()
     assert len(errors(caplog)) == 1
     inventory = runner.nfo_inventory()
     assert inventory.walk_errors or inventory.errors or inventory.image_errors
@@ -248,10 +250,12 @@ def test_unexpected_parser_failure_keeps_the_background_traceback(tmp_path, monk
     async def scan():
         runner.attach_loop()
         assert runner._task is not None
-        await asyncio.wait_for(runner._task, timeout=5)
+        try:
+            await asyncio.wait_for(runner._task, timeout=5)
+        finally:
+            await runner.close()
 
     asyncio.run(scan())
-    runner._executor.shutdown()
     records = [
         r
         for r in caplog.records

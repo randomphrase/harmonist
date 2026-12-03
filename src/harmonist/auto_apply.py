@@ -178,13 +178,22 @@ async def apply_due(
         # An album whose tags this pass writes waits for the next one: its
         # snapshot predates that write, which can even move its release (#268).
         tagged = {a.id for a in todo}
-        art_todo = [
-            a
-            for a in artwork_updates.due(
-                albums, cfg.gardener.artwork_apply_up_to, held=is_artwork_held
+        # Even a plan from the published snapshot can cold-load the durable
+        # derived-image map. Keep that read off-loop without a worker handoff
+        # when automatic artwork is disabled.
+        art_todo = (
+            await io.run(
+                partial(
+                    artwork_updates.due,
+                    albums,
+                    cfg.gardener.artwork_apply_up_to,
+                    held=is_artwork_held,
+                )
             )
-            if a.id not in tagged
-        ]
+            if cfg.gardener.artwork_apply_up_to != "none"
+            else []
+        )
+        art_todo = [a for a in art_todo if a.id not in tagged]
         if not todo and not art_todo:
             return PassResult(applied=0, held=0)
         applied = held = added = 0

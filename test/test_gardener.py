@@ -2419,7 +2419,7 @@ def _engaged_timers(cfg, monkeypatch):
 
     actions: dict[str, object] = {}
 
-    async def _record(interval, action, *, name, stop_event=None, on_schedule=None):
+    async def _record(interval, action, *, name, io, stop_event=None, on_schedule=None):
         actions[name] = action
         actions[f"{name} cadence"] = interval
         actions[f"{name} schedule"] = on_schedule

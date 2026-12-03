@@ -37,6 +37,12 @@ def own_background_jobs(monkeypatch):
     monkeypatch.setattr(Jobs, "__init__", create)
 
 
+@pytest.fixture
+def io_workers():
+    """Bounded file/recording work, drained by the existing job-owner fixture."""
+    return Jobs(workers=1).io
+
+
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 SINE_M4A = FIXTURES_DIR / "sine.m4a"
 

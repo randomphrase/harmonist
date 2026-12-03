@@ -168,9 +168,11 @@ class _ActivityLogHandler(logging.Handler):
     """Mirror harmonist log records (WARNING+) into the activity feed so
     background failures (sync errors, skipped albums, …) are visible."""
 
-    def emit(self, rec: logging.LogRecord) -> None:
+    def filter(self, rec: logging.LogRecord) -> bool | logging.LogRecord:
+        # Filter before Handler.handle takes the I/O lock. Even a log-only
+        # diagnostic would otherwise wait behind another thread's SQLite write.
         if getattr(rec, "_activity", False):
-            return  # already recorded via record(); don't loop it back
+            return False  # already recorded via record(); don't loop it back
         if getattr(rec, "_diagnostic", False):
             # A measurement, not news. The feed is what Harmonist DID — actions
             # and the failures that interrupted them — and a line saying an
@@ -182,7 +184,10 @@ class _ActivityLogHandler(logging.Handler):
             # (#299) it fires on every album page view — and the feed would fill
             # with rows about its own slowness. That is #272's shape: a notice
             # reporting a recurring condition rather than a change.
-            return
+            return False
+        return super().filter(rec)
+
+    def emit(self, rec: logging.LogRecord) -> None:
         try:
             msg = rec.getMessage()
         except Exception:

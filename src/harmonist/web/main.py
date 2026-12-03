@@ -32,6 +32,7 @@ from datetime import UTC, datetime, timedelta
 from functools import partial, wraps
 from inspect import signature
 from pathlib import Path
+from threading import Lock
 from typing import Annotated, Any, Literal, Protocol, get_args
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 
@@ -181,6 +182,10 @@ log = logging.getLogger(__name__)
 # background passes, the ignores-file writes — is the ONLY notice the user gets
 # and must go on mirroring.
 _LOG_ONLY = {"_activity": True}
+
+# Cookie saves used to serialize by blocking the loop. Keep the actual file
+# writes serialized on their workers, including when a request stops waiting.
+_cookie_write_lock = Lock()
 
 
 HARMONY_BASE = "https://harmony.pulsewidth.org.uk"
@@ -1057,6 +1062,7 @@ def create_app(
             dir_watcher.watch_music_dir(
                 cfg.paths.music_dir,
                 scan_runner.request_refresh,
+                io=scan_runner.jobs.io,
                 settle=timedelta(seconds=cfg.library.watch_settle_seconds),
                 stop_event=watch_stop,
             )
@@ -1073,6 +1079,7 @@ def create_app(
                 _RESCAN_INTERVAL,
                 lambda: _periodic_rescan_if_idle(sync_runner, reconcile_runner, scan_runner),
                 name="library rescan",
+                io=scan_runner.jobs.io,
                 stop_event=watch_stop,
             )
         )
@@ -1089,6 +1096,7 @@ def create_app(
                 gardener.SWEEP_TICK,
                 lambda: _update_check_if_idle(_app, sync_runner, reconcile_runner, scan_runner),
                 name="update check",
+                io=scan_runner.jobs.io,
                 stop_event=watch_stop,
                 on_schedule=gardener.note_next_pass,
             )
@@ -1101,6 +1109,7 @@ def create_app(
                 gardener.SWEEP_TICK,
                 lambda: _auto_apply_if_idle(_app, sync_runner, reconcile_runner, scan_runner),
                 name="auto-apply",
+                io=scan_runner.jobs.io,
                 stop_event=watch_stop,
             )
         )
@@ -1109,6 +1118,7 @@ def create_app(
                 artwork_updates.TICK,
                 lambda: _artwork_check_if_idle(_app, sync_runner, reconcile_runner, scan_runner),
                 name="artwork check",
+                io=scan_runner.jobs.io,
                 stop_event=watch_stop,
             )
         )
@@ -1135,10 +1145,12 @@ def create_app(
                         await task
                     except asyncio.CancelledError:
                         pass  # These timers were explicitly stopped above.
-                    except Exception:
+                    except Exception as error:
                         # A failed timer or watcher must be reported without
                         # preventing accepted writes from finishing teardown.
-                        log.exception("background timer or watcher failed")
+                        await scan_runner.jobs.io.run(
+                            partial(log.error, "background timer or watcher failed", exc_info=error)
+                        )
                 try:
                     await _app.state.artist_work.close()
                 finally:
@@ -1162,7 +1174,7 @@ def create_app(
             def finished(task: asyncio.Task[None]) -> None:
                 shutdown_tasks.discard(task)
                 if not task.cancelled() and (error := task.exception()) is not None:
-                    log.error("application shutdown failed", exc_info=error)
+                    log.error("application shutdown failed", exc_info=error, extra=_LOG_ONLY)
 
             closing.add_done_callback(finished)
             await asyncio.shield(closing)
@@ -4157,12 +4169,16 @@ async def _check_artist(request: Request, artist_key: str) -> str | None:
         except artist_work.Stopping:
             return "Harmonist is stopping"
         except TimeoutError:
-            log.warning("MusicBrainz didn't answer for artist %s within 30 seconds", mbid)
+            await work.io.run(
+                partial(
+                    log.warning, "MusicBrainz didn't answer for artist %s within 30 seconds", mbid
+                )
+            )
             return "MusicBrainz didn't answer within 30 seconds"
         except mb_lookup.MBError as exc:
             # As an album's failed refresh is (#387): the page keeps the answer
             # it had, and says what it is.
-            log.warning("could not refresh artist %s: %s", mbid, exc)
+            await work.io.run(partial(log.warning, "could not refresh artist %s: %s", mbid, exc))
             return str(exc)
     return None
 
@@ -7654,6 +7670,7 @@ def _register_routes(app: FastAPI) -> None:
         """Persist a pasted/uploaded cookies.txt, then reload so the header
         flips from 'Set up Bandcamp sync' to 'Sync Bandcamp'.
         """
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
         content = ""
         if cookies_file is not None and cookies_file.filename:
             content = (await cookies_file.read()).decode("utf-8", errors="replace")
@@ -7661,14 +7678,25 @@ def _register_routes(app: FastAPI) -> None:
             content = cookies_text
         if not content.strip():
             # Re-render the modal with an error rather than refreshing.
-            return _templates(request).TemplateResponse(
-                request,
-                "partials/bandcamp_setup_modal.html",
-                {"request": request, "error": "Paste your cookies.txt contents or choose a file."},
+            return await jobs.io.run(
+                lambda: _templates(request).TemplateResponse(
+                    request,
+                    "partials/bandcamp_setup_modal.html",
+                    {
+                        "request": request,
+                        "error": "Paste your cookies.txt contents or choose a file.",
+                    },
+                )
             )
         cfg: config_mod.Config = request.app.state.cfg
-        cfg.cookies_file.parent.mkdir(parents=True, exist_ok=True)
-        cfg.cookies_file.write_text(content, encoding="utf-8")
+
+        def save() -> None:
+            # Credentials are never included in Activity or audit messages.
+            with _cookie_write_lock:
+                cfg.cookies_file.parent.mkdir(parents=True, exist_ok=True)
+                cfg.cookies_file.write_text(content, encoding="utf-8")
+
+        await jobs.io.run(save)
         # Full reload: the header re-renders with the Sync button enabled.
         return HTMLResponse("", headers={"HX-Refresh": "true"})
 
