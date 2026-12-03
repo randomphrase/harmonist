@@ -52,9 +52,14 @@ Unrelated albums can be written together under bounded capacity. A bulk pass
 owns its selection, not the whole library, and interactive work takes the next
 available slot before the pass starts another album. Pending work is bounded as
 well, so a slow NAS cannot turn clicks into an unlimited backlog. Waiting does
-not make a proposal current: reviewed cache answers and local inputs are checked
-again before mutation. Refusal releases admission; graceful shutdown finishes
-accepted operations through recording but does not start the rest of a batch.
+not occupy an execution worker. Page writes and Apply passes share dedicated
+write workers, with the same bound as active-write admission; general file reads
+cannot consume them. A slot must represent capacity to perform an accepted
+mutation, rather than a promise waiting behind unrelated reads.
+
+Waiting does not make a proposal current: reviewed cache answers and local inputs
+are checked again before mutation. Refusal releases admission; graceful shutdown
+finishes accepted operations through recording but does not start the rest of a batch.
 The browser can leave after acceptance because completion belongs to the
 application. Forced process termination cannot provide that guarantee.
 

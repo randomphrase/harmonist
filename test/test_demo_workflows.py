@@ -242,14 +242,16 @@ def test_artwork_check_is_offline_and_supplies_real_larger_candidate(library, tm
 
 
 @pytest.fixture
-def client(tmp_path):
+def client(tmp_path, loop_jobs):
     root = tmp_path / "music"
     cfg = Config(
         paths=PathsConfig(music_dir=root, config_dir=tmp_path / "cfg"),
         bandcamp=BandcampConfig(download_format="flac", ignores_file=root / "ignores.txt"),
         demo_mode=True,
     )
-    return TestClient(create_app(cfg), headers={"HX-Request": "true"})
+    client = TestClient(create_app(cfg), headers={"HX-Request": "true"})
+    loop_jobs(client.app.state.scan_runner.jobs)
+    return client
 
 
 def wait_sync(client):

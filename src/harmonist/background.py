@@ -58,8 +58,10 @@ def reserve(album: Album) -> album_writes.Reservation | None:
 class Jobs:
     def __init__(self, *, workers: int = 4) -> None:
         self._pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="harmonist-job")
-        self._write_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="album-write")
         self.writes = album_writes.Owner()
+        # Only admitted album mutations use this pool. Its capacity matches
+        # admission, so an active write never queues behind unrelated reads.
+        self.write_io = async_workers.Workers(self.writes.capacity, "album-write")
         self.musicbrainz: mb_client.Client | None = None
         self._lock = threading.Lock()
         self._stop = threading.Event()
@@ -196,7 +198,6 @@ class Jobs:
         fn: Callable[[], object],
         *,
         repeat: bool = False,
-        writing: bool = False,
     ) -> bool:
         """Admit at most one running and one coalesced repeat per job name.
 
@@ -217,8 +218,7 @@ class Jobs:
             context = self._context()
             self._active.add(name)
             try:
-                pool = self._write_pool if writing else self._pool
-                future = pool.submit(context.run, self._run, name, fn)
+                future = self._pool.submit(context.run, self._run, name, fn)
             except BaseException:
                 self._active.remove(name)
                 raise
@@ -234,12 +234,12 @@ class Jobs:
             return str(error)
         accepted = False
         try:
-            accepted = self.start(
-                f"album-write:{id(reservation)}", lambda: reservation.run(fn), writing=True
+            accepted = self.start_async(
+                f"album-write:{id(reservation)}", lambda: reservation.run_async(fn, self.write_io)
             )
             return None if accepted else "Harmonist is stopping or its job queue is full"
         finally:
-            # Includes executor submission raising, before a worker owns it.
+            # Includes loop scheduling raising, before a task owns it.
             if not accepted:
                 reservation.release()
 
@@ -298,10 +298,10 @@ class Jobs:
         # Their accepted writes still own audit/history and publication, so
         # application resources must outlive those reservations as well.
         await asyncio.to_thread(self.writes.wait_idle)
+        await self.write_io.close()
         await self.store.close()
         await self.io.close()
         self._pool.shutdown(wait=False)
-        self._write_pool.shutdown(wait=False)
 
     async def wait_idle(self) -> None:
         """Wait for admitted jobs and their coalesced work to finish."""

@@ -645,12 +645,13 @@ def test_album_page_browse_is_stored_for_the_filters_without_another_request(cli
     assert browse.call_count == 1
 
 
-def test_confirmed_use_accepts_the_chosen_release(tmp_path, monkeypatch):
+def test_confirmed_use_accepts_the_chosen_release(tmp_path, monkeypatch, loop_jobs):
     from test.helpers import finish_writes
     from test.test_gardener import _release
     from test.test_web import _confirmation_fields
 
     client, folder = _app(tmp_path, monkeypatch, release())
+    loop_jobs(client.app.state.scan_runner.jobs)
     monkeypatch.setattr(mb_lookup, "fetch_release", Mock(return_value=_release(mbid="digital")))
     query = f"replacement={MBID}:digital"
     editor = client.get(f"/assignments/{MBID}?{query}&cancel=true&on_album_page=true")

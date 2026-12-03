@@ -68,7 +68,7 @@ def reset_demo_state():
 
 
 @pytest.fixture
-def demo_client(tmp_path):
+def demo_client(tmp_path, loop_jobs):
     cfg = Config(
         paths=PathsConfig(config_dir=tmp_path / "cfg", music_dir=tmp_path / "music"),
         bandcamp=BandcampConfig(),
@@ -77,7 +77,9 @@ def demo_client(tmp_path):
         demo_mode=True,
     )
     cfg.paths.config_dir.mkdir(parents=True, exist_ok=True)
-    return TestClient(create_app(cfg), headers={"HX-Request": "true"})
+    client = TestClient(create_app(cfg), headers={"HX-Request": "true"})
+    loop_jobs(client.app.state.scan_runner.jobs)
+    return client
 
 
 def _wait_for_idle(client, timeout: float = 5.0) -> dict:

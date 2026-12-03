@@ -4578,6 +4578,7 @@ def _auto_apply_if_idle(
             app.state.tagger,
             ignored,
             io=scan_runner.jobs.io,
+            write_io=scan_runner.jobs.write_io,
             on_processed=_publish_processed,
         )
 
@@ -4629,6 +4630,7 @@ def _start_bulk_apply(app: FastAPI, chosen: Mapping[str, str | None]) -> str | N
             state.tagger,
             ignored,
             io=scan_runner.jobs.io,
+            write_io=scan_runner.jobs.write_io,
             on_processed=_publish_processed,
         )
 
@@ -4654,7 +4656,12 @@ def _start_bulk_artwork_apply(app: FastAPI, chosen: Mapping[str, str]) -> str | 
 
     async def _run() -> None:
         await auto_apply.write_claimed_artwork(
-            todo, chosen, state.cfg, io=scan_runner.jobs.io, on_processed=_publish_processed
+            todo,
+            chosen,
+            state.cfg,
+            io=scan_runner.jobs.io,
+            write_io=scan_runner.jobs.write_io,
+            on_processed=_publish_processed,
         )
 
     return _submit_async_apply_pass(

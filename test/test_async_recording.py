@@ -168,6 +168,7 @@ def test_automatic_artwork_plan_cold_reads_off_loop(tmp_path, monkeypatch, io_wo
                 PicardCompatibleTagger(),
                 {},
                 io=io_workers,
+                write_io=io_workers,
             )
         )
         try:

@@ -317,7 +317,7 @@ def test_front_image_answers_with_a_placeholder_and_keeps_it(tmp_path, monkeypat
 
 
 @pytest.fixture
-def demo_client(tmp_path):
+def demo_client(tmp_path, loop_jobs):
     cfg = Config(
         paths=PathsConfig(config_dir=tmp_path / "cfg", music_dir=tmp_path / "music"),
         bandcamp=BandcampConfig(),
@@ -326,7 +326,9 @@ def demo_client(tmp_path):
         demo_mode=True,
     )
     cfg.paths.config_dir.mkdir(parents=True, exist_ok=True)
-    return TestClient(create_app(cfg), headers={"HX-Request": "true"})
+    client = TestClient(create_app(cfg), headers={"HX-Request": "true"})
+    loop_jobs(client.app.state.scan_runner.jobs)
+    return client
 
 
 def test_demo_mode_seeds_on_startup(demo_client):

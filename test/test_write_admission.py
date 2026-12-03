@@ -101,29 +101,30 @@ def test_pass_rechecks_identity_after_waiting_for_capacity(tmp_path, monkeypatch
     assert {p: p.read_bytes() for p in before} == before
 
 
-def test_failed_submission_releases_the_confirmation(tmp_path, monkeypatch):
+def test_failed_submission_releases_the_confirmation(tmp_path, monkeypatch, loop_jobs):
     album = _flagged(tmp_path, _catalogued())
-    jobs = Jobs()
+    jobs = loop_jobs(Jobs())
     app = FastAPI()
     app.state.scan_runner = SimpleNamespace(jobs=jobs)
 
     def unavailable(*args, **kwargs):
         raise RuntimeError("cannot start a new thread")
 
-    monkeypatch.setattr(jobs._write_pool, "submit", unavailable)
     try:
-        with pytest.raises(RuntimeError, match="cannot start a new thread"):
-            main._start_confirm_write(
-                app, album, album.folders, [], unavailable, mbid="rel-aaa", how=None
-            )
+        with monkeypatch.context() as patch:
+            patch.setattr(jobs._loop, "call_soon_threadsafe", unavailable)
+            with pytest.raises(RuntimeError, match="cannot start a new thread"):
+                main._start_confirm_write(
+                    app, album, album.folders, [], unavailable, mbid="rel-aaa", how=None
+                )
         assert not jobs.writes.writing(album.folders)
         assert not jobs.writes.any_writing()
     finally:
         asyncio.run(jobs.close())
 
 
-def test_unrelated_interactive_write_proceeds_during_a_pass(tmp_path):
-    jobs = Jobs(workers=1)
+def test_unrelated_interactive_write_proceeds_during_a_pass(tmp_path, loop_jobs):
+    jobs = loop_jobs(Jobs(workers=1))
     entered, release, interactive = threading.Event(), threading.Event(), threading.Event()
     first, second = tmp_path / "first", tmp_path / "second"
 
@@ -147,8 +148,8 @@ def test_unrelated_interactive_write_proceeds_during_a_pass(tmp_path):
         asyncio.run(jobs.close())
 
 
-def test_pending_writes_are_bounded_and_shutdown_drains_their_publication(tmp_path):
-    jobs = Jobs()
+def test_pending_writes_are_bounded_and_shutdown_drains_their_publication(tmp_path, loop_jobs):
+    jobs = loop_jobs(Jobs())
     entered = threading.Barrier(3)
     release = threading.Event()
     published: list[Path] = []
@@ -228,8 +229,10 @@ def test_shutdown_drains_a_synchronous_route_outside_the_job_pool(tmp_path, monk
     assert recorded == ["history", "published"]
 
 
-def test_interactive_work_gets_capacity_before_the_next_background_item(tmp_path, monkeypatch):
-    jobs = Jobs(workers=1)
+def test_interactive_work_gets_capacity_before_the_next_background_item(
+    tmp_path, monkeypatch, loop_jobs
+):
+    jobs = loop_jobs(Jobs(workers=1))
     jobs.writes = album_writes.Owner(capacity=1)
     entered, release = threading.Event(), threading.Event()
     pool_ready, pool_release = threading.Barrier(3), threading.Event()
@@ -243,7 +246,7 @@ def test_interactive_work_gets_capacity_before_the_next_background_item(tmp_path
     # Acceptance publishes a reservation before its worker gets CPU. Hold both
     # interactive workers so the next background item must respect that queue,
     # rather than merely losing a race to an already-running interactive worker.
-    workers = [jobs._write_pool.submit(delayed_worker) for _ in range(2)]
+    workers = [jobs.write_io._pool.submit(delayed_worker) for _ in range(2)]
     pool_ready.wait(timeout=5)
     wait = jobs.writes._condition.wait
 

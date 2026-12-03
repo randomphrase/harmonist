@@ -56,6 +56,11 @@ class Owner:
         # would hold every album beneath the artist's folder.
         self.artist_queue: dict[str, str] = {}
 
+    @property
+    def capacity(self) -> int:
+        """Execution workers and admission share one bound on active writes."""
+        return self._capacity
+
     def reserve(self, folders: Iterable[Path], *, interactive: bool = True) -> Reservation:
         paths = frozenset(folder.absolute() for folder in folders)
         wanted = frozenset(folder.resolve() for folder in paths)

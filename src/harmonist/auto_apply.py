@@ -159,6 +159,7 @@ async def apply_due(
     ignored: Mapping[str, activity_store.IgnoredUpdate],
     *,
     io: async_workers.Workers,
+    write_io: async_workers.Workers,
     on_processed: Callable[[Album], None] | None = None,
 ) -> PassResult:
     """Write every due update, shown in the status bar while it runs (#757).
@@ -166,7 +167,8 @@ async def apply_due(
     A pass already running is left to finish, and this returns having done
     nothing: it is working through the same albums.
 
-    Coordination stays on the loop; each complete album runs on `io`.
+    Coordination stays on the loop; each complete album runs on `write_io`.
+    Prerequisite reads use `io`, without occupying active write capacity.
     `on_processed` refreshes the snapshot after each attempt, even a failed one
     that may have written some of the files.
     """
@@ -201,7 +203,11 @@ async def apply_due(
             # Named, so the bar says which album its tracks belong to (#815).
             for album in background.items(job.items(todo, lambda a: a.label)):
                 result = await _write_album(
-                    album, partial(_apply_one, album, cfg, tagger), on_processed, io=io
+                    album,
+                    partial(_apply_one, album, cfg, tagger),
+                    on_processed,
+                    io=io,
+                    write_io=write_io,
                 )
                 if result is not None:
                     written, judged = result
@@ -211,7 +217,11 @@ async def apply_due(
                         held += 1
             for album in background.items(job.items(art_todo, lambda a: a.label)):
                 if await _write_album(
-                    album, partial(_apply_artwork_one, album, cfg), on_processed, io=io
+                    album,
+                    partial(_apply_artwork_one, album, cfg),
+                    on_processed,
+                    io=io,
+                    write_io=write_io,
                 ):
                     added += 1
                 elif is_artwork_held(album):
@@ -234,6 +244,7 @@ async def _write_album[T](
     on_processed: Callable[[Album], None] | None,
     *,
     io: async_workers.Workers,
+    write_io: async_workers.Workers,
     selected: bool = False,
 ) -> T | None:
     try:
@@ -268,7 +279,7 @@ async def _write_album[T](
     # A selection may inherit its initiating request's action. Each album is
     # independently undoable, so its entire operation needs a fresh action.
     with activity_store.outside_action(), activity_store.action():
-        return await reservation.run_async(complete, io)
+        return await reservation.run_async(complete, write_io)
 
 
 def _summary(applied: int, held: int, added: int = 0) -> str:
@@ -521,6 +532,7 @@ async def write_claimed(
     ignored: Mapping[str, activity_store.IgnoredUpdate],
     *,
     io: async_workers.Workers,
+    write_io: async_workers.Workers,
     on_processed: Callable[[Album], None] | None = None,
 ) -> ChosenResult:
     """Write the selected updates `claim` returned, each against the
@@ -549,6 +561,7 @@ async def write_claimed(
                         partial(_apply_chosen_one, album, chosen[album.id], cfg, tagger, ignored),
                         on_processed,
                         io=io,
+                        write_io=write_io,
                         selected=True,
                     )
                     if outcome is True:
@@ -620,6 +633,7 @@ async def write_claimed_artwork(
     cfg: config_mod.Config,
     *,
     io: async_workers.Workers,
+    write_io: async_workers.Workers,
     on_processed: Callable[[Album], None] | None = None,
 ) -> ChosenResult:
     """Write the selected artwork updates `claim_artwork` returned, each
@@ -648,6 +662,7 @@ async def write_claimed_artwork(
                         partial(_apply_chosen_artwork_one, album, chosen[album.id], cfg),
                         on_processed,
                         io=io,
+                        write_io=write_io,
                         selected=True,
                     )
                     if outcome is True:

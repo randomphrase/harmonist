@@ -59,6 +59,107 @@ async def _turn():
     await future
 
 
+def test_busy_file_reads_cannot_hold_idle_album_write_capacity(tmp_path, monkeypatch):
+    albums = _albums(tmp_path)[:1]
+    _no_musicbrainz(monkeypatch)
+
+    async def run():
+        jobs = Jobs(workers=1)
+        jobs.attach_loop()
+        loop = asyncio.get_running_loop()
+        read_started = asyncio.Event()
+        interactive_started = [asyncio.Event(), asyncio.Event()]
+        release_read, release_writes = threading.Event(), threading.Event()
+        reads = []
+        reserve = jobs.writes._reserve
+
+        def held_read():
+            loop.call_soon_threadsafe(read_started.set)
+            assert release_read.wait(10)
+
+        def reserved(*args, **kwargs):
+            reservation = reserve(*args, **kwargs)
+            if not reservation.interactive:
+                # Path resolution has finished. Occupy the read pool before
+                # this accepted album can request its execution worker.
+                reads.append(asyncio.create_task(jobs.io.run(held_read)))
+            return reservation
+
+        def interactive(index):
+            loop.call_soon_threadsafe(interactive_started[index].set)
+            assert release_writes.wait(10)
+
+        monkeypatch.setattr(jobs.writes, "_reserve", reserved)
+        app = FastAPI()
+        app.state.cfg = _cfg(tmp_path)
+        app.state.tagger = PicardCompatibleTagger()
+        app.state.sync_runner = app.state.reconcile_runner = SimpleNamespace(is_running=False)
+        app.state.scan_runner = SimpleNamespace(
+            jobs=jobs, has_completed=lambda: True, albums=lambda: albums
+        )
+        try:
+            assert main._start_bulk_apply(app, {a.id: a.mb_version for a in albums}) is None
+            await asyncio.wait_for(read_started.wait(), 5)
+            for index in range(2):
+                assert (
+                    jobs.start_write([tmp_path / str(index)], partial(interactive, index)) is None
+                )
+            started = asyncio.gather(*(event.wait() for event in interactive_started))
+            done, _ = await asyncio.wait([started], timeout=5)
+            assert done, "a background write held idle capacity behind a general file read"
+            assert _catalogue_number(albums[0]) == "WARPCD-999"
+            assert not release_read.is_set()
+        finally:
+            release_read.set()
+            release_writes.set()
+            await asyncio.wait_for(jobs.close(), 5)
+            await asyncio.gather(*reads)
+
+    asyncio.run(run())
+
+
+def test_interactive_admission_waits_without_occupying_write_workers(tmp_path, monkeypatch):
+    async def run():
+        jobs = Jobs()
+        jobs.attach_loop()
+        loop = asyncio.get_running_loop()
+        entered, waiting = asyncio.Event(), asyncio.Event()
+        release = threading.Event()
+        jobs.writes._capacity = 1
+        ready = album_writes.Reservation._ready
+        second = tmp_path / "second"
+
+        def checking(reservation):
+            if second in reservation.paths:
+                loop.call_soon_threadsafe(waiting.set)
+            return ready(reservation)
+
+        def held():
+            loop.call_soon_threadsafe(entered.set)
+            assert release.wait(10)
+
+        monkeypatch.setattr(album_writes.Reservation, "_ready", checking)
+        probe = None
+        try:
+            assert jobs.start_write([tmp_path / "first"], held) is None
+            await asyncio.wait_for(entered.wait(), 5)
+            assert jobs.start_write([second], lambda: None) is None
+            await asyncio.wait_for(waiting.wait(), 5)
+            # One actual write uses one worker. A second accepted write waiting
+            # on shared admission must not occupy the other execution worker.
+            probe = asyncio.create_task(jobs.write_io.run(lambda: "available"))
+            done, _ = await asyncio.wait([probe], timeout=5)
+            assert done, "waiting for admission occupied an execution worker"
+            assert probe.result() == "available"
+        finally:
+            release.set()
+            if probe is not None:
+                await asyncio.gather(probe, return_exceptions=True)
+            await asyncio.wait_for(jobs.close(), 5)
+
+    asyncio.run(run())
+
+
 def test_async_admission_keeps_workers_free_and_honours_interactive_priority(tmp_path, monkeypatch):
     async def run():
         jobs = Jobs(workers=1)
@@ -100,7 +201,7 @@ def test_async_admission_keeps_workers_free_and_honours_interactive_priority(tmp
             alias.symlink_to(folder, target_is_directory=True)
             reservation = await jobs.writes.reserve_async([folder], jobs.io)
             task = asyncio.create_task(
-                reservation.run_async(lambda: order.append("background"), jobs.io)
+                reservation.run_async(lambda: order.append("background"), jobs.write_io)
             )
             await asyncio.wait_for(waiting.wait(), 5)
             with pytest.raises(album_writes.Busy, match="already being written"):
@@ -115,10 +216,9 @@ def test_async_admission_keeps_workers_free_and_honours_interactive_priority(tmp
             release.set()
             await asyncio.wait_for(retried.wait(), 5)
             assert order == ["first"] and jobs.writes._active == 0
-            assert jobs.start(
+            assert jobs.start_async(
                 "interactive",
-                lambda: interactive.run(lambda: order.append("interactive")),
-                writing=True,
+                lambda: interactive.run_async(lambda: order.append("interactive"), jobs.write_io),
             )
             submitted = True
             jobs.stop()
@@ -144,6 +244,7 @@ def test_unaccepted_pass_releases_claim_when_cancelled_or_stopped(tmp_path, monk
 
     async def run():
         io = Workers(1, "test-apply")
+        write_io = Workers(2, "test-apply-write")
         owner = album_writes.Owner()
         loop = asyncio.get_running_loop()
         resolving = asyncio.Event()
@@ -163,7 +264,13 @@ def test_unaccepted_pass_releases_claim_when_cancelled_or_stopped(tmp_path, monk
             assert todo is not None
             task = asyncio.create_task(
                 auto_apply.write_claimed(
-                    todo, chosen, _cfg(tmp_path), PicardCompatibleTagger(), {}, io=io
+                    todo,
+                    chosen,
+                    _cfg(tmp_path),
+                    PicardCompatibleTagger(),
+                    {},
+                    io=io,
+                    write_io=write_io,
                 )
             )
         try:
@@ -184,6 +291,7 @@ def test_unaccepted_pass_releases_claim_when_cancelled_or_stopped(tmp_path, monk
             assert all(_catalogue_number(a) is None for a in albums)
         finally:
             release.set()
+            await write_io.close()
             await io.close()
 
     asyncio.run(run())
@@ -232,7 +340,13 @@ def test_cancelling_accepted_pass_keeps_claim_through_publication(tmp_path, monk
             assert todo is not None
             task = asyncio.create_task(
                 auto_apply.write_claimed(
-                    todo, chosen, _cfg(tmp_path), PicardCompatibleTagger(), {}, io=jobs.io
+                    todo,
+                    chosen,
+                    _cfg(tmp_path),
+                    PicardCompatibleTagger(),
+                    {},
+                    io=jobs.io,
+                    write_io=jobs.write_io,
                 )
             )
         closing = None

@@ -2999,7 +2999,7 @@ def test_ignoring_an_album_nothing_has_compared_is_refused(engaged):
     assert activity_store.ignored_updates() == {}
 
 
-def test_taking_the_update_clears_the_ignore(engaged, monkeypatch):
+def test_taking_the_update_clears_the_ignore(engaged, monkeypatch, loop_jobs):
     """The files now say what MusicBrainz says, so there is nothing to wait for.
     A bookmark left behind would mute the NEXT divergence on this album if
     MusicBrainz happened not to move in between — which is what an external
@@ -3012,6 +3012,7 @@ def test_taking_the_update_clears_the_ignore(engaged, monkeypatch):
     # The re-tag path asks the Cover Art Archive, which a test must not.
     monkeypatch.setattr("harmonist.cover_art.front_image", lambda *a, **kw: None)
     client, runner = engage()
+    loop_jobs(runner.jobs)
     album_id = _flagged(runner).id
     client.get(f"/library/{album_id}/compare")
     client.post(f"/library/{album_id}/ignore-update", data={"ignore": "true"})

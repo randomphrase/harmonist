@@ -37,9 +37,11 @@ def run_album_pass[T](fn: Callable[..., Coroutine[Any, Any, T]], *args: Any, **k
 
     async def run() -> T:
         io = Workers(2, "test-apply")
+        write_io = Workers(2, "test-apply-write")
         try:
-            return await fn(*args, io=io, **kwargs)
+            return await fn(*args, io=io, write_io=write_io, **kwargs)
         finally:
+            await write_io.close()
             await io.close()
 
     return asyncio.run(run())

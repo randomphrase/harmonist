@@ -7,9 +7,11 @@ import shutil
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from pathlib import Path
 
 import pytest
+from anyio.from_thread import start_blocking_portal
 
 from harmonist import (
     artist_fill,
@@ -41,6 +43,20 @@ def own_background_jobs(monkeypatch):
 def io_workers():
     """Bounded file/recording work, drained by the existing job-owner fixture."""
     return Jobs(workers=1).io
+
+
+@pytest.fixture
+def loop_jobs():
+    """Run job ownership for sync route tests that omit the scanner lifespan."""
+    with ExitStack() as stack:
+
+        def attach(jobs):
+            portal = stack.enter_context(start_blocking_portal())
+            portal.call(jobs.attach_loop)
+            stack.callback(portal.call, jobs.close)
+            return jobs
+
+        yield attach
 
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"

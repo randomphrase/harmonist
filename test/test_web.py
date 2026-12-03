@@ -81,10 +81,11 @@ def cfg(tmp_path):
 
 
 @pytest.fixture
-def client(cfg):
+def client(cfg, loop_jobs):
     cfg.paths.music_dir.mkdir(parents=True, exist_ok=True)
     cfg.paths.config_dir.mkdir(parents=True, exist_ok=True)
     app = create_app(cfg)
+    loop_jobs(app.state.scan_runner.jobs)
     # The CSRF middleware requires HX-Request: true on state-changing
     # methods — every real call in the app comes from HTMX, which sets
     # this. TestClient doesn't, so we inject it as a default header for

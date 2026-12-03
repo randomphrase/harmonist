@@ -57,11 +57,13 @@ def no_cover_fetch(monkeypatch):
 
 
 @pytest.fixture
-def client(cfg):
+def client(cfg, loop_jobs):
     cfg.paths.music_dir.mkdir(parents=True, exist_ok=True)
     cfg.paths.config_dir.mkdir(parents=True, exist_ok=True)
     # HX-Request: the CSRF middleware requires it on every state-changing call.
-    return TestClient(create_app(cfg), headers={"HX-Request": "true"})
+    client = TestClient(create_app(cfg), headers={"HX-Request": "true"})
+    loop_jobs(client.app.state.scan_runner.jobs)
+    return client
 
 
 def _release(mbid: str) -> dict:
