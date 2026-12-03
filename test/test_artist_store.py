@@ -185,13 +185,13 @@ def test_queued_lookup_checks_each_merged_alias_at_the_sqlite_write(tmp_path, mo
         )
         execute = store._db.run
 
-        async def held(fn):
+        async def held(fn, *, write):
             async def operation(connection):
                 queued.set()
                 await asyncio.wait_for(release.wait(), 5)
                 return await fn(connection)
 
-            return await execute(operation)
+            return await execute(operation, write=write)
 
         monkeypatch.setattr(store._db, "run", held)
         pending = asyncio.create_task(stale.keep(read, store))

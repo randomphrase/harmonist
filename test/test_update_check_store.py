@@ -235,7 +235,9 @@ def test_stored_baseline_observes_release_groups_without_fetching_expired_or_mis
 
 
 @pytest.mark.parametrize("hold_at", ["opening", "query"])
-def test_shutdown_drains_cancelled_timestamp_reads(tmp_path, monkeypatch, hold_at):
+def test_shutdown_drains_active_timestamp_read_and_discards_cancelled_queued_read(
+    tmp_path, monkeypatch, hold_at
+):
     activity_store.init(tmp_path / "activity.db")
     open_connection = activity_store.open_async_connection
 
@@ -289,10 +291,9 @@ def test_shutdown_drains_cancelled_timestamp_reads(tmp_path, monkeypatch, hold_a
                 task.cancel()
                 with pytest.raises(asyncio.CancelledError):
                     await task
-            assert len(store._db._pending) == 2, "cancelled callers must leave their queries owned"
             drain = asyncio.create_task(close())
             await asyncio.wait_for(closing.wait(), 5)
-            assert not drain.done(), "shutdown must wait for the accepted queries"
+            assert not drain.done(), "shutdown must wait for the executing query"
         finally:
             release.set()
             await asyncio.wait_for(drain if drain is not None else store.close(), 5)
@@ -300,7 +301,7 @@ def test_shutdown_drains_cancelled_timestamp_reads(tmp_path, monkeypatch, hold_a
                 first, *([second] if second is not None else []), return_exceptions=True
             )
         assert len([sql for sql in queries if "FROM mb_release_cache" in sql]) == 1
-        assert len([sql for sql in queries if "FROM mb_artist_cache" in sql]) == 1
+        assert not [sql for sql in queries if "FROM mb_artist_cache" in sql]
         assert store._db._connection is None and not store._db._pending
 
     asyncio.run(run())

@@ -100,6 +100,19 @@ Artist observations and cache operations remain owned while their connection
 opens or SQLite waits for another writer. Cancelling the caller cannot turn a
 queued write into an unowned task or let shutdown close its connection early. Keeping these waits
 out of the file pool leaves its capacity available for NAS and image work.
+
+Async database admission is bounded: one operation executes and up to sixteen
+wait on each connection. Further callers wait cancellably before acceptance,
+so a busy database cannot accumulate an unbounded collection of owned tasks.
+Reads and writes retain arrival order; prioritising either would let a stream
+of one starve the other. A cancelled read that has not started is discarded,
+because nobody needs its answer. Accepted writes and reads already using SQLite
+finish before releasing their connection, including cursor cleanup and errors.
+That boundary preserves observations through cancellation and prevents a demo
+reset from closing a connection beneath an executing read. An operation uses
+the connection it receives: entering the same owner again, or awaiting its
+shutdown from inside the operation, would wait on itself.
+
 Biography provenance used by an async artist read follows the same history and
 exact-text attribution as the page. A failed history read cannot justify
 replacing a biography, and a scan that overtakes provenance requires a fresh

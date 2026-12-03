@@ -1,8 +1,9 @@
 """Awaitable artist observations in the existing activity database (#1045).
 
-aiosqlite owns the worker and its queue. Synchronous file writers still record
-audit/history through activity_store; the artist runtime drains those writers
-and accepted observations before closing this connection.
+aiosqlite owns the worker; async_store bounds admission and discards cancelled
+queued reads. Synchronous file writers still record audit/history through
+activity_store; the artist runtime drains those writers and accepted observations
+before closing this connection.
 """
 
 from __future__ import annotations
@@ -67,7 +68,7 @@ class ArtistStore:
                 return activity_store.artist_from_row(mbid, await cursor.fetchone())
 
         try:
-            return await self._db.run(read)
+            return await self._db.run(read, write=False)
         except sqlite3.Error as exc:
             log.exception("artist_store cached_artist(%s) failed", mbid, extra=_LOG_ONLY)
             raise activity_store.StoreUnavailableError("could not read the stored artist") from exc
@@ -90,7 +91,7 @@ class ArtistStore:
             return nfo_history.biography_credit_from(detail, value)
 
         try:
-            return await self._db.run(read)
+            return await self._db.run(read, write=False)
         except sqlite3.Error as exc:
             log.exception("artist_store biography_credit(%s) failed", key, extra=_LOG_ONLY)
             raise activity_store.StoreUnavailableError(
@@ -111,7 +112,7 @@ class ArtistStore:
                 async with conn.execute(activity_store.ARTIST_UPSERT, parameters):
                     pass  # Autocommit completes before execute returns.
 
-            await self._db.run(write)
+            await self._db.run(write, write=True)
         except sqlite3.Error, TypeError, ValueError:
             log.exception("artist_store store_artist(%s) failed", mbid, extra=_LOG_ONLY)
 
@@ -159,7 +160,7 @@ class ArtistStore:
                 async with conn.execute(sql + " AND fetched_at = ? AND payload = ?", parameters):
                     pass
 
-            await self._db.run(write)
+            await self._db.run(write, write=True)
         except sqlite3.Error, TypeError, ValueError:
             log.exception("artist_store %s lookup(%s) failed", name, mbid, extra=_LOG_ONLY)
 

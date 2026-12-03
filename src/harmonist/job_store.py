@@ -1,7 +1,7 @@
 """Application-owned aiosqlite access for background work in the existing database.
 
-Each accepted operation owns its connection/cursor through completion. A caller
-may stop waiting, but opening or writing cannot outlive this owner's close.
+Queued reads may be cancelled; accepted writes and executing reads own their
+connection/cursor through completion. Neither can outlive this owner's close.
 Whole operations serialize, so a demo reset cannot close a connection underneath
 another cursor. Single-statement writes use the store's existing autocommit mode.
 Provider-cache failures can fall back to a live request. Ignore bookmarks are
@@ -44,7 +44,7 @@ class JobStore:
                 return activity_store.ignored_updates_from_rows(await cursor.fetchall())
 
         try:
-            return await self._db.run(read)
+            return await self._db.run(read, write=False)
         except sqlite3.Error as exc:
             log.exception("job_store ignored_updates() failed", extra=_LOG_ONLY)
             raise activity_store.StoreUnavailableError("could not read ignored updates") from exc
@@ -57,7 +57,7 @@ class JobStore:
                 return activity_store.fetch_times_from_rows(await cursor.fetchall(), kind="release")
 
         try:
-            return await self._db.run(read)
+            return await self._db.run(read, write=False)
         except sqlite3.Error as exc:
             log.exception("job_store release_fetch_times() failed", extra=_LOG_ONLY)
             raise activity_store.StoreUnavailableError(
@@ -77,7 +77,7 @@ class JobStore:
                 return activity_store.fetch_times_from_rows(await cursor.fetchall(), kind="artist")
 
         try:
-            return await self._db.run(read)
+            return await self._db.run(read, write=False)
         except sqlite3.Error:
             log.exception(
                 "job_store artist_fetch_times() failed — the background update "
@@ -92,7 +92,7 @@ class JobStore:
                 return activity_store.release_from_row(mbid, await cursor.fetchone())
 
         try:
-            return await self._db.run(read)
+            return await self._db.run(read, write=False)
         except sqlite3.Error:
             # A cache miss can fetch again; failures must still expose the cost.
             log.exception(
@@ -115,7 +115,7 @@ class JobStore:
                 pass  # Autocommit completes before execute returns.
 
         try:
-            await self._db.run(write)
+            await self._db.run(write, write=True)
         except sqlite3.Error:
             # Cache recording cannot turn a successful provider fetch into failure.
             log.exception("job_store store_release(%s) failed", mbid, extra=_LOG_ONLY)
@@ -126,7 +126,7 @@ class JobStore:
                 return activity_store.cover_art_from_row(await cursor.fetchone())
 
         try:
-            return await self._db.run(read)
+            return await self._db.run(read, write=False)
         except sqlite3.Error:
             log.exception("job_store cached_cover_art(%s) failed", mbid, extra=_LOG_ONLY)
             return None
@@ -139,6 +139,6 @@ class JobStore:
                 pass
 
         try:
-            await self._db.run(write)
+            await self._db.run(write, write=True)
         except sqlite3.Error:
             log.exception("job_store store_cover_art(%s) failed", mbid, extra=_LOG_ONLY)
