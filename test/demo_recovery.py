@@ -981,10 +981,22 @@ def fetch_bytes(url: str, *, client: Any = None) -> tuple[bytes, str]:
     return placeholder.read_bytes() + b"demo-cover-art-archive", "image/jpeg"
 
 
+class RecoveryArchive(demo.DemoArchive):
+    """Use the recording's listing for native readers and synchronous bridges."""
+
+    async def fetch_listing(self, kind: str, mbid: str) -> list[Any]:
+        from harmonist import cover_art
+
+        # The carousel fixture can replace this catalogue again. These test
+        # listings only construct candidates; they perform no blocking I/O.
+        return cover_art.fetch_listing(kind, mbid)
+
+
 def install(monkeypatch):
     # These recordings use their own release catalogue, without the public
     # demo's artist profiles. Keep the two datasets internally consistent.
     monkeypatch.setattr(demo, "ARTIST_NFOS", ())
+    monkeypatch.setattr(demo, "DemoArchive", RecoveryArchive)
     for name in (
         "LIBRARY",
         "PENDING_PURCHASES",
