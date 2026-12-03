@@ -14,6 +14,16 @@ playwright_sync = pytest.importorskip("playwright.sync_api")
 
 ALBUM_ID = "demo-rel-dingoes"
 
+# Each element's box, all read from one layout. After a resize WebKit lays the
+# page out, then a moment later scrolls it to keep in view what was in view
+# (here by over 1000px). A box is relative to the viewport, so boxes read one
+# call at a time can straddle that scroll and set a picker 950px below its
+# Apply button that is in fact directly above it.
+BOXES = """els => els.map(e => {
+  const r = e.getBoundingClientRect();
+  return {x: r.x, y: r.y, width: r.width, height: r.height};
+})"""
+
 
 @pytest.mark.parametrize("engine", ["chromium", "webkit"])
 def test_apply_uses_section_footer_within_picker_reservation(
@@ -60,10 +70,13 @@ def test_apply_uses_section_footer_within_picker_reservation(
 
     for width in (760, 390):
         page.set_viewport_size({"width": width, "height": 1400})
-        picker = section.locator(".art-pick__picker").bounding_box()
-        last = rows.last.bounding_box()
-        apply = button.bounding_box()
-        assert picker and last and apply
+        picker, last, apply = page.evaluate(
+            BOXES,
+            [
+                locator.element_handle()
+                for locator in (section.locator(".art-pick__picker"), rows.last, button)
+            ],
+        )
         assert picker["y"] >= last["y"] + last["height"] - 1
         assert 0 <= apply["y"] - (picker["y"] + picker["height"]) <= 32
         assert apply["x"] + apply["width"] <= width
