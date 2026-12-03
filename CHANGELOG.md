@@ -54,6 +54,8 @@ versions follow [semantic versioning](https://semver.org).
 - Slow history storage no longer stalls unrelated requests during background scans or error reporting, and saving Bandcamp cookies stays responsive (#1113).
 - Settings reports unavailable update-check status when its history cannot be read, and retries automatically (#1109).
 - The track list marks a tag that a re-tag would remove from a track, which it showed as if it matched (#1103).
+- A MusicBrainz value that wraps takes its hexagon onto the next line with its last word, rather than leaving the hexagon on a line of its own (#1120).
+- The track list keeps a track's MusicBrainz line directly under the title it restates when a cell beside the title runs to more lines (#1120).
 - Automatic and bulk album Apply stop without writing when ignored updates cannot be read, and report the failure in Activity (#1104).
 - Background artwork checks no longer announce updates judged against albums or settings that changed during the check (#1089).
 - Album pages no longer unexpectedly reload or report an external change after their own artwork preference changes (#1069).

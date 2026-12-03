@@ -1557,6 +1557,31 @@ def test_an_added_or_removed_tag_is_told_on_its_row_and_a_change_under_it():
     assert [t.shows_mb for t in tl.tracks] == [True, False, False]
 
 
+def test_the_musicbrainz_line_draws_what_its_row_does_not_already_show():
+    """The table asks `on_mb_line` both which cells the line fills and which
+    cells of the row span down beside it, so it must answer for every value
+    the line draws, findings or not: a missing track's length is none, and is
+    drawn. A length the row already states (#550) and an added work (#1103)
+    are not, and a changed title is."""
+    tl = tracklist(
+        [_file(1, "Nightcall", length=200_000), _file(2, "Odd Look")],
+        [
+            _mb_track(1, "Nightcall (edit)", works=["Nightcall"]),
+            _mb_track(2, "Odd Look"),
+            _mb_track(3, "Roadgame"),
+        ],
+    )
+    present, _, missing = ({c.label: f for c, f in tl.cells(t) if f is not None} for t in tl.tracks)
+    first, _, gone = tl.tracks
+    title, work, length = (present[k] for k in ("Title", "Work", "Length"))
+
+    assert length.advisory
+    assert first.on_mb_line(title)
+    assert not first.on_mb_line(work) and not first.on_mb_line(length)
+    assert gone.on_mb_line(missing["Length"]) and not missing["Length"].differs
+    assert gone.on_mb_line(missing["Title"])
+
+
 def test_a_line_left_holding_only_hidden_changes_hides_with_them():
     """#319, #1103. An added work told in its own cell is in view, so it does
     not keep the MusicBrainz line up: the line's only change is the hidden ISRC,

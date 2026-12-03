@@ -215,10 +215,12 @@
            PAIRS of rows. A border on <tr> would draw one through the middle of
            every stacked pair, splitting the two halves of one difference.
 
-           `spanned`: the track's Credits cell spans its row and the
-           MusicBrainz line under it (#1101). A list of two credits beside a
-           one-line title would otherwise push the line down, away from the
-           title it restates. #}
+           `spanned`: every cell the MusicBrainz line under the row leaves
+           empty spans down beside it, the Credits cell first among them
+           (#1101). A list of two credits, or a work wrapping over two lines,
+           beside a one-line title would otherwise push the line down, away
+           from the title it restates. Only the cells the line restates set
+           the row's height. #}
         {% for t in group.tracks %}
         {% set spanned = t.state == 'present' and t.shows_mb %}
         <tbody class="track-diff__track{{ ' track-diff__track--spanned' if spanned }}">
@@ -252,7 +254,7 @@
                     {%- endif -%}
                 </td>
                 {% else %}
-                <td class="{{ 'track-diff__num' if loop.first else ('track-diff__len' if col.numeric else '') }}{{ ' track-diff__id' if col.identifier }}{{ ' track-diff__advisory' if col.advisory }}{{ ' track-diff__lead' if col.label == 'Title' }}{{ ' track-diff__quiet' if col.quiet and not f.differs }}"{#
+                <td class="{{ 'track-diff__num' if loop.first else ('track-diff__len' if col.numeric else '') }}{{ ' track-diff__id' if col.identifier }}{{ ' track-diff__advisory' if col.advisory }}{{ ' track-diff__lead' if col.label == 'Title' }}{{ ' track-diff__quiet' if col.quiet and not f.differs }}"{% if spanned and not t.on_mb_line(f) %} rowspan="2"{% endif %}{#
                     The title leads the row, and a Work column beside it is
                     quiet unless it differs (#942, #1035).
 
@@ -422,21 +424,22 @@
                 the only thing on it (#319). Leaving it visible would draw the
                 empty purple row `shows_mb` exists to prevent.
 
-                No cell of its own in the Credits column where the row's spans
-                down beside it (#1101); a missing or unreadable track's row has
-                no such cell, so its line draws an empty one. -#}
+                No cell of its own in a column where the row's spans down
+                beside it (#1101); a missing or unreadable track's row spans
+                nothing, so its line draws every cell, the empty ones too.
+                `on_mb_line` says which a cell is, and the row above asks it
+                the same question, so a column is filled or spanned, never
+                both or neither. It leaves out an advisory difference, stated
+                in its own cell above (#550): drawn here too, it would put
+                MusicBrainz's length twice on one row, once as a fact and once
+                as a pending change it can never be. -#}
             <tr class="track-diff__mb{{ ' track-diff__id' if t.mb_only_identifiers }}">
                 {% for col, f in tracklist.cells(t) %}
                 {% if col.credits %}
                 {% if not spanned %}<td></td>{% endif %}
-                {% else %}
+                {% elif not spanned or t.on_mb_line(f) %}
                 <td class="{{ 'track-diff__num' if loop.first else ('track-diff__len' if col.numeric else '') }}{{ ' track-diff__id' if col.identifier }}{{ ' track-diff__advisory' if col.advisory }}{{ ' track-diff__lead' if col.label == 'Title' }}">
-                    {#- `not f.advisory`: an unclearable difference is stated in
-                        its own cell above (#550), and this line states what a
-                        re-tag would write. Drawing it in both places would put
-                        MusicBrainz's length twice on one row, once as a fact and
-                        once as a pending change it can never be. -#}
-                    {%- if f.agreement in ('differs', 'only_mb', 'unreadable') and f.mb and not f.advisory and not t.whole_in_cell(f) -%}
+                    {%- if t.on_mb_line(f) -%}
                     {%- with runs = f.mb_runs, value = f.mb, entity = f.entity, credit = f.credit, why = "MusicBrainz's value" %}{% include 'partials/_mb_value.html' %}{% endwith -%}
                     {%- endif -%}
                 </td>

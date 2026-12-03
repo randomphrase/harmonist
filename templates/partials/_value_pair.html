@@ -66,12 +66,18 @@
    (#1103). Always inline, whatever the `kind`, for the reason a removal is:
    the stacked layout below lines up two readings, and the placeholder is not a
    reading. In the track table, inline is also what puts an added work on its
-   track's row beside an added composer, rather than a row below it. #}
-{% include 'partials/_absent_value.html' %}
-<span class="tag-fields__arrow" aria-label="becomes">→</span>
-{% with value = mb, runs = none, entity = entity, credit = credit, why = why %}
-{% include 'partials/_mb_value.html' %}
-{% endwith %}
+   track's row beside an added composer, rather than a row below it.
+
+   The placeholder and arrow lead, and the value wraps beside them, so each of
+   its lines starts where its first does. Left to wrap as text, a long credit
+   left "▭ →" alone on one line with the names under it, back under the box
+   that says they are missing. #}
+<span class="tag-added">
+    <span class="tag-added__lead">{% include 'partials/_absent_value.html' %}<span class="tag-fields__arrow" aria-label="becomes">→</span></span>
+    {% with value = mb, runs = none, entity = entity, credit = credit, why = why %}
+    {% include 'partials/_mb_value.html' %}
+    {% endwith %}
+</span>
 
 {% elif kind == 'scalar' %}
 {# Short values sit inline — an arrow reads correctly when MusicBrainz is simply

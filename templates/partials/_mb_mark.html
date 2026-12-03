@@ -1,0 +1,14 @@
+{#- The hexagon that marks something as MusicBrainz's: a value (`_mb_value`), or
+    an image from the Cover Art Archive.
+
+    An empty span, drawn by the stylesheet, where it was an `<svg>`. A line can
+    break either side of an image, so the hexagon after a value that just
+    filled its line went down to the next line alone. Nothing inside it now,
+    so there is nowhere to break between it and the value's last word, and
+    the two go down together. See `.mb-mark` for the drawing.
+
+    `why` names it, as tooltip and accessible name: "MusicBrainz has this and
+    you don't" and "MusicBrainz disagrees with you" are different facts, and
+    the hexagon is the same for both. Nothing may separate this from what
+    comes before it, not even a newline: a space there is a place to break. -#}
+<span class="mb-mark" tabindex="0" title="{{ why }}" role="img" aria-label="{{ why }}"></span>

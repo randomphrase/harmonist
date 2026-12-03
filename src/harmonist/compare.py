@@ -1132,11 +1132,27 @@ class ComparedTrack:
 
         Nor does a track whose only differences are told in their own cells.
         """
-        return any(self.on_mb_line(f) for f in self.fields)
+        return any(f.differs and self.on_mb_line(f) for f in self.fields)
 
     def on_mb_line(self, field: FieldComparison) -> bool:
-        """Whether `field` is a difference the MusicBrainz line beneath this row draws."""
-        return field.differs and bool(field.mb) and not self.whole_in_cell(field)
+        """Whether the MusicBrainz line beneath this row draws `field`'s value.
+
+        MusicBrainz's value wherever the row doesn't already show it: a change's
+        second reading, and a missing track's every value. Not an advisory
+        difference, which its own cell states (#550), nor an addition or a
+        removal, told whole in its cell (#1103). Not always a difference,
+        either: a missing track's length is no finding, and is drawn.
+
+        The one answer the table has to it. The line draws these cells, and
+        every other cell of a row with a line spans down beside it, so a
+        column the line fills can never also be spanned.
+        """
+        return (
+            bool(field.mb)
+            and field.agreement in (Agreement.DIFFERS, Agreement.ONLY_MB, Agreement.UNREADABLE)
+            and not field.advisory
+            and not self.whole_in_cell(field)
+        )
 
     def whole_in_cell(self, field: FieldComparison) -> bool:
         """Whether `field` is an addition or a removal, told in this row's own cell (#1103).
@@ -2242,7 +2258,7 @@ def _only_identifiers(track: ComparedTrack, kept: Sequence[_Candidate]) -> bool:
     answer it wrongly the day two columns share a name.
     """
     identifiers = {i + 1 for i, c in enumerate(kept) if c.owned in _IDENTIFIERS}
-    marked = [i for i, f in enumerate(track.fields) if track.on_mb_line(f)]
+    marked = [i for i, f in enumerate(track.fields) if f.differs and track.on_mb_line(f)]
     return bool(marked) and all(i in identifiers for i in marked)
 
 

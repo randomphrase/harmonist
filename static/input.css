@@ -250,7 +250,7 @@
      buttons, tabs) — that's what --color-accent is for. mb-orange is the
      MusicBrainz mark's hex; the Needs Sync state uses Tailwind amber so it
      doesn't collide with the orange accent. */
-  --color-mb-purple: #BA478F;
+  --color-mb-purple: #BA478F;  /* and in `.mb-mark`'s hexagon, which can't read it */
   --color-mb-orange: #EB743B;
   --color-bc-teal: #00A19D;
   /* mb-purple at 15% composited on white, as an OPAQUE colour. The pills on
@@ -754,16 +754,41 @@ button.library-update-option:focus-visible { background: var(--color-surface); c
    can't — someone who can't distinguish the purple still sees a mark, and its
    tooltip says which KIND of MusicBrainz value it is ("not in your files"
    vs "MusicBrainz disagrees"), which the colour never could. Muted and slightly
-   raised so it reads as an annotation rather than punctuation in the value. */
+   raised so it reads as an annotation rather than punctuation in the value.
+
+   Drawn here, on an otherwise empty span (`_mb_mark`), rather than by an
+   `<svg>` inside it. Both engines break a line either side of an image, even
+   one positioned out of the flow, so a value that just filled its line left
+   its hexagon alone on the next. What the hexagon is drawn on is a word
+   joiner: text no line may break before, so the hexagon goes down with the
+   value's last word. Not nothing at all, which offers no break either, but
+   which Chromium measures as nothing when it looks for one, and so lets run
+   off the end of the line.
+
+   The shape is the old `<svg>` itself, as a background image on a box of
+   padding: a background is the one way to paint an inline box that both
+   engines honour. WebKit doesn't confine a `mask` to an inline's box, and in
+   a table cell drops a `clip-path`ed one altogether; gradients pieced into a
+   hexagon left seams in Chromium. It is set down from the top of the line's
+   text by Inter's ascent (.969em), so it sits where the `<svg>` sat, its foot
+   on the baseline.
+
+   An image can't take `currentColor`, so the purple is spelt out here, once
+   at the 55% the hexagon rests at and once at full strength under the
+   pointer: keep it in step with `--color-mb-purple`. */
 .mb-mark {
-  display: inline-flex;
-  align-items: center;
   margin-left: .3rem;
-  color: color-mix(in srgb, var(--color-mb-purple) 55%, transparent);
-  vertical-align: baseline;
   cursor: help;
 }
-.mb-mark:hover, .mb-mark:focus-visible { color: var(--color-mb-purple); }
+.mb-mark::before {
+  content: "\2060";
+  padding-left: 9px;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23BA478F' fill-opacity='.55' d='M12 2L21 7L21 17L12 22L3 17L3 7Z'/%3E%3C/svg%3E")
+    0 calc(.969em - 8.5px) / 9px 9px no-repeat;
+}
+.mb-mark:hover::before, .mb-mark:focus-visible::before {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23BA478F' d='M12 2L21 7L21 17L12 22L3 17L3 7Z'/%3E%3C/svg%3E");
+}
 /* A MusicBrainz id, shown as the name it stands for (#298). Underlined on hover
    only: three of these sit in a nineteen-row reference table, and a permanent
    underline on each would make the panel's ids the loudest thing in it — the
@@ -1243,11 +1268,8 @@ button.library-update-option:focus-visible { background: var(--color-surface); c
 /* The place of a value the files don't have, before the one MusicBrainz adds
    (#1103): an empty outline, dashed and muted as the missing-track mark is.
    Sized in `em`, wider than tall, so it is a word-shaped hole in whatever text
-   it sits in. Centred on that text: a `.tag-fields dd` is a baseline-aligned
-   flex row, where an empty box's baseline is its bottom edge, which lifted it
-   above the line; in running text, as in a track's cell, it drops by the same
-   measure. A stacked pair (the biography) is a column, where centring would
-   move it sideways instead. */
+   it sits in. Dropped into that text: an empty box's baseline is its bottom
+   edge, which would lift it above the line. */
 .tag-absent {
   display: inline-block;
   flex-shrink: 0;
@@ -1256,9 +1278,14 @@ button.library-update-option:focus-visible { background: var(--color-surface); c
   border: 1px dashed var(--color-muted);
   border-radius: 3px;
   vertical-align: -.2em;
-  align-self: center;
 }
-.tag-pair > .tag-absent { align-self: flex-start; }
+/* An addition: the placeholder and its arrow lead, and MusicBrainz's value
+   wraps in a column of its own beside them, so every line of a long credit
+   starts where its first does, and the lead is never left on a line without
+   it. The value still keeps each name whole (`.track-diff__credit-list
+   .mbid`) and its hexagon with its last word (`.mb-mark`). */
+.tag-added { display: inline-flex; align-items: baseline; }
+.tag-added__lead { flex: none; }
 
 /* A track's changes over the column cap, listed under it one tag per line
    (#863): the band's label and value grid, at the table's size. Indented from
@@ -1293,10 +1320,11 @@ button.library-update-option:focus-visible { background: var(--color-surface); c
    for assistive technology only. */
 .track-diff__credit-list--plain { grid-template-columns: minmax(0, 1fr); }
 .track-diff__credit-list .mbid { white-space: nowrap; }
-/* The cell spans the row and its MusicBrainz line. A table shares a spanning
-   cell's extra height between the rows it spans, which opened a gap between
-   a title and the MusicBrainz line restating it; held to its content, the
-   first row leaves the extra to the line, below both readings. */
+/* The Credits cell, and every other cell the MusicBrainz line leaves empty,
+   spans the row and the line. A table shares a spanning cell's extra height
+   between the rows it spans, which opened a gap between a title and the
+   MusicBrainz line restating it; held to its content, the first row leaves
+   the extra to the line, below both readings. */
 .track-diff__track--spanned > tr:first-child { height: 0; }
 
 .track-diff__absent,

@@ -8015,12 +8015,13 @@ def test_a_credits_column_of_one_tag_names_it_once_in_the_heading(client):
     ), "a column of two tags shows each line's"
 
 
-def test_a_tracks_credits_cell_spans_its_musicbrainz_line(client):
-    """#1101. A track whose title differs has the MusicBrainz line under it,
-    and a Credits cell of two lines beside a one-line title would push that
-    line down, splitting the title's two readings. So the cell spans both
-    rows, and the MusicBrainz line draws the other columns only. A track with
-    no MusicBrainz line has nothing to span."""
+def test_every_cell_the_musicbrainz_line_leaves_empty_spans_it(client):
+    """#1101, then every column. A track whose title differs has the
+    MusicBrainz line under it, and any cell taller than the title beside it
+    would push that line down, splitting the title's two readings: a Credits
+    cell of two lines, or a work wrapping over two. So every cell the line
+    leaves empty spans both rows, and the line draws only the columns it
+    fills. A track with no MusicBrainz line has nothing to span."""
     from harmonist.compare import tracklist
     from test.test_compare import _file, _mb_track
 
@@ -8034,14 +8035,18 @@ def test_a_tracks_credits_cell_spans_its_musicbrainz_line(client):
     )
     first, second = _track_table(client, tl).select("tbody.track-diff__track")
     row, mb = first.find_all("tr", recursive=False)
-    cell = _credit_cells(client, tl)[0]
+    labels = [c.label for c in tl.columns]
+    spans = [td.get("rowspan") for td in row.find_all("td", recursive=False)]
 
-    assert cell.get("rowspan") == "2"
+    assert dict(zip(labels, spans, strict=True)) == {
+        label: None if label == "Title" else "2" for label in labels
+    }
     assert "track-diff__mb" in mb.get_attribute_list("class")
-    assert len(mb.find_all("td", recursive=False)) == len(tl.columns) - 1
-    assert len(row.find_all("td", recursive=False)) == len(tl.columns)
+    assert [td.get_text().strip() for td in mb.find_all("td", recursive=False)] == [
+        "Nightcall (new title)"
+    ]
     assert [tr.get("class") for tr in second.find_all("tr", recursive=False)] == [None]
-    assert not _credit_cells(client, tl)[1].has_attr("rowspan")
+    assert not any(td.has_attr("rowspan") for td in second.find_all("td"))
 
 
 def _pair_shape(cell) -> list[str]:

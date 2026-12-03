@@ -280,12 +280,7 @@
                          may have come from a Bandcamp download, and marking it
                          MusicBrainz's would have been a claim Harmonist could
                          not support. This image really is the archive's. #}
-                    <span class="mb-mark" tabindex="0" role="img"
-                          title="From the Cover Art Archive"
-                          aria-label="From the Cover Art Archive"><svg
-                        viewBox="0 0 24 24" width="9" height="9" fill="currentColor"
-                        aria-hidden="true"
-                        ><path d="M12 2L21 7L21 17L12 22L3 17L3 7Z"/></svg></span>{% endif %}</span>
+                    {% with why = "From the Cover Art Archive" %}{% include 'partials/_mb_mark.html' %}{% endwith %}{% endif %}</span>
                 {{ image_meta(r.written_image, incoming=true) }}
                 {# Whose cover it is, when it is not this release's (#434, #496).
                    The candidate row below says this while the image is only a
