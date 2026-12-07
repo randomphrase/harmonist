@@ -276,7 +276,7 @@ def check_pass(client, **kwargs) -> gardener.PassResult:
         try:
             return await owned_sweep(
                 [],
-                artists=main._artist_check(work, client.app.state.scan_runner, asking),
+                artists=await main._artist_check(work, client.app.state.scan_runner, asking),
                 **kwargs,
             )
         finally:
@@ -340,7 +340,7 @@ def test_a_check_and_a_visit_to_the_same_artist_share_one_request(carol, monkeyp
 
         work.refresh = refresh  # type: ignore[method-assign]
         try:
-            checks = main._artist_check(
+            checks = await main._artist_check(
                 work, client.app.state.scan_runner, main._asking(client.app.state.cfg)
             )
             checking = asyncio.create_task(owned_sweep([], artists=checks))
@@ -518,7 +518,7 @@ def test_the_check_stops_cleanly_when_the_runtime_stops(carol, monkeypatch, when
             await asyncio.Future()  # until the runtime cancels it
 
         monkeypatch.setattr(mb_lookup, "fetch_artist_async", held)
-        checks = main._artist_check(
+        checks = await main._artist_check(
             work, client.app.state.scan_runner, main._asking(client.app.state.cfg)
         )
         if when == "before":

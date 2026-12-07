@@ -366,6 +366,19 @@ class ScanRunner:
         """Immutable local NFO evidence from the last completed scan."""
         return self._nfos
 
+    async def nfo_inventory_async(self, io: Workers) -> artist_nfo.Inventory:
+        """Read published evidence immediately; only unengaged callers scan.
+
+        An engaged runner's initial empty inventory is authoritative too.
+        Recheck engagement in the worker in case startup took ownership while
+        this caller waited for a file slot.
+        """
+        if self.is_engaged():
+            return self.nfo_inventory()
+        return await io.run(
+            lambda: self.nfo_inventory() if self.is_engaged() else self.scan_nfos_now()
+        )
+
     def accept_artist_judgement[T](
         self, mbid: str, profiles: Sequence[artist_nfo.Profile], judge: Callable[[], T]
     ) -> tuple[bool, T | None]:

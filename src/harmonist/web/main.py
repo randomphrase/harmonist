@@ -3682,7 +3682,8 @@ async def _observe_artist(
     and the answer stands; MusicBrainz running out of it raises `TimeoutError`.
     """
     async with asyncio.timeout_at(deadline):
-        profiles = await work.io.run(lambda: _artist_profiles(runner, mbid))
+        inventory = await runner.nfo_inventory_async(work.io)
+        profiles = inventory.by_key.get(mbid, ())
         before, credits = await _baseline(work.store, mbid, profiles)
         read = await mb_cache.fetch_artist_async(mbid, work.store)
     answer = read.payload
@@ -3707,11 +3708,6 @@ async def _observe_artist(
     return read, looked, news
 
 
-def _artist_profiles(runner: ScanRunner, mbid: str) -> tuple[artist_nfo.Profile, ...]:
-    inventory = runner.nfo_inventory() if runner.is_engaged() else runner.scan_nfos_now()
-    return inventory.by_key.get(mbid, ())
-
-
 async def _current_artist_news(
     work: artist_work.ArtistWork,
     mbid: str,
@@ -3727,7 +3723,8 @@ async def _current_artist_news(
     """
 
     while True:
-        profiles = await work.io.run(lambda: _artist_profiles(runner, mbid))
+        inventory = await runner.nfo_inventory_async(work.io)
+        profiles = inventory.by_key.get(mbid, ())
         after, credits = await _baseline(work.store, mbid, profiles)
         if not read.matches(after) or not work.store.current(read):
             return None
@@ -4034,7 +4031,8 @@ async def _artist_due(
     identified artist, while its stored answer is missing or past the TTL.
     None once it isn't, so a second read inside the TTL asks nobody, and None
     where the store can't say, as the page then has no date to judge."""
-    inventory = await work.io.run(lambda: _nfo_inventory(request))
+    runner: ScanRunner = request.app.state.scan_runner
+    inventory = await runner.nfo_inventory_async(work.io)
     profile = inventory.for_artist(artists.page_key(artist_key)).profile
     if profile is None or profile.mbid is None:
         return None
@@ -4100,7 +4098,7 @@ async def _shared_artist_read(
     return found[0] if found else None
 
 
-def _artist_check(
+async def _artist_check(
     work: artist_work.ArtistWork, runner: ScanRunner, asking: artist_fill.Asking
 ) -> gardener.Artists:
     """The identified artists the background update check may ask about, and
@@ -4131,14 +4129,9 @@ def _artist_check(
                 raise background.Stopped from None
             raise
 
+    inventory = await runner.nfo_inventory_async(runner.jobs.io)
     return gardener.Artists(
-        frozenset(
-            profile.mbid
-            for profile in (
-                runner.nfo_inventory() if runner.is_engaged() else runner.scan_nfos_now()
-            ).profiles
-            if profile.mbid is not None
-        ),
+        frozenset(profile.mbid for profile in inventory.profiles if profile.mbid is not None),
         read,
     )
 
@@ -4527,11 +4520,7 @@ def _update_check_if_idle(
         # Identified artists share the pass's queue and runtime. The job owner
         # reports unexpected failures through its off-loop Activity boundary.
         work: artist_work.ArtistWork | None = getattr(app.state, "artist_work", None)
-        checked = (
-            await scan_runner.jobs.io.run(lambda: _artist_check(work, scan_runner, _asking(cfg)))
-            if work is not None
-            else None
-        )
+        checked = await _artist_check(work, scan_runner, _asking(cfg)) if work is not None else None
         await gardener.sweep(scan_runner.albums(), jobs=scan_runner.jobs, artists=checked)
 
     if not scan_runner.jobs.start_async("update-check", _run):
