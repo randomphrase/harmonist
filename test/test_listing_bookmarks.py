@@ -11,7 +11,7 @@ from unittest.mock import Mock
 import pytest
 from fastapi import FastAPI, Request
 
-from harmonist import activity, activity_store, artist_updates, background
+from harmonist import activity, activity_store, artist_updates, background, live_counts
 from harmonist.formats.owned import Significance
 from harmonist.job_store import JobStore
 from harmonist.web import main
@@ -40,6 +40,8 @@ def deny_legacy_bookmarks():
 @pytest.mark.parametrize("path", ["/", "/tasks", "/library", "/status", "/settings"])
 def test_album_listing_uses_bookmarks_without_the_legacy_connection(client, cfg, monkeypatch, path):
     albums = _flagged_library(cfg, monkeypatch, {"Muted": Significance.STRUCTURE})
+    # The fixture bypasses ScanRunner, which normally publishes these counts.
+    live_counts.reset_from(albums)
     activity_store.ignore_update(albums[0].id, release_version="v1")
     conn = deny_legacy_bookmarks()
     try:
