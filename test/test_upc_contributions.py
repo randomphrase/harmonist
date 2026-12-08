@@ -93,7 +93,9 @@ def test_a_downloads_original_upc_stands_even_when_owned_barcode_disagrees(
     assert contributions.assess(albums[0]).source_upc == UPC
     assert contributions.assess(albums[0]).media_mismatch is True
     assert contributions.assess(albums[0]).store_url is None
-    assert _library_page_vars(albums, 1, 30, filter_="possible-mismatch")["rows"] == albums
+    assert (
+        _library_page_vars(albums, 1, 30, filter_="possible-mismatch", ignored={})["rows"] == albums
+    )
     assert fetch.call_count == 0
 
 

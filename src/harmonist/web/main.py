@@ -476,7 +476,7 @@ _LIBRARY_FILTER_LABELS: dict[str, str] = {
 }
 
 
-def _ignored_updates() -> dict[str, activity_store.IgnoredUpdate]:
+async def _ignored_updates(jobs: background.Jobs) -> dict[str, activity_store.IgnoredUpdate]:
     """The user's ignored updates, or an empty map when the store cannot answer.
 
     **Falls open**, and the direction is the whole of the judgement. An empty map
@@ -490,9 +490,15 @@ def _ignored_updates() -> dict[str, activity_store.IgnoredUpdate]:
     worse answer than the Library simply being complete.
     """
     try:
-        return activity_store.ignored_updates()
-    except activity_store.StoreUnavailableError:
-        log.exception("could not read which updates are ignored — listing them all this time")
+        return await jobs.store.ignored_updates()
+    except activity_store.StoreUnavailableError as error:
+        await jobs.io.run(
+            partial(
+                log.error,
+                "could not read which updates are ignored — listing them all this time",
+                exc_info=error,
+            )
+        )
         return {}
 
 
@@ -515,16 +521,38 @@ async def _apply_ignored_updates(
         return None
 
 
-def _ignored_artist_updates() -> dict[str, activity_store.IgnoredArtistUpdate]:
+async def _ignored_artist_updates(
+    jobs: background.Jobs,
+) -> dict[str, activity_store.IgnoredArtistUpdate]:
     """The user's ignored artist updates (#1078), or an empty map when the store
     cannot answer: falls open, as `_ignored_updates` does and for its reasons."""
     try:
-        return activity_store.ignored_artist_updates()
-    except activity_store.StoreUnavailableError:
-        log.exception(
-            "could not read which artist updates are ignored — listing them all this time"
+        return await jobs.store.ignored_artist_updates()
+    except activity_store.StoreUnavailableError as error:
+        await jobs.io.run(
+            partial(
+                log.error,
+                "could not read which artist updates are ignored — listing them all this time",
+                exc_info=error,
+            )
         )
         return {}
+
+
+async def _album_bookmarks(request: Request) -> dict[str, activity_store.IgnoredUpdate]:
+    """Await once per request before its legacy render/file work takes a worker."""
+    return await _ignored_updates(request.app.state.scan_runner.jobs)
+
+
+async def _artist_bookmarks(request: Request) -> dict[str, activity_store.IgnoredArtistUpdate]:
+    """Artist listings share one request-scoped snapshot, never a persistent cache."""
+    return await _ignored_artist_updates(request.app.state.scan_runner.jobs)
+
+
+AlbumBookmarks = Annotated[dict[str, activity_store.IgnoredUpdate], Depends(_album_bookmarks)]
+ArtistBookmarks = Annotated[
+    dict[str, activity_store.IgnoredArtistUpdate], Depends(_artist_bookmarks)
+]
 
 
 # When reading one album's tags is slow enough to say so (#300). Generous: this
@@ -2071,6 +2099,8 @@ def _library_page_vars(
     anchor: int | None = None,
     filter_: str | None = None,
     q: str | None = None,
+    *,
+    ignored: Mapping[str, activity_store.IgnoredUpdate],
 ) -> dict[str, Any]:
     """Everything `partials/library_page.html` needs to render one page of the
     Library grid (#139).
@@ -2108,7 +2138,7 @@ def _library_page_vars(
     total_matched = len(done)
     filter_ = _library_filter(filter_)
     selected = set(filter_.split(",")) if filter_ else set()
-    library_filters = _library_filters(_ignored_updates())
+    library_filters = _library_filters(ignored)
     # Evaluate each predicate once per album, then intersect sets for the counts.
     # In particular, contribution assessment must not repeat for every option.
     matches = {
@@ -3508,7 +3538,9 @@ def _artist_cards(request: Request, albums: list[Album]) -> list[artists.Unident
     )
 
 
-def _artist_update_cards(request: Request) -> list[artist_updates.Waiting] | None:
+def _artist_update_cards(
+    request: Request, ignored: Mapping[str, activity_store.IgnoredArtistUpdate]
+) -> list[artist_updates.Waiting] | None:
     """The identified artists' updates that wait in the Inbox (#1078), a card
     per file, judged from the stored answers read in one go, as the Artists
     page's filter is, so drawing them asks nobody. None when the store can't
@@ -3522,7 +3554,7 @@ def _artist_update_cards(request: Request) -> list[artist_updates.Waiting] | Non
         found = artist_updates.waiting(
             inventory,
             activity_store.cached_artists(identified),
-            _ignored_artist_updates(),
+            ignored,
             credited=nfo_history.biography_credit,
         )
     except activity_store.StoreUnavailableError:
@@ -3530,9 +3562,11 @@ def _artist_update_cards(request: Request) -> list[artist_updates.Waiting] | Non
     return gardener.artists_for_review(found, request.app.state.cfg.gardener)
 
 
-def _artist_update_ctx(request: Request) -> dict[str, Any]:
+def _artist_update_ctx(
+    request: Request, ignored: Mapping[str, activity_store.IgnoredArtistUpdate]
+) -> dict[str, Any]:
     """The Inbox's artist update cards, and whether they couldn't be listed."""
-    cards = _artist_update_cards(request)
+    cards = _artist_update_cards(request, ignored)
     return {"artist_update_cards": cards or [], "artist_updates_unavailable": cards is None}
 
 
@@ -3540,6 +3574,7 @@ def _artist_ignore(
     profile: artist_nfo.Profile | None,
     stored: activity_store.CachedArtist | None,
     updates: Iterable[artist_updates.Update],
+    ignored: Mapping[str, activity_store.IgnoredArtistUpdate],
 ) -> bool | None:
     """Whether the artist page's Ignore is ticked (#1078), or None where it
     isn't offered: an identified page with an update that has a level. A
@@ -3547,7 +3582,7 @@ def _artist_ignore(
     levels = [u.significance for u in updates if u.significance is not None]
     if profile is None or profile.mbid is None or stored is None or not levels:
         return None
-    bookmark = _ignored_artist_updates().get(profile.mbid)
+    bookmark = ignored.get(profile.mbid)
     return artist_updates.held_by(bookmark, stored, levels[0])
 
 
@@ -4331,6 +4366,7 @@ def _artists_view(
     page: int,
     q: str | None,
     *,
+    bookmarks: Mapping[str, activity_store.IgnoredArtistUpdate],
     nfo: str | None = None,
     artwork: str | None = None,
     album_filter: str | None = None,
@@ -4350,7 +4386,7 @@ def _artists_view(
             inventory.profiles, stored, credited=nfo_history.biography_credit
         )
         # Ignored updates keep their badge and leave the filter (#1078).
-        ignored = artist_updates.muted(update_levels, stored, _ignored_artist_updates())
+        ignored = artist_updates.muted(update_levels, stored, bookmarks)
     except activity_store.StoreUnavailableError:
         update_levels = None
     return artists.page_vars(
@@ -4991,19 +5027,27 @@ def _start_flag_warm_up(scan_runner: ScanRunner) -> None:
     the current file read and its publication have completed.
     """
 
-    def _run() -> None:
+    async def _run() -> None:
         try:
-            gardener.warm_from_cache(
-                scan_runner.albums(), ignored=_ignored_updates(), held=auto_apply.is_held
+            ignored = await _ignored_updates(scan_runner.jobs)
+            await scan_runner.jobs.io.run(
+                partial(
+                    gardener.warm_from_cache,
+                    scan_runner.albums(),
+                    ignored=ignored,
+                    held=auto_apply.is_held,
+                )
             )
-        except Exception:
+        except Exception as error:
             # Boundary catch: one unforeseen failure in a background hint must
             # not take down the thread silently. Loud, because nobody is
             # watching — the visible symptom would otherwise be a filter that
             # is simply emptier than it should be, which reads as "no updates".
-            log.exception("update-available warm-up failed")
+            await scan_runner.jobs.io.run(
+                partial(log.error, "update-available warm-up failed", exc_info=error)
+            )
 
-    scan_runner.jobs.start("flag-warmup", _run)
+    scan_runner.jobs.start_async("flag-warmup", _run)
 
 
 def _start_rebuilt_recheck(scan_runner: ScanRunner, albums: list[Album]) -> None:
@@ -5647,11 +5691,13 @@ def _artwork_apply_up_to(values: Sequence[str]) -> config_mod.ArtworkReviewFrom:
     return most
 
 
-def _review_updates(request: Request, albums: list[Album]) -> list[Album]:
+def _review_updates(
+    request: Request, albums: list[Album], ignored: Mapping[str, activity_store.IgnoredUpdate]
+) -> list[Album]:
     """Library albums whose update waits in the Inbox, by the live routing (#273):
     those reaching the review level, and those auto-apply had to hold back."""
     cfg: config_mod.Config = request.app.state.cfg
-    return gardener.for_review(albums, _ignored_updates(), cfg.gardener, held=auto_apply.is_held)
+    return gardener.for_review(albums, ignored, cfg.gardener, held=auto_apply.is_held)
 
 
 def _review_artwork(request: Request, albums: list[Album]) -> list[Album]:
@@ -6051,6 +6097,8 @@ def _register_routes(app: FastAPI) -> None:
     @app.get("/", response_class=HTMLResponse)
     def index(
         request: Request,
+        ignored: AlbumBookmarks,
+        ignored_artists: ArtistBookmarks,
         album: str | None = None,
         tab: str | None = None,
         page: int = 1,
@@ -6087,9 +6135,9 @@ def _register_routes(app: FastAPI) -> None:
         ctx = _ctx(
             request,
             albums=_inbox_albums(albums, joined=_auto_filled(request, albums)),
-            updates=_review_updates(request, albums),
+            updates=_review_updates(request, albums, ignored),
             artwork_cards=_artwork_cards(request, albums),
-            **_artist_update_ctx(request),
+            **_artist_update_ctx(request, ignored_artists),
             total_albums=len(albums),
             sync_status=request.app.state.sync_runner.status(),
             deep_link_missing=deep_link_missing,
@@ -6098,7 +6146,7 @@ def _register_routes(app: FastAPI) -> None:
             # carries them. Unrecognised tab → None, and the script falls back to
             # the remembered one, so a mangled link still lands somewhere sane.
             initial_tab=tab if tab in _INDEX_TABS else None,
-            nav_counts=_nav_counts(request, albums),
+            nav_counts=_nav_counts(request, albums, ignored, ignored_artists),
             # The Library grid renders inline, so `?page=` / `?limit=` / `?filter=` /
             # `?q=` are honoured by the HTML itself rather than by a follow-up fetch
             # that would have to be told which page it's on.
@@ -6109,6 +6157,7 @@ def _register_routes(app: FastAPI) -> None:
                 anchor,
                 _library_filter(filter),
                 _library_search(q),
+                ignored=ignored,
             ),
             album_artists=_album_artists(_artist_index(request, _nfo_inventory(request))),
         )
@@ -6119,6 +6168,8 @@ def _register_routes(app: FastAPI) -> None:
     @app.get("/artists", response_class=HTMLResponse)
     def artist_list(
         request: Request,
+        ignored: AlbumBookmarks,
+        ignored_artists: ArtistBookmarks,
         artist_page: int = 1,
         artist_q: str | None = None,
         nfo: str | None = None,
@@ -6135,6 +6186,7 @@ def _register_routes(app: FastAPI) -> None:
             albums,
             artist_page,
             artist_q,
+            bookmarks=ignored_artists,
             nfo=nfo,
             artwork=artwork,
             album_filter=album_filter,
@@ -6160,7 +6212,7 @@ def _register_routes(app: FastAPI) -> None:
                 _ctx(
                     request,
                     artists_view=vars_,
-                    nav_counts=_nav_counts(request, albums),
+                    nav_counts=_nav_counts(request, albums, ignored, ignored_artists),
                     standalone_artists=True,
                 ),
                 headers={**headers, "Vary": "HX-Target, HX-History-Restore-Request, Cookie"},
@@ -6207,6 +6259,8 @@ def _register_routes(app: FastAPI) -> None:
         nobody asked for, would read MusicBrainz again. A write sends the
         browser to the page, which is a visit."""
         failed = await _check_artist(request, artist_key) if check else None
+        ignored = await _album_bookmarks(request)
+        ignored_artists = await _artist_bookmarks(request)
         swapped = request.headers.get("HX-Target") == "artist-detail"
         response = await run_in_threadpool(
             _draw_artist_page,
@@ -6224,6 +6278,8 @@ def _register_routes(app: FastAPI) -> None:
             find=find,
             may_read=not (check or swapped),
             check_failed=failed,
+            ignored=ignored,
+            ignored_artists=ignored_artists,
         )
         # The address is the same either way, and only a visit carries the read.
         response.headers.add_vary_header("HX-Target")
@@ -6233,6 +6289,8 @@ def _register_routes(app: FastAPI) -> None:
         request: Request,
         artist_key: str,
         *,
+        ignored: Mapping[str, activity_store.IgnoredUpdate],
+        ignored_artists: Mapping[str, activity_store.IgnoredArtistUpdate],
         page: int,
         artist_page: int,
         artist_q: str,
@@ -6279,7 +6337,9 @@ def _register_routes(app: FastAPI) -> None:
         # the page's own redraws. A `find` naming no file here opens nothing.
         finding = next(((k, p) for k, p in files if p.mbid is None or k == find), None)
         opened = finding[0] if finding and finding[1].mbid else None
-        grid = _library_page_vars(list(artist.albums), page, _library_limit(request, None))
+        grid = _library_page_vars(
+            list(artist.albums), page, _library_limit(request, None), ignored=ignored
+        )
         layout = _artists_layout(request, artist_view)
         # The same tiles retain the return context for this artist and album page.
         query = {
@@ -6383,7 +6443,9 @@ def _register_routes(app: FastAPI) -> None:
                 artist_check_failed=check_failed,
                 nfo_updates=updates,
                 # Ignore until MusicBrainz changes, beneath the updates (#1078).
-                artist_ignore=_artist_ignore(result.profile, checked, updates.values()),
+                artist_ignore=_artist_ignore(
+                    result.profile, checked, updates.values(), ignored_artists
+                ),
                 artist_mbid=result.profile.mbid if result.profile else None,
                 artist_key=artist.key,
                 biography_note=artist_fill.note(checked),
@@ -6799,7 +6861,7 @@ def _register_routes(app: FastAPI) -> None:
 
     @app.post("/artist/{artist_key}/ignore-update", response_class=HTMLResponse)
     def artist_ignore_update(
-        request: Request, artist_key: str, ignore: bool = Form(False)
+        request: Request, artist_key: str, ignored: ArtistBookmarks, ignore: bool = Form(False)
     ) -> Response:
         """Ignore an identified artist's update until MusicBrainz changes the
         artist, or take the ignore back (#1078), as an album's is (#271): a
@@ -6854,7 +6916,7 @@ def _register_routes(app: FastAPI) -> None:
                 tasks_changed=False,
             )
         version = artist_updates.answer_version(stored) if stored is not None else None
-        if version is None or _artist_ignore(profile, stored, updates) is None:
+        if version is None or _artist_ignore(profile, stored, updates, ignored) is None:
             return _flash_response(
                 "Nothing to ignore",
                 "no update from MusicBrainz is outstanding for this artist",
@@ -7001,7 +7063,9 @@ def _register_routes(app: FastAPI) -> None:
         )
 
     @app.get("/tasks", response_class=HTMLResponse)
-    def tasks(request: Request) -> Response:
+    def tasks(
+        request: Request, ignored: AlbumBookmarks, ignored_artists: ArtistBookmarks
+    ) -> Response:
         albums = _albums(request)
         # Capture reconcile status BEFORE (maybe) kicking a new pass, so THIS
         # render reflects only a genuinely in-flight reconcile. A pass this very
@@ -7039,10 +7103,10 @@ def _register_routes(app: FastAPI) -> None:
         ctx = _ctx(
             request,
             albums=_inbox_albums(albums, joined=_auto_filled(request, albums)),
-            updates=_review_updates(request, albums),
+            updates=_review_updates(request, albums, ignored),
             artwork_cards=_artwork_cards(request, albums),
             artist_cards=_artist_cards(request, albums),
-            **_artist_update_ctx(request),
+            **_artist_update_ctx(request, ignored_artists),
             total_albums=len(albums),
             pending=pending,
             redownloading=redownloads.all_pending(),
@@ -7237,6 +7301,7 @@ def _register_routes(app: FastAPI) -> None:
         request: Request,
         cfg: config_mod.Config,
         *,
+        ignored: Mapping[str, activity_store.IgnoredUpdate],
         update_times: Mapping[str, datetime] | None,
         **extra: Any,
     ) -> dict[str, Any]:
@@ -7258,7 +7323,7 @@ def _register_routes(app: FastAPI) -> None:
             download_formats=get_args(config_mod.DownloadFormat),
             # Per-album preference when the backup store exceeds its cap.
             keep_per_album=cfg.artwork_store.keep_per_album,
-            waiting_by_level=gardener.waiting_by_level(_albums(request), _ignored_updates()),
+            waiting_by_level=gardener.waiting_by_level(_albums(request), ignored),
             update_outcome={level: gardener.outcome(level, cfg.gardener) for level in owned.ORDER},
             update_logged={
                 level: gardener.records(level, cfg.gardener.activity_from) for level in owned.ORDER
@@ -7278,11 +7343,14 @@ def _register_routes(app: FastAPI) -> None:
     @app.get("/settings", response_class=HTMLResponse)
     def settings_page(
         request: Request,
+        ignored: AlbumBookmarks,
         update_times: Annotated[dict[str, datetime] | None, Depends(_update_check_times)],
     ) -> Response:
         cfg: config_mod.Config = request.app.state.cfg
         return _templates(request).TemplateResponse(
-            request, "settings.html", _settings_ctx(request, cfg, update_times=update_times)
+            request,
+            "settings.html",
+            _settings_ctx(request, cfg, ignored=ignored, update_times=update_times),
         )
 
     @app.post("/settings/erase-sidecars", response_class=HTMLResponse)
@@ -7315,6 +7383,7 @@ def _register_routes(app: FastAPI) -> None:
     @app.post("/settings", response_class=HTMLResponse)
     def settings_save(
         request: Request,
+        ignored: AlbumBookmarks,
         update_times: Annotated[dict[str, datetime] | None, Depends(_update_check_times)],
         download_format: str = Form(...),
         max_downloads_per_sync: int = Form(...),
@@ -7416,7 +7485,9 @@ def _register_routes(app: FastAPI) -> None:
             return _templates(request).TemplateResponse(
                 request,
                 "settings.html",
-                _settings_ctx(request, cfg, update_times=update_times, error=str(e)),
+                _settings_ctx(
+                    request, cfg, ignored=ignored, update_times=update_times, error=str(e)
+                ),
             )
 
         config_mod.write_settings(
@@ -7488,7 +7559,7 @@ def _register_routes(app: FastAPI) -> None:
         return _templates(request).TemplateResponse(
             request,
             "settings.html",
-            _settings_ctx(request, new_cfg, update_times=update_times, saved=True),
+            _settings_ctx(request, new_cfg, ignored=ignored, update_times=update_times, saved=True),
         )
 
     @app.get("/settings/update-check", response_class=HTMLResponse)
@@ -7524,7 +7595,12 @@ def _register_routes(app: FastAPI) -> None:
     def scan_status(request: Request) -> Response:
         return JSONResponse(request.app.state.scan_runner.status())
 
-    def _nav_counts(request: Request, albums: list[Album]) -> dict[str, int]:
+    def _nav_counts(
+        request: Request,
+        albums: list[Album],
+        ignored: Mapping[str, activity_store.IgnoredUpdate],
+        ignored_artists: Mapping[str, activity_store.IgnoredArtistUpdate],
+    ) -> dict[str, int]:
         """The counts the status poll reports, and the navigation's badges draw
         with the page: a badge left for the first poll to fill shows empty on
         every page load (#962)."""
@@ -7534,7 +7610,7 @@ def _register_routes(app: FastAPI) -> None:
         # for live_counts to see.
         inventory = _nfo_inventory(request)
         counts["artists"] = artists.library_count(albums, inventory)
-        counts["inbox"] += len(_review_updates(request, albums))
+        counts["inbox"] += len(_review_updates(request, albums, ignored))
         # And the artist NFOs waiting to be identified (#996), counted without
         # working out their hints, which only the Inbox itself shows.
         counts["inbox"] += sum(1 for p in inventory.profiles if p.mbid is None)
@@ -7543,7 +7619,7 @@ def _register_routes(app: FastAPI) -> None:
         counts["inbox"] += len(_review_artwork(request, albums))
         # And identified artists' updates routed to it (#1078), a card per file.
         # None counted while the store can't be read; the Inbox says so.
-        counts["inbox"] += len(_artist_update_cards(request) or [])
+        counts["inbox"] += len(_artist_update_cards(request, ignored_artists) or [])
         # Less the folders shown only as a disc of another album's suggestion
         # (#876), which the Inbox doesn't list either.
         joined = _auto_filled(request, albums)
@@ -7554,7 +7630,9 @@ def _register_routes(app: FastAPI) -> None:
         return counts
 
     @app.get("/status")
-    def app_status(request: Request) -> Response:
+    def app_status(
+        request: Request, ignored: AlbumBookmarks, ignored_artists: ArtistBookmarks
+    ) -> Response:
         """Consolidated status — one poll instead of three. The status bar
         polls only this; the individual endpoints above remain for tests/curl."""
         state = request.app.state
@@ -7565,7 +7643,7 @@ def _register_routes(app: FastAPI) -> None:
                 "scan": state.scan_runner.status(),
                 # Single source of truth for the inbox/library counts — kept live
                 # by transitions (live_counts.move) and reset from each scan.
-                "counts": _nav_counts(request, _albums(request)),
+                "counts": _nav_counts(request, _albums(request), ignored, ignored_artists),
                 # Potential downloads awaiting a decision (in-memory, from the last
                 # link-only sync). They need attention, so they count toward inbox.
                 "pending": pending_downloads.count(),
@@ -7700,6 +7778,7 @@ def _register_routes(app: FastAPI) -> None:
     @app.get("/library", response_class=HTMLResponse)
     def library(
         request: Request,
+        ignored: AlbumBookmarks,
         page: int = 1,
         limit: int | None = None,
         anchor: int | None = None,
@@ -7738,6 +7817,7 @@ def _register_routes(app: FastAPI) -> None:
             anchor,
             _library_filter(filter),
             _library_search(q),
+            ignored=ignored,
         )
         response = _templates(request).TemplateResponse(
             request,
@@ -8223,7 +8303,11 @@ def _register_routes(app: FastAPI) -> None:
 
     @app.get("/library/{album_id}/compare", response_class=HTMLResponse)
     def library_compare(
-        request: Request, album_id: str, check: bool = False, reread: bool = False
+        request: Request,
+        album_id: str,
+        ignored: AlbumBookmarks,
+        check: bool = False,
+        reread: bool = False,
     ) -> Response:
         """On-demand disk-vs-MB comparison for a tagged album — the per-field tag
         comparison (#106) and the per-track one, from a SINGLE MusicBrainz fetch.
@@ -8268,10 +8352,18 @@ def _register_routes(app: FastAPI) -> None:
         with timing.warn_if_slow(
             "album comparison", _SLOW_COMPARE, album=album.path, mbid=sc.mb_release_id
         ):
-            return _compare_response(request, album, sc.mb_release_id, check=check, reread=reread)
+            return _compare_response(
+                request, album, sc.mb_release_id, ignored=ignored, check=check, reread=reread
+            )
 
     def _compare_response(
-        request: Request, album: Album, mbid: str, *, check: bool, reread: bool
+        request: Request,
+        album: Album,
+        mbid: str,
+        *,
+        ignored: Mapping[str, activity_store.IgnoredUpdate],
+        check: bool,
+        reread: bool,
     ) -> Response:
         """The body of `library_compare`, split out only so the timing guard
         above can wrap it — every `return` in here is a way the comparison can
@@ -8300,7 +8392,7 @@ def _register_routes(app: FastAPI) -> None:
             stored = mb_cache.stored_release(mbid)
             if stored is not None:
                 return _comparison_response(
-                    request, album, mbid, stored, refreshing=mb_cache.due(mbid)
+                    request, album, mbid, stored, ignored=ignored, refreshing=mb_cache.due(mbid)
                 )
         # What the fetch is judged against, for whether its update is news (#1024).
         before = mb_cache.stored_release(mbid)
@@ -8379,6 +8471,7 @@ def _register_routes(app: FastAPI) -> None:
                     album,
                     mbid,
                     stored,
+                    ignored=ignored,
                     refreshing=False,
                     refresh_error=str(e),
                     asking=check or reread,
@@ -8416,7 +8509,13 @@ def _register_routes(app: FastAPI) -> None:
                 ),
             )
         return _comparison_response(
-            request, album, mbid, release, asking=check or reread, fetched_over=before
+            request,
+            album,
+            mbid,
+            release,
+            ignored=ignored,
+            asking=check or reread,
+            fetched_over=before,
         )
 
     def _comparison_response(
@@ -8425,6 +8524,7 @@ def _register_routes(app: FastAPI) -> None:
         mbid: str,
         release: Release,
         *,
+        ignored: Mapping[str, activity_store.IgnoredUpdate],
         refreshing: bool = False,
         refresh_error: str | None = None,
         asking: bool = False,
@@ -8530,10 +8630,9 @@ def _register_routes(app: FastAPI) -> None:
             # would act on may not be the one that answers.
             refreshing=refreshing,
             refresh_error=refresh_error,
-            # Read AFTER `refresh_flag`, which is what sets `album.mb_version` —
-            # the thing an ignore is compared against. Reading it before would
-            # ask whether the ignore holds for the payload we had a moment ago.
-            update_ignored=gardener.is_ignored(album, _ignored_updates()),
+            # Judge the bookmark snapshot AFTER `refresh_flag` sets
+            # `album.mb_version`, against the payload actually on display.
+            update_ignored=gardener.is_ignored(album, ignored),
             # Whether any of the update is the user's own setting arriving
             # (#685), which the section says so they look to Settings for it.
             follows_settings=plan is not None and gardener.follows_settings(plan),

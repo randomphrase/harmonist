@@ -72,7 +72,7 @@ def test_unreadable_bookmarks_stop_writes_report_failure_and_allow_retry(
         app = _app(tmp_path, album, jobs)
         try:
             # The listing keeps its existing fallback; writing must not reuse it.
-            assert main._ignored_updates() == {}
+            assert await main._ignored_updates(jobs) == {}
             assert _start(app, album, selected) is None
             await asyncio.wait_for(jobs.wait_idle(), 5)
             assert _catalogue_number(album) is None, "a failed Ignore read must not permit a write"

@@ -46,7 +46,9 @@ def test_origin_filter_uses_resolved_origin_with_search_and_counts(tmp_path, ori
             sidecar=Sidecar(mb_release_id="other", origin_override=origin),
         ),
     ]
-    view = _library_page_vars(albums, 1, 20, filter_=f"origin-{origin.value.lower()}", q="Find")
+    view = _library_page_vars(
+        albums, 1, 20, filter_=f"origin-{origin.value.lower()}", q="Find", ignored={}
+    )
     assert [a.sidecar.origin_override for a in view["rows"]] == [origin]
     assert {f["label"]: f["count"] for f in view["origin_filters"]} == {
         choice.value: 1 for choice in provenance.Origin
@@ -82,7 +84,7 @@ def test_origin_filter_detects_sources_without_external_requests(tmp_path, monke
         ("bandcamp", ["download"]),
         ("unknown", ["conflict", "unknown"]),  # untagged ties go by folder (#963)
     ]:
-        view = _library_page_vars(albums, 1, 20, filter_=f"origin-{slug}")
+        view = _library_page_vars(albums, 1, 20, filter_=f"origin-{slug}", ignored={})
         assert [a.path.name for a in view["rows"]] == names
     fetch.assert_not_called()
 

@@ -6,8 +6,8 @@ job and the closing line of the last one to finish, and the bar renders them.
 
 from __future__ import annotations
 
+import asyncio
 import threading
-import time
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -207,12 +207,16 @@ def test_the_startup_check_counts_what_the_library_and_inbox_show(tmp_path):
     auto_apply._hold(albums["Held"], "Track assignments need review")
     progress.reset()
 
+    async def run():
+        runner.jobs.attach_loop()
+        try:
+            main._start_flag_warm_up(runner)
+            await asyncio.wait_for(runner.jobs.wait_idle(), 5)
+        finally:
+            await runner.jobs.close()
+
     try:
-        main._start_flag_warm_up(runner)
-        for _ in range(100):
-            if progress.status()["finished"] is not None:
-                break
-            time.sleep(0.05)
+        asyncio.run(run())
     finally:
         auto_apply.reset()
 

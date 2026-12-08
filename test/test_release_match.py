@@ -238,8 +238,8 @@ def test_filters_split_on_acceptance_and_need_the_group_to_clear_an_album():
             sibling = release(urls=sibling_urls, mbid="sibling")
             a = contributions.observe_group(a, [current, sibling], 2)
         albums.append(a)
-    mismatch = _library_page_vars(albums, 1, 30, filter_="possible-mismatch")["rows"]
-    due = _library_page_vars(albums, 1, 30, filter_="mb-contributions")["rows"]
+    mismatch = _library_page_vars(albums, 1, 30, filter_="possible-mismatch", ignored={})["rows"]
+    due = _library_page_vars(albums, 1, 30, filter_="mb-contributions", ignored={})["rows"]
     assert [a.title for a in mismatch] == ["Flagged"]
     # Nothing is placed before the group is compared, accepted or not.
     assert {a.title for a in due} == {"Accepted", "Clean group"}
@@ -640,7 +640,7 @@ def test_album_page_browse_is_stored_for_the_filters_without_another_request(cli
     stored = mb_cache.stored_release_group_editions(release()["release-group"]["id"])
     assert stored is not None and [r["id"] for r in stored[0]] == ["sibling"]
     albums = client.app.state.scan_runner.scan_now()
-    view = _library_page_vars(albums, 1, 30, filter_="possible-mismatch")
+    view = _library_page_vars(albums, 1, 30, filter_="possible-mismatch", ignored={})
     assert [a.title for a in view["rows"]] == ["Download"]
     assert browse.call_count == 1
 

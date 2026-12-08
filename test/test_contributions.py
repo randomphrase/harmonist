@@ -245,9 +245,9 @@ def test_restart_rebuild_and_library_filters_make_no_mb_calls(tmp_path, monkeypa
     assert len(albums) == 3
     assert len({a.id for a in albums}) == 3
     # A download matched to a CD release is a possible mismatch first (#618).
-    view = _library_page_vars(albums, 1, 30, filter_="possible-mismatch")
+    view = _library_page_vars(albums, 1, 30, filter_="possible-mismatch", ignored={})
     assert [a.title for a in view["rows"]] == ["Download"]
-    view = _library_page_vars(albums, 1, 30, filter_="mb-contributions")
+    view = _library_page_vars(albums, 1, 30, filter_="mb-contributions", ignored={})
     assert view["rows"] == []
     assert fetch.call_count == 1
 
@@ -270,12 +270,12 @@ def test_release_match_and_contribution_filters_split_and_count_each_copy_once()
                 a = contributions.observe_group(a, [], 0)
         albums.append(a)
     # Nothing is flagged before its group is compared, even a CD match.
-    view = _library_page_vars(albums, 1, 30, filter_="possible-mismatch")
+    view = _library_page_vars(albums, 1, 30, filter_="possible-mismatch", ignored={})
     assert {a.title for a in view["rows"]} == {"Both"}
     option = next(f for f in view["filters"] if f["slug"] == "possible-mismatch")
     assert option["count"] == view["total_shown"] == 1
     # A missing link counts only once the group shows no mismatch evidence.
-    view = _library_page_vars(albums, 1, 30, filter_="mb-contributions")
+    view = _library_page_vars(albums, 1, 30, filter_="mb-contributions", ignored={})
     assert {a.title for a in view["rows"]} == {"URL only"}
     option = next(f for f in view["filters"] if f["slug"] == "mb-contributions")
     assert option["count"] == view["total_shown"] == 1

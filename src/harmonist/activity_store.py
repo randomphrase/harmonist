@@ -2189,6 +2189,9 @@ def unignore_artist_update(mbid: str) -> bool:
         return False
 
 
+IGNORED_ARTIST_UPDATES_SELECT = "SELECT mbid, answer_version, ignored_at FROM artist_ignores"
+
+
 def ignored_artist_updates() -> dict[str, IgnoredArtistUpdate]:
     """Every ignored artist update, keyed by MBID. Raises
     `StoreUnavailableError` on failure rather than returning `{}`, for the
@@ -2196,19 +2199,24 @@ def ignored_artist_updates() -> dict[str, IgnoredArtistUpdate]:
     try:
         with _LOCK:
             conn = _ensure()
-            rows = conn.execute(
-                "SELECT mbid, answer_version, ignored_at FROM artist_ignores"
-            ).fetchall()
+            rows = conn.execute(IGNORED_ARTIST_UPDATES_SELECT).fetchall()
     except sqlite3.Error as exc:
         log.exception("activity_store ignored_artist_updates() failed", extra=_QUIET_MIRROR)
         raise StoreUnavailableError("could not read ignored artist updates") from exc
+    return ignored_artist_updates_from_rows(rows)
+
+
+def ignored_artist_updates_from_rows(
+    rows: Iterable[Sequence[Any]],
+) -> dict[str, IgnoredArtistUpdate]:
+    """Share bookmark interpretation with async readers, without database logging."""
     out: dict[str, IgnoredArtistUpdate] = {}
     for mbid, version, stamp in rows:
         try:
             ignored_at = datetime.fromisoformat(stamp)
         except TypeError, ValueError:
             # Kept, with the epoch, for the reason `ignored_updates` keeps one.
-            log.warning("artist_ignores row %s has an unreadable stamp", mbid)
+            log.warning("artist_ignores row %s has an unreadable stamp", mbid, extra=_QUIET_MIRROR)
             ignored_at = datetime.fromtimestamp(0, UTC)
         out[mbid] = IgnoredArtistUpdate(mbid=mbid, answer_version=version, ignored_at=ignored_at)
     return out

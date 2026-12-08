@@ -44,7 +44,7 @@ def test_combinations_and_contextual_counts(tmp_path):
             base, id="other", title="Other", sidecar=Sidecar(origin_override=provenance.Origin.CD)
         ),
     ]
-    view = _library_page_vars(albums, 1, 20, filter_="origin-cd,no-artwork", q="Find")
+    view = _library_page_vars(albums, 1, 20, filter_="origin-cd,no-artwork", q="Find", ignored={})
     assert [a.id for a in view["rows"]] == ["cd-bare"]
     origins = {f["slug"]: f for f in view["origin_filters"]}
     assert origins["origin-cd"]["count"] == 1
@@ -70,7 +70,7 @@ def test_library_order_ties_follow_folder_path_not_scan_order(tmp_path, scan_ord
         replace(base, id="a", path=tmp_path / "A", sidecar=Sidecar(tagged_at=when - timedelta(1))),
         replace(base, id="untagged", path=tmp_path / "0", sidecar=None),
     ]
-    view = _library_page_vars([albums[i] for i in scan_order], 1, 20)
+    view = _library_page_vars([albums[i] for i in scan_order], 1, 20, ignored={})
     assert [a.id for a in view["rows"]] == ["newest", "a", "b", "untagged"]
 
 
@@ -97,7 +97,7 @@ def test_new_combines_with_search_and_origin_with_contextual_counts(tmp_path):
         ),
         replace(base, id="other-title", title="Other"),
     ]
-    view = _library_page_vars(albums, 1, 1, filter_="origin-cd,new", q="Find")
+    view = _library_page_vars(albums, 1, 1, filter_="origin-cd,new", q="Find", ignored={})
     assert [a.id for a in view["rows"]] == ["new-cd"]
     assert view["filter"] == "origin-cd,new"
     new = next(f for f in view["filters"] if f["slug"] == "new")
@@ -109,7 +109,9 @@ def test_new_combines_with_search_and_origin_with_contextual_counts(tmp_path):
     assert origins["origin-qobuz"]["next_filter"] == "origin-qobuz,new"
     assert [
         a.id
-        for a in _library_page_vars(albums, 1, 20, filter_=new["next_filter"], q="Find")["rows"]
+        for a in _library_page_vars(
+            albums, 1, 20, filter_=new["next_filter"], q="Find", ignored={}
+        )["rows"]
     ] == ["new-cd", "old-cd"]
 
 
@@ -179,4 +181,7 @@ def test_codecs_across_disc_folders_come_from_streams_not_extensions(tmp_path, f
     assert albums[0].audio_codecs == codecs
     assert (albums[0].audio_format == scanner.MIXED_FORMAT) == (len(codecs) > 1)
     for codec in codecs:
-        assert _library_page_vars(albums, 1, 20, filter_=f"codec-{codec.lower()}")["rows"] == albums
+        assert (
+            _library_page_vars(albums, 1, 20, filter_=f"codec-{codec.lower()}", ignored={})["rows"]
+            == albums
+        )

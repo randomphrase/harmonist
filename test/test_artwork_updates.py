@@ -157,13 +157,13 @@ def test_oversize_artwork_is_offered_in_the_artwork_menu(tmp_path):
     path, _ = album.artwork_local.tracks[0]
     album.artwork_local = replace(album.artwork_local, tracks=((path, _sized(NAVIDROME_MAX + 1)),))
     other = replace(album, id="other", title="Other", artwork_local=None)
-    view = _library_page_vars([album, other], 1, 20, filter_=None)
+    view = _library_page_vars([album, other], 1, 20, filter_=None, ignored={})
     menu = {f["slug"]: f for f in view["artwork_filters"]}
     assert menu["artwork-oversize"]["label"] == "Oversize artwork"
     assert menu["artwork-oversize"]["count"] == 1
     # The menu's own options never repeat as chips beside it.
     assert {f["slug"] for f in view["filters"]}.isdisjoint(menu.keys() - {"no-artwork"})
-    view = _library_page_vars([album, other], 1, 20, filter_="artwork-oversize")
+    view = _library_page_vars([album, other], 1, 20, filter_="artwork-oversize", ignored={})
     assert view["rows"] == [album]
 
 
@@ -182,7 +182,7 @@ def test_observations_intersect_updates_and_clear_independently(tmp_path, monkey
     monkeypatch.setattr(cover_art, "check_front", forbidden)
     query = "no-artwork,artwork-addition,update-structure"
     assert _library_filter(query) == query
-    view = _library_page_vars([album, other], 1, 20, filter_=query)
+    view = _library_page_vars([album, other], 1, 20, filter_=query, ignored={})
     assert view["rows"] == [album]
     assert view["clear_facets"]["artwork"] == "artwork-addition,update-structure"
     assert view["clear_facets"]["artwork_updates"] == "no-artwork,update-structure"
@@ -194,9 +194,11 @@ def test_observations_intersect_updates_and_clear_independently(tmp_path, monkey
     assert observations["artwork-missing-tracks"]["next_filter"] == (
         "artwork-missing-tracks,artwork-addition,update-structure"
     )
-    view = _library_page_vars([album, other], 1, 20, filter_=view["clear_facets"]["updates"])
+    view = _library_page_vars(
+        [album, other], 1, 20, filter_=view["clear_facets"]["updates"], ignored={}
+    )
     assert len(view["rows"]) == 2
-    view = _library_page_vars([album, other], 1, 20, filter_=query, q="Other")
+    view = _library_page_vars([album, other], 1, 20, filter_=query, q="Other", ignored={})
     assert view["rows"] == []
     assert view["artwork_update_filter_active"]
 
@@ -224,7 +226,7 @@ def test_cached_addition_is_offline_and_not_a_tag_update(tmp_path, monkeypatch):
     monkeypatch.setattr(cover_art, "check_front", forbidden)
     assert artwork_updates.operation(album) is artwork.Operation.ADDITION
     assert not album.update_available
-    page = _library_page_vars([album], 1, 20, filter_="artwork-addition")
+    page = _library_page_vars([album], 1, 20, filter_="artwork-addition", ignored={})
     assert page["rows"] == [album]
     assert page["artwork_operations"] == {album.id: artwork.Operation.ADDITION}
 

@@ -395,21 +395,26 @@ def test_an_edit_that_does_not_take_the_update_keeps_the_flag_through_a_rescan(
     _store(_release("Test Album (remastered)"))
 
     async def go() -> None:
-        await _scan_via_runner(runner)
-        await runner.jobs.wait_idle()
-        [before] = runner.albums()
-        assert before.update_available is True
+        runner.jobs.attach_loop()
+        try:
+            await _scan_via_runner(runner)
+            await runner.jobs.wait_idle()
+            [before] = runner.albums()
+            assert before.update_available is True
 
-        audio = MP4(next(album_dir.glob("*.m4a")))
-        audio["\xa9gen"] = ["Ambient"]  # not a tag Harmonist owns
-        audio.save()
-        runner._kick()
-        assert runner._task is not None
-        await runner._task
-        await runner.jobs.wait_idle()
+            audio = MP4(next(album_dir.glob("*.m4a")))
+            audio["\xa9gen"] = ["Ambient"]  # not a tag Harmonist owns
+            audio.save()
+            runner._kick()
+            assert runner._task is not None
+            await runner._task
+            await runner.jobs.wait_idle()
 
-        [after] = runner.albums()
-        assert after is not before  # the edit really did rebuild it
+            [after] = runner.albums()
+            assert after is not before  # the edit really did rebuild it
+        finally:
+            await runner.close()
+            await runner.jobs.close()
 
     asyncio.run(go())
 
@@ -696,8 +701,6 @@ def test_the_filter_chip_is_dead_until_something_has_an_update(engaged):
 def test_update_categories_partition_the_actionable_queue(engaged, monkeypatch):
     """Counts and rows share the ignore rules, including Settings and a lapsed
     bookmark. Search and pagination must not change that partition (#368)."""
-    from harmonist.web import main
-
     cfg, engage = engaged
     for level in owned.Significance:
         for prefix in ("Focus", "Ignored"):
@@ -706,7 +709,6 @@ def test_update_categories_partition_the_actionable_queue(engaged, monkeypatch):
     _tagged(cfg.paths.music_dir, _release("Quiet", mbid="quiet"), name="Quiet")
     _tagged(cfg.paths.music_dir, _release("Returned", mbid="returned"), name="Returned")
     client, runner = engage()
-    ignored = {}
     for album in runner.albums():
         if album.title == "Quiet":
             # A stale significance without a flag must not enter a category.
@@ -720,12 +722,10 @@ def test_update_categories_partition_the_actionable_queue(engaged, monkeypatch):
             else owned.Significance(album.title.split()[1])
         )
         if album.title.startswith("Ignored") or album.title == "Returned":
-            ignored[album.id] = activity_store.IgnoredUpdate(
+            activity_store.ignore_update(
                 album.id,
-                "previous" if album.title == "Returned" else "current",
-                datetime.now(UTC),
+                release_version="previous" if album.title == "Returned" else "current",
             )
-    monkeypatch.setattr(main, "_ignored_updates", lambda: ignored)
     monkeypatch.setattr(
         mb_lookup, "fetch_release", lambda *a, **k: pytest.fail("filter fetched MusicBrainz")
     )

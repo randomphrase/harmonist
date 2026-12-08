@@ -66,6 +66,21 @@ class JobStore:
             log.exception("job_store ignored_updates() failed", extra=_LOG_ONLY)
             raise activity_store.StoreUnavailableError("could not read ignored updates") from exc
 
+    async def ignored_artist_updates(self) -> dict[str, activity_store.IgnoredArtistUpdate]:
+        """Strict artist bookmarks; the listing caller owns its fallback policy."""
+
+        async def read(conn: aiosqlite.Connection) -> dict[str, activity_store.IgnoredArtistUpdate]:
+            async with conn.execute(activity_store.IGNORED_ARTIST_UPDATES_SELECT) as cursor:
+                return activity_store.ignored_artist_updates_from_rows(await cursor.fetchall())
+
+        try:
+            return await self._db.run(read, write=False)
+        except sqlite3.Error as exc:
+            log.exception("job_store ignored_artist_updates() failed", extra=_LOG_ONLY)
+            raise activity_store.StoreUnavailableError(
+                "could not read ignored artist updates"
+            ) from exc
+
     async def release_fetch_times(self, inc: str) -> dict[str, datetime]:
         """Strict timestamp snapshot; callers choose how to handle an unavailable read."""
 
