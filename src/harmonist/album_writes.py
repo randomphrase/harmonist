@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import threading
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Awaitable, Callable, Iterable, Iterator
 from contextlib import contextmanager
 from functools import wraps
 from inspect import signature
@@ -172,14 +172,20 @@ class Reservation:
                 with self.owner._condition:
                     self.owner._waiters.discard(waiter)
 
-    async def run_async(self, fn: Callable[[], T], io: async_workers.Workers) -> T:
+    async def run_async(
+        self,
+        fn: Callable[[], T],
+        io: async_workers.Workers,
+        *,
+        prepare: Callable[[], Awaitable[None]] | None = None,
+    ) -> T:
         """Finish an accepted write even if its pass is cancelled.
 
         Keep the pass's claim and progress alive until this album is published.
         Cancellation is then delivered before it can accept another album.
         The owned task also covers waiting for a worker and failed submission.
         """
-        task = asyncio.create_task(self._complete(fn, io))
+        task = asyncio.create_task(self._complete(fn, io, prepare))
         cancelled = False
         while True:
             try:
@@ -195,9 +201,18 @@ class Reservation:
             raise asyncio.CancelledError
         return result
 
-    async def _complete(self, fn: Callable[[], T], io: async_workers.Workers) -> T:
+    async def _complete(
+        self,
+        fn: Callable[[], T],
+        io: async_workers.Workers,
+        prepare: Callable[[], Awaitable[None]] | None,
+    ) -> T:
         try:
             await self._acquire()
+            if prepare is not None:
+                # Database preparation belongs to the accepted action, without
+                # keeping a file worker occupied while SQLite is waiting.
+                await prepare()
             return await io.run(lambda: self.run(fn))
         finally:
             self.release()

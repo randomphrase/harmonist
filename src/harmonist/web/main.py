@@ -73,6 +73,7 @@ from harmonist import (
     audit,
     auto_apply,
     background,
+    bookmark_writes,
     caa_async,
     caa_cache,
     caa_listings,
@@ -3966,7 +3967,7 @@ def _write_artist_update(
     except nfo_writer.NfoWriteError as exc:
         raise _UpdateRefused("Couldn't write the artist NFO", str(exc), Level.ERROR) from exc
     if written is not None and profile.mbid is not None:
-        activity_store.unignore_artist_update(profile.mbid)
+        bookmark_writes.artist_written(profile.mbid, written.key, written.label)
     return written, latest
 
 
@@ -6860,8 +6861,8 @@ def _register_routes(app: FastAPI) -> None:
         return _artist_written(request, written, profile.path, "Updated", details, level=level)
 
     @app.post("/artist/{artist_key}/ignore-update", response_class=HTMLResponse)
-    def artist_ignore_update(
-        request: Request, artist_key: str, ignored: ArtistBookmarks, ignore: bool = Form(False)
+    async def artist_ignore_update(
+        request: Request, artist_key: str, ignore: bool = Form(False)
     ) -> Response:
         """Ignore an identified artist's update until MusicBrainz changes the
         artist, or take the ignore back (#1078), as an album's is (#271): a
@@ -6871,66 +6872,102 @@ def _register_routes(app: FastAPI) -> None:
         every file carrying the ID. Writes nothing to the files; the page keeps
         its update, and the Inbox and the Artists page's filter leave it out."""
         request.state.skip_rescan = True
-        inventory = _nfo_inventory(request)
-        key = artists.page_key(artist_key) or ""
-        profile = inventory.for_artist(key).profile
-        if profile is None or profile.mbid is None:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, "this artist isn't identified")
-        mbid = profile.mbid
-        label = profile.name or profile.path.parent.name
-        artist = (profile.key, label)
-        if not ignore:
-            # Unconditional, as an album's is: refusing it while no update
-            # shows would leave a bookmark nothing could remove.
-            if not activity_store.unignore_artist_update(mbid):
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+
+        def inputs() -> tuple[artist_nfo.Profile, str]:
+            profile = _nfo_inventory(request).for_artist(artists.page_key(artist_key) or "").profile
+            if profile is None or profile.mbid is None:
+                raise HTTPException(status.HTTP_404_NOT_FOUND, "this artist isn't identified")
+            return profile, profile.mbid
+
+        async with _artist_runtime(request) as work:
+            profile, mbid = await work.io.run(inputs)
+            artist = (profile.key, profile.name or profile.path.parent.name)
+            response: Response | None = None
+            changed = False
+
+            def eligible() -> str | Response:
+                current, current_mbid = inputs()
+                if current.path != profile.path or current_mbid != mbid:
+                    raise HTTPException(status.HTTP_409_CONFLICT, "this artist has changed")
+                if not ignore:
+                    return ""  # Removing a bookmark never requires an outstanding update.
+                inventory = _nfo_inventory(request)
+                stored = mb_cache.stored_artist(mbid)
+                updates = [
+                    update
+                    for p in inventory.by_key.get(profile.key, ())
+                    if (
+                        update := artist_updates.for_profile(
+                            p, stored, credited=partial(nfo_history.biography_credit, p.key)
+                        )
+                    )
+                    is not None
+                ]
+                version = artist_updates.answer_version(stored) if stored is not None else None
+                if version is None or _artist_ignore(current, stored, updates, {}) is None:
+                    return _flash_response(
+                        "Nothing to ignore",
+                        "no update from MusicBrainz is outstanding for this artist",
+                        level=Level.WARNING,
+                        artist=artist,
+                        tasks_changed=False,
+                        oob=_artist_ignore_oob(request, profile.key, mbid, None),
+                    )
+                return version
+
+            async def prepare() -> None:
+                nonlocal response, changed
+                try:
+                    version = await work.io.run(eligible)
+                    if isinstance(version, Response):
+                        response = version
+                    elif ignore:
+                        await jobs.store.ignore_artist_update(mbid, answer_version=version)
+                        changed = True
+                    else:
+                        changed = await jobs.store.unignore_artist_update(mbid)
+                except activity_store.StoreUnavailableError:
+                    response = await work.io.run(
+                        lambda: _flash_response(
+                            "Ignore not changed",
+                            "the bookmark could not be saved; try again",
+                            level=Level.ERROR,
+                            status_code=503,
+                            artist=artist,
+                            tasks_changed=False,
+                        )
+                    )
+
+            def complete() -> Response:
+                if response is not None:
+                    return response
                 return _flash_response(
-                    "Not ignored",
-                    "this artist's updates were already being listed",
-                    level=Level.WARNING,
+                    "Ignored" if ignore else "Listing updates again" if changed else "Not ignored",
+                    "listed again when MusicBrainz next changes the artist"
+                    if ignore
+                    else None
+                    if changed
+                    else "this artist's updates were already being listed",
+                    level=Level.INFO if changed else Level.WARNING,
                     artist=artist,
-                    tasks_changed=False,
+                    tasks_changed=changed,
+                    oob=_artist_ignore_oob(request, profile.key, mbid, ignore),
                 )
-            return _flash_response(
-                "Listing updates again",
-                artist=artist,
-                oob=_artist_ignore_oob(request, profile.key, mbid, False),
-            )
-        try:
-            stored = mb_cache.stored_artist(mbid)
-            updates = [
-                update
-                for p in inventory.by_key.get(profile.key, ())
-                if (
-                    update := artist_updates.for_profile(
-                        p, stored, credited=partial(nfo_history.biography_credit, p.key)
+
+            try:
+                return await work.write(profile.path, complete, prepare=prepare)
+            except artist_work.Stopping:
+                return await work.io.run(
+                    lambda: _flash_response(
+                        "Ignore not changed",
+                        "Harmonist is stopping; try again later",
+                        level=Level.WARNING,
+                        status_code=503,
+                        artist=artist,
+                        tasks_changed=False,
                     )
                 )
-                is not None
-            ]
-        except activity_store.StoreUnavailableError:
-            return _flash_response(
-                "Not ignored",
-                "the stored answer can't be read right now",
-                level=Level.WARNING,
-                artist=artist,
-                tasks_changed=False,
-            )
-        version = artist_updates.answer_version(stored) if stored is not None else None
-        if version is None or _artist_ignore(profile, stored, updates, ignored) is None:
-            return _flash_response(
-                "Nothing to ignore",
-                "no update from MusicBrainz is outstanding for this artist",
-                level=Level.WARNING,
-                artist=artist,
-                tasks_changed=False,
-            )
-        activity_store.ignore_artist_update(mbid, answer_version=version)
-        return _flash_response(
-            "Ignored",
-            "listed again when MusicBrainz next changes the artist",
-            artist=artist,
-            oob=_artist_ignore_oob(request, profile.key, mbid, True),
-        )
 
     @app.post("/artist-updates/apply", response_class=HTMLResponse)
     def apply_artist_updates(request: Request, artist: list[str] = Form(default=[])) -> Response:
@@ -10926,8 +10963,9 @@ def _register_routes(app: FastAPI) -> None:
         return _quiet_response(oob=_completeness_oob(request, replace(album, sidecar=updated)))
 
     @app.post("/library/{album_id}/ignore-update", response_class=HTMLResponse)
-    @_album_mutation
-    def ignore_update(request: Request, album_id: str, ignore: bool = Form(False)) -> Response:
+    async def ignore_update(
+        request: Request, album_id: str, ignore: bool = Form(False)
+    ) -> Response:
         """Start or stop ignoring this album's update, from one checkbox (#366).
 
         ONE endpoint for both directions, and `ignore` defaulting to False is the
@@ -10956,64 +10994,87 @@ def _register_routes(app: FastAPI) -> None:
         files against MusicBrainz rather than a piece of work. Only the Library's
         filter and this block change.
         """
-        album = _find_album(request, album_id)
-        if not ignore:
-            # Unconditional, unlike its opposite. Ignoring needs an update on
-            # offer to bookmark; un-ignoring is undoing a bookmark, and refusing
-            # it on an album whose flag happens to read False right now would
-            # leave the row in place with no control anywhere that could remove
-            # it.
-            if not activity_store.unignore_update(album.id):
-                return _flash_response(
-                    "Not ignored",
-                    "this album's updates were already being listed",
-                    level=Level.WARNING,
-                    album=album,
-                    tasks_changed=False,
-                )
-            runner = request.app.state.scan_runner
-            if runner.is_engaged():
-                runner.refresh_now()
-            request.state.skip_rescan = True
+        request.state.skip_rescan = True
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+        album = await jobs.io.run(lambda: _find_album(request, album_id))
+        response: Response | None = None
+        changed = False
+
+        def eligible() -> str | Response:
+            nonlocal album
+            album = _find_album(request, album_id)
+            if not ignore:
+                return ""  # Unignore is unconditional, even after an update has disappeared.
+            if not album.update_available or album.mb_version is None:
+                details = "no update is outstanding for this album"
+            elif album.update_significance == owned.Significance.SETTINGS:
+                details = "these changes follow your Settings — change the setting instead"
+            else:
+                return album.mb_version
             return _flash_response(
-                "Listing updates again",
+                "Nothing to ignore",
+                details,
+                level=Level.WARNING,
                 album=album,
+                tasks_changed=False,
                 oob=_update_ignore_oob(request, album, ignored=False),
             )
-        if not album.update_available or album.mb_version is None:
+
+        async def prepare() -> None:
+            nonlocal response, changed
+            try:
+                version = await jobs.io.run(eligible)
+                if isinstance(version, Response):
+                    response = version
+                elif ignore:
+                    await jobs.store.ignore_update(album.id, release_version=version)
+                    changed = True
+                else:
+                    changed = await jobs.store.unignore_update(album.id)
+            except activity_store.StoreUnavailableError:
+                response = await jobs.io.run(
+                    lambda: _flash_response(
+                        "Ignore not changed",
+                        "the bookmark could not be saved; try again",
+                        level=Level.ERROR,
+                        status_code=503,
+                        album=album,
+                        tasks_changed=False,
+                    )
+                )
+
+        def complete() -> Response:
+            if response is not None:
+                return response
             return _flash_response(
-                "Nothing to ignore",
-                "no update is outstanding for this album",
-                level=Level.WARNING,
+                "Ignored" if ignore else "Listing updates again" if changed else "Not ignored",
+                "listed again when MusicBrainz next changes the release"
+                if ignore
+                else None
+                if changed
+                else "this album's updates were already being listed",
+                level=Level.INFO if changed else Level.WARNING,
                 album=album,
-                tasks_changed=False,
+                tasks_changed=changed,
+                oob=_update_ignore_oob(request, album, ignored=ignore),
             )
-        if album.update_significance == owned.Significance.SETTINGS:
-            # Only the user's own setting is on offer (#685). Ignore is about
-            # MusicBrainz, and the page offers no box here: a bookmark would be
-            # one the user could not see to take back.
-            return _flash_response(
-                "Nothing to ignore",
-                "these changes follow your Settings — change the setting instead",
-                level=Level.WARNING,
-                album=album,
-                tasks_changed=False,
+
+        try:
+            reservation = await jobs.writes.reserve_async(album.folders, jobs.io, interactive=True)
+        except album_writes.Busy as error:
+            return await jobs.io.run(
+                partial(
+                    _flash_response,
+                    "Ignore not changed",
+                    str(error),
+                    level=Level.WARNING,
+                    status_code=409,
+                    album=album,
+                    tasks_changed=False,
+                    record_activity=False,
+                )
             )
-        activity_store.ignore_update(album.id, release_version=album.mb_version)
-        # The Library's filter counts change and nothing else does — no state
-        # moved, so there is no `live_counts` adjustment to make. Refresh the
-        # snapshot in one render rather than letting the async rescan dim the
-        # page (#11).
-        runner = request.app.state.scan_runner
-        if runner.is_engaged():
-            runner.refresh_now()
-        request.state.skip_rescan = True
-        return _flash_response(
-            "Ignored",
-            "listed again when MusicBrainz next changes the release",
-            album=album,
-            oob=_update_ignore_oob(request, album, ignored=True),
-        )
+        return await reservation.run_async(complete, jobs.write_io, prepare=prepare)
 
     @app.post("/updates/apply", response_class=HTMLResponse)
     def apply_updates(request: Request, album: list[str] = Form(default=[])) -> Response:

@@ -101,6 +101,13 @@ opens or SQLite waits for another writer. Cancelling the caller cannot turn a
 queued write into an unowned task or let shutdown close its connection early. Keeping these waits
 out of the file pool leaves its capacity available for NAS and image work.
 
+Interactive bookmark writes share the album or artist write owner, so their
+database change and Activity outcome stay together through cancellation and
+shutdown. Their SQLite wait does not occupy a file worker. Cleanup following a
+successful synchronous tag or NFO write explicitly joins the async store from
+that accepted worker, retaining the file's reservation until cleanup finishes.
+Stopping new admissions must still permit this completion work.
+
 Async database admission is bounded: one operation executes and up to sixteen
 wait on each connection. Further callers wait cancellably before acceptance,
 so a busy database cannot accumulate an unbounded collection of owned tasks.

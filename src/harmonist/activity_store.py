@@ -48,7 +48,7 @@ _QUIET_MIRROR = {"_activity": True}
 
 
 class StoreUnavailableError(RuntimeError):
-    """A read against the store failed — the answer is unknown, not empty.
+    """A required store operation failed, rather than returning a legitimate result.
 
     Every read here used to swallow `sqlite3.Error` and return `[]` / `{}` /
     `None`, which the caller cannot tell from a genuine empty result. The album
@@ -57,9 +57,10 @@ class StoreUnavailableError(RuntimeError):
     — at the moment the user is trying to find out what it did (#104).
 
     So reads raise this instead, and the routes turn it into a visible "history
-    unavailable" rather than a confident lie. WRITES do not raise: recording is
-    incidental to the operation being recorded and must never abort it, so they
-    log at ERROR and continue. See the error-handling skill §1 and §5.
+    unavailable" rather than a confident lie. Bookmark changes also raise: their
+    success is the action being requested. Incidental recording writes still log
+    at ERROR and continue, so they cannot abort the operation being recorded.
+    See the error-handling skill §1 and §5.
     """
 
 
@@ -2044,11 +2045,8 @@ def ignore_update(album_id: str, *, release_version: str) -> None:
     time: ignoring again after an upstream edit supersedes the earlier bookmark
     rather than queueing behind it.
 
-    Best-effort like every write here. The consequence of losing one is bounded
-    and self-correcting — the album keeps appearing in the review list, which is
-    the direction that annoys rather than the direction that hides something —
-    but it is still loud, because a user pressing Ignore and watching the album
-    stay put has no way to find out why.
+    Raises StoreUnavailableError on failure: the caller must not confirm a
+    bookmark that wasn't saved.
     """
     try:
         with _LOCK:
@@ -2059,15 +2057,16 @@ def ignore_update(album_id: str, *, release_version: str) -> None:
                 (album_id, release_version, datetime.now(UTC).isoformat()),
             )
             conn.commit()
-    except sqlite3.Error:
+    except sqlite3.Error as exc:
         log.exception(
             "activity_store ignore_update(%s) failed — the album will keep being listed",
             album_id,
             extra=_QUIET_MIRROR,
         )
+        raise StoreUnavailableError("could not change Ignore bookmark") from exc
 
 
-def unignore_update(album_id: str) -> bool:
+def unignore_update(album_id: str, *aliases: str) -> bool:
     """Stop ignoring `album_id`'s update. True if it was being ignored.
 
     The undo half, and also what a re-tag uses: once the files carry what
@@ -2075,18 +2074,24 @@ def unignore_update(album_id: str) -> bool:
     behind would mute the NEXT divergence if MusicBrainz happened not to have
     moved in between.
 
-    Returns False on a store failure too, so a caller never reports an undo it
-    cannot vouch for.
+    Clears merged identities together. False means no bookmark existed;
+    StoreUnavailableError means the change failed.
     """
     try:
         with _LOCK:
             conn = _ensure()
-            cur = conn.execute("DELETE FROM gardener_ignores WHERE album_id = ?", (album_id,))
+            ids = (album_id, *aliases)
+            cur = conn.execute(
+                "DELETE FROM gardener_ignores WHERE album_id IN ("
+                + ",".join("?" for _ in ids)
+                + ")",
+                ids,
+            )
             conn.commit()
             return cur.rowcount > 0
-    except sqlite3.Error:
+    except sqlite3.Error as exc:
         log.exception("activity_store unignore_update(%s) failed", album_id, extra=_QUIET_MIRROR)
-        return False
+        raise StoreUnavailableError("could not change Ignore bookmark") from exc
 
 
 IGNORED_UPDATES_SELECT = "SELECT album_id, release_version, ignored_at FROM gardener_ignores"
@@ -2156,8 +2161,8 @@ class IgnoredArtistUpdate:
 
 def ignore_artist_update(mbid: str, *, answer_version: str) -> None:
     """Stop showing the update of the artist `mbid` until MusicBrainz moves
-    past this answer. Replaces an earlier bookmark, and is best-effort and
-    loud on failure, as `ignore_update` is."""
+    past this answer. Replaces an earlier bookmark; raises StoreUnavailableError
+    on failure, as `ignore_update` does."""
     try:
         with _LOCK:
             conn = _ensure()
@@ -2167,26 +2172,27 @@ def ignore_artist_update(mbid: str, *, answer_version: str) -> None:
                 (mbid, answer_version, datetime.now(UTC).isoformat()),
             )
             conn.commit()
-    except sqlite3.Error:
+    except sqlite3.Error as exc:
         log.exception(
             "activity_store ignore_artist_update(%s) failed — the artist will keep being listed",
             mbid,
             extra=_QUIET_MIRROR,
         )
+        raise StoreUnavailableError("could not change Ignore bookmark") from exc
 
 
 def unignore_artist_update(mbid: str) -> bool:
     """Stop ignoring the update of the artist `mbid`. True if it was being
-    ignored; False on a store failure too, as `unignore_update` says."""
+    ignored; raises StoreUnavailableError on failure, as `unignore_update` does."""
     try:
         with _LOCK:
             conn = _ensure()
             cur = conn.execute("DELETE FROM artist_ignores WHERE mbid = ?", (mbid,))
             conn.commit()
             return cur.rowcount > 0
-    except sqlite3.Error:
+    except sqlite3.Error as exc:
         log.exception("activity_store unignore_artist_update(%s) failed", mbid, extra=_QUIET_MIRROR)
-        return False
+        raise StoreUnavailableError("could not change Ignore bookmark") from exc
 
 
 IGNORED_ARTIST_UPDATES_SELECT = "SELECT mbid, answer_version, ignored_at FROM artist_ignores"

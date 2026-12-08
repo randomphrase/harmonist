@@ -19,11 +19,11 @@ from pathlib import Path
 
 from . import (
     activity,
-    activity_store,
     album_files,
     album_writes,
     artwork,
     audit,
+    bookmark_writes,
     caa_listings,
     cover_art,
     formats,
@@ -530,9 +530,8 @@ def tag_with_release(
     # Under BOTH ids, because a merge moves the album's identity right here: the
     # bookmark was written under the id the user was looking at, which is the one
     # that was requested rather than the one that came back.
-    activity_store.unignore_update(mbid)
+    bookmark_writes.album_written(mbid, requested_mbid, tagger_mod.album_label(release, album_path))
     if mbid != requested_mbid:
-        activity_store.unignore_update(requested_mbid)
         _record_merge(album_path, requested_mbid, mbid, tagger_mod.album_label(release, album_path))
     _claim_pending_by_store_url(store_url)
     return outcome

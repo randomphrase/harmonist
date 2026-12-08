@@ -5,7 +5,7 @@ connection/cursor through completion. Neither can outlive this owner's close.
 Whole operations serialize, so a demo reset cannot close a connection underneath
 another cursor. Single-statement writes use the store's existing autocommit mode.
 Provider-cache failures can fall back to a live request. Ignore bookmarks are
-user decisions: an unreadable map raises so a writer cannot silently ignore them.
+user decisions: failed reads and writes raise so callers cannot silently lose them.
 Passive provider operations share through publication; their HTTP policy stays
 with the caller. Shutdown cancels those reads before draining accepted SQL.
 """
@@ -80,6 +80,49 @@ class JobStore:
             raise activity_store.StoreUnavailableError(
                 "could not read ignored artist updates"
             ) from exc
+
+    async def _bookmark_write(self, sql: str, values: tuple[str, ...]) -> int:
+        """A committed mutation or a typed failure, never a successful-looking default."""
+
+        async def write(conn: aiosqlite.Connection) -> int:
+            async with conn.execute(sql, values) as cursor:
+                return cursor.rowcount
+
+        try:
+            return await self._db.run(write, write=True)
+        except sqlite3.Error as exc:
+            log.exception("job_store bookmark write failed", extra=_LOG_ONLY)
+            raise activity_store.StoreUnavailableError("could not change Ignore bookmark") from exc
+
+    async def ignore_update(self, album_id: str, *, release_version: str) -> None:
+        await self._bookmark_write(
+            "INSERT OR REPLACE INTO gardener_ignores (album_id, release_version, ignored_at) "
+            "VALUES (?, ?, ?)",
+            (album_id, release_version, datetime.now(UTC).isoformat()),
+        )
+
+    async def unignore_update(self, album_id: str, *aliases: str) -> bool:
+        """Clear a local album's bookmark under both IDs when a release was merged."""
+        ids = (album_id, *aliases)
+        return (
+            await self._bookmark_write(
+                "DELETE FROM gardener_ignores WHERE album_id IN ("
+                + ",".join("?" for _ in ids)
+                + ")",
+                ids,
+            )
+            > 0
+        )
+
+    async def ignore_artist_update(self, mbid: str, *, answer_version: str) -> None:
+        await self._bookmark_write(
+            "INSERT OR REPLACE INTO artist_ignores (mbid, answer_version, ignored_at) "
+            "VALUES (?, ?, ?)",
+            (mbid, answer_version, datetime.now(UTC).isoformat()),
+        )
+
+    async def unignore_artist_update(self, mbid: str) -> bool:
+        return await self._bookmark_write("DELETE FROM artist_ignores WHERE mbid = ?", (mbid,)) > 0
 
     async def release_fetch_times(self, inc: str) -> dict[str, datetime]:
         """Strict timestamp snapshot; callers choose how to handle an unavailable read."""

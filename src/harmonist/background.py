@@ -104,9 +104,13 @@ class Jobs:
     def attach_loop(self) -> None:
         self._loop = asyncio.get_running_loop()
 
-    def sync[T](self, fn: Callable[[], Coroutine[Any, Any, T]]) -> T:
-        """Join application-loop cache work from an existing synchronous worker."""
-        if self._stop.is_set():
+    def sync[T](self, fn: Callable[[], Coroutine[Any, Any, T]], *, completing: bool = False) -> T:
+        """Join loop-owned storage from a synchronous worker.
+
+        Only completion of an already accepted file write may pass `completing`:
+        its owner keeps this store alive while shutdown refuses new work.
+        """
+        if self._stop.is_set() and not completing:
             raise Stopped
         if self._loop is None or not self._loop.is_running():
             raise RuntimeError("Provider caches require the application lifespan")

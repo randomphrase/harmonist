@@ -431,6 +431,13 @@ the difference is still real. Re-tagging clears the ignore, since there's then
 nothing to wait for. It's stored in `activity.db` rather than the sidecar (see
 [storage](storage.md#activitydb)).
 
+Ignore and Unignore are confirmed only after their database change succeeds.
+A failure restores the checkbox and reports an error; an absent bookmark is a
+successful no-op. After tags or an artist NFO have already been written, failure
+to clear the bookmark is a separate Activity error under the same action. The
+successful file write remains recorded, since undoing it would replace the
+user's requested result merely to repair Harmonist's bookkeeping.
+
 An unreadable bookmark store cannot authorize a write. Automatic and selected
 album Apply stop before writing and report the failure; the next pass or a retry
 can proceed once the store is readable. Listings may still show every update on
