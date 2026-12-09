@@ -5160,17 +5160,8 @@ def _refreshed_from_disk(request: Request, album: Album) -> Album:
     return album
 
 
-def _find_album(request: Request, album_id: str) -> Album:
-    """Look up an album by its canonical id (mb_release_id, temp_uid, or
-    registry UUID for NEW albums). Falls back to a registry reverse lookup
-    so a stale inbox URL still works when auto-reconcile has rewritten
-    the album's identity between page render and click. 404 only when
-    we can't resolve the id any way.
-
-    URLs to sidecar'd albums are stable across directory renames (the
-    UUID lives in the sidecar JSON which moves with the directory).
-    """
-    albums = _albums(request)
+def _snapshot_album(albums: list[Album], album_id: str) -> Album | None:
+    """Resolve current identities and registry IDs without database or file I/O."""
     for a in albums:
         if a.id == album_id:
             return a
@@ -5197,29 +5188,105 @@ def _find_album(request: Request, album_id: str) -> Album:
         for a in albums:
             if a.path == legacy_path:
                 return a
-    # Durable fallback: the album's identity has since MOVED (tagging replaced its
-    # temp_uid with an MBID, a re-match rewrote the MBID). The registry can't help
-    # — it only derives the pre-sidecar id, so it can't answer for anything whose
-    # identity has moved on since. The alias chain, recorded at each
-    # change, does: it maps the superseded id forward to the current one (#33).
-    # This is what keeps an old activity-feed deep link working.
-    #
-    # A store failure here is NOT a miss: we simply couldn't check, and the album
-    # may well be on disk. Answer 503, never 404 — telling the user their album is
-    # gone because SQLite hiccuped is the failure the error-handling skill opens
-    # with (#104).
+    return None
+
+
+@dataclass
+class _AlbumRouting:
+    """Request-local evidence; every use still checks the current scan snapshot."""
+
+    requested_id: str
+    target_id: str
+    album: Album | None = None
+    error: HTTPException | None = None
+
+
+async def _prepare_album_routing(request: Request, album_id: str) -> str:
+    jobs: background.Jobs = request.app.state.scan_runner.jobs
+    routing = _AlbumRouting(album_id, album_id)
+    request.state.album_routing = routing
+
+    def snapshot() -> tuple[list[Album], Album | None]:
+        albums = _albums(request)
+        return albums, _snapshot_album(albums, album_id)
+
     try:
-        current_id = activity_store.resolve_alias(album_id)
+        # Production reads a published in-memory snapshot. Only the standalone
+        # fallback (no scanner lifespan) walks files and needs a worker.
+        albums, routing.album = (
+            snapshot()
+            if request.app.state.scan_runner.is_engaged()
+            else await jobs.io.run(snapshot)
+        )
+    except HTTPException as exc:
+        # Defer the conflict to the consumer, as with an unavailable alias read:
+        # the legacy Inbox link and re-download page have their own fallbacks.
+        routing.error = exc
+        return album_id
+    if routing.album is not None or redownloads.for_album(album_id) is not None:
+        return album_id
+    try:
+        routing.target_id = await jobs.store.resolve_alias(album_id) or album_id
+        # The target may have moved again during the await. The earlier
+        # snapshot can establish its folder; _find_album checks that folder
+        # against current evidence rather than returning this older Album.
+        routing.album = next((a for a in albums if a.id == routing.target_id), None)
     except activity_store.StoreUnavailableError as exc:
-        raise HTTPException(
+        routing.error = HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE,
             "can't resolve this link right now — the history store is unavailable. "
             "The album may still be in your library; try the Library tab.",
-        ) from exc
-    if current_id is not None:
-        for a in albums:
-            if a.id == current_id:
-                return a
+        )
+        routing.error.__cause__ = exc
+    return album_id
+
+
+async def _album_route_id(request: Request, album_id: str) -> str:
+    return await _prepare_album_routing(request, album_id)
+
+
+async def _form_album_route_id(request: Request, album_id: str = Form(...)) -> str:
+    return await _prepare_album_routing(request, album_id)
+
+
+async def _legacy_album_route_id(request: Request, album: str | None = None) -> str | None:
+    if album:
+        await _prepare_album_routing(request, album)
+    return album
+
+
+AlbumRouteId = Annotated[str, Depends(_album_route_id)]
+FormAlbumRouteId = Annotated[str, Depends(_form_album_route_id)]
+LegacyAlbumRouteId = Annotated[str | None, Depends(_legacy_album_route_id)]
+
+
+def _find_album(request: Request, album_id: str) -> Album:
+    """Recheck current evidence using the request's already-awaited alias read.
+
+    Async route dependencies prepare the fallback before any file/write worker
+    starts. Remember only an album observed within this request, so a later
+    refresh can follow that same folder when a write changes its identity. Never
+    return the remembered object: it may be stale or have left the library.
+    """
+    albums = _albums(request)
+    routing: _AlbumRouting | None = getattr(request.state, "album_routing", None)
+    album = _snapshot_album(albums, album_id)
+    if album is None:
+        if routing is None or routing.requested_id != album_id:
+            raise RuntimeError("album routing was not prepared")
+        if routing.error is not None:
+            raise routing.error
+        if routing.target_id != album_id:
+            album = _snapshot_album(albums, routing.target_id)
+        if album is None and routing.album is not None:
+            folders = routing.album.folders
+            matches = [a for a in albums if any(p in folders for p in a.folders)]
+            if len(matches) == 1:
+                album = matches[0]
+    if album is not None:
+        if routing is not None:
+            routing.album = album
+        return album
     raise HTTPException(status.HTTP_404_NOT_FOUND, f"album {album_id} not found")
 
 
@@ -6113,7 +6180,7 @@ def _register_routes(app: FastAPI) -> None:
         request: Request,
         ignored: AlbumBookmarks,
         artist_listing: ArtistListingRead,
-        album: str | None = None,
+        album: LegacyAlbumRouteId = None,
         tab: str | None = None,
         page: int = 1,
         limit: int | None = None,
@@ -6144,7 +6211,9 @@ def _register_routes(app: FastAPI) -> None:
                     f"/album/{_find_album(request, album).id}",
                     status_code=status.HTTP_303_SEE_OTHER,
                 )
-            except HTTPException:
+            except HTTPException as exc:
+                if exc.status_code != status.HTTP_404_NOT_FOUND:
+                    raise
                 deep_link_missing = True
         ctx = _ctx(
             request,
@@ -7238,7 +7307,7 @@ def _register_routes(app: FastAPI) -> None:
 
     @app.post("/pending/{item_id}/match", response_class=HTMLResponse)
     @_album_mutation
-    def pending_match_link(request: Request, item_id: int, album_id: str = Form(...)) -> Response:
+    def pending_match_link(request: Request, item_id: int, album_id: FormAlbumRouteId) -> Response:
         cfg: config_mod.Config = request.app.state.cfg
         p = pending_downloads.get(item_id)
         if p is None:
@@ -7902,7 +7971,7 @@ def _register_routes(app: FastAPI) -> None:
         return response
 
     @app.get("/album/{album_id}/revision")
-    def album_revision(request: Request, album_id: str) -> JSONResponse:
+    def album_revision(request: Request, album_id: AlbumRouteId) -> JSONResponse:
         """What the album is now, for a page open on it (#975).
 
         The page asks after the status bar's `tasks-changed`, which says a scan
@@ -7934,7 +8003,7 @@ def _register_routes(app: FastAPI) -> None:
     @app.get("/album/{album_id}", response_class=HTMLResponse)
     async def album_page(
         request: Request,
-        album_id: str,
+        album_id: AlbumRouteId,
         from_page: int = 1,
         from_filter: str | None = None,
         from_q: str | None = None,
@@ -8163,7 +8232,7 @@ def _register_routes(app: FastAPI) -> None:
         return _templates(request).TemplateResponse(request, "album.html", ctx)
 
     @app.get("/library/{album_id}/contributions/editions", response_class=HTMLResponse)
-    def contribution_editions(request: Request, album_id: str) -> Response:
+    def contribution_editions(request: Request, album_id: AlbumRouteId) -> Response:
         """An explicit, bounded sibling search; never replace the current match."""
         album = _refreshed_from_disk(request, _find_album(request, album_id))
         contribution = contributions.assess(album)
@@ -8236,7 +8305,7 @@ def _register_routes(app: FastAPI) -> None:
         )
 
     @app.get("/library/{album_id}/origin", response_class=HTMLResponse)
-    def edit_origin(request: Request, album_id: str) -> Response:
+    def edit_origin(request: Request, album_id: AlbumRouteId) -> Response:
         album = _refreshed_from_disk(request, _find_album(request, album_id))
         return _templates(request).TemplateResponse(
             request,
@@ -8246,7 +8315,7 @@ def _register_routes(app: FastAPI) -> None:
 
     @app.post("/library/{album_id}/origin", response_class=HTMLResponse)
     @_album_mutation
-    def set_origin(request: Request, album_id: str, origin: str = Form(...)) -> Response:
+    def set_origin(request: Request, album_id: AlbumRouteId, origin: str = Form(...)) -> Response:
         if origin != "automatic" and origin not in {o.value for o in provenance.Origin}:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "Unknown origin choice")
         target = None if origin == "automatic" else provenance.Origin(origin)
@@ -8300,7 +8369,7 @@ def _register_routes(app: FastAPI) -> None:
     @_album_mutation
     def set_release_accepted(
         request: Request,
-        album_id: str,
+        album_id: AlbumRouteId,
         mbid: str = Form(...),
         accept: bool = Form(False),
         evidence: str = Form(""),
@@ -8375,7 +8444,7 @@ def _register_routes(app: FastAPI) -> None:
     @app.get("/library/{album_id}/compare", response_class=HTMLResponse)
     def library_compare(
         request: Request,
-        album_id: str,
+        album_id: AlbumRouteId,
         ignored: AlbumBookmarks,
         check: bool = False,
         reread: bool = False,
@@ -8792,7 +8861,9 @@ def _register_routes(app: FastAPI) -> None:
 
     @app.post("/library/{album_id}/unlink", response_class=HTMLResponse)
     @_album_mutation
-    def library_unlink(request: Request, album_id: str, forget_url: bool = Form(False)) -> Response:
+    def library_unlink(
+        request: Request, album_id: AlbumRouteId, forget_url: bool = Form(False)
+    ) -> Response:
         """Undo a Bandcamp link. Two modes:
 
         - **Unlink** (`forget_url=False`): clear the purchase `item_id` but keep the
@@ -8831,7 +8902,7 @@ def _register_routes(app: FastAPI) -> None:
     @app.post("/library/{album_id}/rematch", response_class=HTMLResponse)
     @_album_mutation
     def library_rematch(
-        request: Request, album_id: str, on_album_page: bool = Form(False)
+        request: Request, album_id: AlbumRouteId, on_album_page: bool = Form(False)
     ) -> Response:
         """Mark the MusicBrainz match as wrong, deriving the album back to Needs
         MBID — where the manual search / store-URL-candidate tools let the user
@@ -8892,7 +8963,7 @@ def _register_routes(app: FastAPI) -> None:
 
     @app.post("/library/{album_id}/rematch/undo", response_class=HTMLResponse)
     @_album_mutation
-    def undo_rematch(request: Request, album_id: str) -> Response:
+    def undo_rematch(request: Request, album_id: AlbumRouteId) -> Response:
         """Put back the release the "wrong match" pencil cleared (#639).
 
         The release is the one the files still carry (`_cleared_release`): the
@@ -8946,7 +9017,7 @@ def _register_routes(app: FastAPI) -> None:
     @app.post("/retag/{album_id}", response_class=HTMLResponse)
     def retag(
         request: Request,
-        album_id: str,
+        album_id: AlbumRouteId,
         overwrite_art: bool = Form(False),
         accept_short: bool = Form(False),
         art_plan: str = Form(""),
@@ -9153,7 +9224,7 @@ def _register_routes(app: FastAPI) -> None:
 
     @app.post("/artwork/restore/{album_id}", response_class=HTMLResponse)
     async def restore_artwork(
-        request: Request, album_id: str, event_id: int = Form(...)
+        request: Request, album_id: AlbumRouteId, event_id: int = Form(...)
     ) -> Response:
         """Put back the artwork one tagging replaced (#131).
 
@@ -9216,7 +9287,9 @@ def _register_routes(app: FastAPI) -> None:
         )
 
     @app.post("/tags/restore/{album_id}", response_class=HTMLResponse)
-    async def restore_tags(request: Request, album_id: str, event_id: int = Form(...)) -> Response:
+    async def restore_tags(
+        request: Request, album_id: AlbumRouteId, event_id: int = Form(...)
+    ) -> Response:
         """Put back the tags one tagging changed (#157).
 
         `event_id` names the history row the change is shown under, not the
@@ -9267,7 +9340,7 @@ def _register_routes(app: FastAPI) -> None:
 
     @app.post("/library/{album_id}/redownload", response_class=HTMLResponse)
     @_album_mutation
-    def redownload(request: Request, album_id: str) -> Response:
+    def redownload(request: Request, album_id: AlbumRouteId) -> Response:
         """Archive the album's files off disk and let the next sync fetch it again
         (#132) — a format upgrade, or a release the artist has since added to.
 
@@ -9419,7 +9492,7 @@ def _register_routes(app: FastAPI) -> None:
 
     @app.post("/forget/{album_id}", response_class=HTMLResponse)
     @_album_mutation
-    def forget(request: Request, album_id: str) -> Response:
+    def forget(request: Request, album_id: AlbumRouteId) -> Response:
         """Delete the sidecar — album reverts to NEW. Files are not touched.
 
         Adds the album's path to the in-memory forgotten_paths set so the
@@ -9491,7 +9564,7 @@ def _register_routes(app: FastAPI) -> None:
     @_album_mutation
     def album_artwork_watch(
         request: Request,
-        album_id: str,
+        album_id: AlbumRouteId,
         release: str = Form(...),
         watch: bool = Form(False),
     ) -> Response:
@@ -9562,7 +9635,7 @@ def _register_routes(app: FastAPI) -> None:
     @_album_mutation
     def artwork_suggestion(
         request: Request,
-        album_id: str,
+        album_id: AlbumRouteId,
         image_id: str,
         rejected: bool = Form(False),
         use: str = Form(""),
@@ -9598,7 +9671,7 @@ def _register_routes(app: FastAPI) -> None:
     @app.get("/album/{album_id}/artwork", response_class=HTMLResponse)
     def album_artwork(
         request: Request,
-        album_id: str,
+        album_id: AlbumRouteId,
         check: bool = False,
         reread: bool = False,
         use: str = "",
@@ -9871,7 +9944,7 @@ def _register_routes(app: FastAPI) -> None:
 
     @app.post("/album/{album_id}/artwork/update", response_class=HTMLResponse)
     def album_artwork_update(
-        request: Request, album_id: str, plan: str = Form(""), use: str = Form("")
+        request: Request, album_id: AlbumRouteId, plan: str = Form(""), use: str = Form("")
     ) -> Response:
         """Apply the artwork the section shows: the plan its rows were read off
         (#418, #469).
@@ -9981,7 +10054,7 @@ def _register_routes(app: FastAPI) -> None:
     # whole only when it is used, so there is nothing left to load.
 
     @app.get("/artwork/candidate/{album_id}/{image_id}")
-    def artwork_candidate(request: Request, album_id: str, image_id: str) -> Response:
+    def artwork_candidate(request: Request, album_id: AlbumRouteId, image_id: str) -> Response:
         """A picker candidate's thumbnail (#659), by archive image id.
 
         Served from Harmonist rather than linked to, as the archive's cover
@@ -10010,7 +10083,9 @@ def _register_routes(app: FastAPI) -> None:
         return Response(content=thumb.data, media_type=thumb.mime, headers=_IMMUTABLE)
 
     @app.get("/artwork/candidate/{album_id}/{image_id}/original")
-    def artwork_candidate_original(request: Request, album_id: str, image_id: str) -> Response:
+    def artwork_candidate_original(
+        request: Request, album_id: AlbumRouteId, image_id: str
+    ) -> Response:
         """A picker candidate's original, for its full-size view (#659).
 
         Fetched when the view is opened — somebody asked to look at it — and
@@ -10035,7 +10110,9 @@ def _register_routes(app: FastAPI) -> None:
         return Response(content=original.data, media_type=original.mime, headers=_IMMUTABLE)
 
     @app.get("/artwork/candidate/{album_id}/{image_id}/facts", response_class=HTMLResponse)
-    def artwork_candidate_facts(request: Request, album_id: str, image_id: str) -> Response:
+    def artwork_candidate_facts(
+        request: Request, album_id: AlbumRouteId, image_id: str
+    ) -> Response:
         """A picker candidate's facts line (#659): the original's size, type and
         weight, measured off its first bytes rather than downloaded.
 
@@ -10073,7 +10150,7 @@ def _register_routes(app: FastAPI) -> None:
         )
 
     @app.get("/artwork/image/{album_id}/{digest}")
-    def artwork_image(request: Request, album_id: str, digest: str) -> Response:
+    def artwork_image(request: Request, album_id: AlbumRouteId, digest: str) -> Response:
         """One of the album's images, by content digest.
 
         Addressed by digest rather than by file because that is what the section
@@ -10131,7 +10208,7 @@ def _register_routes(app: FastAPI) -> None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "no such image")
 
     @app.get("/cover/{album_id}")
-    def cover(request: Request, album_id: str) -> Response:
+    def cover(request: Request, album_id: AlbumRouteId) -> Response:
         # Sync route → FastAPI runs it in its threadpool, so the (blocking)
         # cover read is already off the event loop.
         album = _find_album(request, album_id)
@@ -10160,7 +10237,7 @@ def _register_routes(app: FastAPI) -> None:
 
     @app.post("/reconcile/{album_id}", response_class=HTMLResponse)
     @_album_mutation
-    def reconcile_album_route(request: Request, album_id: str) -> Response:
+    def reconcile_album_route(request: Request, album_id: AlbumRouteId) -> Response:
         """Per-album reconcile trigger. Idempotent — safe to click even if
         the album has already been reconciled by the background runner.
 
@@ -10531,7 +10608,7 @@ def _register_routes(app: FastAPI) -> None:
     @app.get("/review/{album_id}", response_class=HTMLResponse)
     def review_dialog(
         request: Request,
-        album_id: str,
+        album_id: AlbumRouteId,
         on_album_page: bool = False,
         release: str = "",
         found_by: FoundBy = FoundBy.MBID,
@@ -10596,7 +10673,7 @@ def _register_routes(app: FastAPI) -> None:
     @app.get("/assignments/{album_id}", response_class=HTMLResponse)
     def assignment_editor(
         request: Request,
-        album_id: str,
+        album_id: AlbumRouteId,
         on_album_page: bool = False,
         cancel: bool = False,
         reread: bool = False,
@@ -10614,7 +10691,7 @@ def _register_routes(app: FastAPI) -> None:
     @app.post("/assignments/{album_id}", response_class=HTMLResponse)
     def move_assignment(
         request: Request,
-        album_id: str,
+        album_id: AlbumRouteId,
         disk_order: str = Form(...),
         mb_order: str = Form(...),
         disk_fingerprint: str = Form(...),
@@ -10679,7 +10756,7 @@ def _register_routes(app: FastAPI) -> None:
     @app.get("/assignments/{album_id}/artwork", response_class=HTMLResponse)
     def assignment_artwork(
         request: Request,
-        album_id: str,
+        album_id: AlbumRouteId,
         release_fingerprint: str,
         reread: bool = False,
         fill: Annotated[list[str], Query()] = [],  # noqa: B006 — FastAPI copies it
@@ -10767,7 +10844,7 @@ def _register_routes(app: FastAPI) -> None:
     @app.get("/confirm/{album_id}/preview", response_class=HTMLResponse)
     def confirmation_preview(
         request: Request,
-        album_id: str,
+        album_id: AlbumRouteId,
         incomplete: bool = False,
         on_album_page: bool = False,
         reread: bool = False,
@@ -10787,7 +10864,7 @@ def _register_routes(app: FastAPI) -> None:
     @app.post("/confirm/{album_id}/incomplete", response_class=HTMLResponse)
     def confirm_match(
         request: Request,
-        album_id: str,
+        album_id: AlbumRouteId,
         candidate_mbid: str = Form(""),
         release_fingerprint: str = Form(""),
         art_plan: str = Form(""),
@@ -10939,7 +11016,7 @@ def _register_routes(app: FastAPI) -> None:
 
     @app.post("/reject/{album_id}", response_class=HTMLResponse)
     @_album_mutation
-    def reject_match(request: Request, album_id: str) -> Response:
+    def reject_match(request: Request, album_id: AlbumRouteId) -> Response:
         album = _find_album(request, album_id)
         sc = album.sidecar
         if sc is None or sc.mb_match_candidate is None:
@@ -10960,7 +11037,7 @@ def _register_routes(app: FastAPI) -> None:
     @app.post("/library/{album_id}/tracks-unavailable", response_class=HTMLResponse)
     @_album_mutation
     def set_tracks_unavailable(
-        request: Request, album_id: str, accept: bool = Form(False)
+        request: Request, album_id: AlbumRouteId, accept: bool = Form(False)
     ) -> Response:
         """Accept an INCOMPLETE album as finished, or take that acceptance back.
 
@@ -11010,7 +11087,7 @@ def _register_routes(app: FastAPI) -> None:
 
     @app.post("/library/{album_id}/ignore-update", response_class=HTMLResponse)
     async def ignore_update(
-        request: Request, album_id: str, ignore: bool = Form(False)
+        request: Request, album_id: AlbumRouteId, ignore: bool = Form(False)
     ) -> Response:
         """Start or stop ignoring this album's update, from one checkbox (#366).
 
@@ -11193,7 +11270,7 @@ def _register_routes(app: FastAPI) -> None:
 
     @app.post("/surrender/{album_id}/keep", response_class=HTMLResponse)
     @_album_mutation
-    def surrender_keep(request: Request, album_id: str) -> Response:
+    def surrender_keep(request: Request, album_id: AlbumRouteId) -> Response:
         """Accept a surrendered album as done — there's no purchase to link (the
         release was withdrawn from Bandcamp, or it was bought elsewhere / ripped).
         Restore the release id from the read-only candidate, flag the purchase as
@@ -11232,7 +11309,9 @@ def _register_routes(app: FastAPI) -> None:
 
     @app.post("/unconfirmed/{album_id}/url", response_class=HTMLResponse)
     @_album_mutation
-    def update_unconfirmed_url(request: Request, album_id: str, url: str = Form(...)) -> Response:
+    def update_unconfirmed_url(
+        request: Request, album_id: AlbumRouteId, url: str = Form(...)
+    ) -> Response:
         album = _find_album(request, album_id)
         sc = album.sidecar
         if sc is None:
@@ -11251,7 +11330,7 @@ def _register_routes(app: FastAPI) -> None:
     @app.post("/manual/{album_id}/search", response_class=HTMLResponse)
     def manual_search(
         request: Request,
-        album_id: str,
+        album_id: AlbumRouteId,
         artist: str = Form(""),
         title: str = Form(""),
         # Which page asked (#150). The search form is rendered on both the inbox
@@ -11287,7 +11366,7 @@ def _register_routes(app: FastAPI) -> None:
 
     @app.post("/manual/{album_id}/barcode", response_class=HTMLResponse)
     def barcode_lookup(
-        request: Request, album_id: str, on_album_page: bool = Form(False)
+        request: Request, album_id: AlbumRouteId, on_album_page: bool = Form(False)
     ) -> Response:
         from harmonist import barcodes
 
@@ -11350,7 +11429,7 @@ def _register_routes(app: FastAPI) -> None:
     @app.post("/manual/{album_id}/disc-id", response_class=HTMLResponse)
     def disc_id_lookup(
         request: Request,
-        album_id: str,
+        album_id: AlbumRouteId,
         on_album_page: bool = Form(False),
         automatic: bool = Form(False),
     ) -> Response:
@@ -11407,7 +11486,7 @@ def _register_routes(app: FastAPI) -> None:
     @app.post("/manual/{album_id}/candidates", response_class=HTMLResponse)
     def manual_candidates(
         request: Request,
-        album_id: str,
+        album_id: AlbumRouteId,
         on_album_page: bool = Form(False),
     ) -> Response:
         """List the MB releases linked to this album's store URL so the user can
@@ -11443,7 +11522,7 @@ def _register_routes(app: FastAPI) -> None:
 
     @app.get("/manual/{album_id}/siblings", response_class=HTMLResponse)
     def release_siblings(
-        request: Request, album_id: str, on_album_page: bool = False, reread: bool = False
+        request: Request, album_id: AlbumRouteId, on_album_page: bool = False, reread: bool = False
     ) -> Response:
         """One live group browse, with the same rows and review as Inbox search."""
         album = _refreshed_from_disk(request, _find_album(request, album_id))
@@ -11504,7 +11583,7 @@ def _register_routes(app: FastAPI) -> None:
 
     @app.post("/unconfirmed/{album_id}/manual", response_class=HTMLResponse)
     @_album_mutation
-    def mark_unconfirmed_manual(request: Request, album_id: str) -> Response:
+    def mark_unconfirmed_manual(request: Request, album_id: AlbumRouteId) -> Response:
         """Drop the store URL + Bandcamp block. Album becomes "manually
         sourced" (store_url is None, store_name() returns None)."""
         album = _find_album(request, album_id)

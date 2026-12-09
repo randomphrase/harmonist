@@ -56,6 +56,7 @@ versions follow [semantic versioning](https://semver.org).
 
 ### Fixed
 
+- Old album links distinguish an unavailable history store or multiple local copies from an album missing from the library (#1142).
 - Album History and Undo report unavailable change details instead of treating a failed database read as no recorded changes (#1140).
 - Activity refreshes again after a temporary database read failure or a demo database reset (#1138).
 - “Ignore until MusicBrainz changes” now reports database failures and restores the checkbox instead of claiming the change was saved (#1130).

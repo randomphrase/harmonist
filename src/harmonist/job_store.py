@@ -136,6 +136,31 @@ class JobStore:
             log.exception("job_store activity_feed() failed", extra=_LOG_ONLY)
             raise activity_store.StoreUnavailableError("could not read the activity feed") from exc
 
+    async def resolve_alias(self, album_id: str) -> str | None:
+        """Follow a stale link under one admission, without occupying a file worker."""
+
+        async def read(conn: aiosqlite.Connection) -> str | None:
+            current = album_id
+            seen = {current}
+            for _ in range(20):
+                async with conn.execute(
+                    "SELECT new_id FROM album_aliases WHERE old_id = ?", (current,)
+                ) as cursor:
+                    row = await cursor.fetchone()
+                if row is None or row[0] in seen:
+                    break
+                current = row[0]
+                seen.add(current)
+            return None if current == album_id else current
+
+        try:
+            return await self._db.run(read, write=False)
+        except sqlite3.Error as exc:
+            log.exception("job_store resolve_alias(%s) failed", album_id, extra=_LOG_ONLY)
+            raise activity_store.StoreUnavailableError(
+                "could not follow the album alias chain"
+            ) from exc
+
     async def album_history(
         self, album_id: str, *, also: Sequence[str] = (), with_detail: bool = True
     ) -> AlbumHistory:
