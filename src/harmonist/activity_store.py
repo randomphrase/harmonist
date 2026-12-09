@@ -855,6 +855,15 @@ def record_tag_changes(
         log.exception("activity_store record_tag_changes failed", extra=_QUIET_MIRROR)
 
 
+def tag_changes_query(event_ids: Sequence[int]) -> str:
+    """Fetch the detail for a whole history page together."""
+    placeholders = ",".join("?" * len(event_ids))
+    return (
+        "SELECT event_id, file, track_ref, rec_ref, position, changes "
+        f"FROM tag_changes WHERE event_id IN ({placeholders})"
+    )
+
+
 def tag_changes_for(event_ids: Sequence[int]) -> dict[int, TagChanges]:
     """The stored detail for `event_ids`, keyed by event id.
 
@@ -869,24 +878,30 @@ def tag_changes_for(event_ids: Sequence[int]) -> dict[int, TagChanges]:
     """
     if not event_ids:
         return {}
-    placeholders = ",".join("?" * len(event_ids))
-    out: dict[int, TagChanges] = {}
     try:
         with _LOCK:
             conn = _ensure()
             rows = conn.execute(
-                "SELECT event_id, file, track_ref, rec_ref, position, changes "
-                f"FROM tag_changes WHERE event_id IN ({placeholders})",
+                tag_changes_query(event_ids),
                 list(event_ids),
             ).fetchall()
     except sqlite3.Error:
         log.exception("activity_store tag_changes_for failed", extra=_QUIET_MIRROR)
         return {}
+    return tag_changes_from_rows(rows)
+
+
+def tag_changes_from_rows(rows: Iterable[Sequence[Any]]) -> dict[int, TagChanges]:
+    """Decode stored detail for synchronous inspection and async History/Undo."""
+    out: dict[int, TagChanges] = {}
     for event_id, file, track_ref, rec_ref, position, payload in rows:
         try:
             parsed = json.loads(payload)
         except TypeError, ValueError:
-            log.warning("tag_changes row %s has unreadable JSON — skipping", event_id)
+            # Async readers must not re-enter synchronous SQLite via log mirroring.
+            log.warning(
+                "tag_changes row %s has unreadable JSON — skipping", event_id, extra=_QUIET_MIRROR
+            )
             continue
         if isinstance(parsed, dict):
             out[int(event_id)] = TagChanges(
@@ -1608,6 +1623,22 @@ def resolve_alias(album_id: str, *, max_hops: int = 20) -> str | None:
     return None if current == album_id else current
 
 
+def album_history_query(ids: Sequence[str]) -> str:
+    """Select events for the resolved identity chain, retaining pagination order."""
+    placeholders = ",".join("?" * len(ids))
+    return (
+        f"SELECT {_EVENT_COLUMNS} "
+        f"FROM events WHERE album_id IN ({placeholders}) "
+        "ORDER BY id DESC LIMIT ? OFFSET ?"
+    )
+
+
+def alias_ancestors_query(frontier: Sequence[str]) -> str:
+    """One breadth-first step towards the album's older identities."""
+    placeholders = ",".join("?" * len(frontier))
+    return f"SELECT old_id FROM album_aliases WHERE new_id IN ({placeholders})"
+
+
 def album_history(
     album_id: str, limit: int = 200, *, offset: int = 0, also: Sequence[str] = ()
 ) -> list[StoredEvent]:
@@ -1631,12 +1662,7 @@ def album_history(
         for i in [known, *_alias_ancestors(known)]:
             if i not in ids:
                 ids.append(i)
-    placeholders = ",".join("?" * len(ids))
-    q = (
-        f"SELECT {_EVENT_COLUMNS} "
-        f"FROM events WHERE album_id IN ({placeholders}) "
-        "ORDER BY id DESC LIMIT ? OFFSET ?"
-    )
+    q = album_history_query(ids)
     # Deliberately NOT swallowed: an empty list here renders as "Nothing recorded
     # for this album yet", so hiding a read failure would have the page state, as
     # fact, that Harmonist has never touched the album — at the moment the user is
@@ -1676,9 +1702,8 @@ def _alias_ancestors(album_id: str, *, max_hops: int = 20) -> list[str]:
             for _ in range(max_hops):
                 if not frontier:
                     break
-                placeholders = ",".join("?" * len(frontier))
                 rows = conn.execute(
-                    f"SELECT old_id FROM album_aliases WHERE new_id IN ({placeholders})",
+                    alias_ancestors_query(frontier),
                     frontier,
                 ).fetchall()
                 frontier = [r[0] for r in rows if r[0] not in seen]

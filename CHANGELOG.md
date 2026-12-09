@@ -56,6 +56,7 @@ versions follow [semantic versioning](https://semver.org).
 
 ### Fixed
 
+- Album History and Undo report unavailable change details instead of treating a failed database read as no recorded changes (#1140).
 - Activity refreshes again after a temporary database read failure or a demo database reset (#1138).
 - “Ignore until MusicBrainz changes” now reports database failures and restores the checkbox instead of claiming the change was saved (#1130).
 - Slow history storage no longer stalls unrelated requests during background scans or error reporting, and saving Bandcamp cookies stays responsive (#1113).

@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -41,6 +41,14 @@ class ActivityPage:
     by_action: dict[str, list[activity_store.StoredEvent]]
     unscoped: list[activity_store.StoredEvent]
     has_more: bool
+
+
+@dataclass(frozen=True)
+class AlbumHistory:
+    """An album's events and their detail, ready for History or an Undo plan."""
+
+    events: list[activity_store.StoredEvent]
+    detail: dict[int, activity_store.TagChanges]
 
 
 class JobStore:
@@ -127,6 +135,52 @@ class JobStore:
         except sqlite3.Error as exc:
             log.exception("job_store activity_feed() failed", extra=_LOG_ONLY)
             raise activity_store.StoreUnavailableError("could not read the activity feed") from exc
+
+    async def album_history(
+        self, album_id: str, *, also: Sequence[str] = (), with_detail: bool = True
+    ) -> AlbumHistory:
+        """Own the identity walk, history and detail through one database operation.
+
+        Shared history IDs join the same breadth-first walk, with the legacy
+        twenty-hop bound and cycle protection. Re-download's waiting page needs
+        only the events; normal History and both Undo plans require the detail.
+        A query failure never publishes a partial history or an empty Undo plan.
+        """
+
+        async def read(conn: aiosqlite.Connection) -> AlbumHistory:
+            ids = list(dict.fromkeys([album_id, *also]))
+            seen = set(ids)
+            frontier = ids.copy()
+            for _ in range(20):
+                if not frontier:
+                    break
+                async with conn.execute(
+                    activity_store.alias_ancestors_query(frontier), frontier
+                ) as cursor:
+                    rows = await cursor.fetchall()
+                frontier = list(dict.fromkeys(row[0] for row in rows if row[0] not in seen))
+                seen.update(frontier)
+                ids.extend(frontier)
+            async with conn.execute(
+                activity_store.album_history_query(ids), [*ids, 200, 0]
+            ) as cursor:
+                events = [activity_store.event_from_row(row) for row in await cursor.fetchall()]
+            if not with_detail or not events:
+                return AlbumHistory(events, {})
+            event_ids = [event.id for event in events]
+            async with conn.execute(
+                activity_store.tag_changes_query(event_ids), event_ids
+            ) as cursor:
+                detail = activity_store.tag_changes_from_rows(await cursor.fetchall())
+            return AlbumHistory(events, detail)
+
+        try:
+            return await self._db.run(read, write=False)
+        except sqlite3.Error as exc:
+            log.exception("job_store album_history(%s) failed", album_id, extra=_LOG_ONLY)
+            raise activity_store.StoreUnavailableError(
+                "could not read this album's history"
+            ) from exc
 
     async def ignored_updates(self) -> dict[str, activity_store.IgnoredUpdate]:
         """Strict bookmark read: unavailable is distinct from nothing ignored."""

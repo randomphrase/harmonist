@@ -121,6 +121,7 @@ from harmonist.activity_store import Level
 from harmonist.artist_store import ArtistRead, ArtistStore
 from harmonist.bandcamp_hook import HarmonistSyncer, album_slug
 from harmonist.formats import owned
+from harmonist.job_store import AlbumHistory
 from harmonist.match import Ranking, match_releases
 from harmonist.models import (
     Album,
@@ -2859,7 +2860,7 @@ def _report_unmatched_after_sync(
                 )
 
 
-def _artwork_plan(album: Album, event_id: int) -> tuple[tag_history.ArtworkRevert, ...]:
+def _artwork_plan(history: AlbumHistory, event_id: int) -> tuple[tag_history.ArtworkRevert, ...]:
     """What undoing the artwork change shown under `event_id` would do, per file.
 
     Rebuilt from this album's own stored records — never from client input —
@@ -2867,9 +2868,7 @@ def _artwork_plan(album: Album, event_id: int) -> tuple[tag_history.ArtworkRever
     looking at, so Undo cannot act on a different set of files from the one it
     described.
     """
-    history = activity_store.album_history(album.id, also=album.shared_history_ids)
-    detail = activity_store.tag_changes_for([e.id for e in history])
-    records = tag_history.group_records(history, detail).get(event_id)
+    records = tag_history.group_records(history.events, history.detail).get(event_id)
     return tag_history.artwork_revert_plan(records) if records else ()
 
 
@@ -2914,7 +2913,7 @@ def _restorable_anchors(
     return out
 
 
-def _revert_plan(album: Album, event_id: int) -> tuple[tag_history.FileRevert, ...]:
+def _revert_plan(history: AlbumHistory, event_id: int) -> tuple[tag_history.FileRevert, ...]:
     """The per-file revert for the tagging shown under `event_id`.
 
     Rebuilt from this album's own stored records — never from client input —
@@ -2922,9 +2921,7 @@ def _revert_plan(album: Album, event_id: int) -> tuple[tag_history.FileRevert, .
     looking at, so Undo cannot act on a different set of files from the one it
     described. Same contract as `_artwork_plan`.
     """
-    history = activity_store.album_history(album.id, also=album.shared_history_ids)
-    detail = activity_store.tag_changes_for([e.id for e in history])
-    records = tag_history.group_records(history, detail).get(event_id)
+    records = tag_history.group_records(history.events, history.detail).get(event_id)
     return tag_history.revert_plan(records) if records else ()
 
 
@@ -5226,7 +5223,7 @@ def _find_album(request: Request, album_id: str) -> Album:
     raise HTTPException(status.HTTP_404_NOT_FOUND, f"album {album_id} not found")
 
 
-def _redownloading_page(
+async def _redownloading_page(
     request: Request, entry: redownloads.PendingRedownload, back_to: dict[str, Any]
 ) -> Response:
     """The page of an album that is off disk while it is fetched again (#1003).
@@ -5237,23 +5234,28 @@ def _redownloading_page(
     """
     history: list[activity_store.StoredEvent] = []
     history_unavailable = False
+    jobs: background.Jobs = request.app.state.scan_runner.jobs
     try:
-        history = activity_store.album_history(entry.album_id)
+        history = (await jobs.store.album_history(entry.album_id, with_detail=False)).events
     except activity_store.StoreUnavailableError:
         history_unavailable = True  # already logged with a traceback in the store
-    return _templates(request).TemplateResponse(
-        request,
-        "album_redownloading.html",
-        _ctx(
+
+    def render() -> Response:
+        return _templates(request).TemplateResponse(
             request,
-            awaited=entry,
-            redownloading=[entry],
-            sync=request.app.state.sync_runner.status(),
-            history=history,
-            history_unavailable=history_unavailable,
-            **back_to,
-        ),
-    )
+            "album_redownloading.html",
+            _ctx(
+                request,
+                awaited=entry,
+                redownloading=[entry],
+                sync=request.app.state.sync_runner.status(),
+                history=history,
+                history_unavailable=history_unavailable,
+                **back_to,
+            ),
+        )
+
+    return await jobs.io.run(render)
 
 
 def _awaited_redownload(
@@ -7930,7 +7932,7 @@ def _register_routes(app: FastAPI) -> None:
         return JSONResponse({"revision": _album_revision(album), "album_id": album.id})
 
     @app.get("/album/{album_id}", response_class=HTMLResponse)
-    def album_page(
+    async def album_page(
         request: Request,
         album_id: str,
         from_page: int = 1,
@@ -8002,39 +8004,55 @@ def _register_routes(app: FastAPI) -> None:
                 else None
             ),
         }
-        if (awaited := _awaited_redownload(request, album_id)) is not None:
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+        if (
+            awaited := await jobs.io.run(lambda: _awaited_redownload(request, album_id))
+        ) is not None:
             entry, back = awaited
             if back is None:
-                return _redownloading_page(request, entry, back_to)
+                return await _redownloading_page(request, entry, back_to)
             redownloads.settle(album_id)
             if back.id != album_id:
                 # The replacement couldn't be tagged as the same release, so it
                 # has an id of its own and this one will never answer again.
                 query = f"?{request.url.query}" if request.url.query else ""
                 return RedirectResponse(f"/album/{quote(back.id, safe='')}{query}", status_code=303)
-        album = _refreshed_from_disk(request, _find_album(request, album_id))
-        observed = contributions.warm(album)
-        request.app.state.scan_runner.publish_observations(album, observed)
-        album = observed
+
+        def prepare() -> Album:
+            album = _refreshed_from_disk(request, _find_album(request, album_id))
+            observed = contributions.warm(album)
+            request.app.state.scan_runner.publish_observations(album, observed)
+            return observed
+
+        album = await jobs.io.run(prepare)
+        try:
+            history_read = await jobs.store.album_history(album.id, also=album.shared_history_ids)
+        except activity_store.StoreUnavailableError:
+            history_read = None  # the unavailable section must not show a partial read
+        return await jobs.io.run(
+            lambda: _render_album_page(request, album, history_read, back_to, edit_assignments)
+        )
+
+    def _render_album_page(
+        request: Request,
+        album: Album,
+        history_read: AlbumHistory | None,
+        back_to: dict[str, Any],
+        edit_assignments: bool,
+    ) -> Response:
         # The tracklist and actions don't depend on the store, so a broken store
         # must not take the whole page down — but the history section has to say
         # it couldn't read rather than fall through to "Nothing recorded for this
         # album yet", which is the confident lie #104 is about.
-        history: list[activity_store.StoredEvent] = []
-        history_unavailable = False
+        history = history_read.events if history_read is not None else []
+        history_unavailable = history_read is None
         tag_changes: dict[int, tuple[tag_history.FieldChange, ...]] = {}
         restorable: set[int] = set()
         revertable: set[int] = set()
-        try:
-            # Keyed on the album's CURRENT id — album_history unions backwards
-            # over the chain from there, so passing the (possibly stale) URL id
-            # would find only the tail of its own history.
-            history = activity_store.album_history(album.id, also=album.shared_history_ids)
-            # What each tagging actually changed, field by field (#86). ONE
-            # query for the whole page rather than one per row: an album
-            # re-tagged a few times has a `tag.track` row per file per tagging,
-            # and this table only grows.
-            detail = activity_store.tag_changes_for([e.id for e in history])
+        if history_read is not None:
+            # Already read as one group for this album's current identity and
+            # its ancestors. File-based Undo checks remain outside SQL.
+            detail = history_read.detail
             # Ids named from the release the album follows now (#801): a local
             # read, and the names History's older ids were given at the time
             # are the ones still on it. An id it no longer carries, a merged
@@ -8053,8 +8071,6 @@ def _register_routes(app: FastAPI) -> None:
             restorable = _restorable_anchors(history, detail)
             # And where the tagging changed a tag this build can put back (#157).
             revertable = _revertable_anchors(history, detail)
-        except activity_store.StoreUnavailableError:
-            history_unavailable = True  # already logged with a traceback in the store
         # The "wrong match" pencil's Undo (#639), on its newest row only, and only
         # while there is a release to put back. The cheap checks come first: the
         # files are read only for an album with no release and a row to offer.
@@ -9136,7 +9152,9 @@ def _register_routes(app: FastAPI) -> None:
         return _accept_album_write(request, album, "Applying updates", write)
 
     @app.post("/artwork/restore/{album_id}", response_class=HTMLResponse)
-    def restore_artwork(request: Request, album_id: str, event_id: int = Form(...)) -> Response:
+    async def restore_artwork(
+        request: Request, album_id: str, event_id: int = Form(...)
+    ) -> Response:
         """Put back the artwork one tagging replaced (#131).
 
         `event_id` names the history row the change is shown under, not the
@@ -9145,17 +9163,21 @@ def _register_routes(app: FastAPI) -> None:
         trusted from the form. A client cannot ask for arbitrary files or
         digests; it can only name a row of this album's own history.
         """
-        album = _find_album(request, album_id)
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+        album = await jobs.io.run(lambda: _find_album(request, album_id))
         try:
-            plan = _artwork_plan(album, event_id)
+            history = await jobs.store.album_history(album.id, also=album.shared_history_ids)
         except activity_store.StoreUnavailableError:
-            return _flash_response(
-                "Couldn't undo",
-                "this album's history can't be read right now",
-                level=Level.ERROR,
-                tasks_changed=False,
-                album=album,
+            return await jobs.io.run(
+                lambda: _flash_response(
+                    "Couldn't undo",
+                    "this album's history can't be read right now",
+                    level=Level.ERROR,
+                    tasks_changed=False,
+                    album=album,
+                )
             )
+        plan = _artwork_plan(history, event_id)
         if not plan:
             raise HTTPException(
                 status.HTTP_404_NOT_FOUND, "no artwork change to undo on that history entry"
@@ -9189,10 +9211,12 @@ def _register_routes(app: FastAPI) -> None:
                 "Artwork restored", "; ".join(done), Level.WARNING if outcome.stale else Level.INFO
             )
 
-        return _accept_album_write(request, album, "Undoing artwork", write)
+        return await jobs.io.run(
+            lambda: _accept_album_write(request, album, "Undoing artwork", write)
+        )
 
     @app.post("/tags/restore/{album_id}", response_class=HTMLResponse)
-    def restore_tags(request: Request, album_id: str, event_id: int = Form(...)) -> Response:
+    async def restore_tags(request: Request, album_id: str, event_id: int = Form(...)) -> Response:
         """Put back the tags one tagging changed (#157).
 
         `event_id` names the history row the change is shown under, not the
@@ -9202,17 +9226,21 @@ def _register_routes(app: FastAPI) -> None:
         only a row of this album's own history. Same contract as the artwork
         restore beside it.
         """
-        album = _find_album(request, album_id)
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+        album = await jobs.io.run(lambda: _find_album(request, album_id))
         try:
-            plan = _revert_plan(album, event_id)
+            history = await jobs.store.album_history(album.id, also=album.shared_history_ids)
         except activity_store.StoreUnavailableError:
-            return _flash_response(
-                "Couldn't undo",
-                "this album's history can't be read right now",
-                level=Level.ERROR,
-                tasks_changed=False,
-                album=album,
+            return await jobs.io.run(
+                lambda: _flash_response(
+                    "Couldn't undo",
+                    "this album's history can't be read right now",
+                    level=Level.ERROR,
+                    tasks_changed=False,
+                    album=album,
+                )
             )
+        plan = _revert_plan(history, event_id)
         if not plan:
             raise HTTPException(
                 status.HTTP_404_NOT_FOUND, "no tag change to undo on that history entry"
@@ -9235,7 +9263,7 @@ def _register_routes(app: FastAPI) -> None:
             unlinked = _unlink_after_revert(album, outcome)
             return _AlbumOutcome("Tags put back", _revert_detail(outcome, unlinked=unlinked))
 
-        return _accept_album_write(request, album, "Undoing tags", write)
+        return await jobs.io.run(lambda: _accept_album_write(request, album, "Undoing tags", write))
 
     @app.post("/library/{album_id}/redownload", response_class=HTMLResponse)
     @_album_mutation

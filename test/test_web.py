@@ -9551,10 +9551,10 @@ def test_album_page_says_history_unavailable_rather_than_nothing_recorded(client
 
     from harmonist import activity_store
 
-    def boom(*a, **k):
+    async def boom(*a, **k):
         raise activity_store.StoreUnavailableError("nope")
 
-    with mock.patch.object(activity_store, "album_history", boom):
+    with mock.patch.object(client.app.state.scan_runner.jobs.store, "album_history", boom):
         r = client.get(f"/album/{album_id}")
     assert r.status_code == 200  # tracklist and actions don't need the store
     assert "History unavailable" in r.text
