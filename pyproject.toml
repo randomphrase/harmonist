@@ -23,7 +23,7 @@ dev = ["pytest", "pytest-mock", "pytest-xdist==3.8.0", "pytailwindcss", "ruff==0
 # `playwright install chromium webkit` again and update the matching CI image
 # version and digest in .github/workflows/ci.yml.
 # Both extras support their parallel make target when installed independently.
-e2e = ["pytest-playwright==0.10.0", "playwright==1.65.2", "pytest-xdist==3.8.0"]
+e2e = ["pytest-playwright==0.10.0", "playwright==1.65.3", "pytest-xdist==3.8.0"]
 
 [tool.setuptools.packages]
 find = {where = ["src"], include = ["harmonist*"]}
