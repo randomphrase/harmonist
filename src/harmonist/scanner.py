@@ -12,9 +12,10 @@ import os
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from stat import S_ISREG
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 from . import (
     album_files,
@@ -36,6 +37,10 @@ from .models import Album, AlbumState, IncludedPregap, InconsistentTrack, Sideca
 from .sidecar import InvalidSidecarError, UnsupportedSchemaVersionError
 from .sidecar import read as read_sidecar
 
+if TYPE_CHECKING:
+    from .async_workers import Workers
+    from .job_store import JobStore
+
 log = logging.getLogger(__name__)
 
 # A cheap per-album fingerprint: (audio file name+mtime_ns+size tuples, sidecar
@@ -56,7 +61,8 @@ AlbumSignature = tuple[tuple[tuple[str, int, int], ...], int | None, tuple[tuple
 # The third element is the whole `AlbumIO`, not just the tag fields: merging by
 # identity (#197) rebuilds an album from its parts' combined reads, and that needs
 # the cover and the video fields too.
-AlbumCache = dict[Path, tuple[AlbumSignature, Album, "AlbumIO"]]
+CachedDir = tuple[AlbumSignature, Album, "AlbumIO"]
+AlbumCache = dict[Path, CachedDir]
 
 
 def scan(music_dir: Path, *, album_cache: AlbumCache | None = None) -> list[Album]:
@@ -291,6 +297,68 @@ def resolve_dir(
     extra I/O.
     """
     cached = album_cache.get(album_dir) if album_cache is not None else None
+    entry = _read_dir(album_dir, audio_files, video_files, signature, cached)
+    if entry is None or (cached is not None and entry.album is cached[1]):
+        return entry
+    try:
+        album = contributions.warm(entry.album)
+    except Exception as e:
+        # The same per-directory boundary as file preparation: one malformed
+        # provider answer must not prevent the rest of the library being read.
+        _warn_once(album_dir, signature, "error scanning %s: %s", e)
+        return None
+    return _remember_dir(entry, album, signature, cached, album_cache)
+
+
+async def resolve_dir_async(
+    album_dir: Path,
+    audio_files: list[Path],
+    video_files: list[Path],
+    signature: AlbumSignature,
+    album_cache: AlbumCache,
+    *,
+    io: Workers,
+    store: JobStore,
+) -> ScannedDir | None:
+    """Share file preparation with sync scans, then await stored observations.
+
+    Cache only the completed directory. Cancellation during SQL leaves a miss
+    retryable, and a concurrent refresh can replace the cache while we await.
+    """
+    cached = album_cache.get(album_dir)
+    entry = await io.run(partial(_read_dir, album_dir, audio_files, video_files, signature, cached))
+    if entry is None or (cached is not None and entry.album is cached[1]):
+        return entry
+    try:
+        album = await contributions.warm_async(entry.album, store)
+    except Exception as e:
+        # Preserve the synchronous resolver's per-directory failure boundary,
+        # including off-loop diagnostics (which can write to Activity).
+        await io.run(partial(_warn_once, album_dir, signature, "error scanning %s: %s", e))
+        return None
+    return _remember_dir(entry, album, signature, cached, album_cache)
+
+
+def _remember_dir(
+    entry: ScannedDir,
+    album: Album,
+    signature: AlbumSignature,
+    cached: CachedDir | None,
+    album_cache: AlbumCache | None,
+) -> ScannedDir:
+    if album_cache is not None and album_cache.get(album.path) is cached:
+        album_cache[album.path] = (signature, album, entry.io)
+    return ScannedDir(album, entry.files, entry.io)
+
+
+def _read_dir(
+    album_dir: Path,
+    audio_files: list[Path],
+    video_files: list[Path],
+    signature: AlbumSignature,
+    cached: CachedDir | None,
+) -> ScannedDir | None:
+    """The common file/cache resolver; neither async nor sync scans duplicate it."""
     if cached is not None and cached[0] == signature:
         # Nothing changed → cached Album, zero I/O.
         return ScannedDir(cached[1], audio_files, cached[2])
@@ -307,15 +375,12 @@ def resolve_dir(
             audio_bytes=_audio_bytes(signature, audio_files),
         )
         album = build_album(album_dir, audio_files, io, _written_at(signature))
-        album = contributions.warm(album)
     except (InvalidSidecarError, UnsupportedSchemaVersionError) as e:
         _warn_once(album_dir, signature, "skipping %s: %s", e)
         return None
     except Exception as e:
         _warn_once(album_dir, signature, "error scanning %s: %s", e)
         return None
-    if album_cache is not None:
-        album_cache[album_dir] = (signature, album, io)
     return ScannedDir(album, audio_files, io)
 
 

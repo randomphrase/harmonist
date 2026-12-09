@@ -8,6 +8,7 @@ from mutagen.mp4 import MP4
 from harmonist import artist_nfo, artists, scanner
 from harmonist.formats.m4a import ATOM_ALBUM_ARTISTS, ATOM_MB_ALBUM_ARTIST_ID
 from harmonist.web.scan_runner import ScanRunner
+from test.helpers import refresh_changed
 from test.test_artist_image_selection import picture
 from test.test_artist_web import ALICE, BOB, SOLO, artist_client, make_album
 from test.test_nfo_inventory import write_nfo
@@ -79,7 +80,7 @@ def test_unrelated_album_cover_does_not_revisit_nfos(artist_client, monkeypatch)
     read = Mock(wraps=artist_nfo.read)
     monkeypatch.setattr(artist_nfo, "read", read)
     cover = picture(cfg.paths.music_dir / "Together", "cover.jpg")
-    assert runner._refresh_changed({cover})
+    assert refresh_changed(runner, {cover})
     assert read.call_count == 0
 
 
@@ -111,7 +112,7 @@ def test_artist_image_events_resolve_only_affected_images_without_xml_reads(
     resolve = Mock(wraps=artist_nfo.local_image)
     monkeypatch.setattr(artist_nfo, "read", read)
     monkeypatch.setattr(artist_nfo, "local_image", resolve)
-    assert runner._refresh_changed({destination})
+    assert refresh_changed(runner, {destination})
     assert runner.nfo_inventory().image_for(ALICE) == destination
     assert runner.nfo_inventory().image_url(ALICE) != before
     read.assert_not_called()
@@ -125,23 +126,23 @@ def test_image_creation_removal_priority_and_nfo_source_changes(tmp_path, monkey
     runner.refresh_now()
     assert runner.nfo_inventory().image_for(ALICE) == fallback
     preferred = picture(nfo.parent, "preferred.png")
-    assert runner._refresh_changed({preferred})
+    assert refresh_changed(runner, {preferred})
     assert runner.nfo_inventory().image_for(ALICE) == preferred
     preferred.unlink()
-    assert runner._refresh_changed({preferred})
+    assert refresh_changed(runner, {preferred})
     assert runner.nfo_inventory().image_for(ALICE) == fallback
     higher = picture(nfo.parent, "artist.jpg")
-    assert runner._refresh_changed({higher})
+    assert refresh_changed(runner, {higher})
     assert runner.nfo_inventory().image_for(ALICE) == higher
     replacement = picture(nfo.parent, "other.png")
     thumb(tmp_path, "metadata", ALICE, "other.png")
-    assert runner._refresh_changed({nfo})
+    assert refresh_changed(runner, {nfo})
     read = Mock(side_effect=AssertionError("picture events must use the current NFO snapshot"))
     monkeypatch.setattr(artist_nfo, "read", read)
-    assert runner._refresh_changed({higher})
+    assert refresh_changed(runner, {higher})
     assert runner.nfo_inventory().image_for(ALICE) == replacement
     replacement.write_bytes(b"new portrait")
-    assert runner._refresh_changed({replacement})
+    assert refresh_changed(runner, {replacement})
     assert runner.nfo_inventory().image_for(ALICE) == replacement
 
 
@@ -158,7 +159,7 @@ def test_album_cover_referenced_by_thumb_updates_conditional_image(artist_client
     cover.write_bytes(b"updated referenced album cover")
     read = Mock(side_effect=AssertionError("cover.jpg may update art without re-reading NFOs"))
     monkeypatch.setattr(artist_nfo, "read", read)
-    assert runner._refresh_changed({cover})
+    assert refresh_changed(runner, {cover})
     second = client.get(f"/artist/{ALICE}/image", headers={"If-None-Match": first.headers["etag"]})
     assert second.status_code == 200 and second.content == cover.read_bytes()
     assert second.headers["etag"] != first.headers["etag"]
@@ -176,7 +177,7 @@ def test_image_refresh_preserves_conflicts_and_does_not_walk(tmp_path, monkeypat
         Mock(side_effect=AssertionError("image-only refresh must not walk")),
     )
     image.write_bytes(b"new picture")
-    assert runner._refresh_changed({image})
+    assert refresh_changed(runner, {image})
     result = runner.nfo_inventory().for_artist(ALICE)
     assert result.profile is None and set(result.candidates) == {one, two}
 
@@ -203,7 +204,7 @@ def test_selective_image_refresh_cannot_overwrite_newer_folder_evidence(tmp_path
         return result
 
     monkeypatch.setattr(artist_nfo.Inventory, "refresh_images", refresh)
-    runner._refresh_changed({image})
+    refresh_changed(runner, {image})
     assert runner.nfo_inventory().image_for(ALICE) is None
 
 
@@ -221,11 +222,11 @@ def test_picture_permission_error_and_recovery_preserve_text_and_diagnostics(tmp
 
     with monkeypatch.context() as patch:
         patch.setattr(artist_nfo, "_present", denied)
-        assert runner._refresh_changed({image})
+        assert refresh_changed(runner, {image})
     profile = runner.nfo_inventory().for_artist(ALICE).profile
     assert profile is not None and profile.mbid == ALICE
     assert runner.nfo_inventory().image_errors
-    assert runner._refresh_changed({image})
+    assert refresh_changed(runner, {image})
     assert runner.nfo_inventory().image_for(ALICE) == image
     assert not runner.nfo_inventory().image_errors
 
@@ -245,7 +246,7 @@ def test_symlink_retarget_and_library_root_alias_are_invalidated(tmp_path):
     assert runner.nfo_inventory().image_for(ALICE) == first
     link.unlink()
     link.symlink_to(second)
-    assert runner._refresh_changed({alias / "pictures" / "link.png"})
+    assert refresh_changed(runner, {alias / "pictures" / "link.png"})
     assert runner.nfo_inventory().image_for(ALICE) == second
     assert nfo.exists()
 
@@ -254,4 +255,4 @@ def test_image_in_an_unseen_directory_still_requests_a_full_scan(tmp_path):
     runner = ScanRunner(tmp_path)
     runner.refresh_now()
     image = picture(tmp_path / "new-directory", "cover.jpg")
-    assert not runner._refresh_changed({image})
+    assert not refresh_changed(runner, {image})

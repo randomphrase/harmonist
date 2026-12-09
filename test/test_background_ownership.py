@@ -223,11 +223,6 @@ def test_lifespan_drains_tag_history_audit_and_inventory(cfg, monkeypatch, cance
         record = activity_store.record_tag_changes
         stop = runner.jobs.stop
         wait_idle = runner.jobs.wait_idle
-        close_scan = runner.close
-
-        async def close_scanner():
-            await close_scan()
-            finished.set()
 
         async def waiting():
             draining.set()
@@ -244,6 +239,12 @@ def test_lifespan_drains_tag_history_audit_and_inventory(cfg, monkeypatch, cance
 
         lifespan = app.router.lifespan_context(app)
         await lifespan.__aenter__()
+        close_provider = app.state.musicbrainz.close
+
+        async def close_providers():
+            await close_provider()
+            finished.set()
+
         closing = None
         try:
             await asyncio.wait_for(runner._task, 5)
@@ -264,7 +265,7 @@ def test_lifespan_drains_tag_history_audit_and_inventory(cfg, monkeypatch, cance
             await asyncio.wait_for(at_history.wait(), 5)
             assert _catalogue_number(album) == "WARPCD-999"
             monkeypatch.setattr(runner.jobs, "wait_idle", waiting)
-            monkeypatch.setattr(runner, "close", close_scanner)
+            monkeypatch.setattr(app.state.musicbrainz, "close", close_providers)
             closing = asyncio.create_task(lifespan.__aexit__(None, None, None))
             await asyncio.wait_for(stopping.wait(), 5)
             await asyncio.wait_for(draining.wait(), 5)

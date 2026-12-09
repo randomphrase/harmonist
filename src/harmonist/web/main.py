@@ -1185,15 +1185,18 @@ def create_app(
                     await _app.state.artist_work.close()
                 finally:
                     try:
-                        await scan_runner.jobs.close()
+                        await scan_runner.jobs.drain()
                     finally:
                         try:
                             await scan_runner.close()
                         finally:
                             try:
-                                await cover_archive.close()
+                                await scan_runner.jobs.close()
                             finally:
-                                await musicbrainz.close()
+                                try:
+                                    await cover_archive.close()
+                                finally:
+                                    await musicbrainz.close()
 
             # Keep the whole completion alive if the lifespan's waiter is
             # cancelled. In particular, scanner disposal follows write history

@@ -181,7 +181,7 @@ def test_a_scan_counts_artists_as_it_goes_and_ends_on_the_artists_total(tmp_path
     runner = ScanRunner(music)
     # Hold the walk as it starts reading the second album.
     entered, release = threading.Event(), threading.Event()
-    resolve = scanner.resolve_dir
+    resolve = scanner._read_dir
     calls = 0
 
     def held(*args, **kwargs):
@@ -192,7 +192,7 @@ def test_a_scan_counts_artists_as_it_goes_and_ends_on_the_artists_total(tmp_path
             release.wait(5)
         return resolve(*args, **kwargs)
 
-    monkeypatch.setattr(scanner, "resolve_dir", held)
+    monkeypatch.setattr(scanner, "_read_dir", held)
 
     async def go() -> None:
         runner.attach_loop()

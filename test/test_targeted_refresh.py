@@ -265,8 +265,17 @@ def test_unreadable_watcher_refresh_requests_full_scan(tmp_path, monkeypatch, ca
     def unreadable(*args):
         raise OSError("stale mount")
 
-    monkeypatch.setattr(scanner, "read_dir", unreadable)
-    assert not runner._refresh_changed({album_dir / "01 Track.m4a"})
+    async def run():
+        runner.attach_loop()
+        try:
+            await _finish(runner)
+            monkeypatch.setattr(scanner, "read_dir", unreadable)
+            assert not await runner._refresh_changed({album_dir / "01 Track.m4a"})
+        finally:
+            await runner.close()
+            await runner.jobs.close()
+
+    asyncio.run(run())
     assert len(runner.albums()) == 1
     assert "stale mount" in caplog.text
 
@@ -277,7 +286,7 @@ def test_full_scan_cannot_overwrite_a_more_recent_album_refresh(tmp_path, monkey
     runner = ScanRunner(tmp_path)
     waiting = threading.Event()
     resume = threading.Event()
-    original = scanner.resolve_dir
+    original = scanner._read_dir
     original_walk = scanner.iter_album_dirs
 
     def ordered_walk(root, **kwargs):
@@ -292,7 +301,7 @@ def test_full_scan_cannot_overwrite_a_more_recent_album_refresh(tmp_path, monkey
     async def run():
         runner.attach_loop()
         await _finish(runner)
-        monkeypatch.setattr(scanner, "resolve_dir", resolve)
+        monkeypatch.setattr(scanner, "_read_dir", resolve)
         monkeypatch.setattr(scanner, "iter_album_dirs", ordered_walk)
         runner._kick_quiet()
         try:

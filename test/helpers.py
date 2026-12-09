@@ -31,6 +31,27 @@ def finish_writes(app: Any) -> None:
     asyncio.run(app.state.scan_runner.jobs.wait_idle())
 
 
+def refresh_changed(runner: Any, paths: set[Path]) -> bool:
+    """Exercise async watcher routing against a synchronously seeded snapshot.
+
+    These fixtures intentionally have no full-scan task: their assertions count
+    targeted file reads. Supply only its bounded worker for this operation.
+    """
+    from harmonist.async_workers import Workers
+
+    async def run() -> bool:
+        assert runner._io is None
+        io = Workers(1, "test-scan-refresh")
+        runner._io = io
+        try:
+            return bool(await runner._refresh_changed(paths))
+        finally:
+            await io.close()
+            runner._io = None
+
+    return asyncio.run(run())
+
+
 def run_album_pass[T](fn: Callable[..., Coroutine[Any, Any, T]], *args: Any, **kwargs: Any) -> T:
     """Run a domain pass with bounded file workers and drain them before return."""
     from harmonist.async_workers import Workers

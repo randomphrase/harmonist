@@ -349,15 +349,24 @@ class Jobs:
         await self._shutdown.wait(self._close)
 
     async def _close(self) -> None:
+        await self.drain()
+        await self.write_io.close()
+        await self.store.close()
+        await self.io.close()
+        self._pool.shutdown(wait=False)
+
+    async def drain(self) -> None:
+        """Finish accepted jobs/writes while retaining their shared resources.
+
+        The scanner can owe a final publication after this drain. Its cache
+        preparation must finish before close() disposes of storage.
+        """
+        self.stop()
         await self.wait_idle()
         # Synchronous routes run on Starlette's workers, outside these pools.
         # Their accepted writes still own audit/history and publication, so
         # application resources must outlive those reservations as well.
         await asyncio.to_thread(self.writes.wait_idle)
-        await self.write_io.close()
-        await self.store.close()
-        await self.io.close()
-        self._pool.shutdown(wait=False)
 
     async def wait_idle(self) -> None:
         """Wait for admitted jobs and their coalesced work to finish."""

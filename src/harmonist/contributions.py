@@ -565,6 +565,17 @@ def warm(album: Album) -> Album:
     return album
 
 
+async def warm_async(album: Album, store: JobStore) -> Album:
+    """Rebuild eligible scan observations from owned storage, never the network."""
+    if not assess(album).eligible:
+        return album
+    assert album.sidecar is not None and album.sidecar.mb_release_id is not None
+    snapshot = await mb_cache.stored_release_snapshot_async(album.sidecar.mb_release_id, store)
+    if snapshot is None:
+        return album
+    return await observe_async(album, snapshot.payload, snapshot.fetched_at, store)
+
+
 def media_fit(release: Release, rip: bool) -> bool | None:
     """Whether a release's media fit the files: digital only for a download,
     anything physical for a CD rip (#633). None when a medium MusicBrainz hasn't

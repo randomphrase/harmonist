@@ -5,6 +5,7 @@ from unittest.mock import Mock
 
 from harmonist import artist_nfo, formats, scanner
 from harmonist.web.scan_runner import ScanRunner
+from test.helpers import refresh_changed
 from test.test_artist_web import ALICE, BOB, artist_client
 from test.test_scan_runner import _album
 
@@ -78,17 +79,17 @@ def test_targeted_nfo_events_change_the_inventory_without_walking_or_reading_aud
     original = path.stat()
     write_nfo(tmp_path, "metadata", ALICE, "Other")
     os.utime(path, ns=(original.st_atime_ns, original.st_mtime_ns))
-    assert runner._refresh_changed({path})
+    assert refresh_changed(runner, {path})
     assert runner.nfo_inventory().for_artist(ALICE).profile.name == "Other"
     assert runner.status()["seq"] == seq + 1
-    assert runner._refresh_changed({path})
+    assert refresh_changed(runner, {path})
     assert runner.status()["seq"] == seq + 1
     path.write_text("<artist>")
-    assert runner._refresh_changed({path})
+    assert refresh_changed(runner, {path})
     assert runner.nfo_inventory().errors
     assert runner.nfo_inventory().for_artist(ALICE).profile is None
     path.unlink()
-    assert runner._refresh_changed({path})
+    assert refresh_changed(runner, {path})
     assert runner.nfo_inventory().paths == ()
     assert runner.nfo_inventory().errors == ()
     no_walk.assert_not_called()

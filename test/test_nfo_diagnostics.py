@@ -9,6 +9,7 @@ import pytest
 
 from harmonist import activity, activity_store, artist_nfo, scanner
 from harmonist.web.scan_runner import ScanRunner
+from test.helpers import refresh_changed
 from test.test_artist_web import ALICE, artist_client
 from test.test_nfo_inventory import write_nfo
 
@@ -124,13 +125,13 @@ def test_targeted_events_and_full_scans_share_failure_and_recovery(tmp_path, cap
     runner.refresh_now()
     path.write_text("<artist>")
     for _ in range(2):
-        assert runner._refresh_changed({path})
+        assert refresh_changed(runner, {path})
     runner.refresh_now()
     assert len(errors(caplog)) == 1
     write_nfo(tmp_path, "metadata", ALICE)
-    runner._refresh_changed({path})
+    refresh_changed(runner, {path})
     path.write_text("<artist>")
-    runner._refresh_changed({path})
+    refresh_changed(runner, {path})
     assert len(errors(caplog)) == 2
 
 

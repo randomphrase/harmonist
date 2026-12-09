@@ -9,6 +9,7 @@ from mutagen.mp4 import MP4
 from harmonist import artist_nfo, formats, scanner
 from harmonist.formats.m4a import ATOM_ALBUM_ARTISTS, ATOM_MB_ALBUM_ARTIST_ID
 from harmonist.web.scan_runner import ScanRunner
+from test.helpers import refresh_changed
 from test.test_artist_web import ALICE, BOB, RELEASE, SOLO, make_album
 from test.test_nfo_inventory import write_nfo
 
@@ -102,13 +103,13 @@ def test_profile_picture_updates_without_changing_the_cached_nfo(tmp_path, monke
     image = picture(nfo.parent, "artist.png")
     no_parse = Mock(side_effect=AssertionError("unchanged XML must not be parsed again"))
     monkeypatch.setattr(artist_nfo.ET, "fromstring", no_parse)
-    runner._refresh_changed({image})
+    refresh_changed(runner, {image})
     assert runner.nfo_inventory().for_artist(ALICE).profile.image_path == image
     seq = runner.status()["seq"]
-    runner._refresh_changed({image})
+    refresh_changed(runner, {image})
     assert runner.status()["seq"] == seq
     image.unlink()
-    runner._refresh_changed({image})
+    refresh_changed(runner, {image})
     assert runner.nfo_inventory().for_artist(ALICE).profile.image_path is None
     assert (nfo.read_bytes(), nfo.stat().st_mtime_ns) == before
     no_parse.assert_not_called()
@@ -208,7 +209,7 @@ def test_retagging_updates_folder_picture_evidence_without_a_full_walk(tmp_path,
     reads = Mock(wraps=formats.read_scan_fields)
     monkeypatch.setattr(scanner, "iter_album_dirs", no_walk)
     monkeypatch.setattr(formats, "read_scan_fields", reads)
-    assert runner._refresh_changed({track})
+    assert refresh_changed(runner, {track})
     assert runner.nfo_inventory().image_for(ALICE) is None
     assert reads.call_count == 1
 

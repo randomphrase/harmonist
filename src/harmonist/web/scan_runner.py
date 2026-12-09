@@ -9,9 +9,9 @@ true async fs walk in Python — so it runs on a single dedicated worker thread
 and the loop awaits it one directory at a time. Request handlers interleave
 freely between those awaits, and no read, however slow, stalls the loop.
 
-Each directory is resolved by `scanner.resolve_dir` — the SAME function the
-synchronous `scanner.scan` uses. That is deliberate and load-bearing: this
-module used to inline its body, the two drifted, and the background scan quietly
+Each directory shares `scanner`'s file resolver with synchronous scans, then
+awaits contribution observations from owned SQLite storage. This module used to
+inline the resolver's body, the two drifted, and the background scan quietly
 stopped stamping the timestamp external-re-tag detection is built on (#230).
 
 The runner is "engaged" once `attach_loop()` runs (from the FastAPI lifespan).
@@ -171,11 +171,10 @@ class ScanRunner:
         # no parallel-I/O concurrency, and the loop awaits each hand-off, so the
         # two threads are never inside the resolver at once.
         #
-        # The mtime cache is the one piece of mutable state the worker touches:
-        # `scanner.resolve_dir` reads and writes it there. That is the same
-        # sharing `scan_now` already relies on from FastAPI's threadpool — a
-        # dict, GIL-atomic per entry, worst case a redundant re-read of one
-        # album. The snapshot and the status stay loop-thread-only.
+        # The mtime cache is shared with synchronous scan/refresh workers.
+        # Async resolution remembers a directory only after its stored evidence
+        # is read, and only if another resolver has not replaced that cache entry.
+        # Snapshot publication has its own guards against intervening refreshes.
         self._io: Workers | None = None
         self._shutdown = Shutdown("library scan")
 
@@ -489,11 +488,52 @@ class ScanRunner:
         after a mutation or watcher event. Return whether every directory could
         be refreshed; a false result lets mutation callers request a full scan.
         """
-        known = {e.album.path for e in self._scanned}
-        if not known:
-            return False
-        complete = True
+        baseline = self._scanned
+        contents, complete = self._refresh_inputs(dirs, baseline, notify=notify)
+        fresh = {
+            d: scanner.resolve_dir(d, c.files, c.videos, c.signature, self._cache) if c else None
+            for d, c in contents.items()
+        }
+        self._publish_refresh(fresh, baseline, notify=notify)
+        return complete
+
+    async def refresh_album_async(self, dirs: Sequence[Path], *, notify: bool = False) -> bool:
+        """The scan owner's targeted refresh, with SQL outside the file worker."""
+        io = self._io
+        assert io is not None
+        baseline = self._scanned
+        contents, complete = await io.run(
+            partial(self._refresh_inputs, dirs, baseline, notify=notify)
+        )
         fresh: dict[Path, scanner.ScannedDir | None] = {}
+        for d, c in contents.items():
+            fresh[d] = (
+                await self.jobs.read(
+                    partial(
+                        scanner.resolve_dir_async,
+                        d,
+                        c.files,
+                        c.videos,
+                        c.signature,
+                        self._cache,
+                        io=io,
+                        store=self.jobs.store,
+                    )
+                )
+                if c
+                else None
+            )
+        await io.run(partial(self._publish_refresh, fresh, baseline, notify=notify))
+        return complete
+
+    def _refresh_inputs(
+        self, dirs: Sequence[Path], baseline: list[scanner.ScannedDir], *, notify: bool
+    ) -> tuple[dict[Path, scanner.DirContents | None], bool]:
+        known = {e.album.path for e in baseline}
+        if not known:
+            return {}, False
+        complete = True
+        fresh: dict[Path, scanner.DirContents | None] = {}
         for d in dirs:
             if d not in known:
                 # Only ever REPLACES entries the last scan produced. Reading a
@@ -514,18 +554,23 @@ class ScanRunner:
                     log.warning("Could not refresh %s; requesting a full scan: %s", d, e)
                 complete = False
                 continue  # leave the existing entry alone
-            if contents is None:
-                fresh[d] = None  # readable, but no audio left in it
-                continue
-            fresh[d] = scanner.resolve_dir(
-                d, contents.files, contents.videos, contents.signature, self._cache
-            )
+            fresh[d] = contents  # None: readable, but no audio left in it
+        return fresh, complete
+
+    def _publish_refresh(
+        self,
+        fresh: dict[Path, scanner.ScannedDir | None],
+        baseline: list[scanner.ScannedDir],
+        *,
+        notify: bool,
+    ) -> None:
         if not fresh:
-            return complete
+            return
+        previous = {e.album.path: e for e in baseline}
         with self._snapshot_lock:
             entries: list[scanner.ScannedDir] = []
             for entry in self._scanned:
-                if entry.album.path not in fresh:
+                if entry.album.path not in fresh or entry is not previous.get(entry.album.path):
                     entries.append(entry)
                     continue
                 replacement = fresh[entry.album.path]
@@ -542,7 +587,6 @@ class ScanRunner:
                     self._status.seq = self._scan_seq
         artist_nfo.report_failures(failures)
         self._report_rebuilt(rebuilt)
-        return complete
 
     def refresh_nfo(self, path: Path) -> None:
         """Read again an artist NFO Harmonist has just written (#981), so the
@@ -555,15 +599,31 @@ class ScanRunner:
         else:
             self.request_scan()
 
-    def _refresh_changed(self, paths: set[Path]) -> bool:
+    async def _refresh_changed(self, paths: set[Path]) -> bool:
         """Refresh known file parents; uncertain directory changes need a walk."""
+        io = self._io
+        assert io is not None
+        remaining = await io.run(partial(self._changed_album_paths, paths))
+        if remaining is None:
+            return False
+        if not remaining:
+            return True
+        complete = await self.refresh_album_async(
+            sorted({p.parent for p in remaining}), notify=True
+        )
+        if complete and any(formats.is_supported(p) for p in remaining):
+            # Reuse the new tag snapshot; do not reopen audio for NFO context.
+            await io.run(partial(self._refresh_nfos, set()))
+        return complete
+
+    def _changed_album_paths(self, paths: set[Path]) -> set[Path] | None:
         # An NFO write's temporary file, or its picture's, sits in an artist's
         # folder, usually no album's, so it would read as a change of layout.
         # The NFO's or the picture's own path says everything it could.
         paths = {p for p in paths if not nfo_writer.is_temporary(p)}
         nfo_paths = {p for p in paths if p.name.lower() == "artist.nfo"}
         if any(p.is_dir() for p in paths):
-            return False  # New directory layout needs the collector's full walk.
+            return None  # New directory layout needs the collector's full walk.
         images = {p for p in paths if p.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"}}
         known = {entry.album.path for entry in self._scanned}
         if (nfo_paths or images) and self._completed_once and not self._nfos.walk_errors:
@@ -575,18 +635,13 @@ class ScanRunner:
                 p for p in images if p.parent not in known and p.parent in self._nfos.walked_dirs
             }
             if not paths:
-                return True
+                return set()
         dirs = {path.parent for path in paths}
         if not self._completed_once or not dirs <= known:
-            return False
+            return None
         if any(path.is_dir() or path in known for path in paths):
-            return False
-        complete = self.refresh_album(sorted(dirs), notify=True)
-        if complete and any(formats.is_supported(p) for p in paths):
-            # Re-tagging can change whether a generic folder image belongs to
-            # an artist. Reuse the new tag snapshot; do not reopen audio here.
-            self._refresh_nfos(set())
-        return complete
+            return None
+        return paths
 
     def _refresh_nfos(self, paths: set[Path], *, images: set[Path] | None = None) -> None:
         with self._snapshot_lock:
@@ -846,9 +901,11 @@ class ScanRunner:
                 if full_scan:
                     await self._scan_once(visible=visible)
                 else:
-                    refreshed = await io.run(partial(self._refresh_changed, paths))
+                    refreshed = await self._refresh_changed(paths)
                     if not refreshed:
                         self._kick()
+            except background.Stopped:
+                return  # Application shutdown cancelled obsolete scan preparation.
             except Exception as e:  # never let the task die silently
                 await io.run(partial(log.error, "library scan failed", exc_info=e))
                 self._status.state = "idle"
@@ -901,16 +958,20 @@ class ScanRunner:
                 "tuple[Path, list[Path], list[Path], scanner.AlbumSignature]", item
             )
             status.dirs_scanned += 1
-            # The SAME resolver the synchronous scan uses — cache lookup, tag
-            # reuse and build in one call, on the worker thread. Inlining its
-            # body here instead let the two drift, and the background scan
-            # silently stopped stamping `files_written_at`, which is the whole
-            # of external-re-tag detection (#230). One resolver, no drift.
-            # It swallows a bad album itself (logging it) and returns None, so
-            # one unreadable directory still can't abort the scan.
-            entry = await io.run(
-                partial(scanner.resolve_dir, album_dir, files, videos, signature, self._cache)
+            # Share file preparation with synchronous scans (#230), then await
+            # SQLite without occupying the file worker. An owed final scan is
+            # completion: new-work admission has stopped, storage is still alive.
+            resolve = partial(
+                scanner.resolve_dir_async,
+                album_dir,
+                files,
+                videos,
+                signature,
+                self._cache,
+                io=io,
+                store=self.jobs.store,
             )
+            entry = await resolve() if finishing else await self.jobs.read(resolve)
             if entry is not None:
                 scanned.append(entry)
                 status.albums_found = len(scanned)
