@@ -357,7 +357,7 @@ def stale_cache_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str
     are written (#387).
 
     A zero TTL means "never serve a stored answer without asking again", which
-    is the state an album read yesterday is in — `mb_cache.due` is true either
+    is the state an album read yesterday is in — its answer is due again either
     way. Reaching it by config rather than by backdating a row keeps the test out
     of the server's database, and makes EVERY album on this server a case rather
     than one prepared album.

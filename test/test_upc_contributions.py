@@ -410,7 +410,7 @@ def test_reviewed_replacement_and_undo_preserve_original_upc(upc_library, monkey
     assert before == {p: p.read_bytes() for p in before}
     assert fetch.call_count == 1
     monkeypatch.setattr(mb_cache, "_ttl", timedelta(0))
-    assert mb_cache.due("digital")
+    assert mb_cache.release_answer_due(mb_cache.stored_release_snapshot("digital"))
     fetch.side_effect = AssertionError("reviewed writes and undo must not fetch")
     applied = client.post(f"/confirm/{MBID}/accept?{query}", data=fields)
     assert "confirmation-applied" in applied.headers.get("HX-Trigger", "")

@@ -19,7 +19,7 @@ from . import (
     mb_lookup,
     sidecar,
 )
-from .models import Album, ArtworkWatch, Sidecar
+from .models import Album, ArtworkWatch, Release, Sidecar
 
 
 @dataclass(frozen=True)
@@ -41,7 +41,10 @@ def active(sc: Sidecar | None) -> ArtworkWatch | None:
 
 
 def sources(mbid: str) -> tuple[tuple[str, str], ...]:
-    release = mb_cache.stored_release(mbid)
+    return _sources(mbid, mb_cache.stored_release(mbid))
+
+
+def _sources(mbid: str, release: Release | None) -> tuple[tuple[str, str], ...]:
     group = (release.get("release-group") or {}).get("id") if release else None
     return (("release", mbid),) + ((("release-group", group),) if isinstance(group, str) else ())
 
@@ -63,12 +66,12 @@ def check(mbid: str, *, fresh: bool = False) -> None:
 
 
 async def check_async(mbid: str, archive: caa_async.Archive) -> None:
-    scope = await archive.jobs.io.run(partial(sources, mbid))
+    scope = _sources(mbid, await mb_cache.stored_release_async(mbid, archive.jobs.store))
     if len(scope) < 2:
         release = await archive.jobs.read(
             partial(mb_cache.fetch_release_async, mbid, archive.jobs.store, max_age=mb_cache.FRESH)
         )
-        scope = await archive.jobs.io.run(partial(sources, mbid))
+        scope = _sources(mbid, await mb_cache.stored_release_async(mbid, archive.jobs.store))
         if release.get("id") != mbid or len(scope) < 2:
             raise mb_lookup.MBError("The watched release or its group changed; refresh its match.")
     for kind, key in scope:

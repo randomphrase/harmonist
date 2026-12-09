@@ -45,12 +45,12 @@ it would leave a review the user could no longer be shown the basis for.
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from . import activity_store, background, library_titles, mb_lookup, timing
+from . import activity_store, album_writes, background, library_titles, mb_lookup, timing
 from .artist_store import ArtistRead, ArtistStore
 from .job_store import JobStore
 from .models import Release
@@ -173,9 +173,12 @@ def fetch_release(mbid: str, *, max_age: timedelta | None = None) -> Release:
     """
     age = _ttl if max_age is None else max_age
     if age > FRESH and (jobs := background.current()) is not None:
-        return jobs.sync(lambda: fetch_release_async(mbid, jobs.store, max_age=age))
+        return jobs.sync(
+            lambda: fetch_release_async(mbid, jobs.store, max_age=age),
+            completing=album_writes.executing(),
+        )
     inc = _key(mb_lookup.RELEASE_INCLUDES)
-    cached = activity_store.cached_release(mbid, inc)
+    cached = activity_store.cached_release(mbid, inc) if age > FRESH else None
     if cached is not None and _fresh(cached, _ttl if max_age is None else max_age):
         library_titles.observe(cached.payload)
         return cached.payload
@@ -190,6 +193,23 @@ def fetch_release(mbid: str, *, max_age: timedelta | None = None) -> Release:
     return release
 
 
+def _stored(mbid: str, inc: str) -> activity_store.CachedRelease | None:
+    """Join owned SQL at a blocking file boundary; CLI callers stay synchronous.
+
+    Never reuse a page's evidence here: reviewed writes and assessment publication
+    must see cache changes that happened while files were being read. An accepted
+    write or owned background observation retains this read through shutdown,
+    just like its recording completion.
+    Application-loop callers await the store directly instead.
+    """
+    if (jobs := background.current()) is not None:
+        return jobs.sync(
+            lambda: jobs.store.cached_release(mbid, inc),
+            completing=album_writes.executing() or jobs.owns_current_job(),
+        )
+    return activity_store.cached_release(mbid, inc)
+
+
 def stored_release(mbid: str) -> Release | None:
     """What MusicBrainz last said about `mbid`, or None if we never asked.
 
@@ -202,17 +222,13 @@ def stored_release(mbid: str) -> Release | None:
     and will spend a request to do it. This answers "have we got one already",
     and a None is an answer rather than a reason to go and ask.
     """
-    cached = activity_store.cached_release(mbid, _key(mb_lookup.RELEASE_INCLUDES))
-    if cached is not None:
-        library_titles.observe(cached.payload)
+    cached = stored_release_snapshot(mbid)
     return cached.payload if cached is not None else None
 
 
 async def stored_release_async(mbid: str, store: JobStore) -> Release | None:
     """The stored baseline, whatever its age, without borrowing a file worker."""
-    cached = await store.cached_release(mbid, _key(mb_lookup.RELEASE_INCLUDES))
-    if cached is not None:
-        library_titles.observe(cached.payload)
+    cached = await stored_release_snapshot_async(mbid, store)
     return cached.payload if cached is not None else None
 
 
@@ -222,26 +238,34 @@ def stored_release_snapshot(mbid: str) -> activity_store.CachedRelease | None:
     Contribution warm-up needs both; two separate reads can pair a payload with
     the timestamp of a concurrent refresh, as well as parsing it twice per album.
     """
-    cached = activity_store.cached_release(mbid, _key(mb_lookup.RELEASE_INCLUDES))
+    cached = _stored(mbid, _key(mb_lookup.RELEASE_INCLUDES))
     if cached is not None:
         library_titles.observe(cached.payload)
     return cached
 
 
-def due(mbid: str) -> bool:
-    """Whether this release is worth asking MusicBrainz about again.
+async def stored_release_snapshot_async(
+    mbid: str, store: JobStore
+) -> activity_store.CachedRelease | None:
+    """Read the payload and the date shown beside it together, without HTTP."""
+    cached = await store.cached_release(mbid, _key(mb_lookup.RELEASE_INCLUDES))
+    if cached is not None:
+        library_titles.observe(cached.payload)
+    return cached
 
-    The question `stored_release` leaves open. A caller that renders the stored
-    payload has to decide, *without spending a request*, whether to go on and ask
-    for a newer one — which is why this is a question of its own rather than a
-    side effect of `fetch_release`. The album page asks it to decide whether to
-    send the out-of-band refresh behind a stale comparison (#387).
 
-    True when nothing is stored, because "we have never asked" is the clearest
-    case of all for asking. The same shape as `caa_cache.due`, for the other
-    service an album page reads about a release.
-    """
-    cached = activity_store.cached_release(mbid, _key(mb_lookup.RELEASE_INCLUDES))
+async def stored_releases_async(
+    mbids: Iterable[str], store: JobStore
+) -> dict[str, activity_store.CachedRelease]:
+    """One page's selected releases, deduplicated and read in bounded batches."""
+    found = await store.cached_releases(mbids, _key(mb_lookup.RELEASE_INCLUDES))
+    for cached in found.values():
+        library_titles.observe(cached.payload)
+    return found
+
+
+def release_answer_due(cached: activity_store.CachedRelease | None) -> bool:
+    """Freshness of the answer a page actually renders, with no second read."""
     return cached is None or not _fresh(cached, _ttl)
 
 
@@ -254,9 +278,12 @@ def fetch_release_urls(mbid: str, *, max_age: timedelta | None = None) -> list[s
     """
     age = _ttl if max_age is None else max_age
     if age > FRESH and (jobs := background.current()) is not None:
-        return jobs.sync(lambda: _fetch_release_urls_async(mbid, jobs.store, age))
+        return jobs.sync(
+            lambda: _fetch_release_urls_async(mbid, jobs.store, age),
+            completing=album_writes.executing(),
+        )
     inc = _key(mb_lookup.RELEASE_URL_INCLUDES)
-    cached = activity_store.cached_release(mbid, inc)
+    cached = activity_store.cached_release(mbid, inc) if age > FRESH else None
     if cached is not None and _fresh(cached, _ttl if max_age is None else max_age):
         return _urls_of(cached.payload)
     urls = mb_lookup.fetch_release_urls(mbid)
@@ -290,7 +317,7 @@ def stored_release_urls(mbid: str) -> list[str]:
     No stored answer means no known URLs; tag-time recovery can still use the
     file's own Bandcamp comment. Continuing a review must not fetch them.
     """
-    cached = activity_store.cached_release(mbid, _key(mb_lookup.RELEASE_URL_INCLUDES))
+    cached = _stored(mbid, _key(mb_lookup.RELEASE_URL_INCLUDES))
     return _urls_of(cached.payload) if cached is not None else []
 
 
@@ -346,7 +373,18 @@ async def fetch_release_group_editions_async(
 
 def stored_release_group_editions(release_group_mbid: str) -> tuple[list[Release], int] | None:
     """The last stored browse of a release group; never fetches."""
-    cached = activity_store.cached_release(release_group_mbid, _group_key())
+    cached = _stored(release_group_mbid, _group_key())
+    return _editions(cached)
+
+
+async def stored_release_group_editions_async(
+    release_group_mbid: str, store: JobStore
+) -> tuple[list[Release], int] | None:
+    """Await the stored browse without making a provider request."""
+    return _editions(await store.cached_release(release_group_mbid, _group_key()))
+
+
+def _editions(cached: activity_store.CachedRelease | None) -> tuple[list[Release], int] | None:
     if cached is None:
         return None
     releases = list(cached.payload.get("release-list") or [])
@@ -430,7 +468,7 @@ def fetched_at(mbid: str) -> datetime | None:
     comparison honest, since a user looking at a diff needs to know whether an
     edit they just made upstream is in it.
     """
-    cached = activity_store.cached_release(mbid, _key(mb_lookup.RELEASE_INCLUDES))
+    cached = _stored(mbid, _key(mb_lookup.RELEASE_INCLUDES))
     return None if cached is None else cached.fetched_at
 
 

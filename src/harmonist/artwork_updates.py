@@ -663,7 +663,7 @@ async def sweep(
         # Judged before anything this check learns reaches the plan, so the
         # digest names only albums whose update this check itself found.
         before = await io.run(partial(_before, mbid, groups[mbid], routing))
-        release = await io.run(partial(mb_cache.stored_release, mbid))
+        release = await mb_cache.stored_release_async(mbid, archive.jobs.store)
         group = (release.get("release-group") or {}).get("id") if release else None
         try:
             if any(artwork_watch.active(a.sidecar) for a in groups[mbid]):

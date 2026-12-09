@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -330,6 +330,38 @@ class JobStore:
                 extra=_LOG_ONLY,
             )
             return None
+
+    async def cached_releases(
+        self, mbids: Iterable[str], inc: str
+    ) -> dict[str, activity_store.CachedRelease]:
+        """Read selected cache rows under one admission, never the whole library."""
+        wanted = sorted(set(mbids))
+        if not wanted:
+            return {}
+
+        async def read(conn: aiosqlite.Connection) -> dict[str, activity_store.CachedRelease]:
+            found: dict[str, activity_store.CachedRelease] = {}
+            for start in range(0, len(wanted), 500):
+                chunk = wanted[start : start + 500]
+                async with conn.execute(
+                    "SELECT mbid, payload, fetched_at FROM mb_release_cache "
+                    f"WHERE inc = ? AND mbid IN ({', '.join('?' * len(chunk))})",
+                    [inc, *chunk],
+                ) as cursor:
+                    rows = await cursor.fetchall()
+                for mbid, *row in rows:
+                    cached = activity_store.release_from_row(mbid, tuple(row))
+                    if cached is not None:
+                        found[mbid] = cached
+            return found
+
+        try:
+            return await self._db.run(read, write=False)
+        except sqlite3.Error:
+            # As for a single cached answer: callers retain their missing-cache
+            # presentation, never treat this as an authoritative provider reply.
+            log.exception("job_store cached_releases failed", extra=_LOG_ONLY)
+            return {}
 
     async def store_release(
         self, mbid: str, inc: str, payload: Mapping[str, Any], *, generation: int | None = None

@@ -267,12 +267,17 @@ def test_the_folder_a_review_fills_is_not_also_an_album_in_the_inbox(client, cfg
     assert _id_for(cfg, second) not in cards
 
 
-def test_the_inbox_badge_counts_what_the_inbox_lists(client, cfg, split):
-    from harmonist import live_counts
+def test_the_inbox_badge_counts_what_the_inbox_lists(client, cfg, split, monkeypatch):
+    from harmonist import live_counts, mb_cache
 
     first, _ = split
     _review(client, _id_for(cfg, first))
     live_counts.reset_from(scanner.scan(cfg.paths.music_dir))  # as a scan publishes them
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("status routing must await release evidence before file work")
+
+    monkeypatch.setattr(mb_cache, "stored_release", forbidden)
     counts = client.get("/status").json()["counts"]
     # Disc 1, waiting on its suggestion; Disc 2 is a disc of it, not a New album.
     assert (counts["inbox"], counts["needs_mbid"], counts["new"]) == (1, 1, 0)

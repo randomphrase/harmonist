@@ -104,11 +104,16 @@ class Jobs:
     def attach_loop(self) -> None:
         self._loop = asyncio.get_running_loop()
 
+    def owns_current_job(self) -> bool:
+        """This context belongs to a job that close() still has to drain."""
+        return _stop.get() is self._stop
+
     def sync[T](self, fn: Callable[[], Coroutine[Any, Any, T]], *, completing: bool = False) -> T:
         """Join loop-owned storage from a synchronous worker.
 
-        Only completion of an already accepted file write may pass `completing`:
-        its owner keeps this store alive while shutdown refuses new work.
+        An accepted file write, or a cache-only read completing an owned job,
+        may pass `completing`: close() keeps storage alive until those owners
+        drain. This does not admit a stopped background job's next HTTP request.
         """
         if self._stop.is_set() and not completing:
             raise Stopped

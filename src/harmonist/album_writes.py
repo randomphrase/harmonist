@@ -266,6 +266,11 @@ def current() -> Owner:
     return _owner.get()
 
 
+def executing() -> bool:
+    """Whether this worker is completing an accepted, still-owned file write."""
+    return _reservation.get() is not None
+
+
 @contextmanager
 def using(owner: Owner) -> Iterator[None]:
     token = _owner.set(owner)

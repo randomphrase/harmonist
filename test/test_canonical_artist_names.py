@@ -7,7 +7,7 @@ from unittest.mock import Mock
 import pytest
 from bs4 import BeautifulSoup
 
-from harmonist import artist_nfo, mb_cache
+from harmonist import activity_store, artist_nfo, mb_cache, mb_lookup
 from harmonist.artists import build_index, disambiguate
 from harmonist.models import Album, AlbumArtist, AlbumState, Sidecar
 from test.test_artist_web import ALICE, BOB, SOLO, artist_client, make_album
@@ -243,7 +243,15 @@ def two_alices(artist_client, monkeypatch):
         SOLO: release(ALICE, "Alice", "the vocalist"),
         OTHER_RELEASE: release(OTHER_ALICE, "Alice", "the drummer"),
     }
-    monkeypatch.setattr(mb_cache, "stored_release", stored.get)
+    for mbid, payload in stored.items():
+        activity_store.store_release(
+            mbid, mb_cache._key(mb_lookup.RELEASE_INCLUDES), {"id": mbid, **payload}
+        )
+    monkeypatch.setattr(
+        mb_cache,
+        "stored_release",
+        Mock(side_effect=AssertionError("artist names must await cache reads")),
+    )
     return client, network
 
 

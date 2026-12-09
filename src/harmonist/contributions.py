@@ -18,6 +18,7 @@ from typing import Any, Literal
 from urllib.parse import urlsplit, urlunsplit
 
 from . import barcodes, mb_cache, mb_lookup, provenance
+from .job_store import JobStore
 from .models import Album, MismatchDismissal, Release
 
 BarcodeStatus = Literal["missing", "barcode_free", "different", "same"]
@@ -493,13 +494,35 @@ def observe(album: Album, release: Release, checked_at: datetime | None) -> Albu
     absent cache row is handled by warm(), never by calling this with {}. The
     group's stored browse rides along, read only for an eligible album.
     """
-    group: tuple[Release, ...] | None = None
-    total = 0
     group_id = (release.get("release-group") or {}).get("id")
-    if group_id and _eligible(album):
-        stored = mb_cache.stored_release_group_editions(str(group_id))
-        if stored is not None:
-            group, total = tuple(copy.deepcopy(stored[0])), stored[1]
+    stored = (
+        mb_cache.stored_release_group_editions(str(group_id))
+        if group_id and _eligible(album)
+        else None
+    )
+    return _observe(album, release, checked_at, stored)
+
+
+async def observe_async(
+    album: Album, release: Release, checked_at: datetime | None, store: JobStore
+) -> Album:
+    """Prepare the same observation with owned, awaitable browse evidence."""
+    group_id = (release.get("release-group") or {}).get("id")
+    stored = (
+        await mb_cache.stored_release_group_editions_async(str(group_id), store)
+        if group_id and _eligible(album)
+        else None
+    )
+    return _observe(album, release, checked_at, stored)
+
+
+def _observe(
+    album: Album,
+    release: Release,
+    checked_at: datetime | None,
+    stored: tuple[list[Release], int] | None,
+) -> Album:
+    group, total = (tuple(copy.deepcopy(stored[0])), stored[1]) if stored else (None, 0)
     observation = Observation(
         str(release["id"]),
         tuple(str(m.get("format") or "") for m in (release.get("medium-list") or [])),

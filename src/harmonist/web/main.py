@@ -2274,6 +2274,8 @@ def _ctx(request: Request, **extra: Any) -> dict[str, Any]:
     cfg: config_mod.Config = request.app.state.cfg
     base: dict[str, Any] = {
         "request": request,
+        "release_title": partial(_release_title, stored=partial(_page_release, request)),
+        "suggested_row": partial(_suggested_row, stored=partial(_page_release, request)),
         # A page-local replacement choice travels with the shared review's
         # requests. It never changes the sidecar before confirmation.
         "replacement": request.query_params.get("replacement", ""),
@@ -2423,14 +2425,16 @@ _FOUND_BY = {
 }
 
 
-def _suggested_row(candidate: MatchCandidate) -> dict[str, Any]:
+def _suggested_row(
+    candidate: MatchCandidate, *, stored: Callable[[str], Release | None] | None = None
+) -> dict[str, Any]:
     """A waiting suggestion as a release row, the shape a search result has (#933).
 
     Read from the store like `_release_title`, so a card costs no MusicBrainz
     request. With nothing stored the row still names and links the release,
     and its facts wait for the review that reads it.
     """
-    release = mb_cache.stored_release(candidate.mb_release_id)
+    release = (stored or mb_cache.stored_release)(candidate.mb_release_id)
     if release is not None:
         return mb_lookup.release_summary(release)
     return {
@@ -2455,7 +2459,9 @@ def _waiting_rows(album: Album) -> dict[str, Any]:
     }
 
 
-def _release_title(mbid: str | None) -> tuple[str, str] | None:
+def _release_title(
+    mbid: str | None, *, stored: artists.StoredRelease | None = None
+) -> tuple[str, str] | None:
     """A release's (title, disambiguation) as MusicBrainz last gave it, or None
     when nothing is stored (#635).
 
@@ -2465,7 +2471,7 @@ def _release_title(mbid: str | None) -> tuple[str, str] | None:
     from the store and never the network, so naming a release costs no
     MusicBrainz request; a caller with None shows what it showed before.
     """
-    release = mb_cache.stored_release(mbid) if mbid else None
+    release = (stored or mb_cache.stored_release)(mbid) if mbid else None
     title = (release.get("title") or "").strip() if release else ""
     if not release or not title:
         return None
@@ -3505,7 +3511,74 @@ def _artist_for(request: Request, key: str, inventory: artist_nfo.Inventory) -> 
 def _artist_index(request: Request, inventory: artist_nfo.Inventory) -> dict[str, artists.Artist]:
     eligible = [a for a in _albums(request) if a.state in _TERMINAL_STATES]
     index = artists.build_index(eligible, inventory)
-    return {a.key: a for a in artists.disambiguate(index, mb_cache.stored_release, inventory)}
+    return {
+        a.key: a for a in artists.disambiguate(index, partial(_page_release, request), inventory)
+    }
+
+
+async def _prepare_page_releases(request: Request, mbids: Iterable[str]) -> None:
+    """Reuse selected presentation evidence within this request, including misses.
+
+    This map is only for page names and labels. Write/publication guards call
+    mb_cache directly and always read the current stored answer.
+    """
+    known: dict[str, activity_store.CachedRelease | None] = getattr(
+        request.state, "release_answers", {}
+    )
+    request.state.release_answers = known
+    wanted = set(mbids) - known.keys()
+    found = await mb_cache.stored_releases_async(wanted, request.app.state.scan_runner.jobs.store)
+    known.update((mbid, found.get(mbid)) for mbid in wanted)
+
+
+def _page_release(request: Request, mbid: str) -> Release | None:
+    known: dict[str, activity_store.CachedRelease | None] = getattr(
+        request.state, "release_answers", {}
+    )
+    if mbid in known:
+        cached = known[mbid]
+        return cached.payload if cached is not None else None
+    # File/review workflows still discover IDs during their bounded file work.
+    # Their bridge reads the owner now, without extending this page snapshot.
+    return mb_cache.stored_release(mbid)
+
+
+async def _prepare_artist_names(
+    request: Request,
+    inventory: artist_nfo.Inventory,
+    *,
+    artist_key: str | None = None,
+    hints: bool = False,
+) -> None:
+    runner: ScanRunner = request.app.state.scan_runner
+    albums = (
+        runner.albums()
+        if runner.is_engaged()
+        else await runner.jobs.io.run(lambda: _albums(request))
+    )
+    eligible = [a for a in albums if a.state in _TERMINAL_STATES]
+    profiles = (
+        inventory.by_key.get(artist_key, ())
+        if artist_key
+        else [p for p in inventory.profiles if p.mbid is None]
+        if hints
+        else ()
+    )
+    wanted = artists.naming_releases(
+        artists.build_index(eligible, inventory),
+        inventory,
+        artist_key=artist_key,
+        hints=profiles,
+        albums=eligible,
+        root=request.app.state.cfg.paths.music_dir,
+    )
+    await _prepare_page_releases(request, wanted)
+
+
+async def _artist_names(request: Request) -> None:
+    runner: ScanRunner = request.app.state.scan_runner
+    inventory = await runner.nfo_inventory_async(runner.jobs.io)
+    await _prepare_artist_names(request, inventory)
 
 
 def _album_artists(listed: Mapping[str, artists.Artist]) -> dict[str, str]:
@@ -3522,7 +3595,7 @@ def _artist_cards(request: Request, albums: list[Album]) -> list[artists.Unident
         _nfo_inventory(request),
         [a for a in albums if a.state in _TERMINAL_STATES],
         request.app.state.cfg.paths.music_dir,
-        mb_cache.stored_release,
+        partial(_page_release, request),
     )
 
 
@@ -3534,6 +3607,14 @@ class ArtistListing:
     levels: dict[str, owned.Significance | None] | None
     ignored: frozenset[str]
     cards: list[artist_updates.Waiting] | None
+
+
+@dataclass(frozen=True)
+class InboxRouting:
+    """One response's inventory and derived disc joins; never persisted."""
+
+    albums: list[Album]
+    joined: set[str]
 
 
 def _artist_update_ctx(listing: ArtistListing) -> dict[str, Any]:
@@ -4391,6 +4472,7 @@ def _artists_view(
     q: str | None,
     *,
     listing: ArtistListing,
+    stored: artists.StoredRelease,
     nfo: str | None = None,
     artwork: str | None = None,
     album_filter: str | None = None,
@@ -4403,7 +4485,7 @@ def _artists_view(
         page,
         q,
         inventory=listing.inventory,
-        stored=mb_cache.stored_release,
+        stored=stored,
         nfo=nfo,
         artwork=artwork,
         album_filter=album_filter,
@@ -6156,6 +6238,38 @@ def _resolve_by_store_url(album_path: Path, cfg: config_mod.Config, tagger: Tagg
 
 def _register_routes(app: FastAPI) -> None:
 
+    async def _inbox_routing(request: Request) -> InboxRouting:
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+        runner: ScanRunner = request.app.state.scan_runner
+        albums = (
+            runner.albums() if runner.is_engaged() else await jobs.io.run(lambda: _albums(request))
+        )
+        wanted = {
+            a.sidecar.mb_match_candidate.mb_release_id
+            for a in albums
+            if a.state == AlbumState.NEEDS_MBID
+            and a.sidecar is not None
+            and a.sidecar.mb_match_candidate is not None
+            and a.track_count < a.sidecar.mb_match_candidate.track_count
+        }
+        stored = await mb_cache.stored_releases_async(wanted, jobs.store)
+        joined = (
+            await jobs.io.run(lambda: _auto_filled(request, albums, stored)) if stored else set()
+        )
+        if request.url.path in {"/", "/tasks"}:
+            request.state.release_answers = {mbid: stored.get(mbid) for mbid in wanted}
+            await _prepare_page_releases(
+                request,
+                (
+                    a.sidecar.mb_match_candidate.mb_release_id
+                    for a in albums
+                    if a.sidecar and a.sidecar.mb_match_candidate
+                ),
+            )
+            inventory = await runner.nfo_inventory_async(jobs.io)
+            await _prepare_artist_names(request, inventory, hints=request.url.path == "/tasks")
+        return InboxRouting(albums, joined)
+
     @app.exception_handler(_ReplacementUnavailable)
     async def replacement_unavailable(request: Request, exc: _ReplacementUnavailable) -> Response:
         log.warning("replacement review unavailable: %s", exc, extra=_LOG_ONLY)
@@ -6180,6 +6294,7 @@ def _register_routes(app: FastAPI) -> None:
         request: Request,
         ignored: AlbumBookmarks,
         artist_listing: ArtistListingRead,
+        routing: InboxRouting = Depends(_inbox_routing),
         album: LegacyAlbumRouteId = None,
         tab: str | None = None,
         page: int = 1,
@@ -6195,7 +6310,7 @@ def _register_routes(app: FastAPI) -> None:
     ) -> Response:
         if tab == "artists":
             return RedirectResponse(artists.index_url(artist_page, artist_q or ""), status_code=303)
-        albums = _albums(request)
+        albums = routing.albums
         # `?album=<id>` was the deep link before there was an album page (#65).
         # Now there is one, so redirect rather than opening a modal — links
         # already written into activity entries keep working, and land somewhere
@@ -6217,7 +6332,7 @@ def _register_routes(app: FastAPI) -> None:
                 deep_link_missing = True
         ctx = _ctx(
             request,
-            albums=_inbox_albums(albums, joined=_auto_filled(request, albums)),
+            albums=_inbox_albums(albums, joined=routing.joined),
             updates=_review_updates(request, albums, ignored),
             artwork_cards=_artwork_cards(request, albums),
             **_artist_update_ctx(artist_listing),
@@ -6229,7 +6344,7 @@ def _register_routes(app: FastAPI) -> None:
             # carries them. Unrecognised tab → None, and the script falls back to
             # the remembered one, so a mangled link still lands somewhere sane.
             initial_tab=tab if tab in _INDEX_TABS else None,
-            nav_counts=_nav_counts(request, albums, ignored, artist_listing),
+            nav_counts=_nav_counts(request, routing, ignored, artist_listing),
             # The Library grid renders inline, so `?page=` / `?limit=` / `?filter=` /
             # `?q=` are honoured by the HTML itself rather than by a follow-up fetch
             # that would have to be told which page it's on.
@@ -6248,11 +6363,12 @@ def _register_routes(app: FastAPI) -> None:
         _remember_library_limit(response, limit)
         return response
 
-    @app.get("/artists", response_class=HTMLResponse)
+    @app.get("/artists", response_class=HTMLResponse, dependencies=[Depends(_artist_names)])
     def artist_list(
         request: Request,
         ignored: AlbumBookmarks,
         artist_listing: ArtistListingRead,
+        routing: InboxRouting = Depends(_inbox_routing),
         artist_page: int = 1,
         artist_q: str | None = None,
         nfo: str | None = None,
@@ -6263,12 +6379,13 @@ def _register_routes(app: FastAPI) -> None:
         view: str | None = None,
         remember_view: bool = False,
     ) -> Response:
-        albums = _albums(request)
+        albums = routing.albums
         vars_ = _artists_view(
             albums,
             artist_page,
             artist_q,
             listing=artist_listing,
+            stored=partial(_page_release, request),
             nfo=nfo,
             artwork=artwork,
             album_filter=album_filter,
@@ -6294,7 +6411,7 @@ def _register_routes(app: FastAPI) -> None:
                 _ctx(
                     request,
                     artists_view=vars_,
-                    nav_counts=_nav_counts(request, albums, ignored, artist_listing),
+                    nav_counts=_nav_counts(request, routing, ignored, artist_listing),
                     standalone_artists=True,
                 ),
                 headers={**headers, "Vary": "HX-Target, HX-History-Restore-Request, Cookie"},
@@ -6347,6 +6464,7 @@ def _register_routes(app: FastAPI) -> None:
         async with _artist_runtime(request) as work:
             runner: ScanRunner = request.app.state.scan_runner
             inventory = await runner.nfo_inventory_async(work.io)
+            await _prepare_artist_names(request, inventory, artist_key=artists.page_key(artist_key))
             listed = await work.io.run(partial(_artist_index, request, inventory))
             key = artists.page_key(artist_key) or ""
             history_read = None
@@ -6519,7 +6637,9 @@ def _register_routes(app: FastAPI) -> None:
                 artist=artist,
                 # The link to MusicBrainz names the artist as MusicBrainz does,
                 # so a canonical name that has drifted from it shows (#1001).
-                artist_musicbrainz=artists.musicbrainz_name(artist, mb_cache.stored_release),
+                artist_musicbrainz=artists.musicbrainz_name(
+                    artist, partial(_page_release, request)
+                ),
                 artist_badges=artists.badges(artist),
                 nfo=result,
                 nfo_files=files,
@@ -6533,7 +6653,7 @@ def _register_routes(app: FastAPI) -> None:
                     inventory.by_key.get(artist.key, ()),
                     [a for a in _albums(request) if a.state in _TERMINAL_STATES],
                     request.app.state.cfg.paths.music_dir,
-                    mb_cache.stored_release,
+                    partial(_page_release, request),
                 ),
                 history=history,
                 history_writes=history_writes,
@@ -7219,9 +7339,12 @@ def _register_routes(app: FastAPI) -> None:
 
     @app.get("/tasks", response_class=HTMLResponse)
     def tasks(
-        request: Request, ignored: AlbumBookmarks, artist_listing: ArtistListingRead
+        request: Request,
+        ignored: AlbumBookmarks,
+        artist_listing: ArtistListingRead,
+        routing: InboxRouting = Depends(_inbox_routing),
     ) -> Response:
-        albums = _albums(request)
+        albums = routing.albums
         # Capture reconcile status BEFORE (maybe) kicking a new pass, so THIS
         # render reflects only a genuinely in-flight reconcile. A pass this very
         # request starts shouldn't flip the inbox to "Reconciling…" on the same
@@ -7257,7 +7380,7 @@ def _register_routes(app: FastAPI) -> None:
         )
         ctx = _ctx(
             request,
-            albums=_inbox_albums(albums, joined=_auto_filled(request, albums)),
+            albums=_inbox_albums(albums, joined=routing.joined),
             updates=_review_updates(request, albums, ignored),
             artwork_cards=_artwork_cards(request, albums),
             artist_cards=_artist_cards(request, albums),
@@ -7723,13 +7846,14 @@ def _register_routes(app: FastAPI) -> None:
 
     def _nav_counts(
         request: Request,
-        albums: list[Album],
+        routing: InboxRouting,
         ignored: Mapping[str, activity_store.IgnoredUpdate],
         artist_listing: ArtistListing,
     ) -> dict[str, int]:
         """The counts the status poll reports, and the navigation's badges draw
         with the page: a badge left for the first poll to fill shows empty on
         every page load (#962)."""
+        albums = routing.albums
         counts = live_counts.to_status()
         # The Inbox also holds the updates routed to it (#273). Derived on each
         # poll from the snapshot's flags, which move without a state transition
@@ -7748,16 +7872,18 @@ def _register_routes(app: FastAPI) -> None:
         counts["inbox"] += len(artist_listing.cards or [])
         # Less the folders shown only as a disc of another album's suggestion
         # (#876), which the Inbox doesn't list either.
-        joined = _auto_filled(request, albums)
         for album in albums:
-            if album.id in joined:
+            if album.id in routing.joined:
                 counts["inbox"] -= 1
                 counts[album.state.value] -= 1
         return counts
 
     @app.get("/status")
     def app_status(
-        request: Request, ignored: AlbumBookmarks, artist_listing: ArtistListingRead
+        request: Request,
+        ignored: AlbumBookmarks,
+        artist_listing: ArtistListingRead,
+        routing: InboxRouting = Depends(_inbox_routing),
     ) -> Response:
         """Consolidated status — one poll instead of three. The status bar
         polls only this; the individual endpoints above remain for tests/curl."""
@@ -7769,7 +7895,7 @@ def _register_routes(app: FastAPI) -> None:
                 "scan": state.scan_runner.status(),
                 # Single source of truth for the inbox/library counts — kept live
                 # by transitions (live_counts.move) and reset from each scan.
-                "counts": _nav_counts(request, _albums(request), ignored, artist_listing),
+                "counts": _nav_counts(request, routing, ignored, artist_listing),
                 # Potential downloads awaiting a decision (in-memory, from the last
                 # link-only sync). They need attention, so they count toward inbox.
                 "pending": pending_downloads.count(),
@@ -7901,7 +8027,7 @@ def _register_routes(app: FastAPI) -> None:
         # Full reload: the header re-renders with the Sync button enabled.
         return HTMLResponse("", headers={"HX-Refresh": "true"})
 
-    @app.get("/library", response_class=HTMLResponse)
+    @app.get("/library", response_class=HTMLResponse, dependencies=[Depends(_artist_names)])
     def library(
         request: Request,
         ignored: AlbumBookmarks,
@@ -8000,7 +8126,9 @@ def _register_routes(app: FastAPI) -> None:
             return JSONResponse({"revision": None, "album_id": album.id, "writing": True})
         return JSONResponse({"revision": _album_revision(album), "album_id": album.id})
 
-    @app.get("/album/{album_id}", response_class=HTMLResponse)
+    @app.get(
+        "/album/{album_id}", response_class=HTMLResponse, dependencies=[Depends(_artist_names)]
+    )
     async def album_page(
         request: Request,
         album_id: AlbumRouteId,
@@ -8087,25 +8215,42 @@ def _register_routes(app: FastAPI) -> None:
                 query = f"?{request.url.query}" if request.url.query else ""
                 return RedirectResponse(f"/album/{quote(back.id, safe='')}{query}", status_code=303)
 
-        def prepare() -> Album:
-            album = _refreshed_from_disk(request, _find_album(request, album_id))
-            observed = contributions.warm(album)
+        album = await jobs.io.run(
+            lambda: _refreshed_from_disk(request, _find_album(request, album_id))
+        )
+        cached = (
+            await mb_cache.stored_release_snapshot_async(album.sidecar.mb_release_id, jobs.store)
+            if album.sidecar and album.sidecar.mb_release_id
+            else None
+        )
+        if album.sidecar:
+            if album.sidecar.mb_release_id:
+                request.state.release_answers[album.sidecar.mb_release_id] = cached
+            if album.sidecar.mb_match_candidate:
+                await _prepare_page_releases(
+                    request, [album.sidecar.mb_match_candidate.mb_release_id]
+                )
+        if cached is not None and contributions.assess(album).eligible:
+            observed = await contributions.observe_async(
+                album, cached.payload, cached.fetched_at, jobs.store
+            )
             request.app.state.scan_runner.publish_observations(album, observed)
-            return observed
-
-        album = await jobs.io.run(prepare)
+            album = observed
         try:
             history_read = await jobs.store.album_history(album.id, also=album.shared_history_ids)
         except activity_store.StoreUnavailableError:
             history_read = None  # the unavailable section must not show a partial read
         return await jobs.io.run(
-            lambda: _render_album_page(request, album, history_read, back_to, edit_assignments)
+            lambda: _render_album_page(
+                request, album, history_read, cached, back_to, edit_assignments
+            )
         )
 
     def _render_album_page(
         request: Request,
         album: Album,
         history_read: AlbumHistory | None,
+        cached: activity_store.CachedRelease | None,
         back_to: dict[str, Any],
         edit_assignments: bool,
     ) -> Response:
@@ -8126,11 +8271,7 @@ def _register_routes(app: FastAPI) -> None:
             # read, and the names History's older ids were given at the time
             # are the ones still on it. An id it no longer carries, a merged
             # release's say, shows shortened.
-            stored = (
-                mb_cache.stored_release(album.sidecar.mb_release_id)
-                if album.sidecar and album.sidecar.mb_release_id
-                else None
-            )
+            stored = cached.payload if cached is not None else None
             names = tagger_mod.change_names(stored) if stored else {}
             tag_changes = {
                 anchor: tag_history.named(rows, names)
@@ -8184,11 +8325,7 @@ def _register_routes(app: FastAPI) -> None:
             # rather than a claim about a check that never happened. No fallback
             # to `now` here, unlike /compare — that response IS a read, and this
             # one is not.
-            mb_read_at=(
-                mb_cache.fetched_at(album.sidecar.mb_release_id)
-                if album.sidecar and album.sidecar.mb_release_id
-                else None
-            ),
+            mb_read_at=cached.fetched_at if cached is not None else None,
             # …and when the Cover Art Archive was last asked (#276). Another
             # local read; the row is simply absent until it has been asked once.
             caa_checked_at=(
@@ -8442,7 +8579,7 @@ def _register_routes(app: FastAPI) -> None:
         return response
 
     @app.get("/library/{album_id}/compare", response_class=HTMLResponse)
-    def library_compare(
+    async def library_compare(
         request: Request,
         album_id: AlbumRouteId,
         ignored: AlbumBookmarks,
@@ -8478,7 +8615,8 @@ def _register_routes(app: FastAPI) -> None:
         request when the page blocked on it, and spends one now that the page
         doesn't.
         """
-        album = _find_album(request, album_id)
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+        album = await jobs.io.run(lambda: _find_album(request, album_id))
         sc = album.sidecar
         if sc is None or not sc.mb_release_id:
             return HTMLResponse(
@@ -8492,14 +8630,25 @@ def _register_routes(app: FastAPI) -> None:
         with timing.warn_if_slow(
             "album comparison", _SLOW_COMPARE, album=album.path, mbid=sc.mb_release_id
         ):
-            return _compare_response(
-                request, album, sc.mb_release_id, ignored=ignored, check=check, reread=reread
+            cached = await mb_cache.stored_release_snapshot_async(sc.mb_release_id, jobs.store)
+            return await jobs.io.run(
+                partial(
+                    _compare_response,
+                    request,
+                    album,
+                    sc.mb_release_id,
+                    cached,
+                    ignored=ignored,
+                    check=check,
+                    reread=reread,
+                )
             )
 
     def _compare_response(
         request: Request,
         album: Album,
         mbid: str,
+        cached: activity_store.CachedRelease | None,
         *,
         ignored: Mapping[str, activity_store.IgnoredUpdate],
         check: bool,
@@ -8514,7 +8663,7 @@ def _register_routes(app: FastAPI) -> None:
         established it is present, and passing the narrowed value states that
         precondition in the signature instead of leaving it as something the
         two functions have to agree about silently."""
-        if not (check or reread):
+        if not (check or reread) and cached is not None:
             # The stored payload, at any age, and no network at all (#387). An
             # album read last night has the whole answer sitting in SQLite, and
             # the page used to show "Checking tags against MusicBrainz…" over the
@@ -8523,19 +8672,23 @@ def _register_routes(app: FastAPI) -> None:
             #
             # `stored_release`, not `fetch_release(max_age=...)`: the TTL decides
             # whether to ASK AGAIN, and this render does not depend on the answer.
-            # The refresh is `due`'s job to schedule and `?check=1`'s to make.
+            # The answer's age schedules the refresh; `?check=1` makes it.
             #
             # A merged id has no row of its own — rows are keyed by the id the
             # release actually has (#268) — so a merge always falls through to
             # the fetch below and is discovered there, never half-reported off a
             # row that predates it.
-            stored = mb_cache.stored_release(mbid)
-            if stored is not None:
-                return _comparison_response(
-                    request, album, mbid, stored, ignored=ignored, refreshing=mb_cache.due(mbid)
-                )
+            return _comparison_response(
+                request,
+                album,
+                mbid,
+                cached.payload,
+                ignored=ignored,
+                refreshing=mb_cache.release_answer_due(cached),
+                read_at=cached.fetched_at,
+            )
         # What the fetch is judged against, for whether its update is news (#1024).
-        before = mb_cache.stored_release(mbid)
+        before = cached.payload if cached is not None else None
         try:
             release = mb_cache.fetch_release(mbid, max_age=mb_cache.FRESH if reread else None)
         except mb_lookup.ReleaseGoneError:
@@ -8669,6 +8822,7 @@ def _register_routes(app: FastAPI) -> None:
         refresh_error: str | None = None,
         asking: bool = False,
         fetched_over: Release | None = None,
+        read_at: datetime | None = None,
     ) -> Response:
         """Render the comparison from `release`, whether it came off the wire or
         out of the store (#387).
@@ -8692,6 +8846,12 @@ def _register_routes(app: FastAPI) -> None:
         the render that fetched it; an update the fetch turned up is recorded
         in Activity if it is news (#1024). A render from the store passes none,
         and records nothing."""
+        observed_at = read_at or mb_cache.fetched_at(mbid) or datetime.now(UTC)
+        known: dict[str, activity_store.CachedRelease | None] = getattr(
+            request.state, "release_answers", {}
+        )
+        known[str(release["id"])] = activity_store.CachedRelease(release, observed_at)
+        request.state.release_answers = known
         # No `assess_match` here any more (#135). It re-opened every file in the
         # album for a duration and a title that `_album_comparison` had just
         # read, to produce a release-fit verdict that is stale news on an album
@@ -8797,7 +8957,7 @@ def _register_routes(app: FastAPI) -> None:
             # Falls back to now only when the row is somehow missing (a store
             # that failed the write it was just asked for) — "read just now" is
             # then still true of the fetch that produced this response.
-            mb_read_at=mb_cache.fetched_at(mbid) or datetime.now(UTC),
+            mb_read_at=observed_at,
             # The Artwork header's date, if this response renders that section.
             caa_checked_at=(caa_answer.fetched_at if caa_answer else None),
             # What the Artwork section shows, rendered out of band from here
@@ -10404,16 +10564,24 @@ def _register_routes(app: FastAPI) -> None:
         panel: track_assignment.Panel,
         release: Release,
         added: Mapping[int, Album],
+        *,
+        albums: list[Album] | None = None,
     ) -> dict[int, list[disc_fill.Candidate]]:
         """For each disc with nothing on disk, the unmatched albums that could fill it."""
         exclude = set(album.folders).union(*(a.folders for a in added.values()))
-        pool = disc_fill.eligible(album, _albums(request), exclude=exclude)
+        pool = disc_fill.eligible(
+            album, _albums(request) if albums is None else albums, exclude=exclude
+        )
         return {
             gap.disc: disc_fill.candidates(gap, pool, lambda a: _folder_lengths(request, a))
             for gap in disc_fill.gaps(panel, release)
         }
 
-    def _auto_filled(request: Request, albums: list[Album]) -> set[str]:
+    def _auto_filled(
+        request: Request,
+        albums: list[Album],
+        stored: Mapping[str, activity_store.CachedRelease],
+    ) -> set[str]:
         """The albums a suggestion's review fills a missing disc with on its own.
 
         The Inbox leaves them out (#876): each is shown as a disc of the album
@@ -10439,9 +10607,10 @@ def _register_routes(app: FastAPI) -> None:
                 or album.track_count >= candidate.track_count
             ):
                 continue  # nothing missing, so no disc to fill
-            release = mb_cache.stored_release(candidate.mb_release_id)
-            if release is None:
+            cached = stored.get(candidate.mb_release_id)
+            if cached is None:
                 continue  # the review can't fill anything without it either
+            release = cached.payload
             discs = Counter(t.disc_num for t in tagsets_for(release, NO_CHOICES))
             if album.track_count >= sum(discs.values()) or not sizes.intersection(discs.values()):
                 continue
@@ -10461,7 +10630,9 @@ def _register_routes(app: FastAPI) -> None:
                     "could not check %s for a missing disc: %s", album.path, e, extra=_LOG_ONLY
                 )
                 continue
-            filled = disc_fill.automatic(_fill_choices(request, album, panel, release, {}))
+            filled = disc_fill.automatic(
+                _fill_choices(request, album, panel, release, {}, albums=albums)
+            )
             out.update(a.id for a in filled.values())
         return out
 

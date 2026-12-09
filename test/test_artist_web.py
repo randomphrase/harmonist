@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from mutagen.mp4 import MP4
 
 from harmonist import (
+    activity_store,
     artist_fill,
     fanart_tv,
     formats,
@@ -182,8 +183,13 @@ def test_artist_identity_names_the_nfo_and_musicbrainz_separately_without_networ
             },
         ]
     }
+    activity_store.store_release(
+        RELEASE, mb_cache._key(mb_lookup.RELEASE_INCLUDES), {"id": RELEASE, **release}
+    )
     monkeypatch.setattr(
-        mb_cache, "stored_release", lambda mbid: release if mbid == RELEASE else None
+        mb_cache,
+        "stored_release",
+        Mock(side_effect=AssertionError("artist naming must await cache reads")),
     )
     response = client.get(f"/artist/{ALICE}")
     soup = BeautifulSoup(response.text, "html.parser")

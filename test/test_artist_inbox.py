@@ -10,7 +10,7 @@ from unittest.mock import Mock
 import pytest
 from bs4 import BeautifulSoup
 
-from harmonist import id_registry, mb_cache, mb_lookup
+from harmonist import activity_store, id_registry, mb_cache, mb_lookup
 from harmonist.artists import Hint, Hints
 from test.test_artist_web import ALICE, BOB, artist_client, make_album
 
@@ -100,7 +100,15 @@ def test_an_artist_is_named_with_its_disambiguation_from_a_stored_release(inbox,
         }
     }
     monkeypatch.setattr(mb_lookup, "fetch_artist", Mock(side_effect=AssertionError("network")))
-    monkeypatch.setattr(mb_cache, "stored_release", stored.get)
+    for mbid, payload in stored.items():
+        activity_store.store_release(
+            mbid, mb_cache._key(mb_lookup.RELEASE_INCLUDES), {"id": mbid, **payload}
+        )
+    monkeypatch.setattr(
+        mb_cache,
+        "stored_release",
+        Mock(side_effect=AssertionError("Inbox hints must await cache reads")),
+    )
     row = card(client.get("/tasks").text, key).find(attrs={"aria-label": "Suggested artist"})
     link = row.find("a", href=f"https://musicbrainz.org/artist/{ALICE}")
     assert link.get_text(" ", strip=True).startswith("Alice (the singer)")

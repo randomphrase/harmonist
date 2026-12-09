@@ -377,6 +377,35 @@ def disambiguate(
     return sorted(told, key=lambda a: (alphabetical(a.name), alphabetical(a.disambiguation), a.key))
 
 
+def naming_releases(
+    index: Sequence[Artist],
+    inventory: Inventory,
+    *,
+    artist_key: str | None = None,
+    hints: Sequence[Profile] = (),
+    albums: Sequence[Album] = (),
+    root: Path,
+) -> set[str]:
+    """Release evidence needed for names on one surface, before rendering it.
+
+    Ordinary names need no release payload. Only homonyms without an NFO,
+    the selected artist's MusicBrainz name and explicitly requested folder
+    hints consult releases; status counts never call this.
+    """
+    shared = Counter(alphabetical(a.name) for a in index)
+    selected = [
+        album
+        for artist in index
+        if artist.key == artist_key
+        or (shared[alphabetical(artist.name)] > 1 and not inventory.by_key.get(artist.key))
+        for album in artist.albums
+    ]
+    if hints:
+        beneath = _beneath(albums, root)
+        selected.extend(a for p in hints for a in beneath.get(p.path.parent, ()))
+    return {a.sidecar.mb_release_id for a in selected if a.sidecar and a.sidecar.mb_release_id}
+
+
 def _comment(artist: Artist, stored: StoredRelease | None, inventory: Inventory | None) -> str:
     """The comment from the same source as the canonical name (#1001). An
     artist with NFOs has the one they agree on, or none, whatever MusicBrainz
