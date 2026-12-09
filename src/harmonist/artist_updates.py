@@ -287,7 +287,7 @@ def by_artist(
     with the furthest-reaching level among them: the Artists page's filter and
     badge, as an album's update is the furthest-reaching change in it. None
     where the only change is a merge's ID. `stored` holds the answers by ID
-    (`activity_store.cached_artists`), and `credited` says whose a biography
+    (`ArtistStore.cached_artists`), and `credited` says whose a biography
     on an artist's page is, by its page key and text."""
     found: dict[str, Significance | None] = {}
     for profile in profiles:

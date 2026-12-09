@@ -201,8 +201,13 @@ def test_accepted_file_write_can_clear_its_bookmark_after_stop(file_write, monke
     assert not any(e.level is activity.Level.ERROR for e in activity.recent(50))
 
 
+@pytest.mark.parametrize(
+    ("bookmark", "stage"),
+    [("album", "write"), ("artist", "write"), ("artist", "read")],
+    indirect=["bookmark"],
+)
 def test_accepted_checkbox_owns_sql_outcome_and_shutdown_without_a_file_worker(
-    bookmark, monkeypatch
+    bookmark, monkeypatch, stage
 ):
     """Hold SQLite itself, cancel HTTP, then stop the owners before releasing SQL."""
 
@@ -217,7 +222,11 @@ def test_accepted_checkbox_owns_sql_outcome_and_shutdown_without_a_file_worker(
         release = threading.Event()
 
         def authorize(action, table, column, database, trigger):
-            if action == sqlite3.SQLITE_INSERT and table == bookmark.table:
+            if (action, table) == (
+                (sqlite3.SQLITE_READ, "mb_artist_cache")
+                if stage == "read"
+                else (sqlite3.SQLITE_INSERT, bookmark.table)
+            ):
                 loop.call_soon_threadsafe(entered.set)
                 assert release.wait(10), "test did not release the accepted SQL write"
             return sqlite3.SQLITE_OK
@@ -225,7 +234,8 @@ def test_accepted_checkbox_owns_sql_outcome_and_shutdown_without_a_file_worker(
         async def arm(conn):
             await conn.set_authorizer(authorize)
 
-        await jobs.store._db.run(arm, write=False)
+        store = work.store if stage == "read" else jobs.store
+        await store._db.run(arm, write=False)
         endpoint = next(
             r.endpoint
             for r in app.routes
@@ -260,6 +270,8 @@ def test_accepted_checkbox_owns_sql_outcome_and_shutdown_without_a_file_worker(
             assert not pool._running
             assert await asyncio.wait_for(pool.run(lambda: True), 2)
             if bookmark.table == "artist_ignores":
+                assert not work.io._running
+                assert await asyncio.wait_for(work.io.run(lambda: True), 2)
                 arrived = asyncio.Event()
                 lock = next(iter(work._paths.values()))
                 acquire = lock.acquire

@@ -444,16 +444,15 @@ def _picture_to_remove(
     return target, digest
 
 
-def history(key: str, *, root: Path) -> tuple[list[StoredEvent], dict[int, HistoryWrite]]:
-    """The artist page's History: its events, newest first, and each write's
-    changes keyed by the row that shows them.
+def history_writes(
+    events: Sequence[StoredEvent], detail: Mapping[int, activity_store.NfoChanges], *, root: Path
+) -> dict[int, HistoryWrite]:
+    """Present already-read history, checking Undo availability on disk.
 
     A write's changes hang off the Activity entry of the same action, as a
     tagging's do, so they survive hiding the audit rows; a write with no such
-    entry keeps them on its own audit row. Raises `StoreUnavailableError`.
+    entry keeps them on its own audit row. This file adapter runs off the event loop.
     """
-    events = activity_store.artist_history(key)
-    detail = activity_store.nfo_changes_for([e.id for e in events if e.source is Source.AUDIT])
     entries = {e.action_id: e for e in events if e.source is Source.ACTIVITY and e.action_id}
     writes: dict[int, HistoryWrite] = {}
     for event in events:
@@ -481,7 +480,7 @@ def history(key: str, *, root: Path) -> tuple[list[StoredEvent], dict[int, Histo
                 else None
             ),
         )
-    return events, writes
+    return writes
 
 
 def picture_credit_for(
@@ -531,7 +530,7 @@ def biography_credit(key: str, value: str | None) -> Credit | None:
     still holds it. The page's credit and this are one test over the same
     writes, so a biography is replaced only where the page credits it.
 
-    Raises `StoreUnavailableError`, as `history` does."""
+    Raises `StoreUnavailableError`, as the artist page's history read does."""
     if not (value or "").strip():
         return None
     events = activity_store.artist_history(key)

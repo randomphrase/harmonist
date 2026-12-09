@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -73,30 +73,66 @@ class ArtistStore:
             log.exception("artist_store cached_artist(%s) failed", mbid, extra=_LOG_ONLY)
             raise activity_store.StoreUnavailableError("could not read the stored artist") from exc
 
-    async def biography_credit(self, key: str, value: str | None) -> nfo_history.Credit | None:
-        """The same bounded history and exact text attribution as the artist page."""
-        if not (value or "").strip():
-            return None
+    async def cached_artists(self, mbids: Iterable[str]) -> dict[str, activity_store.CachedArtist]:
+        """Read a listing's answers in bounded SQL batches, without a file worker."""
+        wanted = sorted(set(mbids))
+        if not wanted:
+            return {}
 
-        async def read(conn: aiosqlite.Connection) -> nfo_history.Credit | None:
+        async def read(conn: aiosqlite.Connection) -> dict[str, activity_store.CachedArtist]:
+            found: dict[str, activity_store.CachedArtist] = {}
+            for start in range(0, len(wanted), 500):
+                chunk = wanted[start : start + 500]
+                async with conn.execute(
+                    "SELECT mbid, payload, fetched_at, biography, picture FROM mb_artist_cache "
+                    f"WHERE mbid IN ({', '.join('?' * len(chunk))})",
+                    chunk,
+                ) as cursor:
+                    rows = await cursor.fetchall()
+                for mbid, *row in rows:
+                    if (cached := activity_store.artist_from_row(mbid, row)) is not None:
+                        found[mbid] = cached
+            return found
+
+        try:
+            return await self._db.run(read, write=False)
+        except sqlite3.Error as exc:
+            log.exception("artist_store cached_artists failed", extra=_LOG_ONLY)
+            raise activity_store.StoreUnavailableError("could not read the stored artists") from exc
+
+    async def history(
+        self, key: str
+    ) -> tuple[list[activity_store.StoredEvent], dict[int, activity_store.NfoChanges]]:
+        """History and its write detail; filesystem-based Undo checks stay outside SQL."""
+
+        async def read(
+            conn: aiosqlite.Connection,
+        ) -> tuple[list[activity_store.StoredEvent], dict[int, activity_store.NfoChanges]]:
             async with conn.execute(
                 activity_store.ARTIST_HISTORY_SELECT, (key, key, 200)
             ) as cursor:
                 events = [activity_store.event_from_row(row) for row in await cursor.fetchall()]
             ids = [e.id for e in events if e.source is activity_store.Source.AUDIT]
             if not ids:
-                return None
+                return events, {}
             async with conn.execute(activity_store.nfo_changes_query(ids), ids) as cursor:
                 detail = activity_store.nfo_changes_from_rows(await cursor.fetchall())
-            return nfo_history.biography_credit_from(detail, value)
+            return events, detail
 
         try:
             return await self._db.run(read, write=False)
         except sqlite3.Error as exc:
-            log.exception("artist_store biography_credit(%s) failed", key, extra=_LOG_ONLY)
+            log.exception("artist_store history(%s) failed", key, extra=_LOG_ONLY)
             raise activity_store.StoreUnavailableError(
                 "could not read this artist's history"
             ) from exc
+
+    async def biography_credit(self, key: str, value: str | None) -> nfo_history.Credit | None:
+        """The same bounded history and exact text attribution as the artist page."""
+        if not (value or "").strip():
+            return None
+        _events, detail = await self.history(key)
+        return nfo_history.biography_credit_from(detail, value)
 
     async def store_artist(
         self, mbid: str, payload: Mapping[str, Any], *, fetched_at: datetime | None = None

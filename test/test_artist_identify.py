@@ -458,10 +458,10 @@ def test_a_file_that_cannot_be_written_safely_says_why_and_records_it(identify):
 def test_a_history_that_cannot_be_read_says_so(identify, monkeypatch):
     client, _path, key, _lookup = identify
 
-    def broken(*_args, **_kwargs):
+    async def broken(*_args, **_kwargs):
         raise activity_store.StoreUnavailableError("disk I/O error")
 
-    monkeypatch.setattr(activity_store, "artist_history", broken)
+    monkeypatch.setattr("harmonist.artist_store.ArtistStore.history", broken)
     page = client.get(f"/artist/{key}")
     assert page.status_code == 200
     assert "History unavailable." in page.text
@@ -1050,10 +1050,10 @@ def test_a_picture_that_cant_be_written_is_said_beside_what_was(fanart, monkeypa
 def test_a_store_that_cannot_be_read_says_so_rather_than_not_yet(identify, monkeypatch):
     client, _path, _key, _lookup = identify
 
-    def broken(_mbid):
+    async def broken(self, _mbid):
         raise activity_store.StoreUnavailableError("disk I/O error")
 
-    monkeypatch.setattr(activity_store, "cached_artist", broken)
+    monkeypatch.setattr("harmonist.artist_store.ArtistStore.cached_artist", broken)
     response = client.get(f"/artist/{ALICE}")
     assert response.status_code == 200
     text = checked(client, ALICE).get_text(" ", strip=True)

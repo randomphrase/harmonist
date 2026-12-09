@@ -411,18 +411,14 @@ def stored_artist(mbid: str) -> activity_store.CachedArtist | None:
     return activity_store.cached_artist(mbid)
 
 
-def artist_due(mbid: str) -> bool:
-    """Whether an artist page drawn from the stored answer should read the
-    artist again behind it, as `due` asks for an album's release (#1054):
-    nothing stored, or the answer past the TTL. Raises
-    `activity_store.StoreUnavailableError` when the store can't be read."""
-    cached = activity_store.cached_artist(mbid)
-    return cached is None or not _fresh(cached, _ttl)
-
-
 async def artist_due_async(mbid: str, store: ArtistStore) -> bool:
     """The passive read's same freshness policy without borrowing a file worker."""
     cached = await store.cached_artist(mbid)
+    return artist_answer_due(cached)
+
+
+def artist_answer_due(cached: activity_store.CachedArtist | None) -> bool:
+    """The same passive-refresh policy for an answer the caller already read."""
     return cached is None or not _fresh(cached, _ttl)
 
 

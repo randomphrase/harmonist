@@ -223,7 +223,6 @@ def test_a_merged_answer_is_kept_under_both_ids(tmp_path, monkeypatch):
     for mbid in (CAROL, DAVE):
         kept = activity_store.cached_artist(mbid)
         assert kept is not None and kept.payload == merged
-    assert set(activity_store.cached_artists([CAROL, DAVE, "never-read"])) == {CAROL, DAVE}
 
 
 # --- What a read finds new (#1072) -------------------------------------------
@@ -583,7 +582,9 @@ def test_a_credit_recorded_with_its_item_says_so_in_history(tmp_path):
         credits={"biography": credit},
     )
     assert written is not None
-    _events, writes = nfo_history.history(CAROL, root=tmp_path / "music")
+    events = activity_store.artist_history(CAROL)
+    detail = activity_store.nfo_changes_for([e.id for e in events])
+    writes = nfo_history.history_writes(events, detail, root=tmp_path / "music")
     assert nfo_history.credit_for(writes, "biography", html) == credit
     assert nfo_history.biography_credit(CAROL, html) == credit
     assert nfo_history.biography_credit(CAROL, artist_nfo.biography_html(OTHER_INTRO)) is None

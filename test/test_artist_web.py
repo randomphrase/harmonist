@@ -396,7 +396,7 @@ def test_artist_badges_distinguish_conflicts_and_unavailable_inventory(artist_cl
         artist_nfo.Inventory(errors=("read failed",)),
     ):
         monkeypatch.setattr(
-            "harmonist.web.main._nfo_inventory", lambda _request, value=unavailable: value
+            client.app.state.scan_runner, "scan_nfos_now", lambda value=unavailable: value
         )
         unknown = client.get("/artists").context["artists_view"]
         assert unknown["badges"][BOB] == ()

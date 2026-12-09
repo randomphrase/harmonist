@@ -125,6 +125,13 @@ exact-text attribution as the page. A failed history read cannot justify
 replacing a biography, and a scan that overtakes provenance requires a fresh
 local judgement before publishing news.
 
+Artist listings share answers and provenance within each request, so the Inbox's
+cards and count do not pay for separate database reads. That reuse ends with the
+request: a persistent presentation cache would need invalidation for every NFO
+write, lookup and history change. History retrieval is separate from its
+filesystem-based Undo and picture checks, so a SQLite wait does not consume a
+file worker and a listing does not check Undo availability just to credit text.
+
 Legacy event recording is also runtime I/O: even a warning can enter SQLite
 through the Activity log mirror. Async callers await these writes on bounded,
 owned workers until the recording interfaces themselves migrate. Discovery

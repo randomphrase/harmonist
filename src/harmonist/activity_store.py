@@ -1006,7 +1006,11 @@ def nfo_changes_from_rows(rows: Iterable[Sequence[Any]]) -> dict[int, NfoChanges
         try:
             parsed = json.loads(payload)
         except TypeError, ValueError:
-            log.warning("nfo_changes row %s has unreadable JSON — skipping", event_id)
+            # Also decoded by async readers: a read diagnostic must not write
+            # synchronously through the Activity mirror, or recur on every poll.
+            log.warning(
+                "nfo_changes row %s has unreadable JSON — skipping", event_id, extra=_QUIET_MIRROR
+            )
             continue
         if isinstance(parsed, dict):
             out[int(event_id)] = NfoChanges(
@@ -1028,10 +1032,18 @@ def _nfo_picture(event_id: int, pictured: str | None) -> dict[str, Any] | None:
     try:
         parsed = json.loads(pictured)
     except ValueError:
-        log.warning("nfo_changes row %s has an unreadable picture — skipping it", event_id)
+        log.warning(
+            "nfo_changes row %s has an unreadable picture — skipping it",
+            event_id,
+            extra=_QUIET_MIRROR,
+        )
         return None
     if not isinstance(parsed, dict) or not parsed.get("file") or not parsed.get("digest"):
-        log.warning("nfo_changes row %s has an incomplete picture — skipping it", event_id)
+        log.warning(
+            "nfo_changes row %s has an incomplete picture — skipping it",
+            event_id,
+            extra=_QUIET_MIRROR,
+        )
         return None
     return parsed
 
@@ -1044,7 +1056,11 @@ def _nfo_sources(event_id: int, sourced: str | None) -> dict[str, dict[str, str]
     try:
         parsed = json.loads(sourced)
     except ValueError:
-        log.warning("nfo_changes row %s has unreadable sources — skipping them", event_id)
+        log.warning(
+            "nfo_changes row %s has unreadable sources — skipping them",
+            event_id,
+            extra=_QUIET_MIRROR,
+        )
         return {}
     if not isinstance(parsed, dict):
         return {}
@@ -1830,31 +1846,6 @@ def cached_artist(mbid: str) -> CachedArtist | None:
         log.exception("activity_store cached_artist(%s) failed", mbid, extra=_QUIET_MIRROR)
         raise StoreUnavailableError("could not read the stored artist") from exc
     return artist_from_row(mbid, row)
-
-
-def cached_artists(mbids: Iterable[str]) -> dict[str, CachedArtist]:
-    """The stored answers for each of `mbids` that was ever read, in one read,
-    for a page judging every identified artist at once (#1054). Raises
-    `StoreUnavailableError` as `cached_artist` does."""
-    wanted = sorted(set(mbids))
-    found: dict[str, CachedArtist] = {}
-    try:
-        with _LOCK:
-            conn = _ensure()
-            for start in range(0, len(wanted), 500):
-                chunk = wanted[start : start + 500]
-                rows = conn.execute(
-                    "SELECT mbid, payload, fetched_at, biography, picture FROM mb_artist_cache "
-                    f"WHERE mbid IN ({', '.join('?' * len(chunk))})",
-                    chunk,
-                ).fetchall()
-                for mbid, *row in rows:
-                    if (cached := artist_from_row(mbid, row)) is not None:
-                        found[mbid] = cached
-    except sqlite3.Error as exc:
-        log.exception("activity_store cached_artists failed", extra=_QUIET_MIRROR)
-        raise StoreUnavailableError("could not read the stored artists") from exc
-    return found
 
 
 def artist_from_row(mbid: str, row: Sequence[Any] | None) -> CachedArtist | None:

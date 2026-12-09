@@ -3539,35 +3539,19 @@ def _artist_cards(request: Request, albums: list[Album]) -> list[artists.Unident
     )
 
 
-def _artist_update_cards(
-    request: Request, ignored: Mapping[str, activity_store.IgnoredArtistUpdate]
-) -> list[artist_updates.Waiting] | None:
-    """The identified artists' updates that wait in the Inbox (#1078), a card
-    per file, judged from the stored answers read in one go, as the Artists
-    page's filter is, so drawing them asks nobody. None when the store can't
-    be read (it has logged why): no cards would claim there are no updates,
-    so the Inbox says it can't list them instead."""
-    inventory = _nfo_inventory(request)
-    identified = [p.mbid for p in inventory.profiles if p.mbid is not None]
-    if not identified:
-        return []
-    try:
-        found = artist_updates.waiting(
-            inventory,
-            activity_store.cached_artists(identified),
-            ignored,
-            credited=nfo_history.biography_credit,
-        )
-    except activity_store.StoreUnavailableError:
-        return None
-    return gardener.artists_for_review(found, request.app.state.cfg.gardener)
+@dataclass(frozen=True)
+class ArtistListing:
+    """One request's local evidence, shared by filters, Inbox cards and counts."""
+
+    inventory: artist_nfo.Inventory
+    levels: dict[str, owned.Significance | None] | None
+    ignored: frozenset[str]
+    cards: list[artist_updates.Waiting] | None
 
 
-def _artist_update_ctx(
-    request: Request, ignored: Mapping[str, activity_store.IgnoredArtistUpdate]
-) -> dict[str, Any]:
+def _artist_update_ctx(listing: ArtistListing) -> dict[str, Any]:
     """The Inbox's artist update cards, and whether they couldn't be listed."""
-    cards = _artist_update_cards(request, ignored)
+    cards = listing.cards
     return {"artist_update_cards": cards or [], "artist_updates_unavailable": cards is None}
 
 
@@ -4361,13 +4345,65 @@ def _artists_layout(request: Request, explicit: str | None) -> str:
     return remembered if remembered is not None and remembered in artists.VIEWS else "list"
 
 
+async def _artist_credits(
+    work: artist_work.ArtistWork,
+    profiles: Sequence[artist_nfo.Profile],
+    stored: Mapping[str, activity_store.CachedArtist],
+) -> dict[tuple[str, str], nfo_history.Credit | None]:
+    """Read provenance only where judging an update needs it, once per page key."""
+    needed: dict[str, set[str]] = {}
+
+    def remember(key: str, value: str) -> None:
+        needed.setdefault(key, set()).add(value)
+
+    # The same judge decides which biographies need attribution. This avoids
+    # maintaining a second version of its eligibility rules in the storage path.
+    await work.io.run(partial(artist_updates.by_artist, profiles, stored, credited=remember))
+    credits: dict[tuple[str, str], nfo_history.Credit | None] = {}
+    for key, values in needed.items():
+        _events, detail = await work.store.history(key)
+        for value in values:
+            credits[key, value] = nfo_history.biography_credit_from(detail, value)
+    return credits
+
+
+async def _artist_listing(request: Request, ignored: ArtistBookmarks) -> ArtistListing:
+    """Await artist evidence before rendering; FastAPI shares it within the request."""
+    async with _artist_runtime(request) as work:
+        runner: ScanRunner = request.app.state.scan_runner
+        inventory = await runner.nfo_inventory_async(work.io)
+        try:
+            stored = await work.store.cached_artists(p.mbid for p in inventory.profiles if p.mbid)
+            credits = await _artist_credits(work, inventory.profiles, stored)
+        except activity_store.StoreUnavailableError:
+            # The store logged the failure. No updates would be an unchecked claim.
+            return ArtistListing(inventory, None, frozenset(), None)
+
+        def judge() -> ArtistListing:
+            def credited(key: str, value: str) -> nfo_history.Credit | None:
+                return credits.get((key, value))
+
+            levels = artist_updates.by_artist(inventory.profiles, stored, credited=credited)
+            cards = artist_updates.waiting(inventory, stored, ignored, credited=credited)
+            return ArtistListing(
+                inventory,
+                levels,
+                artist_updates.muted(levels, stored, ignored),
+                gardener.artists_for_review(cards, request.app.state.cfg.gardener),
+            )
+
+        return await work.io.run(judge)
+
+
+ArtistListingRead = Annotated[ArtistListing, Depends(_artist_listing)]
+
+
 def _artists_view(
-    request: Request,
     albums: list[Album],
     page: int,
     q: str | None,
     *,
-    bookmarks: Mapping[str, activity_store.IgnoredArtistUpdate],
+    listing: ArtistListing,
     nfo: str | None = None,
     artwork: str | None = None,
     album_filter: str | None = None,
@@ -4375,33 +4411,18 @@ def _artists_view(
     new: bool = False,
     view: str = "list",
 ) -> dict[str, object]:
-    inventory = _nfo_inventory(request)
-    # Each identified artist's update (#1054), judged from the stored answers
-    # read in one go. Unreadable answers leave the filter unavailable, never
-    # empty: "no updates" would be a claim nobody checked (#104).
-    update_levels: dict[str, owned.Significance | None] | None
-    ignored: frozenset[str] = frozenset()
-    try:
-        stored = activity_store.cached_artists(p.mbid for p in inventory.profiles if p.mbid)
-        update_levels = artist_updates.by_artist(
-            inventory.profiles, stored, credited=nfo_history.biography_credit
-        )
-        # Ignored updates keep their badge and leave the filter (#1078).
-        ignored = artist_updates.muted(update_levels, stored, bookmarks)
-    except activity_store.StoreUnavailableError:
-        update_levels = None
     return artists.page_vars(
         [a for a in albums if a.state in _TERMINAL_STATES],
         page,
         q,
-        inventory=inventory,
+        inventory=listing.inventory,
         stored=mb_cache.stored_release,
         nfo=nfo,
         artwork=artwork,
         album_filter=album_filter,
         updates=updates,
-        update_levels=update_levels,
-        ignored_updates=ignored,
+        update_levels=listing.levels,
+        ignored_updates=listing.ignored,
         new=new,
         view=view,
     )
@@ -6099,7 +6120,7 @@ def _register_routes(app: FastAPI) -> None:
     def index(
         request: Request,
         ignored: AlbumBookmarks,
-        ignored_artists: ArtistBookmarks,
+        artist_listing: ArtistListingRead,
         album: str | None = None,
         tab: str | None = None,
         page: int = 1,
@@ -6138,7 +6159,7 @@ def _register_routes(app: FastAPI) -> None:
             albums=_inbox_albums(albums, joined=_auto_filled(request, albums)),
             updates=_review_updates(request, albums, ignored),
             artwork_cards=_artwork_cards(request, albums),
-            **_artist_update_ctx(request, ignored_artists),
+            **_artist_update_ctx(artist_listing),
             total_albums=len(albums),
             sync_status=request.app.state.sync_runner.status(),
             deep_link_missing=deep_link_missing,
@@ -6147,7 +6168,7 @@ def _register_routes(app: FastAPI) -> None:
             # carries them. Unrecognised tab → None, and the script falls back to
             # the remembered one, so a mangled link still lands somewhere sane.
             initial_tab=tab if tab in _INDEX_TABS else None,
-            nav_counts=_nav_counts(request, albums, ignored, ignored_artists),
+            nav_counts=_nav_counts(request, albums, ignored, artist_listing),
             # The Library grid renders inline, so `?page=` / `?limit=` / `?filter=` /
             # `?q=` are honoured by the HTML itself rather than by a follow-up fetch
             # that would have to be told which page it's on.
@@ -6170,7 +6191,7 @@ def _register_routes(app: FastAPI) -> None:
     def artist_list(
         request: Request,
         ignored: AlbumBookmarks,
-        ignored_artists: ArtistBookmarks,
+        artist_listing: ArtistListingRead,
         artist_page: int = 1,
         artist_q: str | None = None,
         nfo: str | None = None,
@@ -6183,11 +6204,10 @@ def _register_routes(app: FastAPI) -> None:
     ) -> Response:
         albums = _albums(request)
         vars_ = _artists_view(
-            request,
             albums,
             artist_page,
             artist_q,
-            bookmarks=ignored_artists,
+            listing=artist_listing,
             nfo=nfo,
             artwork=artwork,
             album_filter=album_filter,
@@ -6213,7 +6233,7 @@ def _register_routes(app: FastAPI) -> None:
                 _ctx(
                     request,
                     artists_view=vars_,
-                    nav_counts=_nav_counts(request, albums, ignored, ignored_artists),
+                    nav_counts=_nav_counts(request, albums, ignored, artist_listing),
                     standalone_artists=True,
                 ),
                 headers={**headers, "Vary": "HX-Target, HX-History-Restore-Request, Cookie"},
@@ -6263,25 +6283,51 @@ def _register_routes(app: FastAPI) -> None:
         ignored = await _album_bookmarks(request)
         ignored_artists = await _artist_bookmarks(request)
         swapped = request.headers.get("HX-Target") == "artist-detail"
-        response = await run_in_threadpool(
-            _draw_artist_page,
-            request,
-            artist_key,
-            page=page,
-            artist_page=artist_page,
-            artist_q=artist_q,
-            artist_nfo=artist_nfo,
-            artist_artwork=artist_artwork,
-            artist_albums=artist_albums,
-            artist_updates=artist_updates,
-            artist_new=artist_new,
-            artist_view=artist_view,
-            find=find,
-            may_read=not (check or swapped),
-            check_failed=failed,
-            ignored=ignored,
-            ignored_artists=ignored_artists,
-        )
+        async with _artist_runtime(request) as work:
+            runner: ScanRunner = request.app.state.scan_runner
+            inventory = await runner.nfo_inventory_async(work.io)
+            listed = await work.io.run(partial(_artist_index, request, inventory))
+            key = artists.page_key(artist_key) or ""
+            history_read = None
+            checked = None
+            checked_unavailable = False
+            if key in listed:
+                try:
+                    history_read = await work.store.history(key)
+                except activity_store.StoreUnavailableError:
+                    pass  # Logged by the store; the History section reports unavailable.
+                profile = inventory.for_artist(key).profile
+                if profile and profile.mbid:
+                    try:
+                        checked = await work.store.cached_artist(profile.mbid)
+                    except activity_store.StoreUnavailableError:
+                        checked_unavailable = True
+            response = await work.io.run(
+                partial(
+                    _draw_artist_page,
+                    request,
+                    artist_key,
+                    inventory=inventory,
+                    listed=listed,
+                    history_read=history_read,
+                    checked=checked,
+                    checked_unavailable=checked_unavailable,
+                    page=page,
+                    artist_page=artist_page,
+                    artist_q=artist_q,
+                    artist_nfo=artist_nfo,
+                    artist_artwork=artist_artwork,
+                    artist_albums=artist_albums,
+                    artist_updates=artist_updates,
+                    artist_new=artist_new,
+                    artist_view=artist_view,
+                    find=find,
+                    may_read=not (check or swapped),
+                    check_failed=failed,
+                    ignored=ignored,
+                    ignored_artists=ignored_artists,
+                )
+            )
         # The address is the same either way, and only a visit carries the read.
         response.headers.add_vary_header("HX-Target")
         return response
@@ -6290,6 +6336,12 @@ def _register_routes(app: FastAPI) -> None:
         request: Request,
         artist_key: str,
         *,
+        inventory: artist_nfo.Inventory,
+        listed: Mapping[str, artists.Artist],
+        history_read: tuple[list[activity_store.StoredEvent], dict[int, activity_store.NfoChanges]]
+        | None,
+        checked: activity_store.CachedArtist | None,
+        checked_unavailable: bool,
         ignored: Mapping[str, activity_store.IgnoredUpdate],
         ignored_artists: Mapping[str, activity_store.IgnoredArtistUpdate],
         page: int,
@@ -6305,8 +6357,6 @@ def _register_routes(app: FastAPI) -> None:
         may_read: bool,
         check_failed: str | None,
     ) -> Response:
-        inventory = _nfo_inventory(request)
-        listed = _artist_index(request, inventory)
         key = artists.page_key(artist_key) or ""
         if key not in listed:
             # A file an NFO write moved off this key (#981). A store failure
@@ -6378,28 +6428,24 @@ def _register_routes(app: FastAPI) -> None:
 
         # What Harmonist wrote into this artist's NFOs, and the Undo for each
         # write (#981). "Couldn't read" is not "nothing recorded" (#104).
-        try:
-            history, history_writes = nfo_history.history(
-                artist.key, root=request.app.state.cfg.paths.music_dir
-            )
-            history_unavailable = False
-        except activity_store.StoreUnavailableError:
-            history, history_writes, history_unavailable = [], {}, True
+        history_unavailable = history_read is None
+        history, detail = history_read if history_read is not None else ([], {})
+        history_writes = nfo_history.history_writes(
+            history, detail, root=request.app.state.cfg.paths.music_dir
+        )
 
         # When MusicBrainz was last read for the NFO's artist, and why the file
         # has no biography if it has none (#1022), both from the stored answer:
         # drawing the page asks nobody. "Couldn't read" is not "not yet". An
         # answer that's missing or past the TTL is read again behind a visit
         # (#1054), never behind the page that read drew or the page's own swaps.
-        checked: activity_store.CachedArtist | None = None
-        checked_unavailable = False
-        due = False
-        if result.profile and result.profile.mbid:
-            try:
-                checked = mb_cache.stored_artist(result.profile.mbid)
-                due = may_read and mb_cache.artist_due(result.profile.mbid)
-            except activity_store.StoreUnavailableError:
-                checked_unavailable = True
+        due = (
+            may_read
+            and not checked_unavailable
+            and result.profile is not None
+            and result.profile.mbid is not None
+            and mb_cache.artist_answer_due(checked)
+        )
         updates = _file_updates(files, checked, history_writes)
 
         return _templates(request).TemplateResponse(
@@ -6886,40 +6932,51 @@ def _register_routes(app: FastAPI) -> None:
             response: Response | None = None
             changed = False
 
-            def eligible() -> str | Response:
-                current, current_mbid = inputs()
+            async def eligible() -> str | Response:
+                current, current_mbid = await work.io.run(inputs)
                 if current.path != profile.path or current_mbid != mbid:
                     raise HTTPException(status.HTTP_409_CONFLICT, "this artist has changed")
                 if not ignore:
                     return ""  # Removing a bookmark never requires an outstanding update.
-                inventory = _nfo_inventory(request)
-                stored = mb_cache.stored_artist(mbid)
+                runner: ScanRunner = request.app.state.scan_runner
+                inventory = await runner.nfo_inventory_async(work.io)
+                stored = await work.store.cached_artist(mbid)
+                profiles = inventory.by_key.get(profile.key, ())
+                credits = await _artist_credits(
+                    work, profiles, {mbid: stored} if stored is not None else {}
+                )
+
+                def credited(key: str, value: str) -> nfo_history.Credit | None:
+                    return credits.get((key, value))
+
                 updates = [
                     update
-                    for p in inventory.by_key.get(profile.key, ())
+                    for p in profiles
                     if (
                         update := artist_updates.for_profile(
-                            p, stored, credited=partial(nfo_history.biography_credit, p.key)
+                            p, stored, credited=partial(credited, p.key)
                         )
                     )
                     is not None
                 ]
                 version = artist_updates.answer_version(stored) if stored is not None else None
                 if version is None or _artist_ignore(current, stored, updates, {}) is None:
-                    return _flash_response(
-                        "Nothing to ignore",
-                        "no update from MusicBrainz is outstanding for this artist",
-                        level=Level.WARNING,
-                        artist=artist,
-                        tasks_changed=False,
-                        oob=_artist_ignore_oob(request, profile.key, mbid, None),
+                    return await work.io.run(
+                        lambda: _flash_response(
+                            "Nothing to ignore",
+                            "no update from MusicBrainz is outstanding for this artist",
+                            level=Level.WARNING,
+                            artist=artist,
+                            tasks_changed=False,
+                            oob=_artist_ignore_oob(request, profile.key, mbid, None),
+                        )
                     )
                 return version
 
             async def prepare() -> None:
                 nonlocal response, changed
                 try:
-                    version = await work.io.run(eligible)
+                    version = await eligible()
                     if isinstance(version, Response):
                         response = version
                     elif ignore:
@@ -7101,7 +7158,7 @@ def _register_routes(app: FastAPI) -> None:
 
     @app.get("/tasks", response_class=HTMLResponse)
     def tasks(
-        request: Request, ignored: AlbumBookmarks, ignored_artists: ArtistBookmarks
+        request: Request, ignored: AlbumBookmarks, artist_listing: ArtistListingRead
     ) -> Response:
         albums = _albums(request)
         # Capture reconcile status BEFORE (maybe) kicking a new pass, so THIS
@@ -7143,7 +7200,7 @@ def _register_routes(app: FastAPI) -> None:
             updates=_review_updates(request, albums, ignored),
             artwork_cards=_artwork_cards(request, albums),
             artist_cards=_artist_cards(request, albums),
-            **_artist_update_ctx(request, ignored_artists),
+            **_artist_update_ctx(artist_listing),
             total_albums=len(albums),
             pending=pending,
             redownloading=redownloads.all_pending(),
@@ -7636,7 +7693,7 @@ def _register_routes(app: FastAPI) -> None:
         request: Request,
         albums: list[Album],
         ignored: Mapping[str, activity_store.IgnoredUpdate],
-        ignored_artists: Mapping[str, activity_store.IgnoredArtistUpdate],
+        artist_listing: ArtistListing,
     ) -> dict[str, int]:
         """The counts the status poll reports, and the navigation's badges draw
         with the page: a badge left for the first poll to fill shows empty on
@@ -7645,7 +7702,7 @@ def _register_routes(app: FastAPI) -> None:
         # The Inbox also holds the updates routed to it (#273). Derived on each
         # poll from the snapshot's flags, which move without a state transition
         # for live_counts to see.
-        inventory = _nfo_inventory(request)
+        inventory = artist_listing.inventory
         counts["artists"] = artists.library_count(albums, inventory)
         counts["inbox"] += len(_review_updates(request, albums, ignored))
         # And the artist NFOs waiting to be identified (#996), counted without
@@ -7656,7 +7713,7 @@ def _register_routes(app: FastAPI) -> None:
         counts["inbox"] += len(_review_artwork(request, albums))
         # And identified artists' updates routed to it (#1078), a card per file.
         # None counted while the store can't be read; the Inbox says so.
-        counts["inbox"] += len(_artist_update_cards(request, ignored_artists) or [])
+        counts["inbox"] += len(artist_listing.cards or [])
         # Less the folders shown only as a disc of another album's suggestion
         # (#876), which the Inbox doesn't list either.
         joined = _auto_filled(request, albums)
@@ -7668,7 +7725,7 @@ def _register_routes(app: FastAPI) -> None:
 
     @app.get("/status")
     def app_status(
-        request: Request, ignored: AlbumBookmarks, ignored_artists: ArtistBookmarks
+        request: Request, ignored: AlbumBookmarks, artist_listing: ArtistListingRead
     ) -> Response:
         """Consolidated status — one poll instead of three. The status bar
         polls only this; the individual endpoints above remain for tests/curl."""
@@ -7680,7 +7737,7 @@ def _register_routes(app: FastAPI) -> None:
                 "scan": state.scan_runner.status(),
                 # Single source of truth for the inbox/library counts — kept live
                 # by transitions (live_counts.move) and reset from each scan.
-                "counts": _nav_counts(request, _albums(request), ignored, ignored_artists),
+                "counts": _nav_counts(request, _albums(request), ignored, artist_listing),
                 # Potential downloads awaiting a decision (in-memory, from the last
                 # link-only sync). They need attention, so they count toward inbox.
                 "pending": pending_downloads.count(),
