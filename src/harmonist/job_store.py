@@ -16,6 +16,7 @@ import json
 import logging
 import sqlite3
 from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -29,6 +30,17 @@ from .models import Release
 log = logging.getLogger(__name__)
 # Never mirror a cache failure back into the database that just failed.
 _LOG_ONLY = {"_activity": True}
+
+
+@dataclass(frozen=True)
+class ActivityPage:
+    """A complete feed read; failed reads never publish a partial page or token."""
+
+    version: str
+    events: list[activity_store.StoredEvent]
+    by_action: dict[str, list[activity_store.StoredEvent]]
+    unscoped: list[activity_store.StoredEvent]
+    has_more: bool
 
 
 class JobStore:
@@ -52,6 +64,69 @@ class JobStore:
             await self.refreshes.close()
         finally:
             await self._db.close()
+
+    async def activity_feed(
+        self, *, limit: int = 50, offset: int = 0, include_audit: bool = False, have: str = ""
+    ) -> ActivityPage | None:
+        """Read a page under one admission; None means an unchanged poll.
+
+        Pages count outcomes, never audit rows. Detail is fetched in one grouped
+        query, with separate bounded rows for records outside any action. The
+        connection owns all cursors through completion and demo-reset handling.
+        No read transaction spans these queries: concurrent recording stays free
+        to commit, and the earlier version conservatively triggers another poll.
+        """
+
+        async def read(conn: aiosqlite.Connection) -> ActivityPage | None:
+            try:
+                async with conn.execute(activity_store.EVENT_VERSION_SELECT) as cursor:
+                    row = await cursor.fetchone()
+                    assert row is not None
+                    # Use the generation of THIS connection, even if a reset
+                    # happens during the read; the next operation reconnects.
+                    version = (
+                        f"{self._db.generation}:{row[0] or 0}.{row[1] or 0}"
+                        f"-{include_audit:d}-{offset}-{limit}"
+                    )
+            except sqlite3.Error:
+                # Versioning is an optimization. Still try the actual page, but
+                # never claim it is unchanged if its version could not be read.
+                log.exception("job_store activity version failed", extra=_LOG_ONLY)
+                version = ""
+            if have and have == version:
+                return None
+            sql, args = activity_store.recent_query(
+                limit + 1, source=activity_store.Source.ACTIVITY, offset=offset
+            )
+            async with conn.execute(sql, args) as cursor:
+                page = [activity_store.event_from_row(row) for row in await cursor.fetchall()]
+            events = page[:limit]
+            by_action: dict[str, list[activity_store.StoredEvent]] = {}
+            unscoped: list[activity_store.StoredEvent] = []
+            if include_audit and events:
+                action_ids = list(dict.fromkeys(e.action_id for e in events if e.action_id))
+                if action_ids:
+                    async with conn.execute(
+                        activity_store.audit_by_action_query(action_ids),
+                        [activity_store.Source.AUDIT.value, *action_ids],
+                    ) as cursor:
+                        by_action = activity_store.audit_by_action_from_rows(
+                            await cursor.fetchall()
+                        )
+                async with conn.execute(
+                    activity_store.UNSCOPED_AUDIT_SELECT,
+                    (activity_store.Source.AUDIT.value, events[-1].ts.isoformat(), 200),
+                ) as cursor:
+                    unscoped = [
+                        activity_store.event_from_row(row) for row in await cursor.fetchall()
+                    ]
+            return ActivityPage(version, events, by_action, unscoped, len(page) > limit)
+
+        try:
+            return await self._db.run(read, write=False)
+        except sqlite3.Error as exc:
+            log.exception("job_store activity_feed() failed", extra=_LOG_ONLY)
+            raise activity_store.StoreUnavailableError("could not read the activity feed") from exc
 
     async def ignored_updates(self) -> dict[str, activity_store.IgnoredUpdate]:
         """Strict bookmark read: unavailable is distinct from nothing ignored."""

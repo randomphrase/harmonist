@@ -1601,7 +1601,9 @@ def _in_track_order(
     return sorted(tracks, key=lambda t: album_files.sort_key(Path(t[0])))
 
 
-def _merge_unscoped_audit(events: list[activity.Event], since: datetime) -> list[activity.Event]:
+def _merge_unscoped_audit(
+    events: list[activity.Event], rows: Sequence[activity_store.StoredEvent]
+) -> list[activity.Event]:
     """Fold audit rows that belong to no action into a page of activity entries,
     newest first (#123).
 
@@ -1610,19 +1612,7 @@ def _merge_unscoped_audit(events: list[activity.Event], since: datetime) -> list
     `sidecar.create` would sit at the bottom of the page instead of beside the
     entry it happened alongside.
     """
-    unscoped = [
-        activity.Event(
-            ts=r.ts,
-            level=r.level,
-            message=r.message,
-            album_id=r.album_id,
-            album_label=r.album_label,
-            action_id=r.action_id,
-            source=r.source,
-            id=r.id,
-        )
-        for r in activity_store.audit_without_action(since)
-    ]
+    unscoped = [activity.from_stored(row) for row in rows]
     if not unscoped:
         return events
     return sorted([*events, *unscoped], key=lambda e: e.ts, reverse=True)
@@ -7294,7 +7284,7 @@ def _register_routes(app: FastAPI) -> None:
         return _render_ignored_section(request)
 
     @app.get("/activity", response_class=HTMLResponse)
-    def activity_feed(
+    async def activity_feed(
         request: Request,
         offset: int = 0,
         limit: int = 50,
@@ -7315,76 +7305,47 @@ def _register_routes(app: FastAPI) -> None:
         """
         limit = max(1, min(limit, 200))  # clamp; defensive
         offset = max(0, offset)
-        # The params are part of the token, so toggling "Technical detail" or
-        # paging can't be mistaken for "nothing changed" — the client's `have` was
-        # computed under the old params and won't match.
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
         try:
-            feed_version = f"{activity_store.version()}-{audit:d}-{offset}-{limit}"
+            page = await jobs.store.activity_feed(
+                limit=limit, offset=offset, include_audit=audit, have=have
+            )
         except activity_store.StoreUnavailableError:
-            # Can't tell whether anything changed, so don't claim it hasn't; fall
-            # through and let the render below report the store as unavailable.
-            feed_version = ""
-        if have and have == feed_version:
+            # A failed page has no valid token: otherwise the next poll could
+            # answer 204 and leave the unavailable notice stuck until a write.
+            page = None
+            store_unavailable = True
+        else:
+            store_unavailable = False
+        if page is None and not store_unavailable:
             # 204: htmx's documented "do not swap". Deliberately not 304 — the
             # browser turns that back into a 200-from-cache for XHR, so htmx would
             # swap and idiomorph would still diff the whole feed.
             return Response(status_code=status.HTTP_204_NO_CONTENT)
-        # An unreadable store must render as "can't read the feed", never as an
-        # empty feed — the feed is re-polled every couple of seconds, so a silent
-        # empty page is exactly how a broken store would go unnoticed for weeks
-        # (#104). Caught rather than raised so the poll doesn't 500 on a loop.
-        events: list[activity.Event] = []
-        audit_detail: dict[int, list[activity_store.StoredEvent]] = {}
-        has_more = False
-        store_unavailable = False
-        try:
-            # The page is ALWAYS activity rows. Audit rows used to be interleaved
-            # into it when `audit` was on, which sorted them by id — so one action
-            # that wrote 970 rows (a first scan of a large library) filled the
-            # whole page with identical `album.discovered` lines and pushed every
-            # outcome off it. Detail now hangs off its entry instead (#123).
-            #
-            # Ask for one MORE than needed: its presence answers "is there another
-            # page?" without a COUNT over a table that grows without bound and is
-            # re-read every couple of seconds.
-            page = activity.recent(limit + 1, offset=offset)
-            has_more = len(page) > limit
-            events = page[:limit]
-            if audit:
-                # The audit records behind each entry, fetched for the whole page
-                # in ONE grouped query (#84) — per-entry lookups would be an N+1
-                # across the page, re-polled every couple of seconds.
-                audit_detail = _detail_by_anchor(
-                    events,
-                    activity_store.audit_by_action([e.action_id for e in events if e.action_id]),
-                )
-                # Rows written outside any action have no entry to sit under, so
-                # they get rows of their own — otherwise the UI would never show
-                # them at all. Most writes ARE scoped (the HTTP middleware
-                # wraps every mutating request; reconcile scopes per album), but
-                # the post-sync surrender / unmatched-purchase pass runs on the
-                # sync thread outside any request, and those rows are the only
-                # record that a surrender happened.
-                if events:
-                    events = _merge_unscoped_audit(events, events[-1].ts)
-        except activity_store.StoreUnavailableError:
-            # Already logged with a traceback in the store. Drop any partial page:
-            # half a feed presented as the whole feed is the same lie in miniature.
-            events, audit_detail, has_more = [], {}, False
-            store_unavailable = True
-        ctx = _ctx(
-            request,
-            events=events,
-            audit_detail=audit_detail,
-            has_more=has_more,
-            next_offset=(offset + limit) if has_more else None,
-            limit=limit,
-            include_audit=audit,
-            is_first_page=(offset == 0),
-            store_unavailable=store_unavailable,
-            feed_version=feed_version,
-        )
-        return _templates(request).TemplateResponse(request, "partials/activity.html", ctx)
+
+        def render() -> Response:
+            # Template loading and incidental file reads remain bounded file work.
+            # Failed reads discard the entire page, including its audit detail.
+            events = [activity.from_stored(event) for event in page.events] if page else []
+            audit_detail = _detail_by_anchor(events, page.by_action) if page else {}
+            if page:
+                events = _merge_unscoped_audit(events, page.unscoped)
+            has_more = page.has_more if page else False
+            ctx = _ctx(
+                request,
+                events=events,
+                audit_detail=audit_detail,
+                has_more=has_more,
+                next_offset=(offset + limit) if has_more else None,
+                limit=limit,
+                include_audit=audit,
+                is_first_page=(offset == 0),
+                store_unavailable=store_unavailable,
+                feed_version=page.version if page else "",
+            )
+            return _templates(request).TemplateResponse(request, "partials/activity.html", ctx)
+
+        return await jobs.io.run(render)
 
     @app.get("/about", response_class=HTMLResponse)
     def about_page(request: Request) -> Response:

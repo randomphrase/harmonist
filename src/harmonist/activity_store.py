@@ -1134,6 +1134,31 @@ def artist_successors(key: str, *, max_hops: int = 20) -> list[str]:
     return chain
 
 
+def recent_query(
+    limit: int = 100,
+    *,
+    source: Source | None = None,
+    album_id: str | None = None,
+    offset: int = 0,
+) -> tuple[str, list[object]]:
+    """The same event selection for synchronous and owned asynchronous readers."""
+    q = f"SELECT {_EVENT_COLUMNS} FROM events"
+    where: list[str] = []
+    args: list[object] = []
+    if source is not None:
+        where.append("source = ?")
+        args.append(source.value)
+    if album_id is not None:
+        where.append("album_id = ?")
+        args.append(album_id)
+    if where:
+        q += " WHERE " + " AND ".join(where)
+    q += " ORDER BY id DESC LIMIT ? OFFSET ?"
+    args.append(limit)
+    args.append(max(0, offset))
+    return q, args
+
+
 def recent(
     limit: int = 100,
     *,
@@ -1149,20 +1174,7 @@ def recent(
     more exist should ask for `limit + 1` and check the length rather than
     issuing a COUNT: this table grows without bound and is re-read every couple
     of seconds, so a full count per page would be the expensive part."""
-    q = f"SELECT {_EVENT_COLUMNS} FROM events"
-    where: list[str] = []
-    args: list[object] = []
-    if source is not None:
-        where.append("source = ?")
-        args.append(source.value)
-    if album_id is not None:
-        where.append("album_id = ?")
-        args.append(album_id)
-    if where:
-        q += " WHERE " + " AND ".join(where)
-    q += " ORDER BY id DESC LIMIT ? OFFSET ?"
-    args.append(limit)
-    args.append(max(0, offset))
+    q, args = recent_query(limit, source=source, album_id=album_id, offset=offset)
     try:
         with _LOCK:
             conn = _ensure()
@@ -1175,27 +1187,9 @@ def recent(
     return [event_from_row(row) for row in rows]
 
 
-def version() -> str:
-    """A token that changes iff the stored events have. Cheap enough to compute
-    on every feed poll (#118).
-
-    `MAX(id)` alone would nearly do, since the table is append-only and ids only
-    go up. `COUNT(*)` rides along so `clear()` (demo reset, tests) also moves the
-    token: it deletes every row, after which the next MAX could otherwise repeat
-    a value the client has already seen.
-
-    Raises rather than returning a fixed token on failure: a constant would mean
-    "nothing has changed" forever, freezing the feed on whatever it last showed —
-    the same class of lie as returning an empty list (error-handling skill §1).
-    """
-    try:
-        with _LOCK:
-            conn = _ensure()
-            row = conn.execute("SELECT MAX(id), COUNT(*) FROM events").fetchone()
-    except sqlite3.Error as exc:
-        log.exception("activity_store version() failed", extra=_QUIET_MIRROR)
-        raise StoreUnavailableError("could not read the store version") from exc
-    return f"{row[0] or 0}.{row[1] or 0}"
+# The feed keeps the append-only store's MAX/count token. The async owner adds
+# its connection generation so a replacement database cannot reuse that token.
+EVENT_VERSION_SELECT = "SELECT MAX(id), COUNT(*) FROM events"
 
 
 #: The audit type written when the scanner first meets an album (#107). Also
@@ -1493,6 +1487,28 @@ def already_discovered(album_ids: list[str]) -> set[str]:
     return {r[0] for r in rows}
 
 
+def audit_by_action_query(action_ids: list[str]) -> str:
+    """Select a page's technical detail together, in recording order."""
+    placeholders = ",".join("?" * len(action_ids))
+    return (
+        f"SELECT {_EVENT_COLUMNS} "
+        f"FROM events WHERE source = ? AND action_id IN ({placeholders}) ORDER BY id"
+    )
+
+
+def audit_by_action_from_rows(
+    rows: Iterable[tuple[Any, ...] | sqlite3.Row],
+) -> dict[str, list[StoredEvent]]:
+    """Group a detail query without either reader losing event attribution."""
+    out: dict[str, list[StoredEvent]] = {}
+    for row in rows:
+        event = event_from_row(row)
+        # The WHERE clause matched a supplied action ID, so it cannot be None.
+        assert event.action_id is not None
+        out.setdefault(event.action_id, []).append(event)
+    return out
+
+
 def audit_by_action(action_ids: list[str]) -> dict[str, list[StoredEvent]]:
     """Audit rows for each of `action_ids`, grouped — the "what changed" detail
     under an activity entry (#84).
@@ -1503,11 +1519,7 @@ def audit_by_action(action_ids: list[str]) -> dict[str, list[StoredEvent]]:
     """
     if not action_ids:
         return {}
-    placeholders = ",".join("?" * len(action_ids))
-    q = (
-        f"SELECT {_EVENT_COLUMNS} "
-        f"FROM events WHERE source = ? AND action_id IN ({placeholders}) ORDER BY id"
-    )
+    q = audit_by_action_query(action_ids)
     try:
         with _LOCK:
             conn = _ensure()
@@ -1515,45 +1527,16 @@ def audit_by_action(action_ids: list[str]) -> dict[str, list[StoredEvent]]:
     except sqlite3.Error as exc:
         log.exception("activity_store audit_by_action() failed", extra=_QUIET_MIRROR)
         raise StoreUnavailableError("could not read the audit detail") from exc
-    out: dict[str, list[StoredEvent]] = {}
-    for row in rows:
-        event = event_from_row(row)
-        # action_id can't be None here — the WHERE clause matched it against a
-        # supplied id — but mypy doesn't know that, and the key must be a str.
-        assert event.action_id is not None
-        out.setdefault(event.action_id, []).append(event)
-    return out
+    return audit_by_action_from_rows(rows)
 
 
-def audit_without_action(since: datetime, limit: int = 200) -> list[StoredEvent]:
-    """Audit rows written OUTSIDE any action scope, newest first, no older than
-    `since`.
-
-    These have no activity entry to sit beneath, so the feed shows them as rows
-    of their own — without this they'd be invisible in the UI entirely.
-
-    Most writes ARE scoped: the HTTP middleware wraps every mutating request, and
-    reconcile opens a scope per album. The ones that aren't come from background
-    passes with no enclosing request — the post-sync surrender / unmatched-purchase
-    sweep in particular, whose rows are the only record that a surrender happened
-    (#123).
-
-    `since` bounds them to the page being rendered; without it, one ancient
-    orphan would surface at the top of page 1 forever.
-    """
-    q = (
-        f"SELECT {_EVENT_COLUMNS} "
-        "FROM events WHERE source = ? AND action_id IS NULL AND ts >= ? "
-        "ORDER BY id DESC LIMIT ?"
-    )
-    try:
-        with _LOCK:
-            conn = _ensure()
-            rows = conn.execute(q, (Source.AUDIT.value, since.isoformat(), limit)).fetchall()
-    except sqlite3.Error as exc:
-        log.exception("activity_store audit_without_action() failed", extra=_QUIET_MIRROR)
-        raise StoreUnavailableError("could not read the unscoped audit rows") from exc
-    return [event_from_row(row) for row in rows]
+# Rows outside any action have no outcome to hang off. Bound them by the oldest
+# outcome on this page so an ancient orphan cannot surface on page one forever.
+UNSCOPED_AUDIT_SELECT = (
+    f"SELECT {_EVENT_COLUMNS} "
+    "FROM events WHERE source = ? AND action_id IS NULL AND ts >= ? "
+    "ORDER BY id DESC LIMIT ?"
+)
 
 
 def record_alias(old_id: str, new_id: str) -> None:

@@ -107,6 +107,22 @@ def error(message: str, *, album_id: str | None = None, album_label: str | None 
     record(message, Level.ERROR, album_id=album_id, album_label=album_label)
 
 
+def from_stored(event: activity_store.StoredEvent) -> Event:
+    """Present one stored record with its complete album and artist attribution."""
+    return Event(
+        ts=event.ts,
+        level=event.level,
+        message=event.message,
+        album_id=event.album_id,
+        album_label=event.album_label,
+        action_id=event.action_id,
+        source=event.source,
+        id=event.id,
+        artist_id=event.artist_id,
+        artist_label=event.artist_label,
+    )
+
+
 def recent(limit: int = 100, *, offset: int = 0, include_audit: bool = False) -> list[Event]:
     """Most-recent-first list of up to `limit` activity events.
 
@@ -117,21 +133,7 @@ def recent(limit: int = 100, *, offset: int = 0, include_audit: bool = False) ->
     this they are reachable from nowhere in the UI.
     """
     source = None if include_audit else Source.ACTIVITY
-    return [
-        Event(
-            ts=e.ts,
-            level=e.level,
-            message=e.message,
-            album_id=e.album_id,
-            album_label=e.album_label,
-            action_id=e.action_id,
-            source=e.source,
-            id=e.id,
-            artist_id=e.artist_id,
-            artist_label=e.artist_label,
-        )
-        for e in activity_store.recent(limit, source=source, offset=offset)
-    ]
+    return [from_stored(e) for e in activity_store.recent(limit, source=source, offset=offset)]
 
 
 def clear() -> None:
