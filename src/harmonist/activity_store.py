@@ -1297,6 +1297,14 @@ class ArtworkBackup:
     digests: frozenset[str]
 
 
+ARTWORK_BACKUPS_SELECT = (
+    "SELECT e.album_id, c.event_id, e.action_id, c.changes "
+    "FROM tag_changes c JOIN events e ON e.id = c.event_id "
+    "WHERE e.album_id IS NOT NULL "
+    "ORDER BY c.event_id DESC"
+)
+
+
 def artwork_backups() -> list[ArtworkBackup]:
     """Every tagging that replaced artwork, newest first.
 
@@ -1330,19 +1338,28 @@ def artwork_backups() -> list[ArtworkBackup]:
     sets are still its own backups — they are protected under whichever id they
     were written with, so a re-identification cannot orphan them.
     """
-    try:
-        with _LOCK:
-            conn = _ensure()
-            rows = conn.execute(
-                "SELECT e.album_id, c.event_id, e.action_id, c.changes "
-                "FROM tag_changes c JOIN events e ON e.id = c.event_id "
-                "WHERE e.album_id IS NOT NULL "
-                "ORDER BY c.event_id DESC"
-            ).fetchall()
-    except sqlite3.Error:
-        log.exception("activity_store artwork_backups failed", extra=_QUIET_MIRROR)
-        return []
+    from . import album_writes, background
 
+    if jobs := background.current():
+        try:
+            rows = jobs.sync(
+                jobs.store.artwork_backup_rows,
+                completing=album_writes.executing() or jobs.owns_current_job(),
+            )
+        except StoreUnavailableError:
+            # Already logged by the async reader. Preserve retention's existing
+            # oldest-first fallback: a broken read must not disable the cap.
+            return []
+    else:
+        try:
+            with _LOCK:
+                rows = _ensure().execute(ARTWORK_BACKUPS_SELECT).fetchall()
+        except sqlite3.Error:
+            log.exception("activity_store artwork_backups failed", extra=_QUIET_MIRROR)
+            return []
+
+    # Parsing the whole library's History can be substantial. Stay in this
+    # caller's bounded file worker after the owned SQL operation has finished.
     #: (album id, action) -> the action's newest event, and every image it
     #: replaced. Rows arrive newest first, so the first event seen for a unit is
     #: the one that orders it.

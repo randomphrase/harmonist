@@ -237,6 +237,24 @@ class JobStore:
                 "could not read this album's history"
             ) from exc
 
+    async def artwork_backup_rows(self) -> list[tuple[Any, ...]]:
+        """Read fresh retention evidence; the file worker parses and groups it.
+
+        No cached protection set: later writes may have changed which History
+        actions the next eviction must favour. Failure is distinct from empty;
+        the retention caller owns the existing oldest-first fallback policy.
+        """
+
+        async def read(conn: aiosqlite.Connection) -> list[tuple[Any, ...]]:
+            async with conn.execute(activity_store.ARTWORK_BACKUPS_SELECT) as cursor:
+                return [tuple(row) for row in await cursor.fetchall()]
+
+        try:
+            return await self._db.run(read, write=False)
+        except sqlite3.Error as exc:
+            log.exception("job_store artwork_backup_rows failed", extra=_LOG_ONLY)
+            raise activity_store.StoreUnavailableError("could not read artwork retention") from exc
+
     async def ignored_updates(self) -> dict[str, activity_store.IgnoredUpdate]:
         """Strict bookmark read: unavailable is distinct from nothing ignored."""
 

@@ -160,6 +160,13 @@ the album until that pair is recorded and published in memory prevents the next
 writer from treating the copy as an unrelated image. Lost durable provenance is
 logged as an error; it cannot turn a completed file write into a failed one.
 
+Artwork retention reads current History at eviction time through the same owned
+connection. A page snapshot or a separately cached protection set could miss a
+newer replacement and discard the wrong backup. Parsing and grouping that
+library-wide History stays with the bounded file worker, which retains its
+accepted write through the read, eviction and audit completion. The existing
+hard-cap policy still falls back loudly to oldest-first if History is unreadable.
+
 Python's logging API is synchronous, but warnings also belong in Activity. An
 async caller captures the Activity output of its synchronous message formatting,
 then awaits that batch on the existing connection; there is no independent logging
