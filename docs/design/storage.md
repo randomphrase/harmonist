@@ -154,6 +154,12 @@ partial outcome; recording cannot pretend to roll back the file. Synchronous
 writers retain their worker while joining this completion until their file and
 database phases have async orchestration.
 
+An image resized during an artwork write has the same completion requirement:
+its original/copy pair cannot be reconstructed from the resulting file. Retaining
+the album until that pair is recorded and published in memory prevents the next
+writer from treating the copy as an unrelated image. Lost durable provenance is
+logged as an error; it cannot turn a completed file write into a failed one.
+
 Python's logging API is synchronous, but warnings also belong in Activity. An
 async caller captures the Activity output of its synchronous message formatting,
 then awaits that batch on the existing connection; there is no independent logging

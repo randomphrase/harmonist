@@ -2316,6 +2316,12 @@ def ignored_artist_updates_from_rows(
     return out
 
 
+DERIVED_IMAGE_INSERT = "INSERT OR REPLACE INTO derived_images (digest, original) VALUES (?, ?)"
+DERIVED_IMAGE_FAILURE = (
+    "record_derived_image failed — %s squished from %s; the copy will read as an image of its own"
+)
+
+
 def record_derived_image(digest: str, *, original: str) -> None:
     """Remember that the image `digest` was squished from `original` (#888).
 
@@ -2328,18 +2334,22 @@ def record_derived_image(digest: str, *, original: str) -> None:
     longer recognised, and a choice it honoured shows as still to apply."""
     if not digest or not original or digest == original:
         return
+    from . import background
+
+    if jobs := background.current():
+        jobs.sync(
+            lambda: jobs.store.events.record_derived_image(digest, original=original),
+            completing=True,
+        )
+        return
     try:
         with _LOCK:
             conn = _ensure()
-            conn.execute(
-                "INSERT OR REPLACE INTO derived_images (digest, original) VALUES (?, ?)",
-                (digest, original),
-            )
+            conn.execute(DERIVED_IMAGE_INSERT, (digest, original))
             conn.commit()
     except sqlite3.Error:
         log.exception(
-            "activity_store record_derived_image failed — %s squished from %s; the "
-            "copy will read as an image of its own",
+            "activity_store " + DERIVED_IMAGE_FAILURE,
             digest,
             original,
             extra=_QUIET_MIRROR,

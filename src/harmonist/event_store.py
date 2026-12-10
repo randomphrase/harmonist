@@ -1,4 +1,4 @@
-"""Event/history recording on an existing connection, with its owner's lifetime.
+"""Event/history/provenance recording with the existing connection's lifetime.
 
 There is no separate queue or connection. A synchronous file writer joins this
 operation before continuing, including when its audit row ID is needed for detail.
@@ -63,6 +63,25 @@ class Events:
                 "event_store " + activity_store.ALIAS_FAILURE,
                 alias.old_id,
                 alias.new_id,
+                extra={"_activity": True},
+            )
+
+    async def record_derived_image(self, digest: str, *, original: str) -> None:
+        """Keep a written copy's original knowable after the file worker ends."""
+
+        async def write(conn: aiosqlite.Connection) -> None:
+            async with conn.execute(activity_store.DERIVED_IMAGE_INSERT, (digest, original)):
+                pass
+
+        try:
+            await self._db.run(write, write=True)
+        except sqlite3.Error:
+            # The file is already written. Report lost provenance without
+            # misreporting that write or recursively recording into this DB.
+            log.exception(
+                "event_store " + activity_store.DERIVED_IMAGE_FAILURE,
+                digest,
+                original,
                 extra={"_activity": True},
             )
 

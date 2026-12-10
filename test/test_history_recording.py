@@ -1,4 +1,4 @@
-"""History/alias SQL joins the accepted writer's owned async completion.
+"""History/alias/provenance SQL joins the accepted writer's owned completion.
 
 The storage rung can hold the database and inspect exact Undo evidence, worker
 admission and shutdown; browser output alone cannot prove those guarantees.
@@ -13,13 +13,22 @@ from functools import partial
 import aiosqlite
 import pytest
 
-from harmonist import activity, activity_store, audit, background, nfo_history, sidecar
+from harmonist import activity, activity_store, audit, background, derived, nfo_history, sidecar
 from harmonist.models import Sidecar
 from harmonist.web.artist_work import ArtistWork
 from test.test_async_shutdown import checkpoint
 
 
+@pytest.fixture(autouse=True)
+def reset_provenance():
+    derived.reset()
+    yield
+    derived.reset()
+
+
 def _record(kind, row):
+    if kind == "derived":
+        return derived.record("copy", original="original")
     if kind == "tag":
         return activity_store.record_tag_changes(
             row,
@@ -44,7 +53,9 @@ def _record(kind, row):
 
 
 def _assert_recorded(kind, row):
-    if kind == "tag":
+    if kind == "derived":
+        assert activity_store.derived_images() == {"copy": "original"}
+    elif kind == "tag":
         detail = activity_store.tag_changes_for([row])[row]
         assert detail.file == "01. Déjà vu.flac"
         assert detail.changes == {
@@ -69,7 +80,7 @@ def _assert_recorded(kind, row):
         assert [event.id for event in activity_store.album_history("new")] == [row]
 
 
-@pytest.mark.parametrize("kind", ["tag", "nfo", "alias"])
+@pytest.mark.parametrize("kind", ["tag", "nfo", "alias", "derived"])
 @pytest.mark.parametrize("memory", [False, True])
 def test_application_history_writers_use_owned_sql_and_keep_exact_evidence(
     tmp_path, monkeypatch, kind, memory
@@ -95,6 +106,8 @@ def test_application_history_writers_use_owned_sql_and_keep_exact_evidence(
                 with monkeypatch.context() as patch, background.using(jobs):
                     patch.setattr(activity_store, "_ensure", forbidden)
                     result = await jobs.write_io.run(partial(_record, kind, row))
+                    if kind == "derived":
+                        await jobs.write_io.run(partial(_record, kind, row))
                 assert result is (True if kind == "nfo" else None)
             _assert_recorded(kind, row)
             assert activity_store.recent(1)[0].action_id == action
@@ -112,6 +125,7 @@ class HeldHistory:
             "tag": activity_store.TAG_CHANGE_INSERT,
             "nfo": activity_store.NFO_CHANGE_INSERT,
             "alias": activity_store.ALIAS_INSERT,
+            "derived": "INSERT OR REPLACE INTO derived_images (digest, original) VALUES (?, ?)",
         }[kind]
         execute = aiosqlite.Connection._execute
 
@@ -258,12 +272,14 @@ def test_artist_write_keeps_undo_detail_and_outcome_after_its_request_is_cancell
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("kind", ["tag", "nfo", "alias"])
+@pytest.mark.parametrize("kind", ["tag", "nfo", "alias", "derived"])
 def test_async_history_failure_is_loud_and_does_not_erase_its_audit(
     tmp_path, monkeypatch, caplog, kind
 ):
     activity_store.init(tmp_path / "activity.db")
     activity.install_log_handler()
+    if kind == "derived":
+        assert derived.originals() == {}
 
     async def run():
         jobs = background.Jobs(workers=1)
@@ -280,6 +296,9 @@ def test_async_history_failure_is_loud_and_does_not_erase_its_audit(
                 result = await jobs.write_io.run(partial(_record, kind, row))
             assert result is (False if kind == "nfo" else None)
             assert [e.id for e in activity_store.recent(20)] == [row]
+            if kind == "derived":
+                assert derived.originals() == {"copy": "original"}
+                assert activity_store.derived_images() == {}
         finally:
             await jobs.close()
 
@@ -290,6 +309,9 @@ def test_async_history_failure_is_loud_and_does_not_erase_its_audit(
     assert "record_" in errors[0].message
     if kind == "alias":
         assert "old -> new" in errors[0].message and "history" in errors[0].message
+    elif kind == "derived":
+        assert "copy squished from original" in errors[0].message
+        assert "copy will read as an image of its own" in errors[0].message
 
 
 def test_nfo_history_failure_remains_a_partial_file_write(tmp_path, monkeypatch):
@@ -351,6 +373,9 @@ def test_empty_history_and_unchanged_aliases_do_not_enter_database_admission(tmp
             activity_store.record_alias("same", "same")
             activity_store.record_alias("", "new")
             activity_store.record_alias("old", "")
+            activity_store.record_derived_image("same", original="same")
+            activity_store.record_derived_image("", original="original")
+            activity_store.record_derived_image("copy", original="")
 
         try:
             with background.using(jobs):
@@ -363,6 +388,8 @@ def test_empty_history_and_unchanged_aliases_do_not_enter_database_admission(tmp
 
 
 def _native(events, kind, row):
+    if kind == "derived":
+        return events.record_derived_image("copy", original="original")
     if kind == "tag":
         return events.record_tag_changes(
             activity_store.TagChangeWrite(
@@ -378,7 +405,7 @@ def _native(events, kind, row):
     return events.record_alias(activity_store.AliasWrite("old", "new"))
 
 
-@pytest.mark.parametrize("kind", ["tag", "nfo", "alias"])
+@pytest.mark.parametrize("kind", ["tag", "nfo", "alias", "derived"])
 def test_accepted_queued_history_survives_cancellation_before_sql(tmp_path, kind):
     activity_store.init(tmp_path / "activity.db")
 
@@ -421,13 +448,15 @@ def test_accepted_queued_history_survives_cancellation_before_sql(tmp_path, kind
             assert activity_store.nfo_changes_for([row])[row].changes == {
                 "name": ["Before", "After"]
             }
+        elif kind == "derived":
+            _assert_recorded(kind, row)
         else:
             assert activity_store.resolve_alias("old") == "new"
 
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("kind", ["tag", "nfo", "alias"])
+@pytest.mark.parametrize("kind", ["tag", "nfo", "alias", "derived"])
 def test_history_sqlite_contention_leaves_loop_and_file_capacity_free(tmp_path, monkeypatch, kind):
     path = tmp_path / "activity.db"
     activity_store.init(path)
@@ -523,7 +552,7 @@ def test_history_payload_is_captured_before_waiting_for_admission(tmp_path, monk
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("kind", ["tag", "nfo", "alias"])
+@pytest.mark.parametrize("kind", ["tag", "nfo", "alias", "derived"])
 def test_already_accepted_writer_can_begin_history_after_shutdown_stops_admission(tmp_path, kind):
     activity_store.init(tmp_path / "activity.db")
 

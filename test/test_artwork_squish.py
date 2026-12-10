@@ -1,6 +1,7 @@
 """Squishing an image over the size limit as it's written, and counting the
 copy as its original afterwards (#888)."""
 
+import asyncio
 import io
 import logging
 import random
@@ -13,6 +14,7 @@ from harmonist import (
     activity_store,
     artwork,
     artwork_store,
+    background,
     cover_art,
     derived,
     formats,
@@ -20,6 +22,8 @@ from harmonist import (
     tag_history,
     tagger,
 )
+from test.test_async_shutdown import checkpoint
+from test.test_history_recording import HeldHistory
 
 #: What the tests squish to: a quarter-megabyte of grain at quality 100 fits
 #: at quality 95, as the Mogwai cover does at its own scale.
@@ -104,6 +108,58 @@ def test_an_image_over_the_limit_is_written_squished_everywhere(album_with_track
     # The outcome reports the copy, as the album carries it: what a stand-in
     # record names (#663).
     assert outcome.written == (images.digest(squished),)
+
+
+def test_squished_artwork_keeps_ownership_until_provenance_is_saved(album_with_tracks, monkeypatch):
+    album_dir = album_with_tracks(1)
+    small = _jpeg(64, seed=1, quality=75)
+    big = _jpeg(256, seed=2)
+    track = next(album_dir.glob("*.m4a"))
+    formats.write_cover(track, small)
+    known = derived.originals()
+    assert known == {}
+
+    async def run():
+        jobs = background.Jobs(workers=1)
+        jobs.attach_loop()
+        held = HeldHistory(monkeypatch, "derived")
+        outcomes = []
+
+        def write():
+            outcomes.append(_apply_archive(album_dir, small, big)[1])
+
+        try:
+            assert jobs.start_write([album_dir], write) is None
+            await held.reached()
+            copy = images.digest((album_dir / "cover.jpg").read_bytes())
+            assert copy != images.digest(big)
+            assert images.digest(_art(track)) == copy
+            assert known == {} and activity_store.derived_images() == {}
+            assert outcomes == []
+            assert jobs.writes.writing([album_dir])
+            assert jobs.start_write([album_dir], lambda: pytest.fail("overlapping writer ran"))
+            closing = asyncio.create_task(jobs.close())
+            await checkpoint()
+            assert not closing.done()
+            closing.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await closing
+            assert jobs.writes.writing([album_dir])
+            held.release.set()
+            await asyncio.wait_for(jobs.close(), 5)
+        finally:
+            held.release.set()
+            await jobs.close()
+
+        assert not jobs.writes.any_writing()
+        assert len(outcomes) == 1 and outcomes[0].changed == 2
+        assert not (outcomes[0].stale or outcomes[0].failed or outcomes[0].unkept)
+        assert outcomes[0].written == (copy,)
+        assert known == {copy: images.digest(big)}
+        derived.reset()
+        assert derived.originals() == known
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("chosen", [False, True], ids=["suggested", "chosen"])
