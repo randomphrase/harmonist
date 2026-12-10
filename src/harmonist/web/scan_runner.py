@@ -488,43 +488,60 @@ class ScanRunner:
         after a mutation or watcher event. Return whether every directory could
         be refreshed; a false result lets mutation callers request a full scan.
         """
-        baseline = self._scanned
-        contents, complete = self._refresh_inputs(dirs, baseline, notify=notify)
-        fresh = {
-            d: scanner.resolve_dir(d, c.files, c.videos, c.signature, self._cache) if c else None
-            for d, c in contents.items()
-        }
-        self._publish_refresh(fresh, baseline, notify=notify)
-        return complete
+        complete = True
+        # A scan can publish an earlier reading while we read completed files.
+        # Retry only the conflicted folders, once; continued churn reports an
+        # incomplete refresh so the caller's coalesced scan can recover it.
+        for _ in range(2):
+            baseline = self._scanned
+            contents, readable = self._refresh_inputs(dirs, baseline, notify=notify)
+            complete = complete and readable
+            fresh = {
+                d: scanner.resolve_dir(d, c.files, c.videos, c.signature, self._cache)
+                if c
+                else None
+                for d, c in contents.items()
+            }
+            retry = self._publish_refresh(fresh, baseline, notify=notify)
+            if not retry:
+                return complete
+            dirs = sorted(retry)
+        return False
 
     async def refresh_album_async(self, dirs: Sequence[Path], *, notify: bool = False) -> bool:
         """The scan owner's targeted refresh, with SQL outside the file worker."""
         io = self._io
         assert io is not None
-        baseline = self._scanned
-        contents, complete = await io.run(
-            partial(self._refresh_inputs, dirs, baseline, notify=notify)
-        )
-        fresh: dict[Path, scanner.ScannedDir | None] = {}
-        for d, c in contents.items():
-            fresh[d] = (
-                await self.jobs.read(
-                    partial(
-                        scanner.resolve_dir_async,
-                        d,
-                        c.files,
-                        c.videos,
-                        c.signature,
-                        self._cache,
-                        io=io,
-                        store=self.jobs.store,
-                    )
-                )
-                if c
-                else None
+        complete = True
+        for _ in range(2):
+            baseline = self._scanned
+            contents, readable = await io.run(
+                partial(self._refresh_inputs, dirs, baseline, notify=notify)
             )
-        await io.run(partial(self._publish_refresh, fresh, baseline, notify=notify))
-        return complete
+            complete = complete and readable
+            fresh: dict[Path, scanner.ScannedDir | None] = {}
+            for d, c in contents.items():
+                fresh[d] = (
+                    await self.jobs.read(
+                        partial(
+                            scanner.resolve_dir_async,
+                            d,
+                            c.files,
+                            c.videos,
+                            c.signature,
+                            self._cache,
+                            io=io,
+                            store=self.jobs.store,
+                        )
+                    )
+                    if c
+                    else None
+                )
+            retry = await io.run(partial(self._publish_refresh, fresh, baseline, notify=notify))
+            if not retry:
+                return complete
+            dirs = sorted(retry)
+        return False
 
     def _refresh_inputs(
         self, dirs: Sequence[Path], baseline: list[scanner.ScannedDir], *, notify: bool
@@ -563,16 +580,21 @@ class ScanRunner:
         baseline: list[scanner.ScannedDir],
         *,
         notify: bool,
-    ) -> None:
+    ) -> set[Path]:
+        """Publish unchanged baselines; return folders that need a fresh read."""
         if not fresh:
-            return
-        previous = {e.album.path: e for e in baseline}
+            return set()
+        previous = {e.album.path: e.album for e in baseline}
+        retry = set(fresh)
         with self._snapshot_lock:
             entries: list[scanner.ScannedDir] = []
             for entry in self._scanned:
-                if entry.album.path not in fresh or entry is not previous.get(entry.album.path):
+                if entry.album.path not in fresh or entry.album is not previous.get(
+                    entry.album.path
+                ):
                     entries.append(entry)
                     continue
+                retry.discard(entry.album.path)
                 replacement = fresh[entry.album.path]
                 if replacement is not None:
                     entries.append(replacement)
@@ -587,6 +609,7 @@ class ScanRunner:
                     self._status.seq = self._scan_seq
         artist_nfo.report_failures(failures)
         self._report_rebuilt(rebuilt)
+        return retry
 
     def refresh_nfo(self, path: Path) -> None:
         """Read again an artist NFO Harmonist has just written (#981), so the

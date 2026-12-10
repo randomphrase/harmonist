@@ -92,7 +92,7 @@ jobs:
 
       - name: Tests
         env:
-          PYTEST_ADDOPTS: "-q --junitxml=pytest-results.xml"
+          PYTEST_ADDOPTS: "-vv -o faulthandler_timeout=60 --junitxml=pytest-results.xml"
         run: uv run --locked --extra dev make template-lint test
 
       - name: Upload Python test results and timings

@@ -273,12 +273,17 @@ def test_scan_runner_rescan_picks_up_new_album(tmp_path):
 
     async def go() -> None:
         runner.attach_loop()
-        await _wait(runner.has_completed)
-        assert len(runner.albums()) == 1
-        # New album appears on disk; a requested re-scan must pick it up.
-        _album(music, "B")
-        runner.request_scan()
-        await _wait(lambda: len(runner.albums()) == 2)
+        try:
+            await _await_scan(runner)
+            assert len(runner.albums()) == 1
+            # Publication precedes discovery recording. Await the whole scan:
+            # closing its loop as soon as the album appears can strand storage
+            # completion for the teardown hook on a different loop.
+            _album(music, "B")
+            await _scan_to_completion(runner)
+        finally:
+            await runner.close()
+            await runner.jobs.close()
 
     asyncio.run(go())
     assert {a.path.name for a in runner.albums()} == {"A", "B"}

@@ -8,7 +8,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from harmonist import activity_store, contributions, mb_cache, mb_lookup, sidecar
+from harmonist import activity_store, contributions, mb_cache, mb_lookup, scanner, sidecar
 from harmonist.web import main
 from harmonist.web.scan_runner import ScanRunner
 from test.test_gardener import _release, _tagged
@@ -201,6 +201,101 @@ def test_delayed_scan_cannot_replace_newer_targeted_files_or_cache(tmp_path, mon
             assert runner._cache[path][1].sidecar.notes == "Newer files"
         finally:
             release.set()
+            await runner.close()
+            await runner.jobs.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("async_refresh", [False, True])
+@pytest.mark.parametrize("changed_scan", [False, True])
+def test_completed_refresh_survives_a_scan_publishing_during_its_read(
+    tmp_path, monkeypatch, async_refresh, changed_scan
+):
+    """A scan's later publication need not contain the latest files (#1048)."""
+    activity_store.init(tmp_path / "activity.db")
+    path = _download(tmp_path / "music")
+    runner = ScanRunner(tmp_path / "music")
+
+    async def run():
+        runner.jobs.attach_loop()
+        runner.attach_loop()
+        try:
+            await _await_scan(runner)
+            if changed_scan:
+                _note(path, "Scan read before the write finished")
+            contents = scanner.read_dir(path)
+            assert contents is not None
+            earlier = scanner.resolve_dir(
+                path, contents.files, contents.videos, contents.signature, runner._cache
+            )
+            assert earlier is not None
+            _note(path, "Completed write")
+            publish = runner._publish_refresh
+            reads = []
+
+            def overtaken(fresh, baseline, *, notify):
+                reads.append(set(fresh))
+                if len(reads) == 1:
+                    # Finish the scan after the refresh read the final files,
+                    # but before it can publish them. The scan read earlier.
+                    with runner._snapshot_lock:
+                        runner._publish_locked([earlier])
+                return publish(fresh, baseline, notify=notify)
+
+            monkeypatch.setattr(runner, "_publish_refresh", overtaken)
+            if async_refresh:
+                complete = await runner.refresh_album_async([path], notify=True)
+            else:
+                complete = await runner.jobs.io.run(
+                    lambda: runner.refresh_album([path], notify=True)
+                )
+            assert complete
+            assert runner.albums()[0].sidecar.notes == "Completed write"
+            assert reads == [{path}] * (2 if changed_scan else 1)
+        finally:
+            await runner.close()
+            await runner.jobs.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("async_refresh", [False, True])
+def test_repeated_refresh_conflicts_report_incomplete_for_scan_recovery(
+    tmp_path, monkeypatch, async_refresh
+):
+    activity_store.init(tmp_path / "activity.db")
+    path = _download(tmp_path / "music")
+    runner = ScanRunner(tmp_path / "music")
+
+    async def run():
+        runner.jobs.attach_loop()
+        runner.attach_loop()
+        try:
+            await _await_scan(runner)
+            publish = runner._publish_refresh
+            attempts = []
+
+            def overtaken(fresh, baseline, *, notify):
+                attempts.append(set(fresh))
+                assert len(attempts) <= 2, "a busy folder must not cause unlimited rereads"
+                with runner._snapshot_lock:
+                    # A distinct reading arrives during every attempt.
+                    runner._publish_locked(
+                        [entry._replace(album=replace(entry.album)) for entry in runner._scanned]
+                    )
+                return publish(fresh, baseline, notify=notify)
+
+            monkeypatch.setattr(runner, "_publish_refresh", overtaken)
+            if async_refresh:
+                complete = await runner.refresh_album_async([path], notify=True)
+            else:
+                complete = await runner.jobs.io.run(
+                    lambda: runner.refresh_album([path], notify=True)
+                )
+            assert not complete, "a discarded refresh must trigger the caller's recovery"
+            assert attempts == [{path}, {path}]
+        finally:
             await runner.close()
             await runner.jobs.close()
 
