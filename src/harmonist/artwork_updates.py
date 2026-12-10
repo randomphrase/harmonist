@@ -738,7 +738,10 @@ async def sweep(
         return caa_cache.Reads(fronts, watched.rows)
 
     reads = await archive.jobs.read(due_reads)
-    groups, due = await io.run(partial(_due, albums, limit, reads))
+    with derived.using(
+        await archive.jobs.read(lambda: derived.originals_async(archive.jobs.store))
+    ):
+        groups, due = await io.run(partial(_due, albums, limit, reads))
     deadline = time.monotonic() + TICK.total_seconds() / 2
     checked = 0
     found: list[tuple[Album, artwork.Operation]] = []
@@ -748,7 +751,7 @@ async def sweep(
         _attempted[mbid] = datetime.now(UTC)
         # Judged before anything this check learns reaches the plan, so the
         # digest names only albums whose update this check itself found.
-        before = _before(mbid, groups[mbid], routing, reads)
+        before = await _before_async(mbid, groups[mbid], routing, reads, archive.jobs)
         release = await mb_cache.stored_release_async(mbid, archive.jobs.store)
         group = (release.get("release-group") or {}).get("id") if release else None
         try:
@@ -844,7 +847,7 @@ async def recording_async(
 ) -> AsyncIterator[None]:
     routing = _routing()
     reads = await jobs.read(lambda: caa_cache.read_async([mbid], jobs.store))
-    before = _before(mbid, albums, routing, reads)
+    before = await _before_async(mbid, albums, routing, reads, jobs)
     yield
     found = await jobs.io.run(lambda: _found(albums, routing, before))
     await activity.log_async(jobs.store.events, partial(_record_digest, found))
@@ -859,6 +862,17 @@ class _Before:
     #: Whether nothing was stored about the release: then nothing says the
     #: archive changed, and an update found may have waited for years.
     first_look: bool
+
+
+async def _before_async(
+    mbid: str,
+    albums: Sequence[Album],
+    routing: GardenerConfig,
+    reads: caa_cache.Reads,
+    jobs: background.Jobs,
+) -> _Before:
+    with derived.using(await jobs.read(lambda: derived.originals_async(jobs.store))):
+        return _before(mbid, albums, routing, reads)
 
 
 def _before(

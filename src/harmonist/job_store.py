@@ -60,11 +60,17 @@ class JobStore:
         # Cache policy remains with each provider. This owner keeps equivalent
         # passive misses together until their answer is published to this store.
         self.refreshes = Shared[tuple[str, str, timedelta, int], Release]("Passive cache refresh")
+        # Kept alive through accepted file writes, including late reads after
+        # Jobs.stop(). Storage closes only after those workers have drained.
+        self.provenance_reads = Shared[tuple[int, int], Mapping[str, str] | None](
+            "Image provenance"
+        )
         self._shutdown = Shutdown("job store")
 
     async def close(self) -> None:
         """Refuse new operations, then drain accepted work and close once."""
         self.refreshes.stop()
+        self.provenance_reads.stop()
         self._db.stop()
         await self._shutdown.wait(self._close)
 
@@ -72,7 +78,29 @@ class JobStore:
         try:
             await self.refreshes.close()
         finally:
-            await self._db.close()
+            try:
+                await self.provenance_reads.close()
+            finally:
+                await self._db.close()
+
+    async def derived_images(self) -> dict[str, str]:
+        """Read copy/original pairs; a failure is distinct from an empty cache."""
+
+        async def read(conn: aiosqlite.Connection) -> dict[str, str]:
+            async with conn.execute("SELECT digest, original FROM derived_images") as cursor:
+                return {digest: original for digest, original in await cursor.fetchall()}
+
+        try:
+            return await self._db.run(read, write=False)
+        except sqlite3.Error as exc:
+            log.exception(
+                "could not read which images were squished — each squished copy "
+                "reads as an image of its own until the store can be read",
+                extra=_LOG_ONLY,
+            )
+            raise activity_store.StoreUnavailableError(
+                "could not read which images were squished"
+            ) from exc
 
     async def already_discovered(self, album_ids: Sequence[str]) -> set[str]:
         """Read the discovery ledger before recording new scan outcomes."""

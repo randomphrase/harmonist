@@ -160,6 +160,15 @@ the album until that pair is recorded and published in memory prevents the next
 writer from treating the copy as an unrelated image. Lost durable provenance is
 logged as an error; it cannot turn a completed file write into a failed one.
 
+Cold copy/original reads share one owned load through publication. A database
+reset or a newly recorded pair invalidates an older load, so delayed evidence
+cannot erase a completed write or bring back the previous database's contents.
+Page planning shares even a failed read within its request, avoiding one retry
+per album; the next request retries. Accepted writers consult current evidence
+instead of inheriting that page answer. The cache lock protects only in-memory
+publication, never a database wait, and accepted file writers drain before the
+shared reader closes.
+
 Artwork retention reads current History at eviction time through the same owned
 connection. A page snapshot or a separately cached protection set could miss a
 newer replacement and discard the wrong backup. Parsing and grouping that

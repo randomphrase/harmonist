@@ -544,7 +544,21 @@ async def _ignored_artist_updates(
         return {}
 
 
-async def _album_bookmarks(request: Request) -> dict[str, activity_store.IgnoredUpdate]:
+async def _image_provenance(request: Request) -> AsyncIterator[None]:
+    """Prepare artwork planning before rendering takes a file worker.
+
+    A failed read supplies its degraded answer only for this request; the next
+    one retries. Accepted writers bypass this scope and check current evidence.
+    """
+    jobs: background.Jobs = request.app.state.scan_runner.jobs
+    rows = await jobs.read(lambda: derived.originals_async(jobs.store))
+    with derived.using(rows):
+        yield
+
+
+async def _album_bookmarks(
+    request: Request, _provenance: Annotated[None, Depends(_image_provenance)] = None
+) -> dict[str, activity_store.IgnoredUpdate]:
     """Await once per request before its legacy render/file work takes a worker."""
     return await _ignored_updates(request.app.state.scan_runner.jobs)
 
@@ -9810,7 +9824,11 @@ def _register_routes(app: FastAPI) -> None:
             )
         return JSONResponse(payload)
 
-    @app.post("/album/{album_id}/artwork/watch", response_class=HTMLResponse)
+    @app.post(
+        "/album/{album_id}/artwork/watch",
+        response_class=HTMLResponse,
+        dependencies=[Depends(_image_provenance)],
+    )
     async def album_artwork_watch(
         request: Request,
         album_id: AlbumRouteId,
@@ -9900,7 +9918,11 @@ def _register_routes(app: FastAPI) -> None:
             response.headers["HX-Trigger"] = "tasks-changed"
         return response
 
-    @app.post("/album/{album_id}/artwork/suggestion/{image_id}", response_class=HTMLResponse)
+    @app.post(
+        "/album/{album_id}/artwork/suggestion/{image_id}",
+        response_class=HTMLResponse,
+        dependencies=[Depends(_image_provenance)],
+    )
     async def artwork_suggestion(
         request: Request,
         album_id: AlbumRouteId,
@@ -9980,7 +10002,11 @@ def _register_routes(app: FastAPI) -> None:
         response.headers["HX-Trigger"] = "tasks-changed"
         return response
 
-    @app.get("/album/{album_id}/artwork", response_class=HTMLResponse)
+    @app.get(
+        "/album/{album_id}/artwork",
+        response_class=HTMLResponse,
+        dependencies=[Depends(_image_provenance)],
+    )
     async def album_artwork(
         request: Request,
         album_id: AlbumRouteId,
@@ -10335,7 +10361,11 @@ def _register_routes(app: FastAPI) -> None:
             )
         await artwork_updates.observe_async(mbid, archive.jobs)
 
-    @app.post("/album/{album_id}/artwork/update", response_class=HTMLResponse)
+    @app.post(
+        "/album/{album_id}/artwork/update",
+        response_class=HTMLResponse,
+        dependencies=[Depends(_image_provenance)],
+    )
     async def album_artwork_update(
         request: Request, album_id: AlbumRouteId, plan: str = Form(""), use: str = Form("")
     ) -> Response:
@@ -11197,7 +11227,11 @@ def _register_routes(app: FastAPI) -> None:
             album_tracks=album_tracks,
         )
 
-    @app.get("/assignments/{album_id}/artwork", response_class=HTMLResponse)
+    @app.get(
+        "/assignments/{album_id}/artwork",
+        response_class=HTMLResponse,
+        dependencies=[Depends(_image_provenance)],
+    )
     async def assignment_artwork(
         request: Request,
         album_id: AlbumRouteId,
