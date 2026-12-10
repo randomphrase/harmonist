@@ -43,15 +43,25 @@
    nobody has one, and that is agreement — and the two must not read alike
    (#373). That is muted text standing alone; this is an outline after an
    arrow, a pending change, and its name says what goes, for a reader who
-   can't see it. No hexagon: MusicBrainz has nothing here to mark.
+   can't see it.
+
+   The outline is MusicBrainz's side, so it is drawn as MusicBrainz's value is
+   after every other arrow: in MusicBrainz's purple (`.tag-fields__removed`),
+   and with the hexagon after it. Muted and unmarked, "value → ▭" read as a
+   second notation beside "▭ → value ⬢", and in a long tracklist, where the
+   hexagons are what a reader scans for, a removal was the one change that
+   was easy to miss. The hexagon names whose side it is, as every other one
+   does; the outline says what goes. The slot keeps the two on one line (see
+   `.tag-fields__removed`).
 
    `tag-fields__removed` names the slot, so the page's markup says which rows
    a re-tag takes something from. #}
 <span>{% with runs = none, value = value, entity = entity, credit = credit %}{% include 'partials/_field_value.html' %}{% endwith %}</span>
 <span class="tag-fields__arrow" aria-label="becomes">→</span>
 <span class="tag-fields__removed">
-    {%- with absent = "Not in MusicBrainz, so a re-tag would remove it from your files" -%}
-    {% include 'partials/_absent_value.html' %}
+    {%- with absent = "Not in MusicBrainz, so a re-tag would remove it from your files",
+             why = why | default("MusicBrainz's value") -%}
+    {% include 'partials/_absent_value.html' %}{% include 'partials/_mb_mark.html' %}
     {%- endwith -%}
 </span>
 

@@ -1282,6 +1282,18 @@ button.library-update-option:focus-visible { background: var(--color-surface); c
   border-radius: 3px;
   vertical-align: -.2em;
 }
+/* A removal's outline stands where MusicBrainz's value would, so it is drawn
+   as that value is in an addition or a change, in MusicBrainz's purple and
+   with the hexagon after it: the right of every arrow is MusicBrainz's side.
+   Muted and unmarked, a track's "Björk → ▭" read as a different notation from
+   the album's "▭ → XW ⬢", and was easy to miss in a long tracklist (#1124).
+   An addition's outline stays muted, since it stands for the files.
+
+   The slot keeps the two on one line. The hexagon's word joiner holds it to a
+   word, not to a box: both engines break after an inline box all the same, so
+   a narrow cell sent the hexagon down a line alone. */
+.tag-fields__removed { white-space: nowrap; }
+.tag-fields__removed .tag-absent { border-color: var(--color-mb-purple); }
 /* An addition: the placeholder and its arrow lead, and MusicBrainz's value
    wraps in a column of its own beside them, so every line of a long credit
    starts where its first does, and the lead is never left on a line without

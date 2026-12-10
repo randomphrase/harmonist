@@ -7397,6 +7397,15 @@ def test_a_tag_the_re_tag_would_delete_says_so(client, cfg, monkeypatch):
     assert row, body
     assert "3760180501052" in row.group(1)
     assert "tag-fields__removed" in row.group(1)
+    # ...with the hexagon after the outline, as every change MusicBrainz
+    # brings is marked (#1124). This branch passes no `why` of its own.
+    from bs4 import BeautifulSoup
+
+    mark = BeautifulSoup(row.group(1), "html.parser").select_one(
+        ".tag-fields__removed .tag-absent + .mb-mark"
+    )
+    assert mark, row.group(1)
+    assert mark["aria-label"] == "MusicBrainz's value"
 
 
 def test_library_compare_escapes_mb_error_text(client, cfg, monkeypatch):
@@ -7987,6 +7996,9 @@ def test_a_tracks_credits_are_listed_in_its_credits_cell_one_line_per_tag(client
     assert list(first) == ["Composer", "Writer"]
     assert first["Composer"].get_text(" ", strip=True) == "Robert Del Naja →"
     assert first["Composer"].select_one(".tag-fields__removed .tag-absent"), "and marked as going"
+    # Marked as MusicBrainz's side, as a change is: in a long tracklist the
+    # hexagons are what a reader scans for (#1124).
+    assert first["Composer"].select_one(".tag-fields__removed .tag-absent + .mb-mark")
     writer = first["Writer"].select_one(".tag-fields__mb")
     assert writer.get_text(strip=True) == "Robert Del Naja", "MusicBrainz's, and only that"
     assert writer.select_one(".mb-mark"), "marked as MusicBrainz's, not by colour alone"
@@ -8129,6 +8141,11 @@ def test_an_added_or_removed_tag_is_told_in_its_own_cell_as_a_credit_is(client):
     assert _pair_shape(removed_work) == ["tag-fields__arrow", "tag-fields__removed", "tag-absent"]
     assert removed_work.select_one(".tag-absent")["aria-label"].startswith("Not in MusicBrainz")
     assert removed_work.get_text(" ", strip=True) == "Roadgame →"
+    # And the hexagon after the outline, so a removal is found where every
+    # other change is (#1124).
+    hexagon = removed_work.select_one(".tag-fields__removed .tag-absent + .mb-mark")
+    assert hexagon, removed_work
+    assert hexagon["aria-label"] == "MusicBrainz's value"
     # A change keeps its two readings on two lines, with nothing standing in.
     assert "Nightcall (edit)" in rows[0][1].get_text()
     assert not changed.select(".tag-absent")
