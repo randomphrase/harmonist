@@ -834,6 +834,27 @@ class TagChanges:
     position: str | None = None
 
 
+TAG_CHANGE_INSERT = (
+    "INSERT INTO tag_changes "
+    "(event_id, file, track_ref, rec_ref, position, changes) VALUES (?, ?, ?, ?, ?, ?)"
+)
+
+
+@dataclass(frozen=True)
+class TagChangeWrite:
+    """Serialized Undo evidence, captured before waiting for storage."""
+
+    event_id: int
+    file: str
+    changes: str
+    track_ref: str | None
+    rec_ref: str | None
+    position: str | None
+
+    def values(self) -> tuple[int | str | None, ...]:
+        return (self.event_id, self.file, self.track_ref, self.rec_ref, self.position, self.changes)
+
+
 def record_tag_changes(
     event_id: int,
     *,
@@ -860,22 +881,23 @@ def record_tag_changes(
     """
     if not changes:
         return
+    detail = TagChangeWrite(
+        event_id,
+        file,
+        json.dumps(changes, ensure_ascii=False, sort_keys=True),
+        track_ref,
+        rec_ref,
+        position,
+    )
+    from . import background
+
+    if jobs := background.current():
+        jobs.sync(lambda: jobs.store.events.record_tag_changes(detail), completing=True)
+        return
     try:
         with _LOCK:
             conn = _ensure()
-            conn.execute(
-                "INSERT INTO tag_changes "
-                "(event_id, file, track_ref, rec_ref, position, changes) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (
-                    event_id,
-                    file,
-                    track_ref,
-                    rec_ref,
-                    position,
-                    json.dumps(changes, ensure_ascii=False, sort_keys=True),
-                ),
-            )
+            conn.execute(TAG_CHANGE_INSERT, detail.values())
             conn.commit()
     except sqlite3.Error:
         log.exception("activity_store record_tag_changes failed", extra=_QUIET_MIRROR)
@@ -957,6 +979,27 @@ class NfoChanges:
     picture: dict[str, Any] | None = None
 
 
+NFO_CHANGE_INSERT = (
+    "INSERT INTO nfo_changes (event_id, file, key_before, changes, sources, picture) "
+    "VALUES (?, ?, ?, ?, ?, ?)"
+)
+
+
+@dataclass(frozen=True)
+class NfoChangeWrite:
+    """An NFO write's serialized fields, attribution and picture evidence."""
+
+    event_id: int
+    file: str
+    key_before: str
+    changes: str
+    sources: str | None
+    picture: str | None
+
+    def values(self) -> tuple[int | str | None, ...]:
+        return (self.event_id, self.file, self.key_before, self.changes, self.sources, self.picture)
+
+
 def record_nfo_changes(
     event_id: int,
     *,
@@ -975,33 +1018,32 @@ def record_nfo_changes(
     """
     if not changes and not picture:
         return True
+    detail = NfoChangeWrite(
+        event_id,
+        file,
+        key_before,
+        json.dumps(
+            {name: list(pair) for name, pair in changes.items()},
+            ensure_ascii=False,
+            sort_keys=True,
+        ),
+        json.dumps(
+            {name: dict(source) for name, source in sources.items()},
+            ensure_ascii=False,
+            sort_keys=True,
+        )
+        if sources
+        else None,
+        json.dumps(dict(picture), ensure_ascii=False, sort_keys=True) if picture else None,
+    )
+    from . import background
+
+    if jobs := background.current():
+        return jobs.sync(lambda: jobs.store.events.record_nfo_changes(detail), completing=True)
     try:
         with _LOCK:
             conn = _ensure()
-            conn.execute(
-                "INSERT INTO nfo_changes (event_id, file, key_before, changes, sources, picture) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (
-                    event_id,
-                    file,
-                    key_before,
-                    json.dumps(
-                        {name: list(pair) for name, pair in changes.items()},
-                        ensure_ascii=False,
-                        sort_keys=True,
-                    ),
-                    json.dumps(
-                        {name: dict(source) for name, source in sources.items()},
-                        ensure_ascii=False,
-                        sort_keys=True,
-                    )
-                    if sources
-                    else None,
-                    json.dumps(dict(picture), ensure_ascii=False, sort_keys=True)
-                    if picture
-                    else None,
-                ),
-            )
+            conn.execute(NFO_CHANGE_INSERT, detail.values())
             conn.commit()
         return True
     except sqlite3.Error:
@@ -1581,6 +1623,25 @@ UNSCOPED_AUDIT_SELECT = (
 )
 
 
+ALIAS_INSERT = "INSERT OR REPLACE INTO album_aliases (old_id, new_id, ts) VALUES (?, ?, ?)"
+ALIAS_FAILURE = (
+    "record_alias failed — %s -> %s; this album's history "
+    "before the change is now unreachable and old links to it will 404"
+)
+
+
+@dataclass(frozen=True)
+class AliasWrite:
+    """The writer's observed identity transition and time, captured before admission."""
+
+    old_id: str
+    new_id: str
+    ts: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
+
+    def values(self) -> tuple[str, str, str]:
+        return self.old_id, self.new_id, self.ts
+
+
 def record_alias(old_id: str, new_id: str) -> None:
     """Remember that `old_id` became `new_id` (#33).
 
@@ -1594,14 +1655,16 @@ def record_alias(old_id: str, new_id: str) -> None:
     """
     if not old_id or not new_id or old_id == new_id:
         return
-    ts = datetime.now(UTC).isoformat()
+    alias = AliasWrite(old_id, new_id)
+    from . import background
+
+    if jobs := background.current():
+        jobs.sync(lambda: jobs.store.events.record_alias(alias), completing=True)
+        return
     try:
         with _LOCK:
             conn = _ensure()
-            conn.execute(
-                "INSERT OR REPLACE INTO album_aliases (old_id, new_id, ts) VALUES (?, ?, ?)",
-                (old_id, new_id, ts),
-            )
+            conn.execute(ALIAS_INSERT, alias.values())
             conn.commit()
     except sqlite3.Error:
         # ERROR and unrecoverable: this insert is the ONLY moment the old->new
@@ -1610,8 +1673,7 @@ def record_alias(old_id: str, new_id: str) -> None:
         # 404s every deep link written under the old id, permanently. Still
         # swallowed — an identity change must not fail because the log is down.
         log.exception(
-            "activity_store record_alias failed — %s -> %s; this album's history "
-            "before the change is now unreachable and old links to it will 404",
+            "activity_store " + ALIAS_FAILURE,
             old_id,
             new_id,
             extra=_QUIET_MIRROR,

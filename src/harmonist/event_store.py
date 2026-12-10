@@ -1,4 +1,4 @@
-"""Event recording on an existing connection, with that owner's admission/lifetime.
+"""Event/history recording on an existing connection, with its owner's lifetime.
 
 There is no separate queue or connection. A synchronous file writer joins this
 operation before continuing, including when its audit row ID is needed for detail.
@@ -20,6 +20,51 @@ log = logging.getLogger(__name__)
 class Events:
     def __init__(self, db: async_store.Connection) -> None:
         self._db = db
+
+    async def record_tag_changes(self, detail: activity_store.TagChangeWrite) -> None:
+        """Join one file's Undo detail to its already committed audit row."""
+
+        async def write(conn: aiosqlite.Connection) -> None:
+            async with conn.execute(activity_store.TAG_CHANGE_INSERT, detail.values()):
+                pass
+
+        try:
+            await self._db.run(write, write=True)
+        except sqlite3.Error:
+            log.exception("event_store record_tag_changes failed", extra={"_activity": True})
+
+    async def record_nfo_changes(self, detail: activity_store.NfoChangeWrite) -> bool:
+        """Report lost Undo detail separately from the file write it follows."""
+
+        async def write(conn: aiosqlite.Connection) -> None:
+            async with conn.execute(activity_store.NFO_CHANGE_INSERT, detail.values()):
+                pass
+
+        try:
+            await self._db.run(write, write=True)
+            return True
+        except sqlite3.Error:
+            log.exception("event_store record_nfo_changes failed", extra={"_activity": True})
+            return False
+
+    async def record_alias(self, alias: activity_store.AliasWrite) -> None:
+        """Retain the only observation that can connect old links and History."""
+
+        async def write(conn: aiosqlite.Connection) -> None:
+            async with conn.execute(activity_store.ALIAS_INSERT, alias.values()):
+                pass
+
+        try:
+            await self._db.run(write, write=True)
+        except sqlite3.Error:
+            # A failed alias cannot roll back the identity change. Make the lost
+            # routing evidence explicit without recursively writing to this DB.
+            log.exception(
+                "event_store " + activity_store.ALIAS_FAILURE,
+                alias.old_id,
+                alias.new_id,
+                extra={"_activity": True},
+            )
 
     async def append(self, event: activity_store.EventWrite) -> int | None:
         """Own an accepted event through commit, even if its waiter goes away."""

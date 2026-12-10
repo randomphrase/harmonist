@@ -144,6 +144,16 @@ available for the NAS. Synchronous file writers join that completion explicitly:
 an intent must be recorded before mutation, and an audit row must exist before its
 Undo detail can refer to it. Those workers drain before storage closes.
 
+Per-file Undo detail and album identity aliases belong to that same completion.
+Releasing the folder or NFO after its file changes but before its history is saved
+would let the next writer overtake evidence that cannot be reconstructed later.
+Before-and-after values and source attribution are captured before waiting for
+storage, so later changes to the caller's data cannot rewrite the recorded facts.
+An NFO whose file changed but whose Undo detail could not be saved remains a
+partial outcome; recording cannot pretend to roll back the file. Synchronous
+writers retain their worker while joining this completion until their file and
+database phases have async orchestration.
+
 Python's logging API is synchronous, but warnings also belong in Activity. An
 async caller captures the Activity output of its synchronous message formatting,
 then awaits that batch on the existing connection; there is no independent logging
