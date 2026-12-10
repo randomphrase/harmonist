@@ -845,7 +845,10 @@ def reset(music_dir: Path, *, persistent_history: bool = False) -> None:
             if child.is_dir():
                 shutil.rmtree(child)
             else:
-                child.unlink()
+                # An async owner closes its connection to the old store at its
+                # own next operation. Closing the last one makes SQLite remove
+                # the store's -wal and -shm, perhaps after this listing (#1146).
+                child.unlink(missing_ok=True)
     seed(music_dir, persistent_history=persistent_history)
 
 

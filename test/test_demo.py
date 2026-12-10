@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from threading import Event
 
 import pytest
 from fastapi.testclient import TestClient
 
-from harmonist import demo, scanner
+from harmonist import activity_store, demo, scanner
 from harmonist import sidecar as sc
 from harmonist.config import BandcampConfig, Config, PathsConfig, ServerConfig, TestConfig
 from harmonist.models import AlbumState
@@ -177,6 +178,37 @@ def test_reset_wipes_and_reseeds(music_dir):
     demo.reset(music_dir)
     assert not (music_dir / "Wyld Stallion" / "stray.txt").exists()
     # All seeded albums back
+    assert (music_dir / "Wyld Stallion" / "A Most Excellent Journey").exists()
+
+
+def test_reset_finishes_when_sqlite_removes_files_it_has_listed(music_dir, monkeypatch):
+    """An async owner drops its stale connection on its own loop, at its next
+    operation after the reset (#1146). When that connection is the store's last,
+    SQLite removes the -wal and -shm files Reset has already listed."""
+    demo.seed(music_dir, persistent_history=True)
+    owner = activity_store.open_async_connection()
+    owner.execute("SELECT count(*) FROM events").fetchone()
+    shared = [music_dir / ".demo-activity.db-wal", music_dir / ".demo-activity.db-shm"]
+    assert all(p.exists() for p in shared)
+    unlink = Path.unlink
+    closed: list[Path] = []
+
+    def owner_closes_first(self: Path, missing_ok: bool = False) -> None:
+        if not closed:
+            closed.append(self)
+            owner.close()
+            # The store's own connection closed when Reset began, so this one
+            # was the last: SQLite has removed the files under Reset's listing.
+            assert not any(p.exists() for p in shared)
+        unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", owner_closes_first)
+    try:
+        demo.reset(music_dir, persistent_history=True)
+    finally:
+        owner.close()
+
+    assert closed, "Reset deleted no files, so the owner never closed under it"
     assert (music_dir / "Wyld Stallion" / "A Most Excellent Journey").exists()
 
 
