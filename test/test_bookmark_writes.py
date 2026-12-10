@@ -266,7 +266,7 @@ def test_accepted_checkbox_owns_sql_outcome_and_shutdown_without_a_file_worker(
             # Both the route's prep worker and its completion worker remain
             # available while SQLite is occupied. A worker-bridged whole route
             # would exhaust one of these bounded pools.
-            pool = jobs.write_io if bookmark.table == "gardener_ignores" else work._writes
+            pool = jobs.write_io if bookmark.table == "gardener_ignores" else work.write_io
             assert not pool._running
             assert await asyncio.wait_for(pool.run(lambda: True), 2)
             if bookmark.table == "artist_ignores":

@@ -42,7 +42,7 @@ class ArtistWork:
         self.http = httpx.AsyncClient(timeout=httpx.Timeout(10.0), follow_redirects=True)
         self.io = Workers(4, "artist-files")
         self.store = ArtistStore()
-        self._writes = Workers(2, "artist-write")
+        self.write_io = Workers(2, "artist-write")
         self._write_slots = asyncio.Semaphore(2)
         self._paths: weakref.WeakValueDictionary[Path, asyncio.Lock] = weakref.WeakValueDictionary()
         self._lookups: set[asyncio.Task[Any]] = set()
@@ -98,6 +98,20 @@ class ArtistWork:
         Async preparation records completed lookup observations without occupying
         a file worker. It has the same cancellation protection as the file write.
         """
+
+        async def complete() -> T:
+            if prepare is not None:
+                await prepare()
+            return await self.write_io.run(fn)
+
+        return await self.write_async(path, complete)
+
+    async def write_async[T](self, path: Path, fn: Callable[[], Awaitable[T]]) -> T:
+        """Own validation, file mutation and publication under the same admission.
+
+        The completion awaits storage directly and uses `write_io` for its
+        blocking steps. Its path and capacity remain owned through every await.
+        """
         if self._stopping:
             raise Stopping
         waiter = asyncio.current_task()
@@ -121,7 +135,7 @@ class ArtistWork:
             # proposal, even when acquiring uncontended locks didn't suspend.
             if waiter.cancelling():
                 raise asyncio.CancelledError
-            task = asyncio.create_task(self._complete(fn, lock, prepare))
+            task = asyncio.create_task(self._complete(fn, lock))
             self._accepted.add(task)
             task.add_done_callback(self._completed)
         except BaseException:
@@ -136,14 +150,11 @@ class ArtistWork:
 
     async def _complete[T](
         self,
-        fn: Callable[[], T],
+        fn: Callable[[], Awaitable[T]],
         lock: asyncio.Lock,
-        prepare: Callable[[], Awaitable[None]] | None,
     ) -> T:
         try:
-            if prepare is not None:
-                await prepare()
-            return await self._writes.run(fn)
+            return await fn()
         except Exception as error:
             # This accepted completion owns failure recording too. A done
             # callback would enter the SQLite-backed Activity handler on-loop.
@@ -188,6 +199,6 @@ class ArtistWork:
         if self._accepted:
             await asyncio.gather(*self._accepted, return_exceptions=True)
         await self.io.close()
-        await self._writes.close()
+        await self.write_io.close()
         await self.store.close()
         await self.http.aclose()

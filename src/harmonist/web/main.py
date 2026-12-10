@@ -119,6 +119,7 @@ from harmonist import sidecar as sidecar_mod
 from harmonist import tagger as tagger_mod
 from harmonist.activity_store import Level
 from harmonist.artist_store import ArtistRead, ArtistStore
+from harmonist.async_workers import Workers
 from harmonist.bandcamp_hook import HarmonistSyncer, album_slug
 from harmonist.formats import owned
 from harmonist.job_store import AlbumHistory
@@ -3981,10 +3982,11 @@ def _file_updates(
 
 def _update_inputs(
     request: Request, artist_key: str, file: str
-) -> tuple[artist_nfo.Profile, bytes, artist_updates.Update | None]:
-    """What Apply writes (#1054): the update judged again, now, from the file's
-    bytes and the stored answer, for the route to hold against what was shown.
-    The write checks the file still holds these bytes."""
+) -> tuple[artist_nfo.Profile, bytes]:
+    """Read Apply's local inputs; stored evidence is awaited outside the worker.
+
+    The write checks the file still holds these bytes.
+    """
     profile = _nfo_file(_nfo_inventory(request), artist_key, file)
     if profile.mbid is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "this NFO isn't identified")
@@ -3992,19 +3994,40 @@ def _update_inputs(
         data = profile.path.read_bytes()
     if nfo_history.page_key(profile.path, data) != profile.key:
         raise nfo_writer.NfoChangedError("the file has just changed, so nothing was written")
-    return profile, data, _judged_now(profile, data)
+    return profile, data
 
 
-def _judged_now(profile: artist_nfo.Profile, data: bytes) -> artist_updates.Update | None:
+async def _judged_now(
+    work: artist_work.ArtistWork, profile: artist_nfo.Profile, data: bytes, *, io: Workers
+) -> artist_updates.Update | None:
     """The update for the file holding `data`, from the stored answer and the
     biography its last lookup kept, and from History for whose the file's
     biography is (#1074). Raises `StoreUnavailableError` when either can't be
     read: Apply then writes nothing."""
-    held = nfo_writer.values(data, dict.fromkeys(nfo_writer.ELEMENTS))
-    stored = mb_cache.stored_artist(profile.mbid) if profile.mbid else None
-    return artist_updates.judge(
-        profile.mbid, held, stored, credited=partial(nfo_history.biography_credit, profile.key)
-    )
+    if profile.mbid is None:
+        return None
+    held = await io.run(lambda: nfo_writer.values(data, dict.fromkeys(nfo_writer.ELEMENTS)))
+    while True:
+        generation = activity_store.generation()
+        stored = await work.store.cached_artist(profile.mbid)
+        # Let the judge ask for provenance only when replacement could follow,
+        # as page preparation does. A missing attribution is not a failed read.
+        needed: set[str] = set()
+        update = await io.run(
+            partial(artist_updates.judge, profile.mbid, held, stored, credited=needed.add)
+        )
+        if needed:
+            credits = {
+                value: await work.store.biography_credit(profile.key, value) for value in needed
+            }
+            update = await io.run(
+                partial(artist_updates.judge, profile.mbid, held, stored, credited=credits.get)
+            )
+        # Provenance and comparison may have waited behind other work. Check
+        # the stored answer again before handing this proposal to the writer.
+        current = await work.store.cached_artist(profile.mbid)
+        if current == stored and generation == activity_store.generation():
+            return update
 
 
 class _UpdateMoved(Exception):
@@ -4026,35 +4049,39 @@ class _UpdateRefused(Exception):
         self.level = level
 
 
-def _write_artist_update(
-    root: Path, profile: artist_nfo.Profile, data: bytes, token: str
-) -> tuple[nfo_history.Written | None, artist_updates.Update]:
-    """Write the update shown as `token` into the NFO that held `data`, with
-    History and Undo, for the artist page's Apply and an Inbox selection's
-    (#1054, #1078). Called under the file's serialization once the artist
-    runtime has admitted the write, so it judges the file again first: the
-    wait for write access can have let a refresh replace the answer.
-
-    A biography is written from the text its lookup kept, credited to the
-    article and the item it came through, asking Wikipedia nothing (#1074).
-    Writing ends the artist's Ignore, since there's then nothing to wait for
-    (#1078). Returns the write, None where it changed nothing, and the update
-    written; raises `_UpdateMoved` or `_UpdateRefused`."""
+async def _validated_artist_update(
+    work: artist_work.ArtistWork, profile: artist_nfo.Profile, data: bytes, token: str
+) -> artist_updates.Update:
+    """Recheck current evidence after write admission, before file mutation."""
     try:
-        latest = _judged_now(profile, data)
-        if latest is None or latest.token != token:
-            raise _UpdateMoved(caught_up=latest is None)
-        written = nfo_history.write(
-            profile.path,
-            root=root,
-            expected=data,
-            wanted=latest.wanted,
-            credits=latest.credits,
-        )
+        latest = await _judged_now(work, profile, data, io=work.write_io)
     except activity_store.StoreUnavailableError as exc:
         raise _UpdateRefused(
             "Not updated", "the stored answer can't be read right now", Level.WARNING
         ) from exc
+    if latest is None or latest.token != token:
+        raise _UpdateMoved(caught_up=latest is None)
+    return latest
+
+
+def _write_artist_update(
+    root: Path, profile: artist_nfo.Profile, data: bytes, update: artist_updates.Update
+) -> nfo_history.Written | None:
+    """Write the validated update under file serialization, checking its bytes.
+
+    A biography is written from the text its lookup kept, credited to the
+    article and the item it came through, asking Wikipedia nothing (#1074).
+    Writing ends the artist's Ignore, since there's then nothing to wait for
+    (#1078). Returns the write, or None where it changed nothing; raises
+    `_UpdateRefused` when the file cannot be written."""
+    try:
+        written = nfo_history.write(
+            profile.path,
+            root=root,
+            expected=data,
+            wanted=update.wanted,
+            credits=update.credits,
+        )
     except OSError as exc:
         raise _UpdateRefused(
             "Not updated",
@@ -4069,7 +4096,7 @@ def _write_artist_update(
         raise _UpdateRefused("Couldn't write the artist NFO", str(exc), Level.ERROR) from exc
     if written is not None and profile.mbid is not None:
         bookmark_writes.artist_written(profile.mbid, written.key, written.label)
-    return written, latest
+    return written
 
 
 def _updated_details(
@@ -4085,20 +4112,21 @@ def _updated_details(
     return "; ".join(details), Level.WARNING if written.history_error else Level.INFO
 
 
-def _chosen_artist_complete(
-    root: Path, runner: ScanRunner, chosen: auto_apply.ChosenArtist
+async def _chosen_artist_complete(
+    work: artist_work.ArtistWork, root: Path, runner: ScanRunner, chosen: auto_apply.ChosenArtist
 ) -> bool | str | None:
     """Write one artist update of an Inbox selection (#1078), as the artist
     page's Apply writes it, once the artist runtime has admitted the write:
     from the file as it is now, if it still holds the update its card showed.
     True when written; the reason, recorded against the artist in Activity,
-    when not; None when nothing is left to write. Called under the file's
-    serialization."""
+    when not; None when nothing is left to write. Admission covers the whole
+    completion; file mutation and publication also retain file serialization."""
     profile = chosen.profile
     label = chosen.label
 
-    def refuse(reason: str, level: Level = Level.WARNING) -> str:
-        activity.record(
+    async def refuse(reason: str, level: Level = Level.WARNING) -> str:
+        await activity.record_async(
+            work.store.events,
             f"Artist update not applied: {reason}",
             level,
             artist_id=profile.key,
@@ -4106,25 +4134,35 @@ def _chosen_artist_complete(
         )
         return reason
 
-    try:
+    def read() -> bytes | None:
         data = profile.path.read_bytes()
-    except OSError as exc:
-        return refuse(f"couldn't read the file: {exc.strerror}", Level.ERROR)
-    if nfo_history.page_key(profile.path, data) != profile.key:
-        return refuse("the file names another artist now")
+        return data if nfo_history.page_key(profile.path, data) == profile.key else None
+
+    def write(data: bytes, update: artist_updates.Update) -> bool | None:
+        written = _write_artist_update(root, profile, data, update)
+        if written is None:
+            return None
+        details, level = _updated_details(root, profile.path, update, written)
+        _record_artist_written(runner, written, profile.path, "Updated", details, level)
+        return True
+
     try:
-        written, update = _write_artist_update(root, profile, data, chosen.token)
+        data = await work.write_io.run(read)
+    except OSError as exc:
+        return await refuse(f"couldn't read the file: {exc.strerror}", Level.ERROR)
+    if data is None:
+        return await refuse("the file names another artist now")
+    try:
+        update = await _validated_artist_update(work, profile, data, chosen.token)
+        return await work.write_io.run(
+            lambda: _serialized_artist(profile.path, lambda: write(data, update))
+        )
     except _UpdateMoved as moved:
         if moved.caught_up:
             return None  # applied, or caught up some other way, since it was selected
-        return refuse("MusicBrainz or the file changed after it was selected")
+        return await refuse("MusicBrainz or the file changed after it was selected")
     except _UpdateRefused as refused:
-        return refuse(refused.details, refused.level)
-    if written is None:
-        return None
-    details, level = _updated_details(root, profile.path, update, written)
-    _record_artist_written(runner, written, profile.path, "Updated", details, level)
-    return True
+        return await refuse(refused.details, refused.level)
 
 
 def _artist_selection_writer(
@@ -4145,11 +4183,9 @@ def _artist_selection_writer(
         path = chosen.profile.path
         with activity_store.outside_action(), activity_store.action():
             try:
-                return await work.write(
+                return await work.write_async(
                     path,
-                    lambda: _serialized_artist(
-                        path, lambda: _chosen_artist_complete(root, runner, chosen)
-                    ),
+                    lambda: _chosen_artist_complete(work, root, runner, chosen),
                 )
             except artist_work.Stopping as exc:
                 raise background.Stopped from exc
@@ -7066,9 +7102,10 @@ def _register_routes(app: FastAPI) -> None:
         request.state.skip_rescan = True
         async with _artist_runtime(request) as work:
             try:
-                profile, data, update = await work.lookup(
+                profile, data = await work.lookup(
                     lambda: work.io.run(lambda: _update_inputs(request, artist_key, file))
                 )
+                update = await work.lookup(lambda: _judged_now(work, profile, data, io=work.io))
                 if update is None or update.token != token:
                     return await work.io.run(
                         lambda: _close_finder(
@@ -7084,11 +7121,9 @@ def _register_routes(app: FastAPI) -> None:
                             profile.key,
                         )
                     )
-                return await work.write(
+                return await work.write_async(
                     profile.path,
-                    lambda: _serialized_artist(
-                        profile.path, lambda: _update_complete(request, profile, data, update)
-                    ),
+                    lambda: _update_complete(request, work, profile, data, update),
                 )
             except artist_work.Stopping:
                 return _flash_response(
@@ -7112,47 +7147,54 @@ def _register_routes(app: FastAPI) -> None:
                     )
                 )
 
-    def _update_complete(
+    async def _update_complete(
         request: Request,
+        work: artist_work.ArtistWork,
         profile: artist_nfo.Profile,
         data: bytes,
         update: artist_updates.Update,
     ) -> Response:
-        """Write `update` into the NFO that held `data`, and record it as an
-        Identify's write is, with History and Undo."""
+        """Validate after admission, then finish the file write and its records."""
         root = request.app.state.cfg.paths.music_dir
         artist = (profile.key, profile.name or profile.path.parent.name)
+
+        def write(latest: artist_updates.Update) -> Response:
+            written = _write_artist_update(root, profile, data, latest)
+            if written is None:
+                return _close_finder(request, _quiet_response(tasks_changed=False), profile.key)
+            details, level = _updated_details(root, profile.path, latest, written)
+            return _artist_written(request, written, profile.path, "Updated", details, level=level)
+
         try:
-            # The write lock/capacity can have kept this proposal waiting while
-            # a refresh replaced its answer, so the write judges it again, under
-            # the same serialization as the final file check and mutation (#1054).
-            written, _ = _write_artist_update(root, profile, data, update.token)
+            latest = await _validated_artist_update(work, profile, data, update.token)
+            return await work.write_io.run(
+                lambda: _serialized_artist(profile.path, lambda: write(latest))
+            )
         except _UpdateMoved:
-            return _close_finder(
-                request,
-                _flash_response(
-                    "Not updated",
-                    "MusicBrainz's answer has changed since the page was drawn",
-                    level=Level.WARNING,
-                    tasks_changed=False,
-                    record_activity=False,
-                ),
-                profile.key,
+            return await work.write_io.run(
+                lambda: _close_finder(
+                    request,
+                    _flash_response(
+                        "Not updated",
+                        "MusicBrainz's answer has changed since the page was drawn",
+                        level=Level.WARNING,
+                        tasks_changed=False,
+                        record_activity=False,
+                    ),
+                    profile.key,
+                )
             )
         except _UpdateRefused as refused:
-            return _flash_response(
-                refused.verb,
-                refused.details,
-                level=refused.level,
-                tasks_changed=False,
-                artist=artist,
+            return await work.write_io.run(
+                partial(
+                    _flash_response,
+                    refused.verb,
+                    refused.details,
+                    level=refused.level,
+                    tasks_changed=False,
+                    artist=artist,
+                )
             )
-        if written is None:
-            # The bytes were checked under the same lock a moment ago, so only
-            # a write that changes nothing gets here; there's nothing to say.
-            return _close_finder(request, _quiet_response(tasks_changed=False), profile.key)
-        details, level = _updated_details(root, profile.path, update, written)
-        return _artist_written(request, written, profile.path, "Updated", details, level=level)
 
     @app.post("/artist/{artist_key}/ignore-update", response_class=HTMLResponse)
     async def artist_ignore_update(
