@@ -40,8 +40,11 @@ def active(sc: Sidecar | None) -> ArtworkWatch | None:
     return watch if watch and sc and watch.release == sc.mb_release_id else None
 
 
-def sources(mbid: str) -> tuple[tuple[str, str], ...]:
-    return _sources(mbid, mb_cache.stored_release(mbid))
+def sources(mbid: str, *, reads: caa_cache.Reads | None = None) -> tuple[tuple[str, str], ...]:
+    if reads is None:
+        return _sources(mbid, mb_cache.stored_release(mbid))
+    cached = reads.rows.get((mbid, mb_cache._key(mb_lookup.RELEASE_INCLUDES)))
+    return _sources(mbid, cached.payload if cached is not None else None)
 
 
 def _sources(mbid: str, release: Release | None) -> tuple[tuple[str, str], ...]:
@@ -49,10 +52,10 @@ def _sources(mbid: str, release: Release | None) -> tuple[tuple[str, str], ...]:
     return (("release", mbid),) + ((("release-group", group),) if isinstance(group, str) else ())
 
 
-def due(mbid: str) -> bool:
-    scope = sources(mbid)
+def due(mbid: str, *, reads: caa_cache.Reads | None = None) -> bool:
+    scope = sources(mbid, reads=reads)
     return len(scope) < 2 or any(
-        caa_cache.stored_listing(kind, key, fresh=True) is None for kind, key in scope
+        caa_cache.stored_listing(kind, key, fresh=True, reads=reads) is None for kind, key in scope
     )
 
 
@@ -65,7 +68,7 @@ def check(mbid: str, *, fresh: bool = False) -> None:
         caa_cache.listing(kind, key, max_age=caa_cache.FRESH if fresh else None)
 
 
-async def check_async(mbid: str, archive: caa_async.Archive) -> None:
+async def check_async(mbid: str, archive: caa_async.Archive, *, fresh: bool = False) -> None:
     scope = _sources(mbid, await mb_cache.stored_release_async(mbid, archive.jobs.store))
     if len(scope) < 2:
         release = await archive.jobs.read(
@@ -75,13 +78,13 @@ async def check_async(mbid: str, archive: caa_async.Archive) -> None:
         if release.get("id") != mbid or len(scope) < 2:
             raise mb_lookup.MBError("The watched release or its group changed; refresh its match.")
     for kind, key in scope:
-        await archive.listing(kind, key)
+        await archive.listing(kind, key, max_age=caa_cache.FRESH if fresh else None)
 
 
-def _listed(mbid: str) -> tuple[cover_art.Candidate, ...]:
+def _listed(mbid: str, reads: caa_cache.Reads | None = None) -> tuple[cover_art.Candidate, ...]:
     found: dict[str, cover_art.Candidate] = {}
-    for kind, key in sources(mbid):
-        for candidate in caa_cache.stored_listing(kind, key) or ():
+    for kind, key in sources(mbid, reads=reads):
+        for candidate in caa_cache.stored_listing(kind, key, reads=reads) or ():
             found.setdefault(candidate.image_id, candidate)
     return tuple(found.values())
 
@@ -101,7 +104,9 @@ def prepare(albums: Sequence[Album]) -> None:
                 break
 
 
-def _alternatives(album: Album) -> tuple[tuple[cover_art.Candidate, ...], set[str]]:
+def _alternatives(
+    album: Album, reads: caa_cache.Reads | None = None
+) -> tuple[tuple[cover_art.Candidate, ...], set[str]]:
     watch = active(album.sidecar)
     local = album.artwork_local
     if watch is None or album.sidecar is None or local is None or local.unreadable:
@@ -112,7 +117,7 @@ def _alternatives(album: Album) -> tuple[tuple[cover_art.Candidate, ...], set[st
     return (
         tuple(
             c
-            for c in _listed(watch.release)
+            for c in _listed(watch.release, reads)
             if c.front and c.image_id not in album.sidecar.artwork_rejected
         ),
         derived.carried(carried),
@@ -120,8 +125,13 @@ def _alternatives(album: Album) -> tuple[tuple[cover_art.Candidate, ...], set[st
 
 
 async def prepare_async(albums: Sequence[Album], archive: caa_async.Archive) -> None:
+    reads = await archive.jobs.read(
+        lambda: caa_cache.read_async(
+            (watch.release for a in albums if (watch := active(a.sidecar))), archive.jobs.store
+        )
+    )
     for album in albums:
-        candidates, carried = await archive.jobs.io.run(partial(_alternatives, album))
+        candidates, carried = await archive.jobs.io.run(partial(_alternatives, album, reads))
         for candidate in candidates:
             original = await archive.candidate_image(candidate)
             image = await archive.jobs.io.run(
@@ -133,9 +143,16 @@ async def prepare_async(albums: Sequence[Album], archive: caa_async.Archive) -> 
 
 def observe(mbid: str) -> bool:
     """Warm descriptions for pure Library filtering; no network."""
-    answer = caa_cache.stored(mbid)
+    previous = _observed.get(mbid)
+    observed = read_observation(mbid)
+    return publish(mbid, observed, previous)
+
+
+def read_observation(mbid: str, reads: caa_cache.Reads | None = None) -> tuple[Image, ...]:
+    """Describe cached bytes separately from publishing them."""
+    answer = caa_cache.stored(mbid, reads=reads)
     result = []
-    for candidate in _listed(mbid):
+    for candidate in _listed(mbid, reads):
         original = cover_art.cached_candidate_image(candidate.image_id)
         if original is None and answer and answer.image_url == candidate.image_url:
             original = cover_art.cached_front(mbid)
@@ -145,8 +162,12 @@ def observe(mbid: str) -> bool:
                 formats.EmbeddedArt.of(original.data, original.mime) if original else None,
             )
         )
-    observed = tuple(result)
-    previous = _observed.get(mbid)
+    return tuple(result)
+
+
+def publish(mbid: str, observed: tuple[Image, ...], previous: tuple[Image, ...] | None) -> bool:
+    if _observed.get(mbid) is not previous:
+        return False
     _observed[mbid] = observed
     return observed != previous
 

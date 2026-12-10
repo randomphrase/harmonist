@@ -396,6 +396,37 @@ class JobStore:
             log.exception("job_store cached_cover_art(%s) failed", mbid, extra=_LOG_ONLY)
             return None
 
+    async def cached_cover_arts(
+        self, mbids: Iterable[str]
+    ) -> dict[str, activity_store.CachedCoverArt]:
+        """Selected front observations, under one bounded read admission."""
+        wanted = sorted(set(mbids))
+        if not wanted:
+            return {}
+
+        async def read(conn: aiosqlite.Connection) -> dict[str, activity_store.CachedCoverArt]:
+            found: dict[str, activity_store.CachedCoverArt] = {}
+            for start in range(0, len(wanted), 500):
+                chunk = wanted[start : start + 500]
+                async with conn.execute(
+                    f"SELECT mbid, {activity_store.COVER_ART_COLUMNS} FROM caa_cache "
+                    f"WHERE mbid IN ({', '.join('?' * len(chunk))})",
+                    chunk,
+                ) as cursor:
+                    rows = await cursor.fetchall()
+                for mbid, *row in rows:
+                    if (cached := activity_store.cover_art_from_row(tuple(row))) is not None:
+                        found[mbid] = cached
+            return found
+
+        try:
+            return await self._db.run(read, write=False)
+        except sqlite3.Error:
+            # Same disposable-cache policy as a single read; never present a
+            # partial set as complete or mirror diagnostics back into SQLite.
+            log.exception("job_store cached_cover_arts failed", extra=_LOG_ONLY)
+            return {}
+
     async def store_cover_art(self, mbid: str, answer: activity_store.CachedCoverArt) -> None:
         parameters = activity_store.cover_art_parameters(mbid, answer)
 

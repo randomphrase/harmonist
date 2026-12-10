@@ -1,6 +1,8 @@
 """Public demo artwork, with a simulated new upload for the watch regression."""
 
-from harmonist import artwork_updates, artwork_watch, cover_art
+from test.artwork_helpers import StubArchive
+
+from harmonist import artwork_updates, artwork_watch, caa_async, cover_art
 from harmonist.web.main import app
 
 _listed = cover_art.fetch_listing
@@ -24,6 +26,7 @@ def fetch_listing(kind, mbid, *, client=None):
 
 
 cover_art.fetch_listing = fetch_listing
+caa_async.create = StubArchive
 
 
 def upload(image_id: str):

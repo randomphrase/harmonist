@@ -11,17 +11,23 @@ from harmonist import artwork_updates, background, caa_async, caa_cache, cover_a
 
 
 class StubArchive(caa_async.Archive):
+    async def fetch_listing(self, kind, mbid):
+        return await self.jobs.io.run(partial(cover_art.fetch_listing, kind, mbid))
+
     async def front(self, mbid, **kwargs):
         return await self.jobs.io.run(partial(caa_cache.front, mbid, **kwargs))
-
-    async def listing(self, kind, mbid, **kwargs):
-        return await self.jobs.io.run(partial(caa_cache.listing, kind, mbid, **kwargs))
 
     async def fetch_image(self, mbid, url):
         return await self.jobs.io.run(partial(cover_art.fetch_image, mbid, url))
 
     async def candidate_image(self, candidate):
         return await self.jobs.io.run(partial(cover_art.candidate_image, candidate))
+
+    async def candidate_thumbnail(self, candidate):
+        return await self.jobs.io.run(partial(cover_art.candidate_thumbnail, candidate))
+
+    async def measure(self, candidate):
+        return await self.jobs.io.run(partial(caa_cache.measure, candidate))
 
 
 def sweep(albums, **kwargs):

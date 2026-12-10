@@ -80,6 +80,33 @@ class Archive:
         )
         return cover_art.Front(data=data, mime=mime)
 
+    async def candidate_thumbnail(self, candidate: cover_art.Candidate) -> cover_art.Front:
+        key = f"thumb-{candidate.image_id}"
+        known = await self.jobs.io.run(partial(cover_art._cached_front, key))
+        if known is not None:
+            return known
+        data, mime = await self.fetch_bytes(candidate.thumbnail_url)
+        await self.jobs.io.run(partial(cover_art.cache_image, key, data, mime))
+        return cover_art.Front(data=data, mime=mime)
+
+    async def measure(self, candidate: cover_art.Candidate) -> cover_art.Measure:
+        generation = activity_store.generation()
+        cached = await self.jobs.store.cached_release(candidate.image_id, caa_cache._MEASURE_KEY)
+        if (known := caa_cache._measure_from_cache(cached)) is not None:
+            return known
+        head, length, mime = await self.fetch_head(candidate.image_url)
+        size = await self.jobs.io.run(partial(images.dimensions, head))
+        measured = cover_art.Measure(
+            size.width if size else None, size.height if size else None, length, mime
+        )
+        await self.jobs.store.store_release(
+            candidate.image_id,
+            caa_cache._MEASURE_KEY,
+            {"width": measured.width, "height": measured.height, "length": length, "mime": mime},
+            generation=generation,
+        )
+        return measured
+
     async def _fetch_and_cache(self, mbid: str, url: str, mime: str | None) -> str | None:
         # As in cover_art.check_front: the measurement remains useful if this
         # optional download fails. Cancellation is not a service failure.
@@ -170,6 +197,8 @@ class Archive:
         *,
         release_group_mbid: str | None = None,
         keep_if_wider_than: int | None = None,
+        max_age: timedelta | None = None,
+        release_only: bool = False,
     ) -> activity_store.CachedCoverArt:
         known = await self.jobs.store.cached_cover_art(mbid)
         query = await self.jobs.io.run(
@@ -179,6 +208,8 @@ class Archive:
                 known,
                 release_group_mbid=release_group_mbid,
                 keep_if_wider_than=keep_if_wider_than,
+                max_age=max_age,
+                release_only=release_only,
             )
         )
         if query.ready is not None:

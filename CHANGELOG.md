@@ -29,6 +29,7 @@ versions follow [semantic versioning](https://semver.org).
 
 ### Changed
 
+- Library scans and unrelated album writes stay responsive while artwork checks or downloads wait on the Cover Art Archive (#1148).
 - **Every difference from MusicBrainz has an arrow**: a changed value's line
   ends in one turning down to MusicBrainz's value below it, and a value a
   re-tag would remove points at an empty outline, as in "Demo Records → ▭",

@@ -16,7 +16,7 @@ import contextlib
 import logging
 import math
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -197,16 +197,42 @@ def read_local(
 
 def observe(mbid: str) -> None:
     """Publish one durable CAA answer and its cached original; no network."""
-    answer = caa_cache.stored(mbid)
+    generation = activity_store.generation()
+    while generation == activity_store.generation():
+        previous = _observed.get(mbid)
+        watched = artwork_watch._observed.get(mbid)
+        observation, watch = _read_observation(mbid)
+        if generation != activity_store.generation() or _publish_observation(
+            mbid, observation, watch, previous, watched
+        ):
+            return
+
+
+def _read_observation(
+    mbid: str, reads: caa_cache.Reads | None = None
+) -> tuple[Observation, tuple[artwork_watch.Image, ...]]:
+    answer = caa_cache.stored(mbid, reads=reads)
     front = cover_art.cached_front(mbid)
-    global _revision
     observation = Observation(
         answer,
         formats.EmbeddedArt.of(front.data, front.mime) if front is not None else None,
     )
-    previous = _observed.get(mbid)
+    return observation, artwork_watch.read_observation(mbid, reads)
+
+
+def _publish_observation(
+    mbid: str,
+    observation: Observation,
+    watch: tuple[artwork_watch.Image, ...],
+    previous: Observation | None,
+    watched: tuple[artwork_watch.Image, ...] | None,
+) -> bool:
+    global _revision
+    if _observed.get(mbid) is not previous or artwork_watch._observed.get(mbid) is not watched:
+        return False  # Another preparation won while these images were being read.
+    answer = observation.answer
     _observed[mbid] = observation
-    watch_changed = artwork_watch.observe(mbid)
+    watch_changed = artwork_watch.publish(mbid, watch, watched)
     if (
         watch_changed
         or (previous.image if previous else None) != observation.image
@@ -218,6 +244,25 @@ def observe(mbid: str) -> None:
         != (answer.replaced if answer else None)
     ):
         _revision += 1
+    return True
+
+
+async def observe_async(mbid: str, jobs: background.Jobs, *, completing: bool = False) -> None:
+    generation = activity_store.generation()
+    read = partial(caa_cache.read_async, [mbid], jobs.store)
+    # A completed provider observation still owes publication and its Activity
+    # outcome. Its job owns storage until that cache-only completion drains.
+    while generation == activity_store.generation():
+        previous = _observed.get(mbid)
+        watched = artwork_watch._observed.get(mbid)
+        reads = await read() if completing else await jobs.read(read)
+        observation, watch = await jobs.io.run(partial(_read_observation, mbid, reads))
+        if generation != activity_store.generation() or _publish_observation(
+            mbid, observation, watch, previous, watched
+        ):
+            return
+        # A racing publication may have read older OR newer evidence. Re-read
+        # the cache, so whichever finishes last cannot leave an older answer.
 
 
 def warm(albums: Sequence[Album]) -> None:
@@ -234,6 +279,26 @@ def warm(albums: Sequence[Album]) -> None:
     with progress.job("Reading artwork", total=len(unread)) as job:
         for mbid in background.items(unread):
             observe(mbid)
+            job.advance()
+
+
+async def warm_async(albums: Sequence[Album], jobs: background.Jobs) -> None:
+    unread = [
+        mbid
+        for mbid in dict.fromkeys(a.sidecar.mb_release_id for a in albums if a.sidecar)
+        if mbid and mbid not in _observed
+    ]
+    if not unread:
+        return
+    generation = activity_store.generation()
+    watched = {mbid: artwork_watch._observed.get(mbid) for mbid in unread}
+    with progress.job("Reading artwork", total=len(unread)) as job:
+        reads = await jobs.read(partial(caa_cache.read_async, unread, jobs.store))
+        for mbid in background.items(unread):
+            observation, watch = await jobs.io.run(partial(_read_observation, mbid, reads))
+            if activity_store.generation() != generation:
+                return
+            _publish_observation(mbid, observation, watch, None, watched[mbid])
             job.advance()
 
 
@@ -576,7 +641,10 @@ def download_threshold(local: LocalArtwork | None, borrowed: frozenset[str]) -> 
 
 
 def _out_of_step(
-    mbid: str, group: str | None, answer: activity_store.CachedCoverArt
+    mbid: str,
+    group: str | None,
+    answer: activity_store.CachedCoverArt,
+    reads: caa_cache.Reads | None = None,
 ) -> list[tuple[str, str]]:
     """The stored listings whose front is not the one the check found (#927).
 
@@ -594,13 +662,13 @@ def _out_of_step(
     return [
         (kind, key)
         for (kind, key), url in expected.items()
-        if (listed := caa_cache.stored_listing(kind, key)) is not None
+        if (listed := caa_cache.stored_listing(kind, key, reads=reads)) is not None
         and next((c.image_url for c in listed if c.front), None) != url
     ]
 
 
 def _due(
-    albums: Sequence[Album], limit: int | None
+    albums: Sequence[Album], limit: int | None, reads: caa_cache.Reads | None = None
 ) -> tuple[dict[str, list[Album]], list[tuple[datetime, str, int | None]]]:
     """Read cache dates and file presence off-loop, retaining the paced slice."""
     now = datetime.now(UTC)
@@ -623,10 +691,10 @@ def _due(
             continue
         width = min((w for a in copies if (w := threshold(a)) is not None), default=None)
         watching = any(artwork_watch.active(a.sidecar) for a in copies)
-        if caa_cache.front_due(mbid, keep_if_wider_than=width) or (
-            watching and artwork_watch.due(mbid)
+        if caa_cache.front_due(mbid, keep_if_wider_than=width, reads=reads) or (
+            watching and artwork_watch.due(mbid, reads=reads)
         ):
-            known = caa_cache.stored(mbid)
+            known = caa_cache.stored(mbid, reads=reads)
             due.append((max(known.fetched_at if known else floor, attempted or floor), mbid, width))
     due.sort()
     count = limit if limit is not None else math.ceil(len(due) * TICK / _WINDOW)
@@ -652,7 +720,25 @@ async def sweep(
     routing = _routing()
     policy = _policy()
     io = archive.jobs.io
-    groups, due = await io.run(partial(_due, albums, limit))
+
+    async def due_reads() -> caa_cache.Reads:
+        # Ordinary front freshness needs no full release JSON or listings.
+        # Only watches need that evidence before selecting the paced slice.
+        fronts = await archive.jobs.store.cached_cover_arts(
+            (a.sidecar.mb_release_id for a in albums if a.sidecar and a.sidecar.mb_release_id),
+        )
+        watched = await caa_cache.read_async(
+            (
+                a.sidecar.mb_release_id
+                for a in albums
+                if a.sidecar and a.sidecar.mb_release_id and artwork_watch.active(a.sidecar)
+            ),
+            archive.jobs.store,
+        )
+        return caa_cache.Reads(fronts, watched.rows)
+
+    reads = await archive.jobs.read(due_reads)
+    groups, due = await io.run(partial(_due, albums, limit, reads))
     deadline = time.monotonic() + TICK.total_seconds() / 2
     checked = 0
     found: list[tuple[Album, artwork.Operation]] = []
@@ -662,7 +748,7 @@ async def sweep(
         _attempted[mbid] = datetime.now(UTC)
         # Judged before anything this check learns reaches the plan, so the
         # digest names only albums whose update this check itself found.
-        before = await io.run(partial(_before, mbid, groups[mbid], routing))
+        before = _before(mbid, groups[mbid], routing, reads)
         release = await mb_cache.stored_release_async(mbid, archive.jobs.store)
         group = (release.get("release-group") or {}).get("id") if release else None
         try:
@@ -676,9 +762,8 @@ async def sweep(
             )
             # The picker beside the plan this check changes must offer what
             # it found, so a listing behind it is asked again now (#927).
-            outdated = await io.run(
-                partial(_out_of_step, mbid, group if isinstance(group, str) else None, front)
-            )
+            listed = await caa_cache.read_async([mbid], archive.jobs.store)
+            outdated = _out_of_step(mbid, group if isinstance(group, str) else None, front, listed)
             for kind, key in outdated:
                 await archive.listing(kind, key, max_age=caa_cache.FRESH)
 
@@ -686,8 +771,13 @@ async def sweep(
             # one of those images is a front the archive has replaced (#886).
             # Its successor wins whatever it measures, so it is fetched now,
             # one image, rather than a whole check later.
-            def successor(mbid: str = mbid, width: int | None = width) -> str | None:
-                observe(mbid)
+            await observe_async(mbid, archive.jobs, completing=True)
+
+            def successor(
+                mbid: str = mbid,
+                width: int | None = width,
+                front: activity_store.CachedCoverArt = front,
+            ) -> str | None:
                 wanted = min(
                     (
                         w
@@ -696,12 +786,7 @@ async def sweep(
                     ),
                     default=None,
                 )
-                answer = caa_cache.stored(mbid)
-                return (
-                    cover_art.unfetched_winner(mbid, answer, wanted)
-                    if wanted != width and answer is not None
-                    else None
-                )
+                return cover_art.unfetched_winner(mbid, front, wanted) if wanted != width else None
 
             if url := await io.run(successor):
                 await archive.fetch_image(mbid, url)
@@ -723,7 +808,7 @@ async def sweep(
                 )
             )
             break
-        await io.run(partial(observe, mbid))
+        await observe_async(mbid, archive.jobs, completing=True)
         _failures.succeeded()
         checked += 1
         found.extend(_found([a for a in groups[mbid] if current(a) is not None], routing, before))
@@ -752,6 +837,17 @@ def recording(mbid: str, albums: Sequence[Album]) -> Iterator[None]:
     _record_digest(_found(albums, routing, before))
 
 
+@contextlib.asynccontextmanager
+async def recording_async(
+    mbid: str, albums: Sequence[Album], jobs: background.Jobs
+) -> AsyncIterator[None]:
+    routing = _routing()
+    reads = await jobs.read(lambda: caa_cache.read_async([mbid], jobs.store))
+    before = _before(mbid, albums, routing, reads)
+    yield
+    await jobs.io.run(lambda: _record_digest(_found(albums, routing, before)))
+
+
 @dataclass(frozen=True)
 class _Before:
     """What an archive check's albums looked like before it (#1024)."""
@@ -763,9 +859,15 @@ class _Before:
     first_look: bool
 
 
-def _before(mbid: str, albums: Sequence[Album], routing: GardenerConfig) -> _Before:
+def _before(
+    mbid: str,
+    albums: Sequence[Album],
+    routing: GardenerConfig,
+    reads: caa_cache.Reads | None = None,
+) -> _Before:
     return _Before(
-        frozenset(id(a) for a in albums if _recorded(a, routing)), caa_cache.stored(mbid) is None
+        frozenset(id(a) for a in albums if _recorded(a, routing)),
+        caa_cache.stored(mbid, reads=reads) is None,
     )
 
 

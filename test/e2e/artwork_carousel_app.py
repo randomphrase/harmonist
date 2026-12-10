@@ -3,9 +3,10 @@
 cover to hide. Every release group also has another release, whose one image
 is `SIBLING_IMAGE`, for the carousel to step on to."""
 
+from test.artwork_helpers import StubArchive
 from test.e2e import demo_app
 
-from harmonist import cover_art, demo, mb_lookup
+from harmonist import caa_async, cover_art, demo, mb_lookup
 
 app = demo_app.app
 
@@ -56,6 +57,14 @@ def fetch_head(url, *, client=None):
 
 
 mb_lookup.browse_release_group_editions = browse_release_group_editions
+
+
+async def browse_async(group):
+    return browse_release_group_editions(group)
+
+
+mb_lookup.browse_release_group_editions_async = browse_async
+caa_async.create = StubArchive
 cover_art.fetch_listing = fetch_listing
 cover_art.fetch_bytes = fetch_bytes
 cover_art.fetch_head = fetch_head

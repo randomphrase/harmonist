@@ -587,7 +587,11 @@ def test_worker_warms_offline_and_has_an_independent_nonoverlapping_job(monkeypa
     from harmonist.web import main as web_main
 
     calls = []
-    monkeypatch.setattr(artwork_updates, "warm", lambda albums: calls.append("warm"))
+
+    async def warm(albums, jobs):
+        calls.append("warm")
+
+    monkeypatch.setattr(artwork_updates, "warm_async", warm)
 
     async def run():
         tag_entered, art_entered = asyncio.Event(), asyncio.Event()

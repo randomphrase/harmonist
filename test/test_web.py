@@ -81,16 +81,25 @@ def cfg(tmp_path):
 
 
 @pytest.fixture
-def client(cfg, loop_jobs):
+def client(cfg, loop_jobs, bridge_mb_stubs):
+    from test.artwork_helpers import StubArchive
+
     cfg.paths.music_dir.mkdir(parents=True, exist_ok=True)
     cfg.paths.config_dir.mkdir(parents=True, exist_ok=True)
     app = create_app(cfg)
     loop_jobs(app.state.scan_runner.jobs)
+    jobs = app.state.scan_runner.jobs
+    bridge_mb_stubs(jobs)
+    archive = StubArchive(jobs)
+    app.state.cover_archive = archive
     # The CSRF middleware requires HX-Request: true on state-changing
     # methods — every real call in the app comes from HTMX, which sets
     # this. TestClient doesn't, so we inject it as a default header for
     # the whole client. See harmonist.web.security.CSRFMiddleware.
-    return TestClient(app, headers={"HX-Request": "true"})
+    yield TestClient(app, headers={"HX-Request": "true"})
+    # Shutdown tests may already have closed the owner's loop. The stub never
+    # opens HTTP connections, so its unused client can close on this loop.
+    asyncio.run(archive.close())
 
 
 def _make_album(cfg, name: str, *, mbid: str | None = None, comment: str | None = None) -> Path:
@@ -13421,10 +13430,10 @@ def test_the_archive_check_downloads_any_cover_for_an_album_with_no_art(client, 
     d = _release_backed_album_with_art(cfg, "Artless", "rel-artless", covers=[None, None])
     seen: list[int | None] = []
 
-    def front(mbid, **kw):
+    async def front(mbid, **kw):
         seen.append(kw.get("keep_if_wider_than"))
 
-    monkeypatch.setattr("harmonist.caa_cache.front", front)
+    monkeypatch.setattr(client.app.state.cover_archive, "front", front)
 
     client.get(f"/album/{_id_for(cfg, d)}/artwork?check=1")
 
@@ -13447,10 +13456,10 @@ def test_the_archive_check_downloads_a_front_that_could_embiggen_the_tracks(
     )
     seen: list[int | None] = []
 
-    def front(mbid, **kw):
+    async def front(mbid, **kw):
         seen.append(kw.get("keep_if_wider_than"))
 
-    monkeypatch.setattr("harmonist.caa_cache.front", front)
+    monkeypatch.setattr(client.app.state.cover_archive, "front", front)
 
     client.get(f"/album/{_id_for(cfg, d)}/artwork?check=1")
 

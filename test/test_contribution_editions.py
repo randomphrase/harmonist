@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from harmonist import activity_store, mb_cache, mb_client, mb_lookup
 from harmonist.config import Config, PathsConfig
 from harmonist.web.main import create_app
+from test.artwork_helpers import StubArchive
 from test.helpers import finish_writes
 from test.test_contributions import MBID, URL, make_files, release
 from test.test_gardener import _release
@@ -24,8 +25,11 @@ def library(tmp_path, loop_jobs):
     make_files(cfg.paths.music_dir, "Reissue", mbid="other-edition")
     client = TestClient(create_app(cfg), headers={"HX-Request": "true"})
     loop_jobs(client.app.state.scan_runner.jobs)
+    archive = StubArchive(client.app.state.scan_runner.jobs)
+    client.app.state.cover_archive = archive
     activity_store.store_release(MBID, mb_cache._key(mb_lookup.RELEASE_INCLUDES), release(("CD",)))
-    return client, cfg.paths.music_dir
+    yield client, cfg.paths.music_dir
+    client.app.state.scan_runner.jobs.sync(archive.close, completing=True)
 
 
 def test_contributions_resolve_media_before_store_link(library):

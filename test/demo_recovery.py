@@ -991,6 +991,24 @@ class RecoveryArchive(demo.DemoArchive):
         # listings only construct candidates; they perform no blocking I/O.
         return cover_art.fetch_listing(kind, mbid)
 
+    async def check_front(self, mbid, **kwargs):
+        from functools import partial
+
+        from harmonist import cover_art
+
+        return await self.jobs.io.run(partial(cover_art.check_front, mbid, **kwargs))
+
+    async def fetch_bytes(self, url):
+        from functools import partial
+
+        from harmonist import cover_art
+
+        return await self.jobs.io.run(partial(cover_art.fetch_bytes, url))
+
+    async def fetch_head(self, url):
+        data, mime = await self.fetch_bytes(url)
+        return data, len(data), mime
+
 
 def install(monkeypatch):
     # These recordings use their own release catalogue, without the public

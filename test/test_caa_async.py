@@ -396,6 +396,10 @@ def test_demo_async_archive_stays_offline(monkeypatch):
             assert candidates
             image = await archive.candidate_image(candidates[0])
             assert image.data == demo._asset_bytes(candidates[0].image_url)[0]
+            thumbnail = await archive.candidate_thumbnail(candidates[0])
+            assert thumbnail.data == image.data
+            measured = await archive.measure(candidates[0])
+            assert measured.width is not None and measured.length == len(image.data)
             assert (await archive.fetch_head(candidates[0].image_url))[0]
             cover_art._discard_image(mbid)
             await archive.front(mbid, keep_if_wider_than=-1)

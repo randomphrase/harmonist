@@ -1364,11 +1364,12 @@ class CachedCoverArt:
         return self.image_url is not None
 
 
-COVER_ART_SELECT = (
-    "SELECT fetched_at, etag, image_url, width, height, length, mime, source, "
+COVER_ART_COLUMNS = (
+    "fetched_at, etag, image_url, width, height, length, mime, source, "
     "digest, replaced_url, replaced_digest, replaced_width, replaced_height, "
-    "replaced_length FROM caa_cache WHERE mbid = ?"
+    "replaced_length"
 )
+COVER_ART_SELECT = f"SELECT {COVER_ART_COLUMNS} FROM caa_cache WHERE mbid = ?"
 COVER_ART_UPSERT = (
     "INSERT OR REPLACE INTO caa_cache "
     "(mbid, fetched_at, etag, image_url, width, height, length, mime, source, "

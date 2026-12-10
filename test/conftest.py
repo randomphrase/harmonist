@@ -8,6 +8,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -57,6 +58,26 @@ def loop_jobs():
             return jobs
 
         yield attach
+
+
+@pytest.fixture
+def bridge_mb_stubs(monkeypatch):
+    """Use legacy provider stubs in route tests that omit the client lifespan.
+
+    Native async ownership tests install their own transport instead.
+    """
+
+    def install(jobs):
+        async def release(mbid):
+            return await jobs.io.run(partial(mb_lookup.fetch_release, mbid))
+
+        async def editions(mbid):
+            return await jobs.io.run(partial(mb_lookup.browse_release_group_editions, mbid))
+
+        monkeypatch.setattr(mb_lookup, "fetch_release_async", release)
+        monkeypatch.setattr(mb_lookup, "browse_release_group_editions_async", editions)
+
+    return install
 
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"

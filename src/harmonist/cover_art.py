@@ -74,7 +74,10 @@ def cached_front(release_mbid: str, *, release_only: bool = False) -> Front | No
     and bytes left behind after an absent answer cannot represent this edition.
     """
     if release_only:
-        known = activity_store.cached_cover_art(release_mbid)
+        # Import at the boundary: caa_cache itself uses the file helpers here.
+        from . import caa_cache
+
+        known = caa_cache.stored(release_mbid)
         if known is None or not known.has_art or known.from_release_group:
             return None
     return _cached_front(release_mbid)

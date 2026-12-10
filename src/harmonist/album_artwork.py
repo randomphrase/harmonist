@@ -42,7 +42,9 @@ log = logging.getLogger(__name__)
 _SLOW_ALBUM_READ = timedelta(seconds=10)
 
 
-def archive_image(mbid: str | None, *, release_only: bool = False) -> formats.EmbeddedArt | None:
+def archive_image(
+    mbid: str | None, *, release_only: bool = False, reads: caa_cache.Reads | None = None
+) -> formats.EmbeddedArt | None:
     """The Cover Art Archive's image for this release, described, when one has
     been fetched (#276).
 
@@ -53,17 +55,23 @@ def archive_image(mbid: str | None, *, release_only: bool = False) -> formats.Em
     """
     if mbid is None:
         return None
-    front = cover_art.cached_front(mbid, release_only=release_only)
+    if release_only and reads is not None:
+        known = caa_cache.stored(mbid, release_only=True, reads=reads)
+        if known is None or not known.has_art:
+            return None
+    front = cover_art.cached_front(mbid, release_only=release_only and reads is None)
     return formats.EmbeddedArt.of(front.data, front.mime) if front else None
 
 
-def measurement(mbid: str | None, listing: cover_art.Candidate) -> cover_art.Measure | None:
+def measurement(
+    mbid: str | None, listing: cover_art.Candidate, *, reads: caa_cache.Reads | None = None
+) -> cover_art.Measure | None:
     """A listed image's measurement, if one is here (#659) — never the network.
     The picker's own, made the first time it showed the image; or for the
     release's front, the archive check's."""
-    known = caa_cache.stored_measure(listing.image_id)
+    known = caa_cache.stored_measure(listing.image_id, reads=reads)
     if known is None and mbid is not None:
-        caa = caa_cache.stored(mbid)
+        caa = caa_cache.stored(mbid, reads=reads)
         if caa is not None and caa.image_url == listing.image_url:
             known = cover_art.Measure(caa.width, caa.height, caa.length, caa.mime)
     return known
@@ -80,7 +88,10 @@ def facts(known: cover_art.Measure) -> str:
 
 
 def offered(
-    mbid: str | None, choices: artwork.Choices | None = None
+    mbid: str | None,
+    choices: artwork.Choices | None = None,
+    *,
+    reads: caa_cache.Reads | None = None,
 ) -> tuple[tuple[artwork.Candidate, ...], dict[str, formats.EmbeddedArt]]:
     """What the picker offers this album, and the originals already in hand
     (#659): every image the archive lists for its release, its release group,
@@ -93,16 +104,16 @@ def offered(
     """
     candidates: list[artwork.Candidate] = []
     picks: dict[str, formats.EmbeddedArt] = {}
-    for listed in caa_listings.listings(mbid):
+    for listed in caa_listings.listings(mbid, reads=reads):
         listing = listed.listing
         # The group's front is very often one of the release's own images.
         if any(c.image_id == listing.image_id for c in candidates):
             continue
-        original = caa_listings.in_hand(mbid, listing)
+        original = caa_listings.in_hand(mbid, listing, reads=reads)
         image = formats.EmbeddedArt.of(original.data, original.mime) if original else None
         if image is not None:
             picks[listing.image_id] = image
-        known = None if image is not None else measurement(mbid, listing)
+        known = None if image is not None else measurement(mbid, listing, reads=reads)
         candidates.append(
             artwork.Candidate(
                 image_id=listing.image_id,
@@ -116,7 +127,7 @@ def offered(
                 comment=listing.comment,
             )
         )
-    for image_id, front in caa_listings.picked_originals(mbid, choices or {}).items():
+    for image_id, front in caa_listings.picked_originals(mbid, choices or {}, reads=reads).items():
         picks.setdefault(image_id, formats.EmbeddedArt.of(front.data, front.mime))
     return tuple(candidates), picks
 
@@ -130,6 +141,7 @@ def view(
     chosen: artwork.Source | None = None,
     choices: artwork.Choices | None = None,
     tracks: Sequence[tuple[Path, formats.TrackTags]] | None = None,
+    reads: caa_cache.Reads | None = None,
 ) -> artwork.ArtworkView:
     """What the album's artwork is, and what applying it would write (#155).
 
@@ -172,7 +184,7 @@ def view(
         ):
             tracks = [(f, formats.read_tags(f)) for f in files]
     sc = album.sidecar
-    candidates, picks = offered(sc.mb_release_id if sc else None, choices)
+    candidates, picks = offered(sc.mb_release_id if sc else None, choices, reads=reads)
     # The album's stand-in covers, for the release it is matched to now (#663).
     borrowed = {
         b.digest: b.source

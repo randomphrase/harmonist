@@ -3,9 +3,10 @@
 import os
 from datetime import UTC, datetime
 
+from test.artwork_helpers import StubArchive
 from test.e2e import contribution_app
 
-from harmonist import activity_store, cover_art, demo
+from harmonist import activity_store, caa_async, cover_art, demo
 
 app = contribution_app.app
 SELECTED = "demo-rel-dingoes-digital"
@@ -41,3 +42,4 @@ def check(release_mbid, *, release_group_mbid=None, **kwargs):
 
 demo.reset = reset
 cover_art.check_front = check
+caa_async.create = StubArchive

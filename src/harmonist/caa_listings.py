@@ -30,19 +30,27 @@ class Listed(NamedTuple):
     release: str | None = None
 
 
-def group_of(mbid: str) -> str | None:
+def group_of(mbid: str, *, reads: caa_cache.Reads | None = None) -> str | None:
     """The release's group, from the STORED release payload — a local read
     with no MusicBrainz request in it (#434)."""
-    stored = mb_cache.stored_release(mbid)
+    if reads is None:
+        stored = mb_cache.stored_release(mbid)
+    else:
+        cached = reads.rows.get((mbid, mb_cache._key(mb_lookup.RELEASE_INCLUDES)))
+        stored = cached.payload if cached is not None else None
     group = (stored.get("release-group") or {}).get("id") if stored else None
     return group if isinstance(group, str) else None
 
 
-def other_releases(mbid: str, group: str) -> list[Release]:
+def other_releases(mbid: str, group: str, *, reads: caa_cache.Reads | None = None) -> list[Release]:
     """The group's other releases, as its last browse listed them, leaving out
     any MusicBrainz says has no artwork in the archive: listing one of those
     would spend a request to learn nothing."""
-    stored = mb_cache.stored_release_group_editions(group)
+    stored = (
+        mb_cache.stored_release_group_editions(group)
+        if reads is None
+        else mb_cache._editions(reads.rows.get((group, mb_cache._group_key())))
+    )
     return [
         r
         for r in (stored[0] if stored else [])
@@ -50,7 +58,7 @@ def other_releases(mbid: str, group: str) -> list[Release]:
     ]
 
 
-def front_listed_since_answer(mbid: str) -> bool:
+def front_listed_since_answer(mbid: str, *, reads: caa_cache.Reads | None = None) -> bool:
     """Whether a release in the group has been listed with a front since the
     archive check answered that neither this release nor its group has one
     (#974).
@@ -62,16 +70,19 @@ def front_listed_since_answer(mbid: str) -> bool:
     answer postdates the listing, so each listing prompts one check at most,
     and a check that failed is due again.
     """
-    known = caa_cache.stored(mbid)
-    group = group_of(mbid)
+    known = caa_cache.stored(mbid, reads=reads)
+    group = group_of(mbid, reads=reads)
     if known is None or known.has_art or group is None:
         return False
-    for release in other_releases(mbid, group):
-        listed = caa_cache.listed_at("release", str(release["id"]))
+    for release in other_releases(mbid, group, reads=reads):
+        listed = caa_cache.listed_at("release", str(release["id"]), reads=reads)
         if (
             listed is not None
             and listed > known.fetched_at
-            and any(c.front for c in caa_cache.stored_listing("release", str(release["id"])) or ())
+            and any(
+                c.front
+                for c in caa_cache.stored_listing("release", str(release["id"]), reads=reads) or ()
+            )
         ):
             return True
     return False
@@ -86,7 +97,7 @@ def _release_label(release: Release) -> str:
     )
 
 
-def listings(mbid: str | None) -> list[Listed]:
+def listings(mbid: str | None, *, reads: caa_cache.Reads | None = None) -> list[Listed]:
     """Every image the archive lists for this release, then its group, then
     any other release in the group someone has stepped to (#659) — from what
     is stored, never the network.
@@ -101,18 +112,18 @@ def listings(mbid: str | None) -> list[Listed]:
         return []
     listed = [
         Listed(artwork.Candidate.RELEASE, c, mbid)
-        for c in caa_cache.stored_listing("release", mbid) or []
+        for c in caa_cache.stored_listing("release", mbid, reads=reads) or []
     ]
-    group = group_of(mbid)
+    group = group_of(mbid, reads=reads)
     if group is None:
         return listed
     listed += [
         Listed(artwork.Candidate.RELEASE_GROUP, c, group)
-        for c in caa_cache.stored_listing("release-group", group) or []
+        for c in caa_cache.stored_listing("release-group", group, reads=reads) or []
     ]
-    for release in other_releases(mbid, group):
+    for release in other_releases(mbid, group, reads=reads):
         release_id = str(release["id"])
-        stored = caa_cache.stored_listing("release", release_id, fresh=True)
+        stored = caa_cache.stored_listing("release", release_id, fresh=True, reads=reads)
         label = _release_label(release)
         listed += [
             Listed(artwork.Candidate.OTHER_RELEASE, c, release_id, label) for c in stored or []
@@ -120,7 +131,9 @@ def listings(mbid: str | None) -> list[Listed]:
     return listed
 
 
-def picked_originals(mbid: str | None, choices: artwork.Choices) -> dict[str, cover_art.Front]:
+def picked_originals(
+    mbid: str | None, choices: artwork.Choices, *, reads: caa_cache.Reads | None = None
+) -> dict[str, cover_art.Front]:
     """The originals of the archive images `choices` name by id, as
     `in_hand` finds them — what an apply writes them from (#659). One not in
     hand is simply absent, and the plan rebuilt without it fails the page's
@@ -133,11 +146,11 @@ def picked_originals(mbid: str | None, choices: artwork.Choices) -> dict[str, co
     ids = {c for c in choices.values() if c.isdigit()}
     if not ids:
         return found
-    listed = {x.listing.image_id: x.listing for x in listings(mbid)}
+    listed = {x.listing.image_id: x.listing for x in listings(mbid, reads=reads)}
     for choice in ids:
         listing = listed.get(choice)
         front = (
-            in_hand(mbid, listing)
+            in_hand(mbid, listing, reads=reads)
             if listing is not None
             else cover_art.cached_candidate_image(choice)
         )
@@ -146,14 +159,16 @@ def picked_originals(mbid: str | None, choices: artwork.Choices) -> dict[str, co
     return found
 
 
-def in_hand(mbid: str | None, listing: cover_art.Candidate) -> cover_art.Front | None:
+def in_hand(
+    mbid: str | None, listing: cover_art.Candidate, *, reads: caa_cache.Reads | None = None
+) -> cover_art.Front | None:
     """A listed image's original, if it is already here (#659) — never the
     network. Here once it was chosen, which fetched it under its id; or when
     it is the release's own front, which the archive check downloads itself
     and keeps under the release's id instead."""
     if (front := cover_art.cached_candidate_image(listing.image_id)) is not None:
         return front
-    caa = caa_cache.stored(mbid) if mbid else None
+    caa = caa_cache.stored(mbid, reads=reads) if mbid else None
     if mbid is not None and caa is not None and caa.image_url == listing.image_url:
         return cover_art.cached_front(mbid)
     return None

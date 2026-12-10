@@ -336,11 +336,13 @@ def cfg(tmp_path):
 
 
 @pytest.fixture
-def client(cfg):
+def client(cfg, bridge_mb_stubs):
     cfg.paths.music_dir.mkdir(parents=True, exist_ok=True)
     cfg.paths.config_dir.mkdir(parents=True, exist_ok=True)
     # HX-Request: the CSRF middleware requires it on every state-changing call.
-    return TestClient(create_app(cfg), headers={"HX-Request": "true"})
+    client = TestClient(create_app(cfg), headers={"HX-Request": "true"})
+    bridge_mb_stubs(client.app.state.scan_runner.jobs)
+    return client
 
 
 def _album_on_disk(cfg, *, videos: int, of: int = 4) -> Path:

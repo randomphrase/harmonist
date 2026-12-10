@@ -101,6 +101,12 @@ opens or SQLite waits for another writer. Cancelling the caller cannot turn a
 queued write into an unowned task or let shutdown close its connection early. Keeping these waits
 out of the file pool leaves its capacity available for NAS and image work.
 
+Artwork rendering shares selected cache evidence for that read only. A reviewed
+write checks current storage again: a page's older listing cannot authorize a
+choice after the archive evidence changes. Interactive archive preparation also
+precedes the album's write reservation, so a slow download does not hold write
+capacity; the saved decision is checked against the album again under that claim.
+
 Interactive bookmark writes share the album or artist write owner, so their
 database change and Activity outcome stay together through cancellation and
 shutdown. Their SQLite wait does not occupy a file worker. Cleanup following a

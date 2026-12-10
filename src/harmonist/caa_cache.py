@@ -44,10 +44,15 @@ and the album page's control (#419) is the way to not wait.
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING
 
-from . import activity_store, background, cover_art, timing
+from . import activity_store, album_writes, background, cover_art, mb_cache, mb_lookup, timing
+
+if TYPE_CHECKING:
+    from .job_store import JobStore
 
 log = logging.getLogger(__name__)
 
@@ -113,7 +118,77 @@ def _fresh_since(fetched_at: datetime, max_age: timedelta) -> bool:
     return timedelta(0) <= age < max_age
 
 
-def stored(mbid: str, *, release_only: bool = False) -> activity_store.CachedCoverArt | None:
+@dataclass(frozen=True)
+class Reads:
+    """Selected evidence for one read operation; never retained for a later write."""
+
+    fronts: dict[str, activity_store.CachedCoverArt]
+    rows: dict[tuple[str, str], activity_store.CachedRelease]
+
+
+async def read_async(
+    mbids: Iterable[str], store: JobStore, *, siblings: bool = False, measurements: bool = False
+) -> Reads:
+    """Prepare selected artwork evidence before entering file/render workers.
+
+    Batches contain only these releases, their groups and (for a picker) the
+    siblings its stored browse names. Missing rows are evidence too. Nothing
+    fetches, and timestamps remain paired with their payloads.
+    """
+    wanted = set(mbids)
+    fronts = await store.cached_cover_arts(wanted)
+    rows: dict[tuple[str, str], activity_store.CachedRelease] = {}
+
+    async def read(ids: Iterable[str], inc: str) -> dict[str, activity_store.CachedRelease]:
+        found = await store.cached_releases(ids, inc)
+        rows.update(((key, inc), value) for key, value in found.items())
+        return found
+
+    releases = await read(wanted, mb_cache._key(mb_lookup.RELEASE_INCLUDES))
+    groups = {
+        group
+        for cached in releases.values()
+        if isinstance(group := (cached.payload.get("release-group") or {}).get("id"), str)
+    }
+    listed_releases = set(wanted)
+    if siblings:
+        editions = await read(groups, mb_cache._group_key())
+        for cached in editions.values():
+            if parsed := mb_cache._editions(cached):
+                listed_releases.update(
+                    str(r["id"])
+                    for r in parsed[0]
+                    if (r.get("cover-art-archive") or {}).get("artwork") != "false"
+                )
+    listings = await read(listed_releases, _listing_key("release"))
+    group_listings = await read(groups, _listing_key("release-group"))
+    if measurements:
+        images = {
+            candidate.image_id
+            for key, cached in [*listings.items(), *group_listings.items()]
+            if key in wanted or key in groups or _fresh_since(cached.fetched_at, _ttl)
+            for candidate in cover_art.parse_listing(cached.payload)
+        }
+        await read(images, _MEASURE_KEY)
+    return Reads(fronts, rows)
+
+
+def _stored_row(
+    mbid: str, inc: str, reads: Reads | None = None
+) -> activity_store.CachedRelease | None:
+    if reads is not None:
+        return reads.rows.get((mbid, inc))
+    if (jobs := background.current()) is not None:
+        return jobs.sync(
+            lambda: jobs.store.cached_release(mbid, inc),
+            completing=album_writes.executing() or jobs.owns_current_job(),
+        )
+    return activity_store.cached_release(mbid, inc)
+
+
+def stored(
+    mbid: str, *, release_only: bool = False, reads: Reads | None = None
+) -> activity_store.CachedCoverArt | None:
     """What the archive last said about `mbid`, or None if we never asked.
 
     **Reads the store and never the network**, whatever the row's age — what
@@ -122,13 +197,21 @@ def stored(mbid: str, *, release_only: bool = False) -> activity_store.CachedCov
     function's to act on: the panel says how old it is (#276) and offers the
     control that gets a newer one (#419).
     """
-    known = activity_store.cached_cover_art(mbid)
+    if reads is not None:
+        known = reads.fronts.get(mbid)
+    elif (jobs := background.current()) is not None:
+        known = jobs.sync(
+            lambda: jobs.store.cached_cover_art(mbid),
+            completing=album_writes.executing() or jobs.owns_current_job(),
+        )
+    else:
+        known = activity_store.cached_cover_art(mbid)
     if release_only and known is not None and known.from_release_group:
         return None
     return known
 
 
-def due(mbid: str, *, keep_if_wider_than: int | None) -> bool:
+def due(mbid: str, *, keep_if_wider_than: int | None, reads: Reads | None = None) -> bool:
     """Whether this release is worth asking the archive about again.
 
     Asked by the album page to decide whether to send the out-of-band check —
@@ -140,14 +223,14 @@ def due(mbid: str, *, keep_if_wider_than: int | None) -> bool:
     it, and has no default: a fresh answer may still be owed a useful picture.
     """
     return (
-        front_due(mbid, keep_if_wider_than=keep_if_wider_than)
-        or stored_listing("release", mbid) is None
+        front_due(mbid, keep_if_wider_than=keep_if_wider_than, reads=reads)
+        or stored_listing("release", mbid, reads=reads) is None
     )
 
 
-def front_due(mbid: str, *, keep_if_wider_than: int | None) -> bool:
+def front_due(mbid: str, *, keep_if_wider_than: int | None, reads: Reads | None = None) -> bool:
     """The front check's own freshness, independent of the interactive picker."""
-    known = stored(mbid)
+    known = stored(mbid, reads=reads)
     return (
         known is None
         # The ordinary album page permits group fallback. A sibling review's
@@ -232,7 +315,7 @@ def _front_query(
 ) -> _FrontQuery:
     return _query_front(
         mbid,
-        activity_store.cached_cover_art(mbid),
+        stored(mbid),
         release_group_mbid=release_group_mbid,
         keep_if_wider_than=keep_if_wider_than,
         max_age=max_age,
@@ -346,7 +429,7 @@ def _listing_key(kind: str) -> str:
 
 
 def stored_listing(
-    kind: str, mbid: str, *, fresh: bool = False
+    kind: str, mbid: str, *, fresh: bool = False, reads: Reads | None = None
 ) -> list[cover_art.Candidate] | None:
     """The candidates last listed for this release or release group, or None if
     it has never been asked. **Never the network** — what the section renders
@@ -358,16 +441,16 @@ def stored_listing(
     when someone steps to it (#659), so a stale one is dropped from the picker
     and listed again on the next step, rather than shown with an age nobody can
     see."""
-    known = activity_store.cached_release(mbid, _listing_key(kind))
+    known = _stored_row(mbid, _listing_key(kind), reads)
     if known is None or (fresh and not _fresh_since(known.fetched_at, _ttl)):
         return None
     return cover_art.parse_listing(known.payload)
 
 
-def listed_at(kind: str, mbid: str) -> datetime | None:
+def listed_at(kind: str, mbid: str, *, reads: Reads | None = None) -> datetime | None:
     """When this release's or release group's listing was last stored, or None
     if it never has been. **Never the network.**"""
-    known = activity_store.cached_release(mbid, _listing_key(kind))
+    known = _stored_row(mbid, _listing_key(kind), reads)
     return known.fetched_at if known is not None else None
 
 
@@ -397,7 +480,7 @@ def listing(kind: str, mbid: str, *, max_age: timedelta | None = None) -> list[c
 def _fresh_listing(
     kind: str, mbid: str, max_age: timedelta | None
 ) -> list[cover_art.Candidate] | None:
-    known = activity_store.cached_release(mbid, _listing_key(kind))
+    known = _stored_row(mbid, _listing_key(kind))
     return _listing_from_cache(known, max_age)
 
 
@@ -414,10 +497,14 @@ def _listing_from_cache(
 _MEASURE_KEY = "caa-measure"
 
 
-def stored_measure(image_id: str) -> cover_art.Measure | None:
+def stored_measure(image_id: str, *, reads: Reads | None = None) -> cover_art.Measure | None:
     """What a listed image was measured as, or None if it never has been.
     **Never the network** — what the picker's facts line renders from."""
-    known = activity_store.cached_release(image_id, _MEASURE_KEY)
+    known = _stored_row(image_id, _MEASURE_KEY, reads)
+    return _measure_from_cache(known)
+
+
+def _measure_from_cache(known: activity_store.CachedRelease | None) -> cover_art.Measure | None:
     if known is None:
         return None
     p = known.payload

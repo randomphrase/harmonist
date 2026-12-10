@@ -3222,13 +3222,15 @@ def _widest(view: artwork.ArtworkView) -> int | None:
     return artwork_updates.download_threshold(local, frozenset(view.borrowed) | view.superseded)
 
 
-def _caa_check_due(mbid: str, view: artwork.ArtworkView) -> bool:
+def _caa_check_due(
+    mbid: str, view: artwork.ArtworkView, *, reads: caa_cache.Reads | None = None
+) -> bool:
     """Whether a render of the Artwork section should send the archive check
     (#436): the stored answer is stale or short of a picture, or a listing
     since has named a front it says isn't there (#974). One rule for every
     response that draws the section."""
-    return caa_listings.front_listed_since_answer(mbid) or caa_cache.due(
-        mbid, keep_if_wider_than=_widest(view)
+    return caa_listings.front_listed_since_answer(mbid, reads=reads) or caa_cache.due(
+        mbid, keep_if_wider_than=_widest(view), reads=reads
     )
 
 
@@ -3264,47 +3266,59 @@ def _album_revision(album: Album) -> str | None:
     return hashlib.sha256(repr(signatures).encode()).hexdigest()[:16]
 
 
-def _listed_candidate(mbid: str | None, image_id: str) -> cover_art.Candidate | None:
+def _listed_candidate(
+    mbid: str | None, image_id: str, *, reads: caa_cache.Reads | None = None
+) -> cover_art.Candidate | None:
     """The image this release's listings name `image_id`, or None.
 
     The ONLY way an image id from a request reaches a fetch: what is fetched is
     the URL the archive's own listing gave for it, so a request can never point
     a server-side fetch anywhere else."""
     return next(
-        (x.listing for x in caa_listings.listings(mbid) if x.listing.image_id == image_id), None
+        (
+            x.listing
+            for x in caa_listings.listings(mbid, reads=reads)
+            if x.listing.image_id == image_id
+        ),
+        None,
     )
 
 
-def _set_suggestion(
-    request: Request, album_id: str, image_id: str, *, rejected: bool
-) -> tuple[Album, str]:
-    """Stop or resume suggesting one archive upload for an album (#586), from
-    the album page's checkbox. Returns the album as it now is, and its release.
+async def _save_artwork_decision(
+    request: Request, album: Album, save: Callable[[Album], bool]
+) -> bool:
+    """Admit only the file mutation, after async provider preparation.
 
-    Only an upload the release's stored listings name, so a request cannot
-    write an arbitrary id into the sidecar. The album's plan is then rebuilt
-    from what is stored, preparing a watched album's next alternative, so
-    whatever reads the findings next already sees the decision.
+    Another action may have changed the album while HTTP was pending. Re-read
+    under the reservation, then finish audit and publication even if the page
+    goes away. The checkbox itself reports success (#911).
     """
-    request.state.skip_rescan = True
-    album = _refreshed_from_disk(request, _find_album(request, album_id))
-    mbid = _release_of(album)
-    if mbid is None or _listed_candidate(mbid, image_id) is None:
-        raise HTTPException(404, "No such artwork candidate")
-    # The checkbox is the report: the sidecar write is audited, and nothing goes
-    # to the Activity feed (#911).
-    if artwork_watch.reject(album, image_id, rejected):
-        request.app.state.scan_runner.refresh_now()
-    fresh = _refreshed_from_disk(request, _find_album(request, album_id))
+    jobs: background.Jobs = request.app.state.scan_runner.jobs
+
+    def complete() -> bool:
+        fresh = _refreshed_from_disk(request, _find_album(request, album.id))
+        if fresh.sidecar != album.sidecar or fresh.folders != album.folders:
+            raise HTTPException(
+                409, "The album changed; reload before changing its artwork choices."
+            )
+        try:
+            changed = save(fresh)
+            if (mbid := _release_of(fresh)) is not None:
+                artwork_updates.observe(mbid)
+            return changed
+        finally:
+            album_writes.publish()
+
     try:
-        artwork_watch.prepare([fresh])
-    except cover_art.CoverArtError:
-        log.exception("could not prepare the next artwork alternative for %s", mbid)
-    artwork_updates.observe(mbid)
-    return fresh, mbid
+        reservation = await jobs.writes.reserve_async(album.folders, jobs.io, interactive=True)
+    except album_writes.Busy as error:
+        raise HTTPException(409, str(error)) from error
+    return await reservation.run_async(complete, jobs.write_io)
 
 
-def _list_another_release(mbid: str, *, browsed: bool) -> str | None:
+async def _list_another_release(
+    mbid: str, archive: caa_async.Archive, *, browsed: bool
+) -> str | None:
     """List the next release in the album's group that has images to offer
     (#659), and return its id — or None when there is no release left.
 
@@ -3320,22 +3334,39 @@ def _list_another_release(mbid: str, *, browsed: bool) -> str | None:
     to show. `MBError` and `CoverArtError` propagate, and nothing is stored for
     a release whose listing failed.
     """
-    group = caa_listings.group_of(mbid)
+    reads = await archive.jobs.read(
+        lambda: caa_cache.read_async([mbid], archive.jobs.store, siblings=True)
+    )
+    group = caa_listings.group_of(mbid, reads=reads)
     if group is None:
         return None
-    if not browsed or mb_cache.stored_release_group_editions(group) is None:
-        mb_cache.fetch_release_group_editions(group)
+    if not browsed or (group, mb_cache._group_key()) not in reads.rows:
+        await archive.jobs.read(
+            partial(mb_cache.fetch_release_group_editions_async, group, archive.jobs.store)
+        )
+        reads = await archive.jobs.read(
+            lambda: caa_cache.read_async([mbid], archive.jobs.store, siblings=True)
+        )
     tried = 0
-    for release in caa_listings.other_releases(mbid, group):
+    for release in caa_listings.other_releases(mbid, group, reads=reads):
         release_id = str(release["id"])
-        if caa_cache.stored_listing("release", release_id, fresh=True) is not None:
+        if caa_cache.stored_listing("release", release_id, fresh=True, reads=reads) is not None:
             continue
         tried += 1
-        if caa_cache.listing("release", release_id):
+        if await archive.listing("release", release_id):
             return release_id
         if tried >= _LISTINGS_PER_STEP:
             break
     return None
+
+
+async def _artwork_reads(request: Request, mbid: str | None) -> caa_cache.Reads:
+    jobs: background.Jobs = request.app.state.scan_runner.jobs
+    return await jobs.read(
+        lambda: caa_cache.read_async(
+            [mbid] if mbid else [], jobs.store, siblings=True, measurements=True
+        )
+    )
 
 
 #: How many releases one step lists before giving up on finding one with an
@@ -3344,20 +3375,22 @@ def _list_another_release(mbid: str, *, browsed: bool) -> str | None:
 _LISTINGS_PER_STEP = 3
 
 
-def _another_release_possible(mbid: str | None, *, browsed: bool) -> bool:
+def _another_release_possible(
+    mbid: str | None, *, browsed: bool, reads: caa_cache.Reads | None = None
+) -> bool:
     """Whether a step past the last image could find another release (#659).
 
     Before this page has browsed the group, any release in a group might have
     a sibling — and the stored browse is not consulted to say otherwise, since
     a page that left a new release out would hide it here for good. After,
     whether that browse has a release not yet listed."""
-    if mbid is None or (group := caa_listings.group_of(mbid)) is None:
+    if mbid is None or (group := caa_listings.group_of(mbid, reads=reads)) is None:
         return False
     if not browsed:
         return True
     return any(
-        caa_cache.stored_listing("release", str(r["id"]), fresh=True) is None
-        for r in caa_listings.other_releases(mbid, group)
+        caa_cache.stored_listing("release", str(r["id"]), fresh=True, reads=reads) is None
+        for r in caa_listings.other_releases(mbid, group, reads=reads)
     )
 
 
@@ -3455,6 +3488,7 @@ def _artwork_view(
     choices: artwork.Choices | None = None,
     tracks: _FileTags | None = None,
     browsed: bool = False,
+    reads: caa_cache.Reads | None = None,
 ) -> artwork.ArtworkView:
     """`album_artwork_mod.view`, whether the picker can step on to another
     release (#659) — `browsed` being whether this page has browsed the group
@@ -3469,19 +3503,20 @@ def _artwork_view(
         chosen=chosen,
         choices=choices,
         tracks=tracks,
+        reads=reads,
     )
     mbid = _release_of(album)
-    group = caa_listings.group_of(mbid) if mbid else None
+    group = caa_listings.group_of(mbid, reads=reads) if mbid else None
     return replace(
         view,
-        other_releases=_another_release_possible(mbid, browsed=browsed),
+        other_releases=_another_release_possible(mbid, browsed=browsed, reads=reads),
         # Asked, not merely unlisted: a listing never stored is a check still
         # to make, or one that failed, and neither is the archive's answer.
         archive_has_none=not view.candidates
         and mbid is not None
         and group is not None
-        and caa_cache.stored_listing("release", mbid) is not None
-        and caa_cache.stored_listing("release-group", group) is not None,
+        and caa_cache.stored_listing("release", mbid, reads=reads) is not None
+        and caa_cache.stored_listing("release-group", group, reads=reads) is not None,
     )
 
 
@@ -4551,7 +4586,7 @@ def _artwork_check_if_idle(
 
     async def run() -> None:
         albums = scan_runner.albums()
-        await scan_runner.jobs.io.run(partial(artwork_updates.warm, albums))
+        await artwork_updates.warm_async(albums, scan_runner.jobs)
         if check:
             if app.state.cfg.gardener.level == "off":
                 albums = [a for a in albums if artwork_watch.active(a.sidecar)]
@@ -8243,9 +8278,14 @@ def _register_routes(app: FastAPI) -> None:
             history_read = await jobs.store.album_history(album.id, also=album.shared_history_ids)
         except activity_store.StoreUnavailableError:
             history_read = None  # the unavailable section must not show a partial read
+        caa = (
+            await jobs.store.cached_cover_art(album.sidecar.mb_release_id)
+            if album.sidecar and album.sidecar.mb_release_id
+            else None
+        )
         return await jobs.io.run(
             lambda: _render_album_page(
-                request, album, history_read, cached, back_to, edit_assignments
+                request, album, history_read, cached, back_to, edit_assignments, caa
             )
         )
 
@@ -8256,6 +8296,7 @@ def _register_routes(app: FastAPI) -> None:
         cached: activity_store.CachedRelease | None,
         back_to: dict[str, Any],
         edit_assignments: bool,
+        caa: activity_store.CachedCoverArt | None,
     ) -> Response:
         # The tracklist and actions don't depend on the store, so a broken store
         # must not take the whole page down — but the history section has to say
@@ -8331,13 +8372,7 @@ def _register_routes(app: FastAPI) -> None:
             mb_read_at=cached.fetched_at if cached is not None else None,
             # …and when the Cover Art Archive was last asked (#276). Another
             # local read; the row is simply absent until it has been asked once.
-            caa_checked_at=(
-                answer.fetched_at
-                if album.sidecar
-                and album.sidecar.mb_release_id
-                and (answer := caa_cache.stored(album.sidecar.mb_release_id))
-                else None
-            ),
+            caa_checked_at=caa.fetched_at if caa is not None else None,
             # The inbox's "you may already own this" pairing, for the action
             # blocks this page now renders (#150). Without it a surrendered
             # album's page would show the no-purchase panel while its inbox card
@@ -8634,6 +8669,25 @@ def _register_routes(app: FastAPI) -> None:
             "album comparison", _SLOW_COMPARE, album=album.path, mbid=sc.mb_release_id
         ):
             cached = await mb_cache.stored_release_snapshot_async(sc.mb_release_id, jobs.store)
+            lookup: Release | mb_lookup.MBError | None = None
+            if check or reread or cached is None:
+                try:
+                    lookup = await jobs.read(
+                        partial(
+                            mb_cache.fetch_release_async,
+                            sc.mb_release_id,
+                            jobs.store,
+                            max_age=mb_cache.FRESH if reread else None,
+                        )
+                    )
+                except mb_lookup.MBError as error:
+                    # Carry the failure to the renderer's existing deleted /
+                    # unavailable branches, alongside prepared local artwork.
+                    lookup = error
+            # A cold lookup can supply the release group for the first time.
+            # Read artwork evidence afterwards, so its sibling control is live
+            # even if the later, out-of-band archive request fails.
+            caa_reads = await _artwork_reads(request, sc.mb_release_id)
             return await jobs.io.run(
                 partial(
                     _compare_response,
@@ -8641,6 +8695,8 @@ def _register_routes(app: FastAPI) -> None:
                     album,
                     sc.mb_release_id,
                     cached,
+                    lookup,
+                    caa_reads=caa_reads,
                     ignored=ignored,
                     check=check,
                     reread=reread,
@@ -8652,15 +8708,18 @@ def _register_routes(app: FastAPI) -> None:
         album: Album,
         mbid: str,
         cached: activity_store.CachedRelease | None,
+        lookup: Release | mb_lookup.MBError | None,
         *,
+        caa_reads: caa_cache.Reads,
         ignored: Mapping[str, activity_store.IgnoredUpdate],
         check: bool,
         reread: bool,
     ) -> Response:
-        """The body of `library_compare`, split out only so the timing guard
-        above can wrap it — every `return` in here is a way the comparison can
-        end, and a guard that covered some of them would report the fast paths
-        and stay silent on whichever one was slow.
+        """Render a prepared answer or failure alongside its artwork evidence.
+
+        Provider and cache waits precede this file/render work. Re-raising a
+        prepared failure here preserves the distinct deleted and unavailable
+        responses, including their local artwork and retry controls.
 
         Takes the release id rather than the sidecar: the caller has already
         established it is present, and passing the narrowed value states that
@@ -8686,6 +8745,7 @@ def _register_routes(app: FastAPI) -> None:
                 album,
                 mbid,
                 cached.payload,
+                caa_reads=caa_reads,
                 ignored=ignored,
                 refreshing=mb_cache.release_answer_due(cached),
                 read_at=cached.fetched_at,
@@ -8693,7 +8753,10 @@ def _register_routes(app: FastAPI) -> None:
         # What the fetch is judged against, for whether its update is news (#1024).
         before = cached.payload if cached is not None else None
         try:
-            release = mb_cache.fetch_release(mbid, max_age=mb_cache.FRESH if reread else None)
+            if isinstance(lookup, mb_lookup.MBError):
+                raise lookup
+            assert lookup is not None  # A cold or explicit check always prepared a result.
+            release = lookup
         except mb_lookup.ReleaseGoneError:
             # A 404 is an ANSWER, not a failure: the release has been deleted
             # from MusicBrainz, and no amount of retrying will bring it back.
@@ -8717,7 +8780,10 @@ def _register_routes(app: FastAPI) -> None:
             gone_reads = _album_file_tags(album.path, album.folders)
             comparison, tracks = _album_disk_view(album.path, album.folders, reads=gone_reads)
             gone_artwork = _artwork_view(
-                album, tracks=gone_reads[0], folder_cover=_folder_cover_policy(request)
+                album,
+                tracks=gone_reads[0],
+                folder_cover=_folder_cover_policy(request),
+                reads=caa_reads,
             )
             return _templates(request).TemplateResponse(
                 request,
@@ -8749,7 +8815,7 @@ def _register_routes(app: FastAPI) -> None:
                     # a deleted release can have a cover in the archive, and this
                     # album's artwork is exactly what its owner is about to go
                     # through looking for the replacement.
-                    caa_check_due=_caa_check_due(mbid, gone_artwork),
+                    caa_check_due=_caa_check_due(mbid, gone_artwork, reads=caa_reads),
                 ),
             )
         except mb_lookup.MBError as e:
@@ -8767,6 +8833,7 @@ def _register_routes(app: FastAPI) -> None:
                     album,
                     mbid,
                     stored,
+                    caa_reads=caa_reads,
                     ignored=ignored,
                     refreshing=False,
                     refresh_error=str(e),
@@ -8788,7 +8855,9 @@ def _register_routes(app: FastAPI) -> None:
             #
             # Its own pass over the files — this branch made none, and there is
             # no comparison here to share one with.
-            failed_artwork = _artwork_view(album, folder_cover=_folder_cover_policy(request))
+            failed_artwork = _artwork_view(
+                album, folder_cover=_folder_cover_policy(request), reads=caa_reads
+            )
             return _templates(request).TemplateResponse(
                 request,
                 "partials/_compare_failed.html",
@@ -8801,7 +8870,7 @@ def _register_routes(app: FastAPI) -> None:
                     # service, and MusicBrainz being unreachable is no reason to
                     # stop asking it. The section armed this when it fetched
                     # itself, and must still.
-                    caa_check_due=_caa_check_due(mbid, failed_artwork),
+                    caa_check_due=_caa_check_due(mbid, failed_artwork, reads=caa_reads),
                 ),
             )
         return _comparison_response(
@@ -8809,6 +8878,7 @@ def _register_routes(app: FastAPI) -> None:
             album,
             mbid,
             release,
+            caa_reads=caa_reads,
             ignored=ignored,
             asking=check or reread,
             fetched_over=before,
@@ -8820,6 +8890,7 @@ def _register_routes(app: FastAPI) -> None:
         mbid: str,
         release: Release,
         *,
+        caa_reads: caa_cache.Reads,
         ignored: Mapping[str, activity_store.IgnoredUpdate],
         refreshing: bool = False,
         refresh_error: str | None = None,
@@ -8910,16 +8981,17 @@ def _register_routes(app: FastAPI) -> None:
         # and the file pass is one this response has already made. Asking the
         # archive stays where it was, behind the out-of-band check the section
         # triggers once it is on screen (#436).
-        caa_answer = caa_cache.stored(mbid)
+        caa_answer = caa_cache.stored(mbid, reads=caa_reads)
         artwork_view = (
             None
             if asking
             else _artwork_view(
                 album,
                 caa_answer,
-                album_artwork_mod.archive_image(mbid),
+                album_artwork_mod.archive_image(mbid, reads=caa_reads),
                 tracks=reads[0],
                 folder_cover=_folder_cover_policy(request),
+                reads=caa_reads,
             )
         )
         ctx = _ctx(
@@ -8977,7 +9049,8 @@ def _register_routes(app: FastAPI) -> None:
             # check: the render that opened the page arms it, and the refresh
             # landing afterwards does not arm it again.
             # `artwork_view` is None exactly when this response is `asking`.
-            caa_check_due=artwork_view is not None and _caa_check_due(mbid, artwork_view),
+            caa_check_due=artwork_view is not None
+            and _caa_check_due(mbid, artwork_view, reads=caa_reads),
             # What the panel's MusicBrainz ids are called (#298). Off the same
             # release the comparison is built from, so an id and the name shown
             # for it can never come from two different payloads — which is the
@@ -9724,15 +9797,18 @@ def _register_routes(app: FastAPI) -> None:
         return JSONResponse(payload)
 
     @app.post("/album/{album_id}/artwork/watch", response_class=HTMLResponse)
-    @_album_mutation
-    def album_artwork_watch(
+    async def album_artwork_watch(
         request: Request,
         album_id: AlbumRouteId,
         release: str = Form(...),
         watch: bool = Form(False),
     ) -> Response:
         request.state.skip_rescan = True
-        album = _refreshed_from_disk(request, _find_album(request, album_id))
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+        archive: caa_async.Archive = request.app.state.cover_archive
+        album = await jobs.io.run(
+            lambda: _refreshed_from_disk(request, _find_album(request, album_id))
+        )
         if _release_of(album) != release:
             raise HTTPException(
                 409, "The release changed; reload before changing its artwork watch."
@@ -9744,7 +9820,11 @@ def _register_routes(app: FastAPI) -> None:
             if watch and current is None:
                 # The group is source evidence, not guessed from the album name.
                 # A cached payload suffices; a cold cache costs one MB request.
-                known = mb_cache.stored_release(release) or mb_cache.fetch_release(release)
+                known = await jobs.read(partial(mb_cache.stored_release_async, release, jobs.store))
+                if known is None:
+                    known = await jobs.read(
+                        partial(mb_cache.fetch_release_async, release, jobs.store)
+                    )
                 if known.get("id") != release:
                     raise HTTPException(409, "The release was merged; refresh the match first.")
                 group = (known.get("release-group") or {}).get("id")
@@ -9752,87 +9832,142 @@ def _register_routes(app: FastAPI) -> None:
                     raise HTTPException(
                         409, "The release group is unavailable; refresh the match first."
                     )
-                artwork_watch.check(release, fresh=True)
+                await artwork_watch.check_async(release, archive, fresh=True)
                 assert album.sidecar is not None
                 decision = ArtworkWatch(release)
-                artwork_watch.prepare(
-                    [replace(album, sidecar=replace(album.sidecar, artwork_watch=decision))]
+                await artwork_watch.prepare_async(
+                    [replace(album, sidecar=replace(album.sidecar, artwork_watch=decision))],
+                    archive,
                 )
-                artwork_updates.observe(release)
-                changed = artwork_watch.save(album, decision)
+                changed = await _save_artwork_decision(
+                    request, album, lambda fresh: artwork_watch.save(fresh, decision)
+                )
             elif not watch and current is not None:
-                changed = artwork_watch.save(album, None)
+                changed = await _save_artwork_decision(
+                    request, album, lambda fresh: artwork_watch.save(fresh, None)
+                )
         except (cover_art.CoverArtError, mb_lookup.MBError) as exc:
             log.exception("could not start artwork watch for %s", release, extra=_LOG_ONLY)
             error = f"Couldn't start the artwork watch: {exc}"
-            aid, label = _live_album_ref(album)
-            activity.warning(error, album_id=aid, album_label=label)
+
+            def report() -> None:
+                aid, label = _live_album_ref(album)
+                activity.warning(error, album_id=aid, album_label=label)
+
+            await jobs.io.run(report)
         # The checkbox is the report: the sidecar write is audited, and nothing
         # goes to the Activity feed (#911). A failure to start still does, above.
-        if changed:
-            request.app.state.scan_runner.refresh_now()
-        fresh_album = _refreshed_from_disk(request, _find_album(request, album_id))
-        caa = caa_cache.stored(release)
-        response = _templates(request).TemplateResponse(
-            request,
-            "partials/_artwork.html",
-            _ctx(
+        fresh_album = await jobs.io.run(
+            lambda: _refreshed_from_disk(request, _find_album(request, album_id))
+        )
+        reads = await _artwork_reads(request, _release_of(fresh_album))
+        caa = caa_cache.stored(release, reads=reads)
+        response = await jobs.io.run(
+            lambda: _templates(request).TemplateResponse(
                 request,
-                album=fresh_album,
-                artwork_watch_error=error,
-                artwork=_artwork_view(
-                    fresh_album,
-                    caa,
-                    album_artwork_mod.archive_image(release),
-                    folder_cover=_folder_cover_policy(request),
+                "partials/_artwork.html",
+                _ctx(
+                    request,
+                    album=fresh_album,
+                    artwork_watch_error=error,
+                    artwork=_artwork_view(
+                        fresh_album,
+                        caa,
+                        album_artwork_mod.archive_image(release, reads=reads),
+                        folder_cover=_folder_cover_policy(request),
+                        reads=reads,
+                    ),
+                    caa_check_due=False,
+                    caa_checked_at=caa.fetched_at if caa else None,
                 ),
-                caa_check_due=False,
-                caa_checked_at=caa.fetched_at if caa else None,
-            ),
+            )
         )
         if changed:
             response.headers["HX-Trigger"] = "tasks-changed"
         return response
 
     @app.post("/album/{album_id}/artwork/suggestion/{image_id}", response_class=HTMLResponse)
-    @_album_mutation
-    def artwork_suggestion(
+    async def artwork_suggestion(
         request: Request,
         album_id: AlbumRouteId,
         image_id: str,
         rejected: bool = Form(False),
         use: str = Form(""),
     ) -> Response:
-        fresh, mbid = _set_suggestion(request, album_id, image_id, rejected=rejected)
+        request.state.skip_rescan = True
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+        album = await jobs.io.run(
+            lambda: _refreshed_from_disk(request, _find_album(request, album_id))
+        )
+        mbid = _release_of(album)
+        reads = await _artwork_reads(request, mbid)
+        if mbid is None or _listed_candidate(mbid, image_id, reads=reads) is None:
+            raise HTTPException(404, "No such artwork candidate")
+        assert album.sidecar is not None
+        ids = (
+            tuple(dict.fromkeys((*album.sidecar.artwork_rejected, image_id)))
+            if rejected
+            else tuple(i for i in album.sidecar.artwork_rejected if i != image_id)
+        )
+        try:
+            await artwork_watch.prepare_async(
+                [replace(album, sidecar=replace(album.sidecar, artwork_rejected=ids))],
+                request.app.state.cover_archive,
+            )
+        except cover_art.CoverArtError as error:
+            await jobs.io.run(
+                partial(
+                    log.error,
+                    "could not prepare the next artwork alternative for %s",
+                    mbid,
+                    exc_info=error,
+                )
+            )
+
+        def save(current: Album) -> bool:
+            if _listed_candidate(mbid, image_id) is None:
+                raise HTTPException(
+                    409, "The artwork listing changed; reload before changing its choices."
+                )
+            return artwork_watch.reject(current, image_id, rejected)
+
+        await _save_artwork_decision(request, album, save)
+        fresh = await jobs.io.run(
+            lambda: _refreshed_from_disk(request, _find_album(request, album_id))
+        )
+        reads = await _artwork_reads(request, _release_of(fresh))
         # A rejected suggestion disappears from the preview, while other row
         # choices survive. Explicitly pressing Use afterwards still overrides it.
         choices = {
             k: v for k, v in artwork.parse_choices(use).items() if not rejected or v != image_id
         }
-        caa = caa_cache.stored(mbid)
-        response = _templates(request).TemplateResponse(
-            request,
-            "partials/_artwork.html",
-            _ctx(
+        caa = caa_cache.stored(mbid, reads=reads)
+        response = await jobs.io.run(
+            lambda: _templates(request).TemplateResponse(
                 request,
-                album=fresh,
-                artwork=_artwork_view(
-                    fresh,
-                    caa,
-                    album_artwork_mod.archive_image(mbid),
-                    choices=choices,
-                    folder_cover=_folder_cover_policy(request),
+                "partials/_artwork.html",
+                _ctx(
+                    request,
+                    album=fresh,
+                    artwork=_artwork_view(
+                        fresh,
+                        caa,
+                        album_artwork_mod.archive_image(mbid, reads=reads),
+                        choices=choices,
+                        folder_cover=_folder_cover_policy(request),
+                        reads=reads,
+                    ),
+                    artwork_candidate=image_id,
+                    caa_check_due=False,
+                    caa_checked_at=caa.fetched_at if caa else None,
                 ),
-                artwork_candidate=image_id,
-                caa_check_due=False,
-                caa_checked_at=caa.fetched_at if caa else None,
-            ),
+            )
         )
         response.headers["HX-Trigger"] = "tasks-changed"
         return response
 
     @app.get("/album/{album_id}/artwork", response_class=HTMLResponse)
-    def album_artwork(
+    async def album_artwork(
         request: Request,
         album_id: AlbumRouteId,
         check: bool = False,
@@ -9902,13 +10037,19 @@ def _register_routes(app: FastAPI) -> None:
         of date (#974): a step asks again, as `reread` does, and any other
         render sends the check (`caa_listings.front_listed_since_answer`).
         """
-        album = _refreshed_from_disk(request, _find_album(request, album_id))
-        mbid = album.sidecar.mb_release_id if album.sidecar else None
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+        album = await jobs.io.run(
+            lambda: _refreshed_from_disk(request, _find_album(request, album_id))
+        )
+        mbid = _release_of(album)
+        reads = await _artwork_reads(request, mbid)
         showing_fronts = front_only[-1] == "1" if front_only else None
         another: str | None = None
         if more and mbid is not None:
             try:
-                another = _list_another_release(mbid, browsed=browsed)
+                another = await _list_another_release(
+                    mbid, request.app.state.cover_archive, browsed=browsed
+                )
                 browsed = True
             except (mb_lookup.MBError, cover_art.CoverArtError) as e:
                 # An archive failure comes after a browse that worked: only a
@@ -9925,11 +10066,14 @@ def _register_routes(app: FastAPI) -> None:
                         exc_info=True,
                         extra=_LOG_ONLY,
                     )
-                    return _flash_response(
-                        "Couldn't look at the album's other releases",
-                        str(e),
-                        level=Level.ERROR,
-                        tasks_changed=False,
+                    return await jobs.io.run(
+                        partial(
+                            _flash_response,
+                            "Couldn't look at the album's other releases",
+                            str(e),
+                            level=Level.ERROR,
+                            tasks_changed=False,
+                        )
                     )
                 # Looking ahead is nobody's request; the step it was ahead of
                 # will try again, and say so if it fails.
@@ -9940,38 +10084,58 @@ def _register_routes(app: FastAPI) -> None:
                     extra=_LOG_ONLY,
                 )
             if more == "step" and another is not None:
-                theirs = caa_cache.stored_listing("release", another) or []
+                reads = await _artwork_reads(request, mbid)
+                theirs = caa_cache.stored_listing("release", another, reads=reads) or []
                 # The first image the carousel will show, under Front only.
                 shown = [c for c in theirs if c.front or showing_fronts is False] or theirs
                 candidate = shown[0].image_id
-        # After the step, since what it lists can be what makes the stored
-        # answer out of date (#974). A step has already left the machine, so
-        # it asks; a plain render never does, and sends the check instead.
-        contradicted = mbid is not None and caa_listings.front_listed_since_answer(mbid)
+            else:
+                reads = await _artwork_reads(request, mbid)
+        # After the step, since what it lists can make the stored answer out
+        # of date (#974). A plain render only sends the later check.
+        contradicted = mbid is not None and caa_listings.front_listed_since_answer(
+            mbid, reads=reads
+        )
         asking = check or reread or (contradicted and bool(more))
         if asking and mbid is not None:
             # An update the check turns up is recorded in Activity if it is
             # news, as the background check's are (#1024).
-            with artwork_updates.recording(mbid, [album]):
-                _check_cover_art(
+            async with artwork_updates.recording_async(mbid, [album], jobs):
+                current_view = await jobs.io.run(
+                    lambda: _artwork_view(
+                        album, folder_cover=_folder_cover_policy(request), reads=reads
+                    )
+                )
+                await _check_cover_art(
                     mbid,
-                    _artwork_view(album, folder_cover=_folder_cover_policy(request)),
+                    current_view,
+                    request.app.state.cover_archive,
                     max_age=caa_cache.FRESH if reread or contradicted else None,
                 )
                 if artwork_watch.active(album.sidecar):
                     try:
-                        artwork_watch.prepare([album])
-                    except cover_art.CoverArtError:
-                        log.exception("could not prepare artwork alternatives for %s", mbid)
-                    artwork_updates.observe(mbid)
+                        await artwork_watch.prepare_async([album], request.app.state.cover_archive)
+                    except cover_art.CoverArtError as error:
+                        await jobs.io.run(
+                            partial(
+                                log.error,
+                                "could not prepare artwork alternatives for %s",
+                                mbid,
+                                exc_info=error,
+                            )
+                        )
+                    await artwork_updates.observe_async(mbid, jobs)
             if (
                 album.sidecar is not None
                 and album.sidecar.borrowed_artwork
-                and _settle_own_front(album, mbid)
+                and await jobs.write_io.run(partial(_settle_own_front, album, mbid))
             ):
-                album = _refreshed_from_disk(request, _find_album(request, album_id))
-        caa = caa_cache.stored(mbid) if mbid else None
-        archive = album_artwork_mod.archive_image(mbid)
+                album = await jobs.io.run(
+                    lambda: _refreshed_from_disk(request, _find_album(request, album_id))
+                )
+            reads = await _artwork_reads(request, mbid)
+        caa = caa_cache.stored(mbid, reads=reads) if mbid else None
+        archive = await jobs.io.run(partial(album_artwork_mod.archive_image, mbid, reads=reads))
         choices = artwork.parse_choices(use)
         # What a press of Use names: the image the picker shows, by archive id,
         # or — as the section spelled it before #659 — the release's own front.
@@ -9979,22 +10143,28 @@ def _register_routes(app: FastAPI) -> None:
         # The album's own images are on disk already: the plan finds them there,
         # or leaves the choice out if the album no longer carries one.
         if picked and picked != "archive" and not artwork.names_own_image(picked):
-            listed = _listed_candidate(mbid, picked)
+            listed = _listed_candidate(mbid, picked, reads=reads)
             if listed is None:
                 raise HTTPException(status.HTTP_404_NOT_FOUND, "no such image for this album")
             try:
                 # Fetched only if it is not here already — the release's own
                 # front usually is, downloaded by the archive check.
-                if caa_listings.in_hand(mbid, listed) is None:
-                    cover_art.candidate_image(listed)
+                if (
+                    await jobs.io.run(partial(caa_listings.in_hand, mbid, listed, reads=reads))
+                    is None
+                ):
+                    await request.app.state.cover_archive.candidate_image(listed)
             except cover_art.CoverArtError as e:
                 # Loud: somebody pressed this and is waiting for a picture.
                 log.exception("could not fetch archive image %s", picked, extra=_LOG_ONLY)
-                return _flash_response(
-                    "Couldn't fetch that image from the Cover Art Archive",
-                    str(e),
-                    level=Level.ERROR,
-                    tasks_changed=False,
+                return await jobs.io.run(
+                    partial(
+                        _flash_response,
+                        "Couldn't fetch that image from the Cover Art Archive",
+                        str(e),
+                        level=Level.ERROR,
+                        tasks_changed=False,
+                    )
                 )
         # Composed through `parse_choices` like everything else a request
         # carries, so a carrier nobody's page drew is dropped the same way.
@@ -10002,14 +10172,54 @@ def _register_routes(app: FastAPI) -> None:
             choices |= artwork.parse_choices(",".join(f"{c}={picked}" for c in row.split()))
         if drop:
             choices |= artwork.parse_choices(",".join(f"{c}=keep" for c in drop.split()))
-        view = _artwork_view(
-            album,
-            caa,
-            archive,
-            choices=choices,
-            folder_cover=_folder_cover_policy(request),
-            browsed=browsed,
+        view = await jobs.io.run(
+            partial(
+                _artwork_view,
+                album,
+                caa,
+                archive,
+                choices=choices,
+                folder_cover=_folder_cover_policy(request),
+                browsed=browsed,
+                reads=reads,
+            )
         )
+        return await jobs.io.run(
+            partial(
+                _artwork_response,
+                request,
+                album,
+                mbid,
+                reads,
+                caa,
+                view,
+                choices,
+                row,
+                selected,
+                candidate,
+                showing_fronts,
+                browsed,
+                more,
+                asking,
+            )
+        )
+
+    def _artwork_response(
+        request: Request,
+        album: Album,
+        mbid: str | None,
+        reads: caa_cache.Reads,
+        caa: activity_store.CachedCoverArt | None,
+        view: artwork.ArtworkView,
+        choices: artwork.Choices,
+        row: str,
+        selected: int,
+        candidate: str,
+        showing_fronts: bool | None,
+        browsed: bool,
+        more: str,
+        asking: bool,
+    ) -> Response:
         ctx = _ctx(
             request,
             album=album,
@@ -10037,14 +10247,20 @@ def _register_routes(app: FastAPI) -> None:
             # the question to the archive (#436). Never on a response that has
             # just tried: a check that failed leaves the answer stale, and a
             # section that re-triggered on staleness alone would retry forever.
-            caa_check_due=mbid is not None and not asking and _caa_check_due(mbid, view),
+            caa_check_due=mbid is not None
+            and not asking
+            and _caa_check_due(mbid, view, reads=reads),
             # The Artwork header travels with the answer it describes.
             caa_checked_at=caa.fetched_at if caa else None,
         )
         return _templates(request).TemplateResponse(request, "partials/_artwork.html", ctx)
 
-    def _check_cover_art(
-        mbid: str, current: artwork.ArtworkView, *, max_age: timedelta | None = None
+    async def _check_cover_art(
+        mbid: str,
+        current: artwork.ArtworkView,
+        archive: caa_async.Archive,
+        *,
+        max_age: timedelta | None = None,
     ) -> None:
         """Ask the archive, and remember the answer — including "nothing".
 
@@ -10066,9 +10282,9 @@ def _register_routes(app: FastAPI) -> None:
             # with no MusicBrainz request in it (#434). An album whose release
             # has never been fetched simply gets no fallback this time, which
             # costs nothing and fixes itself the moment the page fetches one.
-            stored = mb_cache.stored_release(mbid)
+            stored = await mb_cache.stored_release_async(mbid, archive.jobs.store)
             group = (stored.get("release-group") or {}).get("id") if stored else None
-            caa_cache.front(
+            await archive.front(
                 mbid,
                 release_group_mbid=group if isinstance(group, str) else None,
                 keep_if_wider_than=_widest(current),
@@ -10077,9 +10293,9 @@ def _register_routes(app: FastAPI) -> None:
             # …and every image the picker offers (#659): the release's listing
             # and its group's, on the same TTL and the same terms — a check that
             # fails part-way leaves what was stored before.
-            caa_cache.listing("release", mbid, max_age=max_age)
+            await archive.listing("release", mbid, max_age=max_age)
             if isinstance(group, str):
-                caa_cache.listing("release-group", group, max_age=max_age)
+                await archive.listing("release-group", group, max_age=max_age)
         except cover_art.CoverArtError:
             # `_LOG_ONLY`, because the docstring above is the design and the feed
             # is part of the UI (#464). At ERROR this was mirrored into the
@@ -10103,10 +10319,10 @@ def _register_routes(app: FastAPI) -> None:
                 exc_info=True,
                 extra=_LOG_ONLY,
             )
-        artwork_updates.observe(mbid)
+        await artwork_updates.observe_async(mbid, archive.jobs)
 
     @app.post("/album/{album_id}/artwork/update", response_class=HTMLResponse)
-    def album_artwork_update(
+    async def album_artwork_update(
         request: Request, album_id: AlbumRouteId, plan: str = Form(""), use: str = Form("")
     ) -> Response:
         """Apply the artwork the section shows: the plan its rows were read off
@@ -10134,15 +10350,27 @@ def _register_routes(app: FastAPI) -> None:
         A stale preview re-renders the section for review. A completed apply
         refreshes the page as well: its cover and History also changed.
         """
-        album = _refreshed_from_disk(request, _find_album(request, album_id))
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+        album = await jobs.io.run(
+            lambda: _refreshed_from_disk(request, _find_album(request, album_id))
+        )
+        reads = await _artwork_reads(request, _release_of(album))
+        return await jobs.io.run(
+            partial(_artwork_update_response, request, album_id, album, reads, plan, use)
+        )
+
+    def _artwork_update_response(
+        request: Request, album_id: str, album: Album, reads: caa_cache.Reads, plan: str, use: str
+    ) -> Response:
         mbid = album.sidecar.mb_release_id if album.sidecar else None
-        caa = caa_cache.stored(mbid) if mbid else None
+        caa = caa_cache.stored(mbid, reads=reads) if mbid else None
         view = _artwork_view(
             album,
             caa,
             album_artwork_mod.archive_image(mbid),
             choices=artwork.parse_choices(use),
             folder_cover=_folder_cover_policy(request),
+            reads=reads,
         )
 
         def section(*, changed_since: bool = False) -> Response:
@@ -10160,6 +10388,7 @@ def _register_routes(app: FastAPI) -> None:
                         caa,
                         album_artwork_mod.archive_image(mbid),
                         folder_cover=_folder_cover_policy(request),
+                        reads=reads,
                     ),
                     artwork_changed_since=changed_since,
                     # Stated rather than left undefined: writing artwork changes
@@ -10217,7 +10446,9 @@ def _register_routes(app: FastAPI) -> None:
     # whole only when it is used, so there is nothing left to load.
 
     @app.get("/artwork/candidate/{album_id}/{image_id}")
-    def artwork_candidate(request: Request, album_id: AlbumRouteId, image_id: str) -> Response:
+    async def artwork_candidate(
+        request: Request, album_id: AlbumRouteId, image_id: str
+    ) -> Response:
         """A picker candidate's thumbnail (#659), by archive image id.
 
         Served from Harmonist rather than linked to, as the archive's cover
@@ -10231,11 +10462,14 @@ def _register_routes(app: FastAPI) -> None:
         """
         if not image_id.isdigit():
             raise HTTPException(status.HTTP_404_NOT_FOUND, "no such image")
-        listed = _listed_candidate(_release_of(_find_album(request, album_id)), image_id)
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+        mbid = await jobs.io.run(lambda: _release_of(_find_album(request, album_id)))
+        reads = await _artwork_reads(request, mbid)
+        listed = _listed_candidate(mbid, image_id, reads=reads)
         if listed is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "no such image")
         try:
-            thumb = cover_art.candidate_thumbnail(listed)
+            thumb = await request.app.state.cover_archive.candidate_thumbnail(listed)
         except cover_art.CoverArtError as e:
             # A broken thumbnail in the carousel is the visible signal; the log
             # has why. Not the feed: nobody pressed anything.
@@ -10246,7 +10480,7 @@ def _register_routes(app: FastAPI) -> None:
         return Response(content=thumb.data, media_type=thumb.mime, headers=_IMMUTABLE)
 
     @app.get("/artwork/candidate/{album_id}/{image_id}/original")
-    def artwork_candidate_original(
+    async def artwork_candidate_original(
         request: Request, album_id: AlbumRouteId, image_id: str
     ) -> Response:
         """A picker candidate's original, for its full-size view (#659).
@@ -10258,12 +10492,16 @@ def _register_routes(app: FastAPI) -> None:
         """
         if not image_id.isdigit():
             raise HTTPException(status.HTTP_404_NOT_FOUND, "no such image")
-        mbid = _release_of(_find_album(request, album_id))
-        listed = _listed_candidate(mbid, image_id)
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+        mbid = await jobs.io.run(lambda: _release_of(_find_album(request, album_id)))
+        reads = await _artwork_reads(request, mbid)
+        listed = _listed_candidate(mbid, image_id, reads=reads)
         if listed is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "no such image")
         try:
-            original = caa_listings.in_hand(mbid, listed) or cover_art.candidate_image(listed)
+            original = await jobs.io.run(partial(caa_listings.in_hand, mbid, listed, reads=reads))
+            if original is None:
+                original = await request.app.state.cover_archive.candidate_image(listed)
         except cover_art.CoverArtError as e:
             # The viewer's broken image is the visible signal; the log has why.
             log.warning(
@@ -10273,7 +10511,7 @@ def _register_routes(app: FastAPI) -> None:
         return Response(content=original.data, media_type=original.mime, headers=_IMMUTABLE)
 
     @app.get("/artwork/candidate/{album_id}/{image_id}/facts", response_class=HTMLResponse)
-    def artwork_candidate_facts(
+    async def artwork_candidate_facts(
         request: Request, album_id: AlbumRouteId, image_id: str
     ) -> Response:
         """A picker candidate's facts line (#659): the original's size, type and
@@ -10289,31 +10527,35 @@ def _register_routes(app: FastAPI) -> None:
         """
         if not image_id.isdigit():
             raise HTTPException(status.HTTP_404_NOT_FOUND, "no such image")
-        mbid = _release_of(_find_album(request, album_id))
-        listed = _listed_candidate(mbid, image_id)
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+        mbid = await jobs.io.run(lambda: _release_of(_find_album(request, album_id)))
+        reads = await _artwork_reads(request, mbid)
+        listed = _listed_candidate(mbid, image_id, reads=reads)
         if listed is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "no such image")
-        known = album_artwork_mod.measurement(mbid, listed)
+        known = album_artwork_mod.measurement(mbid, listed, reads=reads)
         if known is None:
             try:
-                known = caa_cache.measure(listed)
+                known = await request.app.state.cover_archive.measure(listed)
             except cover_art.CoverArtError:
                 log.warning(
                     "could not measure archive image %s", image_id, exc_info=True, extra=_LOG_ONLY
                 )
         # Not `_ctx`: the line needs none of the page's state, and this is
         # asked once per image shown.
-        return _templates(request).TemplateResponse(
-            request,
-            "partials/_candidate_facts.html",
-            {
-                "facts": album_artwork_mod.facts(known) if known is not None else None,
-                "oversize": known is not None and artwork.over_limit(known.length),
-            },
+        return await jobs.io.run(
+            lambda: _templates(request).TemplateResponse(
+                request,
+                "partials/_candidate_facts.html",
+                {
+                    "facts": album_artwork_mod.facts(known) if known is not None else None,
+                    "oversize": known is not None and artwork.over_limit(known.length),
+                },
+            )
         )
 
     @app.get("/artwork/image/{album_id}/{digest}")
-    def artwork_image(request: Request, album_id: AlbumRouteId, digest: str) -> Response:
+    async def artwork_image(request: Request, album_id: AlbumRouteId, digest: str) -> Response:
         """One of the album's images, by content digest.
 
         Addressed by digest rather than by file because that is what the section
@@ -10328,7 +10570,32 @@ def _register_routes(app: FastAPI) -> None:
         """
         if not _DIGEST.fullmatch(digest):
             raise HTTPException(status.HTTP_404_NOT_FOUND, "no such image")
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+        album, mbid = await jobs.io.run(partial(_artwork_image_album, request, album_id))
+        reads = await _artwork_reads(request, mbid)
+        return await jobs.io.run(
+            partial(_artwork_image_response, request, album, mbid, digest, reads)
+        )
+
+    def _artwork_image_album(request: Request, album_id: str) -> tuple[Album, str | None]:
         album = _find_album(request, album_id)
+        mbid = album.sidecar.mb_release_id if album.sidecar else None
+        # A sibling or a chosen release under review is named only by the query.
+        if request.query_params.get("replacement") or request.query_params.get("release"):
+            try:
+                candidate = _assignment_candidate(request, album)
+            except _ReplacementUnavailable as exc:
+                raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+            mbid = candidate.mb_release_id if candidate else None
+        elif not mbid and album.sidecar and album.sidecar.mb_match_candidate:
+            selected = album.sidecar.mb_match_candidate.mb_release_id
+            release = mb_cache.stored_release(selected)
+            mbid = release["id"] if release else selected
+        return album, mbid
+
+    def _artwork_image_response(
+        request: Request, album: Album, mbid: str | None, digest: str, reads: caa_cache.Reads
+    ) -> Response:
         if album.cover_path is not None and album.cover_path.exists():
             data = album.cover_path.read_bytes()
             if images.digest(data) == digest:
@@ -10342,29 +10609,18 @@ def _register_routes(app: FastAPI) -> None:
         # all (#276). Served from Harmonist rather than linked to the archive:
         # the page talks to one host, so opening an album cannot tell the
         # Internet Archive which records this user owns.
-        mbid = album.sidecar.mb_release_id if album.sidecar else None
-        # A sibling or a chosen release under review (#933) is named by the
-        # review's query, and was stored nowhere else.
-        if request.query_params.get("replacement") or request.query_params.get("release"):
-            try:
-                candidate = _assignment_candidate(request, album)
-            except _ReplacementUnavailable as exc:
-                raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
-            mbid = candidate.mb_release_id if candidate else None
-        elif not mbid and album.sidecar and album.sidecar.mb_match_candidate:
-            selected = album.sidecar.mb_match_candidate.mb_release_id
-            release = mb_cache.stored_release(selected)
-            mbid = release["id"] if release else selected
+        own = caa_cache.stored(mbid, release_only=True, reads=reads) if mbid else None
         cached = (
-            cover_art.cached_front(mbid, release_only=bool(request.query_params.get("replacement")))
+            cover_art.cached_front(mbid)
             if mbid
+            and (not request.query_params.get("replacement") or (own is not None and own.has_art))
             else None
         )
         if cached is not None and images.digest(cached.data) == digest:
             return Response(content=cached.data, media_type=cached.mime, headers=_IMMUTABLE)
         # A picker selection is cached by upload ID, separately from the default
         # front. Resolve only originals in this release's known listings (#742).
-        for listed in caa_listings.listings(mbid):
+        for listed in caa_listings.listings(mbid, reads=reads):
             original = cover_art.cached_candidate_image(listed.listing.image_id)
             if original is not None and images.digest(original.data) == digest:
                 return Response(content=original.data, media_type=original.mime, headers=_IMMUTABLE)
@@ -10928,7 +11184,7 @@ def _register_routes(app: FastAPI) -> None:
         )
 
     @app.get("/assignments/{album_id}/artwork", response_class=HTMLResponse)
-    def assignment_artwork(
+    async def assignment_artwork(
         request: Request,
         album_id: AlbumRouteId,
         release_fingerprint: str,
@@ -10939,8 +11195,10 @@ def _register_routes(app: FastAPI) -> None:
 
         `fill` is the review's added folders, as its form posts them: the plan
         shown here is the one confirming checks, so it covers what is tagged."""
-        album = _find_album(request, album_id)
-        candidate = _assignment_candidate(request, album)
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+        archive: caa_async.Archive = request.app.state.cover_archive
+        album = await jobs.io.run(lambda: _find_album(request, album_id))
+        candidate = await jobs.io.run(partial(_assignment_candidate, request, album))
         if candidate is None:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "no candidate to review")
         view = None
@@ -10950,27 +11208,47 @@ def _register_routes(app: FastAPI) -> None:
         added: dict[int, Album] = {}
         release_only = bool(request.query_params.get("replacement"))
         try:
-            added = _review_fill(request, album, fill)
-            release = retag_mod.reviewed_release(
-                candidate.mb_release_id, release_fingerprint, _tagging(request, album)
+            added = await jobs.io.run(partial(_review_fill, request, album, fill))
+            release = await jobs.io.run(
+                lambda: retag_mod.reviewed_release(
+                    candidate.mb_release_id, release_fingerprint, _tagging(request, album)
+                )
             )
-            answer = caa_cache.front(
+            answer = await archive.front(
                 release["id"],
                 release_group_mbid=(release.get("release-group") or {}).get("id"),
                 max_age=caa_cache.FRESH if reread else None,
                 release_only=release_only,
             )
-            if answer.image_url and (reread or cover_art.cached_image(release["id"]) is None):
-                cover_art.fetch_image(release["id"], answer.image_url)
-            archive_image = album_artwork_mod.archive_image(
-                release["id"], release_only=release_only
+            if answer.image_url and (
+                reread or await jobs.io.run(partial(cover_art.cached_image, release["id"])) is None
+            ):
+                await archive.fetch_image(release["id"], answer.image_url)
+            reads = await jobs.read(
+                lambda: caa_cache.read_async(
+                    [release["id"], *([mbid] if (mbid := _release_of(album)) else [])],
+                    jobs.store,
+                    siblings=True,
+                    measurements=True,
+                )
             )
-            view = _artwork_view(
-                _with_fill(album, added),
-                answer,
-                archive_image,
-                chosen=artwork.Source.ARCHIVE,
-                folder_cover=_folder_cover_policy(request),
+            archive_image = await jobs.io.run(
+                partial(
+                    album_artwork_mod.archive_image,
+                    release["id"],
+                    release_only=release_only,
+                    reads=reads,
+                )
+            )
+            view = await jobs.io.run(
+                lambda: _artwork_view(
+                    _with_fill(album, added),
+                    answer,
+                    archive_image,
+                    chosen=artwork.Source.ARCHIVE,
+                    folder_cover=_folder_cover_policy(request),
+                    reads=reads,
+                )
             )
         except (retag_mod.ConfirmationChanged, track_assignment.AssignmentChanged) as e:
             error = str(e)
@@ -10980,23 +11258,30 @@ def _register_routes(app: FastAPI) -> None:
         if view is None:
             # A failed remote check does not erase the local images already
             # shown in the review. The error remains visible beside them.
-            view = _artwork_view(
-                _with_fill(album, added), folder_cover=_folder_cover_policy(request)
+            reads = await _artwork_reads(request, _release_of(album))
+            view = await jobs.io.run(
+                lambda: _artwork_view(
+                    _with_fill(album, added),
+                    folder_cover=_folder_cover_policy(request),
+                    reads=reads,
+                )
             )
-        return _templates(request).TemplateResponse(
-            request,
-            "partials/_assignment_artwork.html",
-            _ctx(
+        return await jobs.io.run(
+            lambda: _templates(request).TemplateResponse(
                 request,
-                album=album,
-                candidate=candidate,
-                release_fingerprint=release_fingerprint,
-                added=added,
-                artwork=view,
-                archive_image=archive_image,
-                caa=answer,
-                artwork_error=error,
-            ),
+                "partials/_assignment_artwork.html",
+                _ctx(
+                    request,
+                    album=album,
+                    candidate=candidate,
+                    release_fingerprint=release_fingerprint,
+                    added=added,
+                    artwork=view,
+                    archive_image=archive_image,
+                    caa=answer,
+                    artwork_error=error,
+                ),
+            )
         )
 
     def _confirmation_error(
