@@ -128,6 +128,60 @@ class ArtistStore:
                 "could not read this artist's history"
             ) from exc
 
+    async def successors(self, key: str, *, max_hops: int = 20) -> list[str]:
+        """Follow recorded NFO moves; selection of a live page stays with routing."""
+
+        async def read(conn: aiosqlite.Connection) -> list[str]:
+            chain: list[str] = []
+            seen = {key}
+            current = key
+            for _ in range(max_hops):
+                async with conn.execute(
+                    activity_store.ARTIST_SUCCESSOR_SELECT, (current,)
+                ) as cursor:
+                    row = await cursor.fetchone()
+                if row is None or row[0] in seen:
+                    break
+                current = str(row[0])
+                seen.add(current)
+                chain.append(current)
+            return chain
+
+        try:
+            return await self._db.run(read, write=False)
+        except sqlite3.Error as exc:
+            log.exception("artist_store successors(%s) failed", key, extra=_LOG_ONLY)
+            raise activity_store.StoreUnavailableError(
+                "could not follow this artist page's history"
+            ) from exc
+
+    async def undo_record(self, key: str, event_id: int) -> activity_store.NfoChanges | None:
+        """One entry, only if it belongs to this page's bounded History window.
+
+        Membership and detail share admission and connection lifetime; no file
+        worker or write slot is needed before the record has been found.
+        """
+
+        async def read(conn: aiosqlite.Connection) -> activity_store.NfoChanges | None:
+            async with conn.execute(
+                f"SELECT id FROM ({activity_store.ARTIST_HISTORY_SELECT}) WHERE id = ?",
+                (key, key, 200, event_id),
+            ) as cursor:
+                if await cursor.fetchone() is None:
+                    return None
+            async with conn.execute(
+                activity_store.nfo_changes_query([event_id]), [event_id]
+            ) as cursor:
+                return activity_store.nfo_changes_from_rows(await cursor.fetchall()).get(event_id)
+
+        try:
+            return await self._db.run(read, write=False)
+        except sqlite3.Error as exc:
+            log.exception("artist_store undo_record(%s, %s) failed", key, event_id, extra=_LOG_ONLY)
+            raise activity_store.StoreUnavailableError(
+                "could not read this artist's undo record"
+            ) from exc
+
     async def biography_credit(self, key: str, value: str | None) -> nfo_history.Credit | None:
         """The same bounded history and exact text attribution as the artist page."""
         if not (value or "").strip():

@@ -1182,6 +1182,13 @@ def artist_history(key: str, limit: int = 200) -> list[StoredEvent]:
     return [event_from_row(row) for row in rows]
 
 
+ARTIST_SUCCESSOR_SELECT = (
+    "SELECT e.artist_id FROM nfo_changes n JOIN events e ON e.id = n.event_id "
+    "WHERE n.key_before = ? AND e.artist_id IS NOT NULL "
+    "ORDER BY n.event_id DESC LIMIT 1"
+)
+
+
 def artist_successors(key: str, *, max_hops: int = 20) -> list[str]:
     """The page keys a file left `key` for, newest write first at each step.
 
@@ -1200,12 +1207,7 @@ def artist_successors(key: str, *, max_hops: int = 20) -> list[str]:
         with _LOCK:
             conn = _ensure()
             for _ in range(max_hops):
-                row = conn.execute(
-                    "SELECT e.artist_id FROM nfo_changes n JOIN events e ON e.id = n.event_id "
-                    "WHERE n.key_before = ? AND e.artist_id IS NOT NULL "
-                    "ORDER BY n.event_id DESC LIMIT 1",
-                    (current,),
-                ).fetchone()
+                row = conn.execute(ARTIST_SUCCESSOR_SELECT, (current,)).fetchone()
                 if row is None or row[0] in seen:
                     break
                 current = str(row[0])

@@ -58,6 +58,7 @@ versions follow [semantic versioning](https://semver.org).
 
 ### Fixed
 
+- Old artist links follow the current identity when identification or Undo finishes while the page is opening (#1162).
 - Old album links distinguish an unavailable history store or multiple local copies from an album missing from the library (#1142).
 - Album History and Undo report unavailable change details instead of treating a failed database read as no recorded changes (#1140).
 - Activity refreshes again after a temporary database read failure or a demo database reset (#1138).

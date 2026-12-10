@@ -3707,16 +3707,6 @@ def _artist_ignore_oob(request: Request, key: str, mbid: str, ignore: bool | Non
     )
 
 
-def _moved_artist(key: str, listed: Mapping[str, artists.Artist]) -> str | None:
-    """Where an artist page whose key nothing is listed under went: the file
-    an NFO write moved off it, to the first key along the way still listed
-    (#981). A path-hash page leads to the artist its file was identified as."""
-    for successor in activity_store.artist_successors(key):
-        if successor in listed:
-            return successor
-    return None
-
-
 def _nfo_file(
     inventory: artist_nfo.Inventory, artist_key: str, file_key: str
 ) -> artist_nfo.Profile:
@@ -6533,20 +6523,44 @@ def _register_routes(app: FastAPI) -> None:
             await _prepare_artist_names(request, inventory, artist_key=artists.page_key(artist_key))
             listed = await work.io.run(partial(_artist_index, request, inventory))
             key = artists.page_key(artist_key) or ""
+            while key not in listed:
+                if not key:
+                    raise HTTPException(status_code=404, detail="artist not found in the library")
+                before = listed.keys()
+                try:
+                    successors = await work.lookup(lambda: work.store.successors(key))
+                except activity_store.StoreUnavailableError as exc:
+                    raise HTTPException(
+                        status.HTTP_503_SERVICE_UNAVAILABLE,
+                        "artist history can't be read right now",
+                    ) from exc
+                # Identification or Undo may have published while SQL waited.
+                # Reuse published evidence; only unengaged embedders rescan.
+                inventory = await runner.nfo_inventory_async(work.io)
+                await _prepare_artist_names(request, inventory, artist_key=key)
+                listed = await work.io.run(partial(_artist_index, request, inventory))
+                if listed.keys() != before:
+                    continue
+                moved = next((successor for successor in successors if successor in listed), None)
+                if moved is None:
+                    raise HTTPException(status_code=404, detail="artist not found in the library")
+                suffix = f"?{request.url.query}" if request.url.query else ""
+                redirect = RedirectResponse(f"/artist/{moved}{suffix}", status_code=307)
+                redirect.headers.add_vary_header("HX-Target")
+                return redirect
             history_read = None
             checked = None
             checked_unavailable = False
-            if key in listed:
+            try:
+                history_read = await work.store.history(key)
+            except activity_store.StoreUnavailableError:
+                pass  # Logged by the store; the History section reports unavailable.
+            profile = inventory.for_artist(key).profile
+            if profile and profile.mbid:
                 try:
-                    history_read = await work.store.history(key)
+                    checked = await work.store.cached_artist(profile.mbid)
                 except activity_store.StoreUnavailableError:
-                    pass  # Logged by the store; the History section reports unavailable.
-                profile = inventory.for_artist(key).profile
-                if profile and profile.mbid:
-                    try:
-                        checked = await work.store.cached_artist(profile.mbid)
-                    except activity_store.StoreUnavailableError:
-                        checked_unavailable = True
+                    checked_unavailable = True
             response = await work.io.run(
                 partial(
                     _draw_artist_page,
@@ -6603,19 +6617,6 @@ def _register_routes(app: FastAPI) -> None:
         check_failed: str | None,
     ) -> Response:
         key = artists.page_key(artist_key) or ""
-        if key not in listed:
-            # A file an NFO write moved off this key (#981). A store failure
-            # here is "couldn't check", never "no such artist" (#104).
-            try:
-                moved = _moved_artist(key, listed) if key else None
-            except activity_store.StoreUnavailableError as exc:
-                raise HTTPException(
-                    status.HTTP_503_SERVICE_UNAVAILABLE, "artist history can't be read right now"
-                ) from exc
-            if moved is None:
-                raise HTTPException(status_code=404, detail="artist not found in the library")
-            suffix = f"?{request.url.query}" if request.url.query else ""
-            return RedirectResponse(f"/artist/{moved}{suffix}", status_code=307)
         artist = listed[key]
         result = inventory.for_artist(artist.key)
         image = inventory.image_for(artist.key)
@@ -7309,19 +7310,13 @@ def _register_routes(app: FastAPI) -> None:
     ) -> Response:
         request.state.skip_rescan = True
         async with _artist_runtime(request) as work:
-
-            def find_record() -> activity_store.NfoChanges:
+            try:
                 key = artists.page_key(artist_key) or ""
-                mine = any(e.id == event_id for e in activity_store.artist_history(key))
-                record = activity_store.nfo_changes_for([event_id]).get(event_id) if mine else None
+                record = await work.lookup(lambda: work.store.undo_record(key, event_id))
                 if record is None:
                     raise HTTPException(
                         status.HTTP_404_NOT_FOUND, "no NFO change on that history entry"
                     )
-                return record
-
-            try:
-                record = await work.lookup(lambda: work.io.run(find_record))
                 path = request.app.state.cfg.paths.music_dir / record.file
                 return await work.write(
                     path, lambda: _serialized_artist(path, lambda: _undo_complete(request, record))
