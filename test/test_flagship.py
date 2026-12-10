@@ -78,7 +78,7 @@ def demo_client(tmp_path, loop_jobs):
     )
     cfg.paths.config_dir.mkdir(parents=True, exist_ok=True)
     client = TestClient(create_app(cfg), headers={"HX-Request": "true"})
-    loop_jobs(client.app.state.scan_runner.jobs)
+    loop_jobs(client.app.state.scan_runner.jobs, client=client)
     return client
 
 

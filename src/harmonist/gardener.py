@@ -1132,7 +1132,7 @@ async def sweep(
                     exc_info=True,
                     extra={"_diagnostic": True},
                 )
-                if await jobs.io.run(_failed):
+                if await activity.log_async(jobs.store.events, _failed):
                     gave_up = True
                     break
                 continue
@@ -1174,7 +1174,7 @@ async def sweep(
                 exc_info=True,
                 extra={"_diagnostic": True},
             )
-            if await jobs.io.run(_failed):
+            if await activity.log_async(jobs.store.events, _failed):
                 gave_up = True
                 break
             continue
@@ -1218,7 +1218,7 @@ async def sweep(
         artists_asked=artists_asked,
         artist_news=tuple(artist_news),
     )
-    await jobs.io.run(lambda: _record_digest(result))
+    await activity.log_async(jobs.store.events, lambda: _record_digest(result))
     # INFO only when the tick has something to report (#349). At an hourly tick
     # asking about a hundred albums this line was always worth reading; at one
     # every ten minutes asking about two it is 144 lines a day saying nothing

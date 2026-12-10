@@ -22,7 +22,8 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from functools import partial
 
-from harmonist.async_workers import Workers
+from harmonist import activity
+from harmonist.event_store import Events
 
 log = logging.getLogger(__name__)
 
@@ -32,7 +33,7 @@ async def run_periodically(
     action: Callable[[], object],
     *,
     name: str,
-    io: Workers,
+    events: Events,
     stop_event: asyncio.Event | None = None,
     on_schedule: Callable[[datetime], None] | None = None,
 ) -> None:
@@ -87,8 +88,9 @@ async def run_periodically(
         except Exception as error:
             failures += 1
             if failures == 1:
-                await io.run(
-                    partial(log.error, "Periodic %s failed; continuing", name, exc_info=error)
+                await activity.log_async(
+                    events,
+                    partial(log.error, "Periodic %s failed; continuing", name, exc_info=error),
                 )
             else:
                 log.debug("Periodic %s failed again (%d in a row)", name, failures)

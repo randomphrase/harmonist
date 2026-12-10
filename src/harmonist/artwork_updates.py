@@ -797,7 +797,8 @@ async def sweep(
             _failures.failed()
             # Kept out of the Activity feed (`_diagnostic`, see `_Failures`);
             # the log keeps every attempt's traceback.
-            await io.run(
+            await activity.log_async(
+                archive.jobs.store.events,
                 partial(
                     log.warning,
                     "background artwork check failed for %s; next attempt in at least %d minutes",
@@ -805,7 +806,7 @@ async def sweep(
                     _failures.delay // 60,
                     exc_info=error,
                     extra={"_diagnostic": True},
-                )
+                ),
             )
             break
         await observe_async(mbid, archive.jobs, completing=True)
@@ -817,7 +818,7 @@ async def sweep(
         if _routing() == routing and _policy() == policy:
             _record_digest([(a, op) for a, op in found if current(a) is not None])
 
-    await io.run(record)
+    await activity.log_async(archive.jobs.store.events, record)
     return checked
 
 
@@ -845,7 +846,8 @@ async def recording_async(
     reads = await jobs.read(lambda: caa_cache.read_async([mbid], jobs.store))
     before = _before(mbid, albums, routing, reads)
     yield
-    await jobs.io.run(lambda: _record_digest(_found(albums, routing, before)))
+    found = await jobs.io.run(lambda: _found(albums, routing, before))
+    await activity.log_async(jobs.store.events, partial(_record_digest, found))
 
 
 @dataclass(frozen=True)

@@ -494,12 +494,13 @@ async def _ignored_updates(jobs: background.Jobs) -> dict[str, activity_store.Ig
     try:
         return await jobs.store.ignored_updates()
     except activity_store.StoreUnavailableError as error:
-        await jobs.io.run(
+        await activity.log_async(
+            jobs.store.events,
             partial(
                 log.error,
                 "could not read which updates are ignored — listing them all this time",
                 exc_info=error,
-            )
+            ),
         )
         return {}
 
@@ -512,13 +513,14 @@ async def _apply_ignored_updates(
         return await jobs.store.ignored_updates()
     except activity_store.StoreUnavailableError as error:
         # Unlike a listing, a writer cannot assume no updates are ignored.
-        # The log mirror records this outcome in Activity, off the event loop.
-        await jobs.io.run(
+        # The outcome is owned by storage even if this pass's caller goes away.
+        await activity.log_async(
+            jobs.store.events,
             partial(
                 log.error,
                 "Updates not applied: could not read which updates are ignored",
                 exc_info=error,
-            )
+            ),
         )
         return None
 
@@ -531,12 +533,13 @@ async def _ignored_artist_updates(
     try:
         return await jobs.store.ignored_artist_updates()
     except activity_store.StoreUnavailableError as error:
-        await jobs.io.run(
+        await activity.log_async(
+            jobs.store.events,
             partial(
                 log.error,
                 "could not read which artist updates are ignored — listing them all this time",
                 exc_info=error,
-            )
+            ),
         )
         return {}
 
@@ -1093,6 +1096,7 @@ def create_app(
                 cfg.paths.music_dir,
                 scan_runner.request_refresh,
                 io=scan_runner.jobs.io,
+                events=scan_runner.jobs.store.events,
                 settle=timedelta(seconds=cfg.library.watch_settle_seconds),
                 stop_event=watch_stop,
             )
@@ -1109,7 +1113,7 @@ def create_app(
                 _RESCAN_INTERVAL,
                 lambda: _periodic_rescan_if_idle(sync_runner, reconcile_runner, scan_runner),
                 name="library rescan",
-                io=scan_runner.jobs.io,
+                events=scan_runner.jobs.store.events,
                 stop_event=watch_stop,
             )
         )
@@ -1126,7 +1130,7 @@ def create_app(
                 gardener.SWEEP_TICK,
                 lambda: _update_check_if_idle(_app, sync_runner, reconcile_runner, scan_runner),
                 name="update check",
-                io=scan_runner.jobs.io,
+                events=scan_runner.jobs.store.events,
                 stop_event=watch_stop,
                 on_schedule=gardener.note_next_pass,
             )
@@ -1139,7 +1143,7 @@ def create_app(
                 gardener.SWEEP_TICK,
                 lambda: _auto_apply_if_idle(_app, sync_runner, reconcile_runner, scan_runner),
                 name="auto-apply",
-                io=scan_runner.jobs.io,
+                events=scan_runner.jobs.store.events,
                 stop_event=watch_stop,
             )
         )
@@ -1148,7 +1152,7 @@ def create_app(
                 artwork_updates.TICK,
                 lambda: _artwork_check_if_idle(_app, sync_runner, reconcile_runner, scan_runner),
                 name="artwork check",
-                io=scan_runner.jobs.io,
+                events=scan_runner.jobs.store.events,
                 stop_event=watch_stop,
             )
         )
@@ -1178,8 +1182,11 @@ def create_app(
                     except Exception as error:
                         # A failed timer or watcher must be reported without
                         # preventing accepted writes from finishing teardown.
-                        await scan_runner.jobs.io.run(
-                            partial(log.error, "background timer or watcher failed", exc_info=error)
+                        await activity.log_async(
+                            scan_runner.jobs.store.events,
+                            partial(
+                                log.error, "background timer or watcher failed", exc_info=error
+                            ),
                         )
                 try:
                     await _app.state.artist_work.close()
@@ -3778,7 +3785,7 @@ async def _reread_artist(
         log.warning("could not read MusicBrainz artist %s: %s", mbid, exc, extra=_LOG_ONLY)
         raise _NoArtist("Couldn't read MusicBrainz. Try again later.") from exc
     if news is not None:
-        await work.io.run(partial(gardener.record_artist_update, news))
+        await activity.log_async(work.store.events, partial(gardener.record_artist_update, news))
     return answer, looked
 
 
@@ -4218,7 +4225,9 @@ async def _shared_artist_read(
             return
         found.append(news)
         if announce:
-            await work.io.run(partial(gardener.record_artist_update, news))
+            await activity.log_async(
+                work.store.events, partial(gardener.record_artist_update, news)
+            )
 
     await work.refresh(mbid, read, quiet=(mb_lookup.MBError, TimeoutError))
     return found[0] if found else None
@@ -4289,16 +4298,20 @@ async def _check_artist(request: Request, artist_key: str) -> str | None:
         except artist_work.Stopping:
             return "Harmonist is stopping"
         except TimeoutError:
-            await work.io.run(
+            await activity.log_async(
+                work.store.events,
                 partial(
                     log.warning, "MusicBrainz didn't answer for artist %s within 30 seconds", mbid
-                )
+                ),
             )
             return "MusicBrainz didn't answer within 30 seconds"
         except mb_lookup.MBError as exc:
             # As an album's failed refresh is (#387): the page keeps the answer
             # it had, and says what it is.
-            await work.io.run(partial(log.warning, "could not refresh artist %s: %s", mbid, exc))
+            await activity.log_async(
+                work.store.events,
+                partial(log.warning, "could not refresh artist %s: %s", mbid, exc),
+            )
             return str(exc)
     return None
 
@@ -5172,8 +5185,9 @@ def _start_flag_warm_up(scan_runner: ScanRunner) -> None:
             # not take down the thread silently. Loud, because nobody is
             # watching — the visible symptom would otherwise be a filter that
             # is simply emptier than it should be, which reads as "no updates".
-            await scan_runner.jobs.io.run(
-                partial(log.error, "update-available warm-up failed", exc_info=error)
+            await activity.log_async(
+                scan_runner.jobs.store.events,
+                partial(log.error, "update-available warm-up failed", exc_info=error),
             )
 
     scan_runner.jobs.start_async("flag-warmup", _run)

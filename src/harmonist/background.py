@@ -19,7 +19,7 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from . import album_writes, async_workers, job_store, mb_client
+from . import activity, album_writes, async_workers, job_store, mb_client
 from .async_shutdown import Shutdown
 from .models import Album
 
@@ -206,10 +206,10 @@ class Jobs:
                     # Shutdown refused/cancelled a read. No result was lost.
                     return
                 except Exception as error:
-                    # The error bridge writes Activity to SQLite. Keep that
-                    # boundary off-loop too, and retain the original traceback.
-                    await self.io.run(
-                        partial(log.error, "background %s failed", name, exc_info=error)
+                    # Completion owns the Activity mirror as well as the job.
+                    await activity.log_async(
+                        self.store.events,
+                        partial(log.error, "background %s failed", name, exc_info=error),
                     )
                 with self._lock:
                     again = self._async_again.pop(name, None)
@@ -351,8 +351,10 @@ class Jobs:
     async def _close(self) -> None:
         await self.drain()
         await self.write_io.close()
-        await self.store.close()
+        # File workers can still be joining an accepted record after their
+        # request went away. Storage must outlive every worker using its bridge.
         await self.io.close()
+        await self.store.close()
         self._pool.shutdown(wait=False)
 
     async def drain(self) -> None:

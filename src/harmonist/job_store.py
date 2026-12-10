@@ -22,7 +22,7 @@ from typing import Any
 
 import aiosqlite
 
-from . import activity_store, async_store
+from . import activity_store, async_store, event_store
 from .async_shared import Shared
 from .async_shutdown import Shutdown
 from .models import Release
@@ -56,6 +56,7 @@ class JobStore:
 
     def __init__(self) -> None:
         self._db = async_store.Connection()
+        self.events = event_store.Events(self._db)
         # Cache policy remains with each provider. This owner keeps equivalent
         # passive misses together until their answer is published to this store.
         self.refreshes = Shared[tuple[str, str, timedelta, int], Release]("Passive cache refresh")
@@ -72,6 +73,35 @@ class JobStore:
             await self.refreshes.close()
         finally:
             await self._db.close()
+
+    async def already_discovered(self, album_ids: Sequence[str]) -> set[str]:
+        """Read the discovery ledger before recording new scan outcomes."""
+        if not album_ids:
+            return set()
+
+        async def read(conn: aiosqlite.Connection) -> set[str]:
+            found: set[str] = set()
+            for start in range(0, len(album_ids), 500):
+                chunk = album_ids[start : start + 500]
+                async with conn.execute(
+                    f"SELECT DISTINCT album_id FROM events WHERE album_id IN ({','.join('?' * len(chunk))}) "
+                    "AND source = ? AND message LIKE ?",
+                    [
+                        *chunk,
+                        activity_store.Source.AUDIT.value,
+                        f"{activity_store.DISCOVERY_EVENT} %",
+                    ],
+                ) as cursor:
+                    found.update(row[0] for row in await cursor.fetchall())
+            return found
+
+        try:
+            return await self._db.run(read, write=False)
+        except sqlite3.Error as exc:
+            log.exception("job_store already_discovered failed", extra=_LOG_ONLY)
+            raise activity_store.StoreUnavailableError(
+                "could not read the discovery records"
+            ) from exc
 
     async def activity_feed(
         self, *, limit: int = 50, offset: int = 0, include_audit: bool = False, have: str = ""

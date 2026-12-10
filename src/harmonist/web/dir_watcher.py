@@ -24,7 +24,9 @@ from pathlib import Path
 
 from watchfiles import awatch
 
+from harmonist import activity
 from harmonist.async_workers import Workers
+from harmonist.event_store import Events
 
 log = logging.getLogger(__name__)
 
@@ -34,6 +36,7 @@ async def watch_music_dir(
     on_change: Callable[[set[Path]], None],
     *,
     io: Workers,
+    events: Events,
     settle: timedelta = timedelta(seconds=5),
     stop_event: asyncio.Event | None = None,
 ) -> None:
@@ -45,8 +48,8 @@ async def watch_music_dir(
     `stop_event` is set; never raises into the caller (failures are logged and
     end the task)."""
     if not await io.run(music_dir.is_dir):
-        await io.run(
-            partial(log.warning, "File watcher disabled: %s is not a directory", music_dir)
+        await activity.log_async(
+            events, partial(log.warning, "File watcher disabled: %s is not a directory", music_dir)
         )
         return
 
@@ -88,10 +91,11 @@ async def watch_music_dir(
     except Exception as error:
         # e.g. inotify watch-limit exhaustion on a large tree, or an unsupported
         # filesystem. Degrade to no-op rather than crash the app.
-        await io.run(
+        await activity.log_async(
+            events,
             partial(
                 log.error, "File watcher stopped; manual edits won't auto-rescan", exc_info=error
-            )
+            ),
         )
     finally:
         if pending is not None:

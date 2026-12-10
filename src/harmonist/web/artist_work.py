@@ -18,7 +18,7 @@ from typing import Any
 
 import httpx
 
-from harmonist import artist_updates
+from harmonist import activity, artist_updates
 from harmonist.artist_store import ArtistStore
 from harmonist.async_shared import Shared
 from harmonist.async_shutdown import Shutdown
@@ -147,7 +147,10 @@ class ArtistWork:
         except Exception as error:
             # This accepted completion owns failure recording too. A done
             # callback would enter the SQLite-backed Activity handler on-loop.
-            await self.io.run(partial(log.error, "Accepted artist write failed", exc_info=error))
+            await activity.log_async(
+                self.store.events,
+                partial(log.error, "Accepted artist write failed", exc_info=error),
+            )
             raise
         finally:
             self._write_slots.release()

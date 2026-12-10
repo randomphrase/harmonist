@@ -14,7 +14,7 @@ from pathlib import Path
 
 import httpx
 
-from . import activity_store, background, caa_cache, cover_art, images, timing
+from . import activity, activity_store, background, caa_cache, cover_art, images, timing
 from .models import Release
 
 
@@ -113,13 +113,14 @@ class Archive:
         try:
             data, fetched_mime = await self.fetch_bytes(url)
         except cover_art.CoverArtError as error:
-            await self.jobs.io.run(
+            await activity.log_async(
+                self.jobs.store.events,
                 partial(
                     cover_art.log.warning,
                     "could not fetch the archive image for %s",
                     mbid,
                     exc_info=error,
-                )
+                ),
             )
             return None
 

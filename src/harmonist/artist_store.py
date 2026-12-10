@@ -18,7 +18,7 @@ from typing import Any
 
 import aiosqlite
 
-from . import activity_store, async_store, nfo_history
+from . import activity_store, async_store, event_store, nfo_history
 
 log = logging.getLogger(__name__)
 # A cache-write failure must not make the log mirror re-enter the same store.
@@ -52,6 +52,7 @@ class ArtistStore:
 
     def __init__(self) -> None:
         self._db = async_store.Connection()
+        self.events = event_store.Events(self._db)
         self._latest: dict[str, datetime] = {}
 
     def current(self, read: ArtistRead) -> bool:

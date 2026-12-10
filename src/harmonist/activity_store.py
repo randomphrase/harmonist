@@ -732,6 +732,41 @@ def open_async_connection() -> sqlite3.Connection:
         return sqlite3.connect(_database, uri=True, isolation_level=None)
 
 
+EVENT_INSERT = (
+    "INSERT INTO events "
+    "(ts, level, source, message, album_id, album_label, action_id, artist_id, artist_label) "
+    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+)
+
+
+@dataclass(frozen=True)
+class EventWrite:
+    """An event's evidence, frozen before waiting for database admission."""
+
+    message: str
+    level: Level
+    source: Source
+    album_id: str | None = None
+    album_label: str | None = None
+    artist_id: str | None = None
+    artist_label: str | None = None
+    ts: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
+    action_id: str | None = field(default_factory=current_action)
+
+    def values(self) -> tuple[str | None, ...]:
+        return (
+            self.ts,
+            self.level.value,
+            self.source.value,
+            self.message.strip(),
+            self.album_id,
+            self.album_label,
+            self.action_id,
+            self.artist_id,
+            self.artist_label,
+        )
+
+
 def append(
     *,
     message: str,
@@ -760,27 +795,18 @@ def append(
     message = (message or "").strip()
     if not message:
         return None
-    ts = datetime.now(UTC).isoformat()
+    event = EventWrite(message, level, source, album_id, album_label, artist_id, artist_label)
+    # Import at the boundary: Jobs owns the async store, which also imports this
+    # module for the shared schema and representation. Standalone tools retain
+    # their synchronous connection; application workers join owned completion.
+    from . import background
+
+    if jobs := background.current():
+        return jobs.sync(lambda: jobs.store.events.append(event), completing=True)
     try:
         with _LOCK:
             conn = _ensure()
-            cur = conn.execute(
-                "INSERT INTO events "
-                "(ts, level, source, message, album_id, album_label, action_id, "
-                "artist_id, artist_label) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    ts,
-                    level.value,
-                    source.value,
-                    message,
-                    album_id,
-                    album_label,
-                    _current_action.get(),
-                    artist_id,
-                    artist_label,
-                ),
-            )
+            cur = conn.execute(EVENT_INSERT, event.values())
             conn.commit()
             return int(cur.lastrowid) if cur.lastrowid else None
     except sqlite3.Error:

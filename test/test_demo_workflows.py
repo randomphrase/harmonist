@@ -250,7 +250,7 @@ def client(tmp_path, loop_jobs):
         demo_mode=True,
     )
     client = TestClient(create_app(cfg), headers={"HX-Request": "true"})
-    loop_jobs(client.app.state.scan_runner.jobs)
+    loop_jobs(client.app.state.scan_runner.jobs, client=client)
     return client
 
 

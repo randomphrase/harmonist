@@ -138,13 +138,23 @@ write, lookup and history change. History retrieval is separate from its
 filesystem-based Undo and picture checks, so a SQLite wait does not consume a
 file worker and a listing does not check Undo availability just to credit text.
 
-Legacy event recording is also runtime I/O: even a warning can enter SQLite
-through the Activity log mirror. Async callers await these writes on bounded,
-owned workers until the recording interfaces themselves migrate. Discovery
-records and accepted-write failures stay part of their owner's completion,
-so abandoning a request cannot leave their history behind. Diagnostics excluded
-from Activity are filtered before its handler lock; otherwise a message that
-needs no database could still wait for another thread's write.
+Event recording shares the existing owned database connections and their bounded
+admission. Waiting for Activity or audit storage therefore leaves file capacity
+available for the NAS. Synchronous file writers join that completion explicitly:
+an intent must be recorded before mutation, and an audit row must exist before its
+Undo detail can refer to it. Those workers drain before storage closes.
+
+Python's logging API is synchronous, but warnings also belong in Activity. An
+async caller captures the Activity output of its synchronous message formatting,
+then awaits that batch on the existing connection; there is no independent logging
+queue to lose or drain. The capture ends before admission can suspend. It is only
+for messages, never a scope around file mutations or audit intents. Event times,
+identities and action correlation are captured where the event occurs, including
+records deliberately outside an action. Discovery records and accepted-write
+failures stay part of their owner's completion. Captured messages and diagnostics
+excluded from Activity need no handler lock, so they cannot wait behind another
+thread's SQLite write. Recording failures remain loud in the server log without
+recursively attempting to store their own error.
 
 - **Events**: the Activity feed and the audit log, append-only (see
   [history](history.md)).

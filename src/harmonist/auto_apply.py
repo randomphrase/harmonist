@@ -253,14 +253,17 @@ async def _write_album[T](
         # Automatic work retries at the next tick. A selected item needs a
         # visible refusal, since its pass will not silently retry the selection.
         if selected:
-            await io.run(
-                partial(
-                    activity.warning,
-                    f"Not applied — {error}",
-                    album_id=album.id,
-                    album_label=album.label,
-                )
+            report = partial(
+                activity.warning,
+                f"Not applied — {error}",
+                album_id=album.id,
+                album_label=album.label,
             )
+            if jobs := background.current():
+                await activity.log_async(jobs.store.events, report)
+            else:
+                # Standalone callers retain their explicit blocking adapter.
+                await io.run(report)
             raise
         return None
 

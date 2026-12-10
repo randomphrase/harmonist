@@ -47,14 +47,31 @@ def io_workers():
 
 
 @pytest.fixture
-def loop_jobs():
-    """Run job ownership for sync route tests that omit the scanner lifespan."""
-    with ExitStack() as stack:
+def event_writer():
+    """Use existing job-owner teardown for awaited event recording."""
+    return Jobs(workers=1).store.events
 
-        def attach(jobs):
-            portal = stack.enter_context(start_blocking_portal())
-            portal.call(jobs.attach_loop)
-            stack.callback(portal.call, jobs.close)
+
+@pytest.fixture
+def loop_jobs():
+    """Share the application's loop with requests that omit scanner lifespan.
+
+    A bare TestClient otherwise creates a new loop for every request. Async
+    storage locks cannot be shared with a separate background loop; contention
+    can then strand a waiter even though both loops appear idle.
+    """
+    with ExitStack() as stack:
+        portals = {}
+
+        def attach(jobs, *, client=None):
+            if jobs not in portals:
+                portal = stack.enter_context(start_blocking_portal())
+                portals[jobs] = portal
+                portal.call(jobs.attach_loop)
+                stack.callback(portal.call, jobs.close)
+            if client is not None:
+                stack.callback(setattr, client, "portal", client.portal)
+                client.portal = portals[jobs]
             return jobs
 
         yield attach

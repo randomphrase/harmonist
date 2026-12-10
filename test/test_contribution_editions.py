@@ -24,7 +24,7 @@ def library(tmp_path, loop_jobs):
     make_files(cfg.paths.music_dir, "Download")
     make_files(cfg.paths.music_dir, "Reissue", mbid="other-edition")
     client = TestClient(create_app(cfg), headers={"HX-Request": "true"})
-    loop_jobs(client.app.state.scan_runner.jobs)
+    loop_jobs(client.app.state.scan_runner.jobs, client=client)
     archive = StubArchive(client.app.state.scan_runner.jobs)
     client.app.state.cover_archive = archive
     activity_store.store_release(MBID, mb_cache._key(mb_lookup.RELEASE_INCLUDES), release(("CD",)))

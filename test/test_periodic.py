@@ -17,7 +17,7 @@ import pytest
 from harmonist.web.periodic import run_periodically
 
 
-def test_a_non_positive_interval_raises_rather_than_spinning(io_workers):
+def test_a_non_positive_interval_raises_rather_than_spinning(event_writer):
     """`wait_for(..., timeout=0)` returns instantly, so a zero interval would
     turn this into a busy loop calling the action as fast as the machine
     allows. No caller legitimately wants that, so it is a programming error and
@@ -26,7 +26,9 @@ def test_a_non_positive_interval_raises_rather_than_spinning(io_workers):
 
     async def go() -> None:
         await asyncio.wait_for(
-            run_periodically(timedelta(0), lambda: calls.append(1), name="test", io=io_workers),
+            run_periodically(
+                timedelta(0), lambda: calls.append(1), name="test", events=event_writer
+            ),
             timeout=1,
         )
 
@@ -35,7 +37,7 @@ def test_a_non_positive_interval_raises_rather_than_spinning(io_workers):
     assert calls == []
 
 
-def test_fires_on_the_interval_until_stopped(io_workers):
+def test_fires_on_the_interval_until_stopped(event_writer):
     """Ticks repeat, and setting the stop event ends the loop rather than
     leaving a task the lifespan has to cancel out from under a running action."""
     stop = asyncio.Event()
@@ -49,7 +51,7 @@ def test_fires_on_the_interval_until_stopped(io_workers):
     async def go() -> None:
         await asyncio.wait_for(
             run_periodically(
-                timedelta(seconds=0.01), tick, name="test", stop_event=stop, io=io_workers
+                timedelta(seconds=0.01), tick, name="test", stop_event=stop, events=event_writer
             ),
             timeout=5,
         )
@@ -58,7 +60,7 @@ def test_fires_on_the_interval_until_stopped(io_workers):
     assert len(calls) == 3
 
 
-def test_says_when_each_tick_is_due(io_workers):
+def test_says_when_each_tick_is_due(event_writer):
     """A status line reads the next tick off the timer itself (#623): each wait
     reports its end, before the action it leads to."""
     from datetime import UTC, datetime
@@ -78,7 +80,7 @@ def test_says_when_each_tick_is_due(io_workers):
                 interval,
                 tick,
                 name="test",
-                io=io_workers,
+                events=event_writer,
                 stop_event=stop,
                 on_schedule=lambda at: events.append(("due", at)),
             ),
@@ -92,7 +94,7 @@ def test_says_when_each_tick_is_due(io_workers):
     assert abs((events[1][1] - events[0][1]).total_seconds()) < 0.05
 
 
-def test_a_failing_tick_does_not_end_the_loop(io_workers):
+def test_a_failing_tick_does_not_end_the_loop(event_writer):
     """One transient failure — an unmounted volume, a moment of EIO — must not
     retire the rescan, or the library stays stale until the next restart."""
     stop = asyncio.Event()
@@ -108,7 +110,7 @@ def test_a_failing_tick_does_not_end_the_loop(io_workers):
     async def go() -> None:
         await asyncio.wait_for(
             run_periodically(
-                timedelta(seconds=0.01), tick, name="test", stop_event=stop, io=io_workers
+                timedelta(seconds=0.01), tick, name="test", stop_event=stop, events=event_writer
             ),
             timeout=5,
         )
@@ -117,7 +119,7 @@ def test_a_failing_tick_does_not_end_the_loop(io_workers):
     assert len(calls) == 3  # it kept going after two raising ticks
 
 
-def test_a_persistent_failure_is_reported_once_not_every_tick(caplog, io_workers):
+def test_a_persistent_failure_is_reported_once_not_every_tick(caplog, event_writer):
     """WARNING+ on the `harmonist` logger is mirrored into the user's Activity
     feed, so a condition that doesn't clear on its own — an unmounted volume —
     must not post an identical entry there every interval until someone
@@ -137,7 +139,7 @@ def test_a_persistent_failure_is_reported_once_not_every_tick(caplog, io_workers
     async def go() -> None:
         await asyncio.wait_for(
             run_periodically(
-                timedelta(seconds=0.01), tick, name="test", stop_event=stop, io=io_workers
+                timedelta(seconds=0.01), tick, name="test", stop_event=stop, events=event_writer
             ),
             timeout=5,
         )

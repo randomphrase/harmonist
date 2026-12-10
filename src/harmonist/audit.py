@@ -21,7 +21,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from . import activity_store
+from . import activity_store, event_store
 from .activity_store import Level, Source
 
 log = logging.getLogger("harmonist.audit")
@@ -69,6 +69,22 @@ def record(
         source=Source.AUDIT,
         album_id=album_id,
         artist_id=artist_id,
+    )
+
+
+async def record_async(
+    store: event_store.Events,
+    event: str,
+    *,
+    album_id: str | None = None,
+    artist_id: str | None = None,
+    **fields: object,
+) -> int | None:
+    """Await the intent/outcome record before its caller continues."""
+    line = event if not fields else f"{event} {_detail(fields)}"
+    log.info("%s", line)
+    return await store.append(
+        activity_store.EventWrite(line, Level.INFO, Source.AUDIT, album_id, artist_id=artist_id)
     )
 
 

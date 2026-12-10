@@ -651,7 +651,7 @@ def test_confirmed_use_accepts_the_chosen_release(tmp_path, monkeypatch, loop_jo
     from test.test_web import _confirmation_fields
 
     client, folder = _app(tmp_path, monkeypatch, release())
-    loop_jobs(client.app.state.scan_runner.jobs)
+    loop_jobs(client.app.state.scan_runner.jobs, client=client)
     monkeypatch.setattr(mb_lookup, "fetch_release", Mock(return_value=_release(mbid="digital")))
     query = f"replacement={MBID}:digital"
     editor = client.get(f"/assignments/{MBID}?{query}&cancel=true&on_album_page=true")

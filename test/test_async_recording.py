@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
 
+import aiosqlite
 import httpx
 import pytest
 from starlette.requests import Request
@@ -52,6 +53,30 @@ class HeldIO:
         assert not any(self.on_loop), "blocking I/O ran on the event loop"
 
 
+class HeldSQL:
+    """Pause a real SQL operation after the database owner has accepted it."""
+
+    def __init__(self, monkeypatch, *, discovery_read=False):
+        self.entered = asyncio.Event()
+        self.release = asyncio.Event()
+        execute = aiosqlite.Connection._execute
+
+        async def observed(conn, fn, *args, **kwargs):
+            sql = args[0] if args and isinstance(args[0], str) else ""
+            wanted = (
+                "SELECT DISTINCT album_id FROM events" if discovery_read else "INSERT INTO events"
+            )
+            if sql.startswith(wanted):
+                self.entered.set()
+                await asyncio.wait_for(self.release.wait(), 5)
+            return await execute(conn, fn, *args, **kwargs)
+
+        monkeypatch.setattr(aiosqlite.Connection, "_execute", observed)
+
+    async def reached(self):
+        await asyncio.wait_for(self.entered.wait(), 5)
+
+
 @pytest.mark.parametrize("phase", ["discovery-read", "discovery-write", "nfo-error", "scan-error"])
 def test_scan_recording_is_off_loop_and_drained(tmp_path, monkeypatch, phase):
     activity_store.init(tmp_path / "activity.db")
@@ -71,14 +96,13 @@ def test_scan_recording_is_off_loop_and_drained(tmp_path, monkeypatch, phase):
                 raise OSError("scan failed")
 
             monkeypatch.setattr(runner, "_scan_once", broken)
-        name = "already_discovered" if phase == "discovery-read" else "append"
-        held = HeldIO(getattr(activity_store, name))
-        monkeypatch.setattr(activity_store, name, held)
+        held = HeldSQL(monkeypatch, discovery_read=phase == "discovery-read")
         with activity_store.action() as request_action:
             runner.attach_loop()
         try:
             await held.reached()
             assert not runner._task.done()
+            assert await asyncio.wait_for(runner._io.run(lambda: "free"), 1) == "free"
             closing = asyncio.create_task(runner.close())
             await checkpoint()
             assert not closing.done(), "shutdown abandoned scan recording"
@@ -88,7 +112,6 @@ def test_scan_recording_is_off_loop_and_drained(tmp_path, monkeypatch, phase):
             held.release.set()
             await runner.close()
             await runner.jobs.close()
-        assert not any(held.on_loop)
         events = activity_store.recent(20)
         if phase == "scan-error":
             assert any("library scan failed" in e.message for e in events)
@@ -117,22 +140,22 @@ def test_scan_discovery_waits_for_real_database_contention_off_loop(tmp_path, mo
         locked, entered = asyncio.Event(), asyncio.Event()
         release = threading.Event()
         released = []
-        read = activity_store.already_discovered
+        read = activity_store.open_async_connection
 
         def contend():
             with activity_store._LOCK:
                 loop.call_soon_threadsafe(locked.set)
                 released.append(release.wait(5))
 
-        def observed(ids):
+        def observed():
             loop.call_soon_threadsafe(entered.set)
-            return read(ids)
+            return read()
 
         thread = threading.Thread(target=contend)
         thread.start()
         try:
             await asyncio.wait_for(locked.wait(), 5)
-            monkeypatch.setattr(activity_store, "already_discovered", observed)
+            monkeypatch.setattr(activity_store, "open_async_connection", observed)
             runner.attach_loop()
             await asyncio.wait_for(entered.wait(), 10)
             assert not released, "loop could not respond until database contention ended"
@@ -191,13 +214,14 @@ def test_automatic_artwork_plan_cold_reads_off_loop(tmp_path, monkeypatch, io_wo
 
 
 @pytest.mark.parametrize("kind", ["timer", "missing-directory", "watcher-error"])
-def test_background_failure_recording_is_off_loop(tmp_path, monkeypatch, kind, io_workers):
+def test_background_failure_recording_is_off_loop(
+    tmp_path, monkeypatch, kind, io_workers, event_writer
+):
     activity_store.init(tmp_path / "activity.db")
     activity.install_log_handler()
 
     async def run():
-        held = HeldIO(activity_store.append)
-        monkeypatch.setattr(activity_store, "append", held)
+        held = HeldSQL(monkeypatch)
 
         def broken():
             raise OSError("background failure")
@@ -211,13 +235,19 @@ def test_background_failure_recording_is_off_loop(tmp_path, monkeypatch, kind, i
         if kind == "timer":
             task = asyncio.create_task(
                 periodic.run_periodically(
-                    timedelta(milliseconds=1), broken, name="test", stop_event=stop, io=io_workers
+                    timedelta(milliseconds=1),
+                    broken,
+                    name="test",
+                    stop_event=stop,
+                    events=event_writer,
                 )
             )
         else:
             path = tmp_path / "missing" if kind == "missing-directory" else tmp_path
             task = asyncio.create_task(
-                dir_watcher.watch_music_dir(path, lambda paths: None, io=io_workers)
+                dir_watcher.watch_music_dir(
+                    path, lambda paths: None, io=io_workers, events=event_writer
+                )
             )
         try:
             await held.reached()
@@ -269,8 +299,7 @@ def test_artist_refresh_error_recording_leaves_health_responsive(cfg, monkeypatc
     monkeypatch.setattr(web_main, "_shared_artist_read", AsyncMock(side_effect=error))
 
     async def run():
-        held = HeldIO(activity_store.append)
-        monkeypatch.setattr(activity_store, "append", held)
+        held = HeldSQL(monkeypatch)
         request = Request({"type": "http", "app": app})
         with activity_store.action() as action:
             checking = asyncio.create_task(web_main._check_artist(request, "artist"))
@@ -301,8 +330,7 @@ def test_accepted_artist_failure_records_off_loop_before_shutdown(tmp_path, monk
 
     async def run():
         work = ArtistWork()
-        held = HeldIO(activity_store.append)
-        monkeypatch.setattr(activity_store, "append", held)
+        held = HeldSQL(monkeypatch)
 
         def broken():
             raise ValueError("write failed")

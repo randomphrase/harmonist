@@ -2419,7 +2419,7 @@ def _engaged_timers(cfg, monkeypatch):
 
     actions: dict[str, object] = {}
 
-    async def _record(interval, action, *, name, io, stop_event=None, on_schedule=None):
+    async def _record(interval, action, *, name, events, stop_event=None, on_schedule=None):
         actions[name] = action
         actions[f"{name} cadence"] = interval
         actions[f"{name} schedule"] = on_schedule
@@ -3012,7 +3012,7 @@ def test_taking_the_update_clears_the_ignore(engaged, monkeypatch, loop_jobs):
     # The re-tag path asks the Cover Art Archive, which a test must not.
     monkeypatch.setattr("harmonist.cover_art.front_image", lambda *a, **kw: None)
     client, runner = engage()
-    loop_jobs(runner.jobs)
+    loop_jobs(runner.jobs, client=client)
     album_id = _flagged(runner).id
     client.get(f"/library/{album_id}/compare")
     client.post(f"/library/{album_id}/ignore-update", data={"ignore": "true"})

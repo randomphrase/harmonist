@@ -907,7 +907,9 @@ class ScanRunner:
             except background.Stopped:
                 return  # Application shutdown cancelled obsolete scan preparation.
             except Exception as e:  # never let the task die silently
-                await io.run(partial(log.error, "library scan failed", exc_info=e))
+                await activity.log_async(
+                    self.jobs.store.events, partial(log.error, "library scan failed", exc_info=e)
+                )
                 self._status.state = "idle"
                 self._status.last_error = str(e)
                 if not full_scan:
@@ -1015,14 +1017,18 @@ class ScanRunner:
             if changed:
                 self._scan_seq += 1
 
-        def record_publication() -> None:
-            # Diagnostics and callbacks can record Activity too. Keep the whole
-            # recording boundary on the scan worker, after releasing the lock.
-            artist_nfo.report_failures(failures)
-            self._report_rebuilt(rebuilt)
-            self._announce_discoveries(results)
+        await activity.log_async(
+            self.jobs.store.events, partial(artist_nfo.report_failures, failures)
+        )
 
-        await io.run(record_publication)
+        def notify_rebuilt() -> None:
+            # Callbacks may do file work. Keep their explicit worker boundary,
+            # with a completion bridge for any records they produce.
+            with background.using(self.jobs):
+                self._report_rebuilt(rebuilt)
+
+        await io.run(notify_rebuilt)
+        await self._announce_discoveries(results)
         status.albums_found = len(results)
         status.artists_found = artists.library_count(results, inventory)
         first = not self._completed_once
@@ -1057,11 +1063,12 @@ class ScanRunner:
             try:
                 self._on_first_complete()
             except Exception as error:
-                await io.run(
-                    partial(log.error, "on-first-scan-complete callback failed", exc_info=error)
+                await activity.log_async(
+                    self.jobs.store.events,
+                    partial(log.error, "on-first-scan-complete callback failed", exc_info=error),
                 )
 
-    def _announce_discoveries(self, albums: list[Album]) -> None:
+    async def _announce_discoveries(self, albums: list[Album]) -> None:
         """Record albums Harmonist has never touched before (#107).
 
         ONE activity entry per scan, with an audit row per album inside its action
@@ -1095,7 +1102,7 @@ class ScanRunner:
             # (#116). This leaves the record doing only the job it exists for:
             # the adopted album nothing else can account for.
             candidates = [a for a in albums if a.sidecar is None]
-            known = activity_store.already_discovered([a.id for a in candidates])
+            known = await self.jobs.store.already_discovered([a.id for a in candidates])
             fresh = [a for a in candidates if a.id not in known]
             if not fresh:
                 return
@@ -1103,21 +1110,30 @@ class ScanRunner:
                 if len(fresh) == 1:
                     # One album: name it in the album column, as every other
                     # line about one album does, rather than counting it (#672).
-                    activity.info(
-                        "Started tracking", album_id=fresh[0].id, album_label=fresh[0].label
+                    await activity.record_async(
+                        self.jobs.store.events,
+                        "Started tracking",
+                        album_id=fresh[0].id,
+                        album_label=fresh[0].label,
                     )
                 else:
-                    activity.info(f"Started tracking {len(fresh)} albums")
+                    await activity.record_async(
+                        self.jobs.store.events, f"Started tracking {len(fresh)} albums"
+                    )
                 for a in fresh:
                     # `album` (the path) rather than only the id, so the row still
                     # names which album it was about if that album is later moved
                     # and re-identified.
-                    audit.record(
+                    await audit.record_async(
+                        self.jobs.store.events,
                         activity_store.DISCOVERY_EVENT,
                         album_id=a.id,
                         album=a.path,
                         state=a.state,
                         tracks=a.track_count,
                     )
-        except Exception:
-            log.exception("could not record newly-discovered albums")
+        except Exception as error:
+            await activity.log_async(
+                self.jobs.store.events,
+                partial(log.error, "could not record newly-discovered albums", exc_info=error),
+            )

@@ -87,7 +87,8 @@ def client(cfg, loop_jobs, bridge_mb_stubs):
     cfg.paths.music_dir.mkdir(parents=True, exist_ok=True)
     cfg.paths.config_dir.mkdir(parents=True, exist_ok=True)
     app = create_app(cfg)
-    loop_jobs(app.state.scan_runner.jobs)
+    browser = TestClient(app, headers={"HX-Request": "true"})
+    loop_jobs(app.state.scan_runner.jobs, client=browser)
     jobs = app.state.scan_runner.jobs
     bridge_mb_stubs(jobs)
     archive = StubArchive(jobs)
@@ -96,7 +97,7 @@ def client(cfg, loop_jobs, bridge_mb_stubs):
     # methods — every real call in the app comes from HTMX, which sets
     # this. TestClient doesn't, so we inject it as a default header for
     # the whole client. See harmonist.web.security.CSRFMiddleware.
-    yield TestClient(app, headers={"HX-Request": "true"})
+    yield browser
     # Shutdown tests may already have closed the owner's loop. The stub never
     # opens HTTP connections, so its unused client can close on this loop.
     asyncio.run(archive.close())

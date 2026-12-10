@@ -125,7 +125,7 @@ def file_write(request, monkeypatch, loop_jobs):
         read = activity_store.ignored_artist_updates
         table = "artist_ignores"
         identity = DAVE
-    jobs = loop_jobs(browser.app.state.scan_runner.jobs)
+    jobs = loop_jobs(browser.app.state.scan_runner.jobs, client=browser)
     browser.app.state.musicbrainz = jobs.musicbrainz
     return SimpleNamespace(apply=apply, read=read, table=table, identity=identity, jobs=jobs)
 

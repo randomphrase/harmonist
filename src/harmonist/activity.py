@@ -12,11 +12,13 @@ worker threads.
 
 from __future__ import annotations
 
+import contextvars
 import logging
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from datetime import datetime
 
-from . import activity_store
+from . import activity_store, event_store
 from .activity_store import Level, Source
 
 
@@ -60,6 +62,57 @@ _LOG_LEVELS = {
 }
 
 
+async def record_async(
+    store: event_store.Events,
+    message: str,
+    level: Level = Level.INFO,
+    *,
+    album_id: str | None = None,
+    album_label: str | None = None,
+    artist_id: str | None = None,
+    artist_label: str | None = None,
+) -> None:
+    """Await durable Activity recording without occupying a file worker."""
+    message = (message or "").strip()
+    if not message:
+        return
+    event = activity_store.EventWrite(
+        message, level, Source.ACTIVITY, album_id, album_label, artist_id, artist_label
+    )
+    # Emit before awaiting: cancellation after SQL acceptance must not lose the
+    # server-log copy. The store still owns the accepted database write.
+    log.log(_LOG_LEVELS.get(level, logging.INFO), "%s", message, extra={"_activity": True})
+    await store.append(event)
+
+
+@dataclass
+class _LogCapture:
+    events: list[activity_store.EventWrite] = field(default_factory=list)
+
+
+_capture: contextvars.ContextVar[_LogCapture | None] = contextvars.ContextVar(
+    "activity_log_capture", default=None
+)
+
+
+async def log_async[T](store: event_store.Events, emit: Callable[[], T]) -> T:
+    """Format Activity/log messages synchronously, then await their recording.
+
+    The synchronous logging API cannot await. Capture only this call's mirror,
+    preserving logger/handler filters, formatting and exception information;
+    restore normal logging before awaiting existing bounded database admission.
+    The callback only formats Activity/log output: never a file mutation, audit
+    intent or general workflow. All its records are owned as one accepted batch.
+    """
+    capture = _LogCapture()
+    token = _capture.set(capture)
+    try:
+        return emit()
+    finally:
+        _capture.reset(token)
+        await store.append_many(capture.events)
+
+
 def record(
     message: str,
     level: Level = Level.INFO,
@@ -78,15 +131,22 @@ def record(
     message = (message or "").strip()
     if not message:
         return
-    activity_store.append(
-        message=message,
-        level=level,
-        source=Source.ACTIVITY,
-        album_id=album_id,
-        album_label=album_label,
-        artist_id=artist_id,
-        artist_label=artist_label,
-    )
+    if (capture := _capture.get()) is not None:
+        capture.events.append(
+            activity_store.EventWrite(
+                message, level, Source.ACTIVITY, album_id, album_label, artist_id, artist_label
+            )
+        )
+    else:
+        activity_store.append(
+            message=message,
+            level=level,
+            source=Source.ACTIVITY,
+            album_id=album_id,
+            album_label=album_label,
+            artist_id=artist_id,
+            artist_label=artist_label,
+        )
     # Mirror to the log. The `_activity` flag stops _ActivityLogHandler from
     # re-recording it (which would feed back into this function — a loop).
     log.log(_LOG_LEVELS.get(level, logging.INFO), "%s", message, extra={"_activity": True})
@@ -169,6 +229,16 @@ def _album_ref(rec: logging.LogRecord) -> tuple[str | None, str | None]:
 class _ActivityLogHandler(logging.Handler):
     """Mirror harmonist log records (WARNING+) into the activity feed so
     background failures (sync errors, skipped albums, …) are visible."""
+
+    def handle(self, rec: logging.LogRecord) -> bool:
+        if _capture.get() is not None:
+            # A captured mirror performs no SQL and has no shared mutable state.
+            # Do not wait for a synchronous writer holding this handler's lock.
+            filtered = self.filter(rec)
+            if filtered:
+                self.emit(filtered if isinstance(filtered, logging.LogRecord) else rec)
+            return bool(filtered)
+        return super().handle(rec)
 
     def filter(self, rec: logging.LogRecord) -> bool | logging.LogRecord:
         # Filter before Handler.handle takes the I/O lock. Even a log-only

@@ -151,7 +151,7 @@ def upc_library(tmp_path, loop_jobs, bridge_mb_stubs):
     activity_store.init(tmp_path / "activity.db")
     download(cfg.paths.music_dir)
     client = TestClient(create_app(cfg), headers={"HX-Request": "true"})
-    loop_jobs(client.app.state.scan_runner.jobs)
+    loop_jobs(client.app.state.scan_runner.jobs, client=client)
     bridge_mb_stubs(client.app.state.scan_runner.jobs)
     remember(release(("CD",)))
     return client, cfg.paths.music_dir
