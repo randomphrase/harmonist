@@ -150,7 +150,19 @@ The trim applies to the bullets. Detail is not deleted, it is *relocated* — to
 the issue and to the commit that made the change, both of which are already
 linked from the bullet and neither of which has a length limit.
 
-## 5. `make check`
+## 5. `make check`, and the way back
+
+If `_MIGRATIONS` grew since the last tag, check that the previous release still
+opens a database this one has used, with the previous release's own code
+(`schema-migration` skill, section 6):
+
+```
+git diff vPREV..main -- src/harmonist/activity_store.py
+```
+
+Where it can't, the release notes say so, and what it costs to go back. Never
+write "you can go back to the previous version" without having done it: 1.36.0's
+draft notes did, and going back would have lost the user's history (#1178).
 
 ## 6. The release commit
 
@@ -266,6 +278,8 @@ Confirm from the workflow run, not the registry: reading published tags via
       caveats left to the issue and the commit
 - [ ] any theme survives "what does this say that the bullets don't?" — if
       none does, the release notes are the bullets alone
+- [ ] if the schema changed, the previous release's code has opened a database
+      this one has used, or the notes say that it can't
 - [ ] `pyproject.toml` bumped, `make check` green
 - [ ] `Release X.Y.Z` commit, GPG-signed tag verified locally
 - [ ] commit pushed, then tag
