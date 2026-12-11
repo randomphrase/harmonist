@@ -584,6 +584,107 @@ def test_an_unconfirmable_lookalike_is_not_asked_about_twice(tmp_path, monkeypat
     assert len(s._pending_this_run) == 1
 
 
+@pytest.mark.parametrize("change", ["rematch", "new-copy"])
+def test_async_sync_defers_unprepared_cross_listing_and_retries_next_run(
+    tmp_path, monkeypatch, change
+):
+    """A changed candidate cannot borrow an older MBID's evidence (#1170)."""
+    from harmonist import mb_lookup, pending_downloads
+
+    activity_store.init(tmp_path / "activity.db")
+    owned = tmp_path / "owned"
+    owned.mkdir()
+    original = Sidecar(store_url="https://label.bandcamp.com/album/home", mb_release_id="old")
+    sc.write(owned, original)
+    item = _gathering_purchase()
+    purchase_url = construct_bandcamp_url(item)
+    requested = []
+    downloaded: list[int] = []
+    checkpoints = []
+
+    def make_syncer():
+        syncer = _home_syncer(tmp_path, monkeypatch, downloaded=downloaded)
+        syncer.bandcamp.purchases = [item]
+        syncer.bandcamp.collection_items = [item]
+        syncer.local_media.media_dir = None
+        syncer.show_id_file_warning = False
+        syncer.notify = lambda: None
+        monkeypatch.setattr(syncer, "_select_items_to_sync", lambda: [item])
+        monkeypatch.setattr(syncer, "_log_sync_error_summary", lambda: None)
+        return syncer
+
+    monkeypatch.setattr(
+        bandcamp_hook._BCSyncer,
+        "_save_collection_checkpoint",
+        lambda self: checkpoints.append(self.bandcamp.collection_items[0].item_id),
+    )
+
+    async def run():
+        jobs = background.Jobs()
+        jobs.attach_loop()
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def fetch_urls(mbid):
+            requested.append(mbid)
+            if mbid == "old":
+                entered.set()
+                await asyncio.wait_for(release.wait(), 5)
+                return []
+            return [purchase_url]
+
+        monkeypatch.setattr(mb_lookup, "fetch_release_urls_async", fetch_urls)
+        changed = owned if change == "rematch" else tmp_path / "new copy"
+        replacement = Sidecar(
+            store_url="https://artist.bandcamp.com/album/home", mb_release_id="new"
+        )
+        task = None
+        try:
+            with background.using(jobs), album_writes.using(jobs.writes):
+                first = make_syncer()
+                task = asyncio.create_task(first.run_async(jobs))
+                await asyncio.wait_for(entered.wait(), 5)
+
+                def publish_change():
+                    changed.mkdir(exist_ok=True)
+                    sc.write(changed, replacement)
+
+                await jobs.io.run(publish_change)
+                release.set()
+                await asyncio.wait_for(task, 5)
+                assert first._unfinished == {item.item_id}
+                assert requested == ["old"], "a moving library must not grow this run's budget"
+                assert downloaded == ignored == checkpoints == []
+                assert pending_downloads.all_pending() == []
+                assert await jobs.io.run(lambda: sc.read(changed)) == replacement
+
+                # The held checkpoint permits the next run to prepare the new
+                # identity and link it, then a repeat is a no-op.
+                second = make_syncer()
+                await asyncio.wait_for(second.run_async(jobs), 5)
+                linked = await jobs.io.run(lambda: sc.read(changed))
+                assert linked.bandcamp.item_id == item.item_id
+                assert linked.mb_release_id == "new"
+                assert second._unfinished == set()
+                assert requested == ["old", "new"]
+                assert ignored == checkpoints == [item.item_id]
+                assert downloaded == []
+                events = await jobs.store.album_history("new")
+                third = make_syncer()
+                third.ignores.is_ignored = lambda purchase: purchase.item_id in ignored
+                await asyncio.wait_for(third.run_async(jobs), 5)
+                assert await jobs.io.run(lambda: sc.read(changed)) == linked
+                assert await jobs.store.album_history("new") == events
+                assert requested == ["old", "new"]
+                assert ignored == [item.item_id]
+        finally:
+            release.set()
+            if task is not None:
+                await asyncio.gather(task, return_exceptions=True)
+            await jobs.close()
+
+    asyncio.run(run())
+
+
 def test_link_only_does_not_advance_checkpoint(monkeypatch):
     """A link-only sync downloads nothing, so it must NOT write bandcampsync's
     collection checkpoint — else the next full sync starts past purchases it only

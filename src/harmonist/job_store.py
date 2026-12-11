@@ -7,7 +7,8 @@ another cursor. Single-statement writes use the store's existing autocommit mode
 Provider-cache failures can fall back to a live request. Ignore bookmarks are
 user decisions: failed reads and writes raise so callers cannot silently lose them.
 Passive provider operations share through publication; their HTTP policy stays
-with the caller. Shutdown cancels those reads before draining accepted SQL.
+with the caller. Shutdown cancels reads needed only by passive callers; evidence
+needed by accepted album completions stays owned until those completions drain.
 """
 
 from __future__ import annotations

@@ -815,7 +815,12 @@ async def sweep(
         await observe_async(mbid, archive.jobs, completing=True)
         _failures.succeeded()
         checked += 1
-        found.extend(_found([a for a in groups[mbid] if current(a) is not None], routing, before))
+        # A failed provenance read returns a degraded snapshot without warming
+        # the cache. Supply that answer to planning instead of reading SQL here.
+        with derived.using(await derived.originals_async(archive.jobs.store)):
+            found.extend(
+                _found([a for a in groups[mbid] if current(a) is not None], routing, before)
+            )
 
     def record() -> None:
         if _routing() == routing and _policy() == policy:

@@ -118,12 +118,16 @@ their own requests. Complete artwork checks also remain separate because their
 fallbacks, validators and image-download thresholds describe different work.
 
 A reader leaving does not cancel a shared fetch, even when it was the last
-reader: the answer still refreshes the cache. Shutdown cancels unfinished reads
-and drains any cache write already accepted by SQLite. Failures are observed
-even when every reader has left, and the next request may try again. Shared
-release payloads are copied for each reader, so annotating one comparison
-cannot change another. A demo reset separates in-flight operations and rejects
-an old observation again at the database write boundary.
+reader: the answer still refreshes the cache. Shutdown cancels reads needed only
+by passive callers and drains any cache write already accepted by SQLite. An
+accepted album completion retains the shared evidence it needs, even when a
+passive reader started the fetch, so sharing saves a request without weakening
+the promise to finish that album. It may also need another lookup while shutdown
+drains it; provider storage remains available until those completions finish.
+Failures are observed even when every reader has left, and the next request may
+try again. Shared release payloads are copied for each reader, so annotating one
+comparison cannot change another. A demo reset separates in-flight operations
+and rejects an old observation again at the database write boundary.
 
 **The cache key includes what was asked for.** The same release fetched with
 different parts included is a different payload, and serving one to a caller

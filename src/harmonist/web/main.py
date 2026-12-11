@@ -9962,7 +9962,7 @@ def _register_routes(app: FastAPI) -> None:
                 level=Level.WARNING,
                 tasks_changed=False,
                 album=album,
-                extra_triggers=await jobs.local_io.run(partial(_retagged_trigger, album)),
+                extra_triggers=await jobs.io.run(partial(_retagged_trigger, album)),
             )
         except mb_lookup.ReleaseGoneError:
             # Not a failure to report as one: MusicBrainz has deleted the release
@@ -12969,15 +12969,19 @@ async def _flash_response_async(
     record_activity: bool = True,
     oob: str = "",
 ) -> HTMLResponse:
-    """Await the action's Activity record, with file identity reads kept local."""
+    """Read the completed identity on file capacity, then record and render it.
+
+    A display-only response needs the label already in memory. Reading a
+    sidecar for it would couple local status work to the music filesystem.
+    """
     jobs: background.Jobs = request.app.state.scan_runner.jobs
+    album_label = album.label if album is not None else None
+    artist_id, artist_label = artist if artist is not None else (None, None)
     if record_activity:
+        io = jobs.write_io if album_writes.executing() else jobs.io
         album_id, album_label = (
-            (None, None)
-            if album is None
-            else await jobs.local_io.run(partial(_live_album_ref, album))
+            (None, None) if album is None else await io.run(partial(_live_album_ref, album))
         )
-        artist_id, artist_label = artist if artist is not None else (None, None)
         await activity.record_async(
             jobs.store.events,
             verb if not details else f"{verb} — {details}",
@@ -12987,20 +12991,15 @@ async def _flash_response_async(
             artist_id=artist_id,
             artist_label=artist_label,
         )
-    return await jobs.local_io.run(
-        partial(
-            _flash_response,
-            verb,
-            details,
-            level=level,
-            tasks_changed=tasks_changed,
-            status_code=status_code,
-            extra_triggers=extra_triggers,
-            album=album,
-            artist=artist,
-            record_activity=False,
-            oob=oob,
-        )
+    return _render_flash_response(
+        verb,
+        details,
+        level=level,
+        tasks_changed=tasks_changed,
+        status_code=status_code,
+        extra_triggers=extra_triggers,
+        label=album_label or artist_label,
+        oob=oob,
     )
 
 
@@ -13042,18 +13041,20 @@ def _flash_response(
 
     Pass `album` whenever the action concerns one album, so the entry joins that
     album's history (#33) and the feed can link + name it (#65). The album's id
-    is re-derived from disk here — see `_live_album_ref` for why the caller's
-    `album.id` is not safe to record. `artist` does the same for an artist page,
-    as its key and name once the action is over (#981).
+    is re-derived from disk before recording — see `_live_album_ref` for why
+    the caller's `album.id` is not safe to record. With `record_activity=False`,
+    this only renders the label already held in memory. `artist` does the same
+    for an artist page, as its key and name once the action is over (#981).
     """
     message = verb if not details else f"{verb} — {details}"
-    album_id, album_label = (None, None) if album is None else _live_album_ref(album)
+    album_label = album.label if album is not None else None
     artist_id, artist_label = artist if artist is not None else (None, None)
     # Every action outcome is also an activity-log entry (the Activity tab).
     # `record_activity=False` is for the rare case where a background worker
     # writes the authoritative entry itself — starting a sync, where only the
     # runner knows link-only vs full — and this would just duplicate it (#101).
     if record_activity:
+        album_id, album_label = (None, None) if album is None else _live_album_ref(album)
         activity.record(
             message,
             level,
@@ -13062,6 +13063,31 @@ def _flash_response(
             artist_id=artist_id,
             artist_label=artist_label,
         )
+    return _render_flash_response(
+        verb,
+        details,
+        level=level,
+        tasks_changed=tasks_changed,
+        status_code=status_code,
+        extra_triggers=extra_triggers,
+        label=album_label or artist_label,
+        oob=oob,
+    )
+
+
+def _render_flash_response(
+    verb: str,
+    details: str | None,
+    *,
+    level: Level,
+    tasks_changed: bool,
+    status_code: int,
+    extra_triggers: dict[str, Any] | None,
+    label: str | None,
+    oob: str,
+) -> HTMLResponse:
+    """Render the prepared outcome without filesystem or database access."""
+    message = verb if not details else f"{verb} — {details}"
     triggers: dict[str, Any] = {
         "harmonist-status": {
             "verb": verb,
@@ -13073,7 +13099,7 @@ def _flash_response(
             # inline it. Baking it into details would double it up in the feed —
             # the #65 mistake — and dropping it left the bar saying just "Tagged".
             # An artist's name takes the same place: the bar only names things.
-            "album": album_label or artist_label,
+            "album": label,
         }
     }
     if tasks_changed:

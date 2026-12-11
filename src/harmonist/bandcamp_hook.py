@@ -51,6 +51,10 @@ from .url_recovery import store_host
 log = logging.getLogger(__name__)
 
 
+class _CrossListingChangedError(Exception):
+    """A live candidate needs evidence absent from this item's prepared read."""
+
+
 class _SkippedSidecars:
     """Counts sidecars a library pass couldn't read, and says so in the log.
 
@@ -936,6 +940,13 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
             if self._prepared_urls is None:
                 known = mb_cache.fetch_release_urls(copy.mb_release_id)
             else:
+                if copy.mb_release_id not in self._prepared_urls:
+                    # A scan or rematch overtook the awaited URL preparation.
+                    # Defer this purchase without guessing, downloading, or
+                    # expanding the request budget around a moving library.
+                    raise _CrossListingChangedError(
+                        "library changed while checking cross-listings; retry on the next sync"
+                    )
                 answer = self._prepared_urls[copy.mb_release_id]
                 if isinstance(answer, mb_lookup.MBError):
                     raise answer
@@ -957,7 +968,7 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
         with album_writes.using(self._write_owner):
             try:
                 return self._sync_purchase(item, encoding)
-            except album_writes.Busy as error:
+            except (album_writes.Busy, _CrossListingChangedError) as error:
                 self._unfinished.add(_item_id(item))
                 log.info("Deferring purchase %s: %s", _item_id(item), error)
                 return False

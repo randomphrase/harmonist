@@ -154,7 +154,10 @@ async def fetch_release_async(
     if age <= FRESH:
         return await fetch()
     answer = await store.refreshes.run(
-        (mbid, inc, age, generation), fetch, quiet=(mb_lookup.ReleaseGoneError,)
+        (mbid, inc, age, generation),
+        fetch,
+        quiet=(mb_lookup.ReleaseGoneError,),
+        completing=album_writes.executing(),
     )
     # Each reader can annotate its own comparison without changing another's.
     return deepcopy(answer)
@@ -313,7 +316,11 @@ async def fetch_release_urls_async(
 
     if age <= FRESH:
         return _urls_of(await fetch())
-    return _urls_of(await store.refreshes.run((mbid, inc, age, generation), fetch))
+    return _urls_of(
+        await store.refreshes.run(
+            (mbid, inc, age, generation), fetch, completing=album_writes.executing()
+        )
+    )
 
 
 def stored_release_urls(mbid: str) -> list[str]:
