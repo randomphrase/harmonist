@@ -141,6 +141,11 @@ single source of the version:
 version = "X.Y.Z"
 ```
 
+Then run `uv lock`. `uv.lock` records Harmonist's own version too, and CI and the
+Dockerfile both install with `--locked`, so a bump without it fails the checks
+and the image build on the tag. The lock's diff should be that one line; anything
+more is a dependency change that doesn't belong in a release commit.
+
 The trim applies to the bullets. Detail is not deleted, it is *relocated* — to
 the issue and to the commit that made the change, both of which are already
 linked from the bullet and neither of which has a length limit.
@@ -150,7 +155,7 @@ linked from the bullet and neither of which has a length limit.
 ## 6. The release commit
 
 Subject is exactly `Release X.Y.Z`. Stage explicit paths — `CHANGELOG.md`,
-`pyproject.toml`, and any docs from step 2.
+`pyproject.toml`, `uv.lock`, and any docs from step 2.
 
 The body is not a summary of the changelog; it's the part the changelog can't
 carry — which on a quiet release is just the first two lines below. `git show
