@@ -178,10 +178,11 @@ def test_clear_empties_the_store():
     assert activity_store.recent() == []
 
 
-def _user_version(db) -> int:
+def _applied(db) -> int:
+    """How many migrations the file has had."""
     conn = sqlite3.connect(db, isolation_level=None)
     try:
-        (v,) = conn.execute("PRAGMA user_version").fetchone()
+        (v,) = conn.execute("SELECT applied FROM schema_version").fetchone()
         return int(v)
     finally:
         conn.close()
@@ -192,7 +193,7 @@ def test_fresh_db_is_migrated_to_current_schema_version(tmp_path):
     activity_store.init(db)
     activity_store.append(message="x", level=Level.INFO, source=Source.ACTIVITY)
     assert activity_store.SCHEMA_VERSION >= 1
-    assert _user_version(db) == activity_store.SCHEMA_VERSION
+    assert _applied(db) == activity_store.SCHEMA_VERSION
 
 
 def test_migrates_a_v1_database_in_place_keeping_its_rows(tmp_path):
@@ -222,7 +223,7 @@ def test_migrates_a_v1_database_in_place_keeping_its_rows(tmp_path):
 
     activity_store.init(db)  # should migrate 1 -> current
 
-    assert _user_version(db) == activity_store.SCHEMA_VERSION
+    assert _applied(db) == activity_store.SCHEMA_VERSION
     events = activity_store.recent()
     assert [e.message for e in events] == ["written by v1"]
     assert events[0].album_id is None  # the new column defaults to NULL
@@ -253,7 +254,7 @@ def test_migrates_a_v2_database_in_place_keeping_its_rows(tmp_path):
 
     activity_store.init(db)  # should migrate 2 -> current
 
-    assert _user_version(db) == activity_store.SCHEMA_VERSION
+    assert _applied(db) == activity_store.SCHEMA_VERSION
     events = activity_store.recent()
     assert [e.message for e in events] == ["written by v2"]
     assert events[0].album_id == "rel-old"  # pre-existing data intact
@@ -270,11 +271,11 @@ def test_reopening_a_current_db_applies_nothing(tmp_path):
     db = tmp_path / "current.db"
     activity_store.init(db)
     activity.info("first run", album_id="rel-1", album_label="A — B")
-    before = _user_version(db)
+    before = _applied(db)
 
     activity_store.init(db)  # second open, same file
 
-    assert _user_version(db) == before == activity_store.SCHEMA_VERSION
+    assert _applied(db) == before == activity_store.SCHEMA_VERSION
     events = activity_store.recent()
     assert [e.message for e in events] == ["first run"]
     assert events[0].album_label == "A — B"
@@ -366,7 +367,7 @@ def test_migrates_a_v3_database_in_place_keeping_its_rows(tmp_path):
 
     activity_store.init(db)
 
-    assert _user_version(db) == activity_store.SCHEMA_VERSION
+    assert _applied(db) == activity_store.SCHEMA_VERSION
     assert [e.message for e in activity_store.recent()] == ["written by v3"]
     assert activity_store.resolve_alias("rel-old") is None  # no aliases yet
     # ...and the upgraded DB accepts them.
@@ -491,7 +492,7 @@ def test_migrates_a_v4_database_in_place_keeping_its_rows(tmp_path):
 
     activity_store.init(db)
 
-    assert _user_version(db) == activity_store.SCHEMA_VERSION
+    assert _applied(db) == activity_store.SCHEMA_VERSION
     events = activity_store.recent()
     assert [e.message for e in events] == ["written by v4"]
     assert events[0].album_id == "rel-old"  # pre-existing data intact
@@ -516,7 +517,7 @@ def test_migrates_a_v5_database_in_place_keeping_its_rows(tmp_path):
 
     activity_store.init(db)
 
-    assert _user_version(db) == activity_store.SCHEMA_VERSION
+    assert _applied(db) == activity_store.SCHEMA_VERSION
     events = activity_store.recent()
     assert [e.message for e in events] == ["tag.track file=01.flac"]
     assert events[0].album_id == "rel-old"  # pre-existing data intact
@@ -597,7 +598,7 @@ def test_a_database_left_by_a_failed_migration_still_upgrades_later(tmp_path, mo
 
     # The real migrations, as a later build would apply them.
     activity_store.init(db)
-    assert _user_version(db) == activity_store.SCHEMA_VERSION
+    assert _applied(db) == activity_store.SCHEMA_VERSION
     assert [e.message for e in activity_store.recent()] == ["survives a bad build"]
 
 
@@ -923,7 +924,7 @@ def test_migrates_a_v6_database_in_place_keeping_its_rows(tmp_path):
 
     activity_store.init(db)  # should migrate 6 -> current
 
-    assert _user_version(db) == activity_store.SCHEMA_VERSION
+    assert _applied(db) == activity_store.SCHEMA_VERSION
     events = activity_store.recent()
     assert [e.message for e in events] == ["written by v6"]
     assert events[0].album_id == "rel-old"  # pre-existing data intact
@@ -1082,7 +1083,7 @@ def test_migrates_a_v7_database_in_place_keeping_its_rows(tmp_path):
 
     activity_store.init(db)
 
-    assert _user_version(db) == activity_store.SCHEMA_VERSION
+    assert _applied(db) == activity_store.SCHEMA_VERSION
     events = activity_store.recent()
     assert [e.message for e in events] == ["written by v7"]  # pre-existing data intact
     assert activity_store.cached_release("rel-old", "media") is not None
@@ -1110,7 +1111,7 @@ def test_migrates_a_v8_database_in_place_keeping_its_rows(tmp_path):
 
     activity_store.init(db)
 
-    assert _user_version(db) == activity_store.SCHEMA_VERSION
+    assert _applied(db) == activity_store.SCHEMA_VERSION
     assert [e.message for e in activity_store.recent()] == ["written by v8"]
     # …and the new table is usable, having not existed a moment ago.
     assert activity_store.cached_cover_art("rel-1") is None
@@ -1205,7 +1206,7 @@ def test_migrates_a_v9_database_in_place_keeping_its_answers(tmp_path):
 
     activity_store.init(db)
 
-    assert _user_version(db) == activity_store.SCHEMA_VERSION
+    assert _applied(db) == activity_store.SCHEMA_VERSION
     got = activity_store.cached_cover_art("rel-old")
     assert got is not None
     assert (got.width, got.etag) == (500, '"e"')
@@ -1327,7 +1328,7 @@ def test_migrates_a_v10_database_in_place_keeping_its_answers(tmp_path):
 
     activity_store.init(db)
 
-    assert _user_version(db) == activity_store.SCHEMA_VERSION
+    assert _applied(db) == activity_store.SCHEMA_VERSION
     got = activity_store.cached_cover_art("rel-old")
     assert got is not None
     assert (got.image_url, got.width, got.source) == ("http://x/1.jpg", 500, "release")
@@ -1371,7 +1372,7 @@ def test_migrates_a_v11_database_in_place_keeping_its_answers(tmp_path):
 
     activity_store.init(db)
 
-    assert _user_version(db) == activity_store.SCHEMA_VERSION
+    assert _applied(db) == activity_store.SCHEMA_VERSION
     got = activity_store.cached_cover_art("rel-old")
     assert got is not None and got.digest == "d1"
     assert activity_store.derived_images() == {}
@@ -1420,7 +1421,7 @@ def test_migrates_a_v12_database_in_place_keeping_its_rows(tmp_path):
 
     activity_store.init(db)
 
-    assert _user_version(db) == activity_store.SCHEMA_VERSION
+    assert _applied(db) == activity_store.SCHEMA_VERSION
     (event,) = activity_store.recent()
     assert (event.message, event.album_id) == ("written by v12", "rel-old")
     assert (event.artist_id, event.artist_label) == (None, None)
@@ -1485,7 +1486,7 @@ def test_migrates_a_v13_database_in_place_keeping_its_nfo_writes(tmp_path):
 
     activity_store.init(db)
 
-    assert _user_version(db) == activity_store.SCHEMA_VERSION
+    assert _applied(db) == activity_store.SCHEMA_VERSION
     detail = activity_store.nfo_changes_for([7])[7]
     assert (detail.file, detail.changes, detail.sources) == (
         "Carol/artist.nfo",
@@ -1533,7 +1534,7 @@ def test_migrates_a_v14_database_in_place_with_no_artists_stored(tmp_path):
 
     activity_store.init(db)
 
-    assert _user_version(db) == activity_store.SCHEMA_VERSION
+    assert _applied(db) == activity_store.SCHEMA_VERSION
     assert [e.message for e in activity_store.artist_history("art-1")] == ["written by v14"]
     assert activity_store.cached_artist("art-1") is None
     activity_store.store_artist("art-1", {"id": "art-1", "name": "Carol"})
@@ -1568,7 +1569,7 @@ def test_migrates_a_v15_database_in_place_keeping_its_nfo_writes_and_artists(tmp
 
     activity_store.init(db)
 
-    assert _user_version(db) == activity_store.SCHEMA_VERSION
+    assert _applied(db) == activity_store.SCHEMA_VERSION
     record = activity_store.nfo_changes_for([event])[event]
     assert record.changes == {"name": [None, "Carol"]}
     assert record.picture is None
@@ -1711,7 +1712,7 @@ def test_migrates_a_v16_database_in_place_with_no_artist_ignores(tmp_path):
 
     activity_store.init(db)
 
-    assert _user_version(db) == activity_store.SCHEMA_VERSION
+    assert _applied(db) == activity_store.SCHEMA_VERSION
     assert activity_store.ignored_updates()["rel-1"].release_version == "v1"
     assert activity_store.cached_artist("art-1") is not None
     assert activity_store.ignored_artist_updates() == {}

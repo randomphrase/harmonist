@@ -6,6 +6,11 @@ versions follow [semantic versioning](https://semver.org).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Going back to 1.35.0 after upgrading keeps your history**, which 1.36.0 made
+  unreadable to it; from 1.36.0, upgrade to this version first (#1178).
+
 ## [1.36.0] - 2026-12-11
 
 ### Added

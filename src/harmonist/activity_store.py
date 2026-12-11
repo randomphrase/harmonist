@@ -27,7 +27,7 @@ import sqlite3
 import threading
 import uuid
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -89,14 +89,14 @@ _database = f"file:/harmonist-{uuid.uuid4().hex}?vfs=memdb"
 # Bumped by each init, for connections that outlive one (#1054).
 _generation = 0
 
-# Forward-only schema migrations, applied via SQLite's built-in `PRAGMA
-# user_version`. Entry i takes the DB from user_version i to i+1. On open, every
-# migration past the DB's current version is applied in order, so an `activity.db`
-# created by an older Harmonist upgrades in place. RULES: never edit or reorder a
-# shipped entry — a schema change is always a NEW appended migration. Keep each
-# migration's statements idempotent-free (they run exactly once, tracked by
-# user_version). This is the responsible, dependency-free equivalent of Rails
-# migrations for a small SQLite store.
+# Forward-only schema migrations. Entry i takes the DB from version i to i+1. On
+# open, every migration the file hasn't had is applied in order, so an
+# `activity.db` created by an older Harmonist upgrades in place. RULES: never edit
+# or reorder a shipped entry — a schema change is always a NEW appended migration,
+# and one that does more than add raises OLDEST_USABLE. Keep each migration's
+# statements idempotent-free (they run exactly once, tracked by `schema_version`).
+# This is the responsible, dependency-free equivalent of Rails migrations for a
+# small SQLite store.
 _MIGRATIONS: tuple[tuple[str, ...], ...] = (
     # 0 -> 1: initial events table (durable activity + audit feed, issue #33).
     (
@@ -484,6 +484,19 @@ _MIGRATIONS: tuple[tuple[str, ...], ...] = (
 
 SCHEMA_VERSION = len(_MIGRATIONS)  # the version this build expects/creates
 
+#: The oldest schema whose build can still use a file at SCHEMA_VERSION (#1178).
+#: It is what `user_version` is set to, since that is the number every release
+#: checks before opening the file, so someone who goes back to an older Harmonist
+#: keeps their history. A migration that only adds things leaves this alone. One
+#: an older build couldn't work with raises it to its own version, and takes the
+#: file away from everyone on those builds; they get the copy `_keep_copy` makes.
+#:
+#: 15 is 1.35.0's schema. Nothing lower would do: a release up to 1.36.0 applies
+#: every migration between `user_version` and its own, so it can only use a file
+#: stamped with exactly its own number. For the same reason 1.36.0 (17) can't
+#: open one, and falls back to memory.
+OLDEST_USABLE = 15
+
 
 # The action currently in scope, if any. A ContextVar rather than a parameter
 # because audit.record() is called from deep inside sidecar.py / bandcamp_hook.py,
@@ -614,26 +627,98 @@ def event_from_row(row: tuple[Any, ...] | sqlite3.Row) -> StoredEvent:
 
 def _migrate(conn: sqlite3.Connection) -> None:
     """Bring `conn` up to SCHEMA_VERSION by applying pending forward migrations.
-    Each step (its DDL + the user_version bump) commits atomically. Refuses a DB
-    newer than this build understands, so a downgrade never writes a schema it
-    can't honour."""
-    (version,) = conn.execute("PRAGMA user_version").fetchone()
-    if version > SCHEMA_VERSION:
+    Each step (its DDL + both version numbers) commits atomically. Refuses a DB
+    this build can't use, so a downgrade never writes a schema it can't honour.
+
+    The file carries two numbers (#1178): how many migrations it has had, in
+    `schema_version`, and the oldest schema whose build can use it, in
+    `user_version`. They part where a migration only adds things."""
+    (stamped,) = conn.execute("PRAGMA user_version").fetchone()
+    if stamped > SCHEMA_VERSION:
         raise RuntimeError(
-            f"activity.db schema is at v{version}, newer than this build supports "
+            f"activity.db needs schema v{stamped}, newer than this build supports "
             f"(v{SCHEMA_VERSION}) — refusing to open it"
         )
-    for target in range(version, SCHEMA_VERSION):
-        conn.execute("BEGIN")
-        try:
+    recorded = _recorded_version(conn)
+    if recorded is None or recorded < stamped:
+        # Last migrated by a release up to 1.36.0, which kept one number, how
+        # many migrations it had applied, and kept it in `user_version`. Such a
+        # release can also have carried on where a later build's upgrade failed,
+        # leaving that build's record behind.
+        applied, usable = stamped, min(stamped, OLDEST_USABLE)
+    else:
+        applied, usable = recorded, stamped
+
+    if 0 < stamped < min(SCHEMA_VERSION, OLDEST_USABLE):
+        _keep_copy(conn, stamped)
+    if (recorded, stamped) != (applied, usable):
+        with _transaction(conn):
+            conn.execute("CREATE TABLE IF NOT EXISTS schema_version (applied INTEGER NOT NULL)")
+            _stamp(conn, applied, usable)
+    for target in range(applied, SCHEMA_VERSION):
+        with _transaction(conn):
             for stmt in _MIGRATIONS[target]:
                 conn.execute(stmt)
-            # PRAGMA can't take a bind param; target+1 is a controlled int.
-            conn.execute(f"PRAGMA user_version = {target + 1}")
-            conn.execute("COMMIT")
-        except Exception:
-            conn.execute("ROLLBACK")
-            raise
+            _stamp(conn, target + 1, min(target + 1, OLDEST_USABLE))
+
+
+def _recorded_version(conn: sqlite3.Connection) -> int | None:
+    """How many migrations the file says it has had, or None if it doesn't say."""
+    if not conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_version'"
+    ).fetchone():
+        return None
+    row = conn.execute("SELECT applied FROM schema_version").fetchone()
+    return int(row[0]) if row else None
+
+
+def _stamp(conn: sqlite3.Connection, applied: int, usable: int) -> None:
+    conn.execute("DELETE FROM schema_version")
+    conn.execute("INSERT INTO schema_version (applied) VALUES (?)", (applied,))
+    # PRAGMA can't take a bind param; `usable` is a controlled int.
+    conn.execute(f"PRAGMA user_version = {usable}")
+
+
+@contextmanager
+def _transaction(conn: sqlite3.Connection) -> Iterator[None]:
+    conn.execute("BEGIN")
+    try:
+        yield
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+
+
+def _keep_copy(conn: sqlite3.Connection, schema: int) -> None:
+    """Keep the file as it is before an upgrade the builds that use it now can't
+    follow, beside it as `activity.db.schema-N`: what someone going back to one
+    of them puts in its place (#1178).
+
+    Named for the schema, so an upgrade that stops part-way and is tried again
+    doesn't replace the copy of where it began. Incidental to the upgrade, so a
+    failure is reported and the upgrade goes on: refusing it would cost the
+    history this is meant to protect."""
+    (_, _, file) = conn.execute("PRAGMA database_list").fetchone()
+    copy = Path(f"{file}.schema-{schema}")
+    partial = Path(f"{copy}.partial")
+    try:
+        partial.unlink(missing_ok=True)
+        with closing(sqlite3.connect(partial)) as target:
+            conn.backup(target)
+        partial.replace(copy)
+    except OSError, sqlite3.Error:
+        log.exception(
+            "activity store: could not keep %s, a copy of the history from before this "
+            "upgrade — upgrading without it, so the version upgraded from can't be gone "
+            "back to with its history",
+            copy,
+        )
+        # Moot if this fails too: the next attempt clears it first.
+        with suppress(OSError):
+            partial.unlink(missing_ok=True)
+    else:
+        log.info("activity store: kept the history from before this upgrade as %s", copy)
 
 
 def _open(db: str) -> sqlite3.Connection:

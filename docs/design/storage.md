@@ -232,6 +232,21 @@ recursively attempting to store their own error.
 Schema changes go through the `schema-migration` skill: migrations only ever
 append, since a user's database can't be reached to repair.
 
+An upgrade someone regrets has to be one they can leave, so a newer schema
+isn't by itself a reason for an older Harmonist to refuse the file (#1178). The
+file says two things about itself: how many migrations it has had, and the oldest
+schema whose build can still use it. An added column or table changes only the
+first, and nothing an older build reads. Until 1.36.1 there was one number for
+both, so 1.36.0's two additions shut 1.35.0 out of a history it could have read
+perfectly well. The second number lives in SQLite's `user_version`, because that
+is where every release already shipped looks; the first has a table of its own.
+
+Where a migration does more than add, the older builds lose the file, and a copy
+of it from before the upgrade is kept beside it. Undoing a migration was the
+alternative: the older build doesn't have the code for it, and the newer one
+would have to be run once more, in a special way, by someone who wants rid of it.
+A copy needs neither, at the price of what was recorded after the upgrade.
+
 Two things kept in the config folder are files rather than rows, because they
 hold images: **kept artwork**, the images Harmonist replaced (see
 [artwork](artwork.md#a-backup-is-what-permits-a-replacement)), and the **Cover

@@ -9,7 +9,8 @@ what to do. For the ideas behind the answers, see
   [artwork cache migration](#startup-fails-with-artwork-cache-migration) ·
   [download format](#startup-fails-with-bandcampdownload_format) ·
   [invalid host header](#the-browser-shows-invalid-host-header) ·
-  [changes not showing](#changes-to-my-files-dont-show-up)
+  [changes not showing](#changes-to-my-files-dont-show-up) ·
+  [going back a version](#i-want-to-go-back-to-an-older-version)
 - **Matching:** [stuck in the Inbox](#an-album-is-stuck-in-new-or-needs-mbid) ·
   [suggested but not tagged](#harmonist-suggested-a-release-but-didnt-tag-it) ·
   [Inconsistent](#an-album-is-marked-inconsistent) ·
@@ -107,6 +108,30 @@ them up in its hourly rescan instead.
 
 To see a change now, open the album's page: it always re-reads the album's
 folder. Reloading the Inbox also rescans.
+
+### I want to go back to an older version
+
+**Back to 1.35.0:** name that version in your compose file, as
+`ghcr.io/randomphrase/harmonist:1.35.0`, and start it. The history stays,
+including what the newer version recorded. If you're on 1.36.0, start a later
+version once first: 1.36.0 leaves its database in a form 1.35.0 can't open.
+
+**Back to 1.36.0** isn't possible with your history, as it can't open a database
+a later version has used. Use 1.35.0, or the latest version, instead.
+
+**Back to anything older** needs a copy of the database. A version that can't
+open the current one logs `newer than this build supports` and starts with an
+empty history, which it forgets when it stops. Before an upgrade that would
+cause this, Harmonist (from 1.36.1) keeps a copy in the config folder, named
+like `activity.db.schema-13`. To use it:
+
+1. Stop Harmonist.
+2. In the config folder, move `activity.db` somewhere else, along with
+   `activity.db-wal` and `activity.db-shm` if they're there.
+3. Rename the copy to `activity.db`, and start the older version.
+
+The copy has nothing recorded since the upgrade, so those changes can't be
+undone from History. Delete it once you're sure you won't be going back.
 
 ## Matching
 
