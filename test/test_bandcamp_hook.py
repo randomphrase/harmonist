@@ -235,6 +235,7 @@ def _bare_syncer(max_downloads: int = 5) -> HarmonistSyncer:
     s._unfinished = set()
     s._adopt_index = {}
     s._adopt_consumed = set()
+    s._prepared_urls = None
     s.bandcamp = MagicMock()
     s.ignores = MagicMock()
     s.local_media = MagicMock()
@@ -1793,7 +1794,17 @@ def test_run_bandcamp_sync_end_to_end_with_stub(tmp_path, monkeypatch):
     )
 
     _patch_bandcamp(monkeypatch)
-    result = _run_bandcamp_sync(cfg)
+
+    async def run():
+        jobs = background.Jobs()
+        jobs.attach_loop()
+        try:
+            with background.using(jobs), album_writes.using(jobs.writes):
+                return await _run_bandcamp_sync(cfg, jobs)
+        finally:
+            await jobs.close()
+
+    result = asyncio.run(run())
     assert result is not None
 
 

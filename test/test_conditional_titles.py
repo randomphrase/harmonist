@@ -48,17 +48,18 @@ def test_scan_add_remove_and_rematch_rechecks_unchanged_albums(client, cfg, monk
     runner = client.app.state.scan_runner
     runner.refresh_now()
     gardener.warm_from_cache(runner.albums(), ignored={})
+    finish_writes(client.app)
     assert not runner.albums()[0].update_available
 
     done = Event()
-    recheck = gardener.recheck_for_settings
+    recheck = gardener.recheck_for_settings_async
 
-    def checked(albums, before, after):
-        result = recheck(albums, before, after)
+    async def checked(albums, before, after, jobs):
+        result = await recheck(albums, before, after, jobs)
         done.set()
         return result
 
-    monkeypatch.setattr(gardener, "recheck_for_settings", checked)
+    monkeypatch.setattr(gardener, "recheck_for_settings_async", checked)
     fetch = Mock(side_effect=AssertionError("a library change must not fetch"))
     monkeypatch.setattr(mb_lookup, "fetch_release", fetch)
     second = _tagged(cfg.paths.music_dir, reissue, name="Reissue")

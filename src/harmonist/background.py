@@ -11,7 +11,7 @@ import asyncio
 import contextvars
 import logging
 import threading
-from collections.abc import Callable, Coroutine, Iterable, Iterator
+from collections.abc import Awaitable, Callable, Coroutine, Iterable, Iterator
 from concurrent.futures import CancelledError as FutureCancelledError
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
@@ -94,11 +94,13 @@ class Jobs:
         self._running: set[Future[None]] = set()
         self._shutdown = Shutdown("background jobs")
         self.io = async_workers.Workers(workers, "background-files")
+        # Local status/configuration work must not queue behind NAS reads.
+        self.local_io = async_workers.Workers(2, "local-files")
         self.store = job_store.JobStore()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._async_names: set[str] = set()
         self._async_again: dict[str, Callable[[], Coroutine[Any, Any, object]]] = {}
-        self._tasks: set[asyncio.Task[None]] = set()
+        self._tasks: set[asyncio.Task[Any]] = set()
         self._reads: set[asyncio.Task[Any]] = set()
 
     def attach_loop(self) -> None:
@@ -228,6 +230,10 @@ class Jobs:
 
     async def read[T](self, fn: Callable[[], Coroutine[Any, Any, T]]) -> T:
         """Own a cancellable provider read, separately from pass completion."""
+        if album_writes.executing():
+            # The reservation owns this read through its accepted completion.
+            # Shutdown cancels obsolete reads, never evidence owed by a write.
+            return await fn()
         if self._stop.is_set():
             raise Stopped
         task = asyncio.create_task(fn())
@@ -240,6 +246,84 @@ class Jobs:
             raise
         finally:
             self._reads.discard(task)
+
+    async def complete[T](self, fn: Callable[[], Awaitable[T]]) -> T:
+        """Accept one request action, retaining its context through shutdown.
+
+        This shares the job admission bound; it creates no unbounded queue or
+        extra executor. Callers serialize conflicting config/purchase mutations.
+        """
+        return await self._request(fn, protected=True)
+
+    async def respond[T](self, fn: Callable[[], Awaitable[T]]) -> T:
+        """Retain a live read response through rendering, but let its caller cancel.
+
+        Closing waits for the response before disposing its storage/file pools.
+        Cancellation still abandons queued reads; executing SQL drains in-store.
+        """
+        return await self._request(fn, protected=False)
+
+    async def _request[T](self, fn: Callable[[], Awaitable[T]], *, protected: bool) -> T:
+        waiter = asyncio.current_task()
+        assert waiter is not None
+        if waiter.cancelling():
+            raise asyncio.CancelledError
+        future: Future[None] = Future()
+        name = f"request-action:{id(future)}"
+        with self._lock:
+            if self._stop.is_set():
+                raise Stopped
+            if len(self._active) >= 24:
+                raise album_writes.Busy("The job queue is full; try again when a job finishes")
+            self._active.add(name)
+            self._running.add(future)
+
+        async def finish() -> T:
+            token = _stop.set(self._stop)
+            try:
+                with (
+                    using(self),
+                    album_writes.using(self.writes),
+                    mb_client.using(self.musicbrainz),
+                ):
+                    try:
+                        return await fn()
+                    except Exception as error:
+                        # Accepted-action boundary: a disconnected requester
+                        # must not make an unhandled completion failure silent.
+                        if protected:
+                            await activity.log_async(
+                                self.store.events,
+                                partial(log.error, "Accepted action failed", exc_info=error),
+                            )
+                        raise
+            finally:
+                _stop.reset(token)
+
+        try:
+            task = asyncio.create_task(finish(), name=name)
+        except BaseException:
+            with self._lock:
+                self._active.remove(name)
+                self._running.discard(future)
+            raise
+
+        def finished(done: asyncio.Task[T]) -> None:
+            # The caller may have left. Retrieve failure after the completion's
+            # own recording, and release the marker waited on by shutdown.
+            # A cancelled response might never have entered finish(), so its
+            # admission belongs to this callback rather than that body's finally.
+            with self._lock:
+                self._active.remove(name)
+            self._tasks.discard(done)
+            if not done.cancelled():
+                done.exception()
+            future.set_result(None)
+            self._finished(future)
+
+        self._tasks.add(task)
+        task.add_done_callback(finished)
+        return await asyncio.shield(task) if protected else await task
 
     def _stop_reads(self) -> None:
         self.store.refreshes.stop()
@@ -297,6 +381,25 @@ class Jobs:
             if not accepted:
                 reservation.release()
 
+    async def start_write_async(
+        self, folders: Iterable[Path], fn: Callable[[], Awaitable[object]]
+    ) -> str | None:
+        """Accept an async album completion after resolving paths off-loop."""
+        try:
+            reservation = await self.writes.reserve_async(folders, self.io, interactive=True)
+        except album_writes.Busy as error:
+            return str(error)
+        accepted = False
+        try:
+            accepted = self.start_async(
+                f"album-write:{id(reservation)}",
+                lambda: reservation.run_complete_async(fn, self.write_io),
+            )
+            return None if accepted else "Harmonist is stopping or its job queue is full"
+        finally:
+            if not accepted:
+                reservation.release()
+
     def _run(self, name: str, fn: Callable[[], object]) -> None:
         while True:
             try:
@@ -351,6 +454,7 @@ class Jobs:
     async def _close(self) -> None:
         await self.drain()
         await self.write_io.close()
+        await self.local_io.close()
         # File workers can still be joining an accepted record after their
         # request went away. Storage must outlive every worker using its bridge.
         await self.io.close()

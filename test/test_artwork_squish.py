@@ -480,7 +480,24 @@ def test_a_squished_stand_in_that_was_the_releases_own_front_settles(
     )
     album = scanner.scan(album_dir.parent.parent)[0]
 
-    assert main._settle_own_front(album, "rel") is mapped
+    async def settle():
+        from datetime import UTC, datetime
+
+        jobs = background.Jobs(workers=1)
+        jobs.attach_loop()
+        try:
+            await jobs.store.store_cover_art(
+                "rel",
+                activity_store.CachedCoverArt(
+                    fetched_at=datetime.now(UTC), image_url="https://example.test/front.jpg"
+                ),
+            )
+            assert await main._settle_own_front(album, "rel", jobs) is mapped
+            assert not await main._settle_own_front(album, "rel", jobs)
+        finally:
+            await jobs.close()
+
+    asyncio.run(settle())
     assert sidecar_mod.read(album_dir).borrowed_artwork == (() if mapped else (borrowed,))
 
 
@@ -498,8 +515,10 @@ def test_a_borrowed_image_written_squished_is_still_a_stand_in(tmp_path, monkeyp
     borrowed = BorrowedArtwork(
         digest=ORIGINAL.digest, source="release-group", source_mbid="rg", release="rel"
     )
-    monkeypatch.setattr(caa_listings, "_has_own_front", lambda mbid: False)
-    monkeypatch.setattr(caa_listings, "_borrowable", lambda mbid: {ORIGINAL.digest: borrowed})
+    monkeypatch.setattr(caa_listings, "_has_own_front", lambda mbid, *, reads=None: False)
+    monkeypatch.setattr(
+        caa_listings, "_borrowable", lambda mbid, *, reads=None: {ORIGINAL.digest: borrowed}
+    )
 
     kept = caa_listings.stand_ins_after(tmp_path, [], "rel", (), [COPY.digest])
 

@@ -249,6 +249,7 @@ def apply(
     *,
     scope: artwork.Scope = artwork.Scope.ALL,
     automatic: bool = False,
+    reads: caa_cache.Reads | None = None,
 ) -> tagger_mod.ArtworkOutcome:
     """Write the part of `plan`, the one `view` built with `choices`, that
     `scope` permits, and record the outcome.
@@ -278,7 +279,7 @@ def apply(
         files=files,
         cover_path=album.cover_path,
         archive=cover_art.cached_front(mbid) if mbid else None,
-        picks=caa_listings.picked_originals(mbid, choices),
+        picks=caa_listings.picked_originals(mbid, choices, reads=reads),
         scope=scope,
     )
     # Which images now stand in for the release's own front (#663). Re-read
@@ -286,7 +287,7 @@ def apply(
     sc = sidecar_mod.read(album.path) if mbid else None
     if mbid and sc is not None and sc.mb_release_id == mbid:
         stand_ins = caa_listings.stand_ins_after(
-            album.path, files, mbid, sc.borrowed_artwork, outcome.written
+            album.path, files, mbid, sc.borrowed_artwork, outcome.written, reads=reads
         )
         if stand_ins != sc.borrowed_artwork:
             sidecar_mod.write(album.path, replace(sc, borrowed_artwork=stand_ins))

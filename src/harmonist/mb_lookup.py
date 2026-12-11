@@ -10,12 +10,14 @@ from __future__ import annotations
 import logging
 from collections import Counter
 from collections.abc import Mapping
+from functools import partial
 from typing import Any
 
 from harmonist import mb_client
 
-from . import mb_tracks
+from . import activity, mb_tracks
 from .config import parse_user_agent
+from .job_store import JobStore
 from .models import Release
 
 # The picker lists at most this many candidate releases for a store URL — beyond
@@ -134,6 +136,21 @@ def lookup_by_bandcamp_url(bandcamp_url: str) -> list[str]:
     except (mb_client.NetworkError, mb_client.AuthenticationError) as e:
         raise MBError(f"MB request failed: {e}") from e
 
+    return _linked_releases(result)
+
+
+async def lookup_by_bandcamp_url_async(bandcamp_url: str) -> list[str]:
+    """An exact, uncached URL relationship lookup on the shared client."""
+    try:
+        result = await mb_client.browse_urls_async(resource=bandcamp_url, includes=["release-rels"])
+    except mb_client.NotFoundError:
+        return []  # An unknown URL is an ordinary negative, never stored.
+    except (mb_client.ResponseError, mb_client.NetworkError) as exc:
+        raise MBError(f"MB request failed: {exc}") from exc
+    return _linked_releases(result)
+
+
+def _linked_releases(result: dict[str, Any]) -> list[str]:
     url_data = result.get("url") or {}
     rels = url_data.get("release-relation-list") or []
     # Dedupe (order-preserving): MB lists a release once per URL relationship,
@@ -264,6 +281,17 @@ def fetch_video_media(mbid: str) -> tuple[int, ...]:
     return video_media_of(result["release"])
 
 
+async def fetch_video_media_async(mbid: str) -> tuple[int, ...]:
+    """The same once-per-album video observation without a network worker."""
+    try:
+        result = await mb_client.get_release_by_id_async(mbid, includes=["media", "recordings"])
+    except mb_client.NotFoundError as exc:
+        raise ReleaseGoneError(f"MusicBrainz no longer has release {mbid}") from exc
+    except (mb_client.ResponseError, mb_client.NetworkError) as exc:
+        raise MBError(f"MB request failed: {exc}") from exc
+    return video_media_of(result["release"])
+
+
 def video_media_of(release: Release) -> tuple[int, ...]:
     """`fetch_video_media`'s answer, read off a release already in hand.
 
@@ -345,6 +373,22 @@ def browse_release_group_releases(release_group_mbid: str) -> list[tuple[str, li
     ) as e:
         raise MBError(f"MB request failed: {e}") from e
 
+    return _group_urls(result)
+
+
+async def browse_release_group_releases_async(
+    release_group_mbid: str,
+) -> list[tuple[str, list[str]]]:
+    try:
+        result = await mb_client.browse_releases_async(
+            release_group=release_group_mbid, includes=["url-rels"], limit=100
+        )
+    except (mb_client.NetworkError, mb_client.ResponseError) as exc:
+        raise MBError(f"MB request failed: {exc}") from exc
+    return _group_urls(result)
+
+
+def _group_urls(result: dict[str, Any]) -> list[tuple[str, list[str]]]:
     out: list[tuple[str, list[str]]] = []
     for rel in result.get("release-list") or []:
         if not isinstance(rel, dict) or not rel.get("id"):
@@ -454,6 +498,28 @@ def candidate_summaries_for_url(bandcamp_url: str) -> tuple[list[dict[str, Any]]
             summaries.append(release_summary(fetch_release(mbid)))
         except MBError:
             continue
+    return summaries, len(mbids)
+
+
+async def candidate_summaries_for_url_async(
+    bandcamp_url: str, store: JobStore
+) -> tuple[list[dict[str, Any]], int]:
+    from . import mb_cache
+
+    mbids = await lookup_by_bandcamp_url_async(bandcamp_url)
+    summaries = []
+    for mbid in mbids[:MAX_URL_CANDIDATES]:
+        try:
+            release = await mb_cache.fetch_release_async(mbid, store, max_age=mb_cache.FRESH)
+        except MBError:
+            # Keep the picker's existing partial-page behavior. Its total is
+            # still every linked ID, so a failed read cannot imply uniqueness.
+            await activity.log_async(
+                store.events,
+                partial(log.warning, "Could not read URL candidate %s", mbid, exc_info=True),
+            )
+            continue
+        summaries.append(release_summary(release))
     return summaries, len(mbids)
 
 

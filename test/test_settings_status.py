@@ -172,12 +172,13 @@ def test_status_query_stays_owned_through_request_cancellation_and_shutdown(
 
         await conn.set_authorizer(authorize)
         close = jobs.store._db.close
+        stop = jobs.stop
 
-        async def closing_store():
+        def stopping():
             closing.set()
-            await close()
+            stop()
 
-        monkeypatch.setattr(jobs.store._db, "close", closing_store)
+        monkeypatch.setattr(jobs, "stop", stopping)
         shutdown = None
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=client.app), base_url="http://testserver"

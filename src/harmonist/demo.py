@@ -28,7 +28,7 @@ import os
 import shutil
 import time
 import zlib
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from contextvars import ContextVar
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -48,6 +48,7 @@ from . import (
     artist_fill,
     audit,
     background,
+    barcodes,
     caa_async,
     cover_art,
     fanart_tv,
@@ -887,6 +888,45 @@ def run_demo_sync(
     progress_callback: Callable[[str], None] | None = None,
     post_download_callback: Callable[[Path], None] | None = None,
 ) -> Any:
+    """Standalone synchronous adapter for scripts and fixtures."""
+
+    async def run() -> Any:
+        jobs = background.Jobs()
+        jobs.attach_loop()
+
+        async def downloaded(path: Path) -> None:
+            if post_download_callback is not None:
+                await jobs.write_io.run(partial(post_download_callback, path))
+
+        try:
+            with background.using(jobs), album_writes.using(jobs.writes):
+                return await run_demo_sync_async(
+                    music_dir,
+                    jobs,
+                    link_only=link_only,
+                    download_format=download_format,
+                    max_downloads_per_sync=max_downloads_per_sync,
+                    ignores_file=ignores_file,
+                    progress_callback=progress_callback,
+                    post_download_callback=downloaded,
+                )
+        finally:
+            await jobs.close()
+
+    return asyncio.run(run())
+
+
+async def run_demo_sync_async(
+    music_dir: Path,
+    jobs: background.Jobs,
+    *,
+    link_only: bool = False,
+    download_format: str = "alac",
+    max_downloads_per_sync: int = 5,
+    ignores_file: Path | None = None,
+    progress_callback: Callable[[str], None] | None = None,
+    post_download_callback: Callable[[Path], Awaitable[None]] | None = None,
+) -> Any:
     """Mirror the real syncer's adoption behaviour:
       1. Link every already-on-disk album whose Bandcamp store_url matches a
          known purchase (fills `bandcamp.item_id`). Mirrors sync_item's
@@ -917,30 +957,40 @@ def run_demo_sync(
     if download_format not in AUDIO_ASSETS:
         raise ValueError(f"Demo downloads support: {', '.join(AUDIO_ASSETS)}")
 
-    def download(spec: dict[str, Any]) -> bool:
+    async def download(spec: dict[str, Any]) -> bool:
         folder = music_dir / _safe(spec["artist"]) / _safe(spec["album"])
         try:
-            reservation = album_writes.current().reserve([folder], interactive=False)
+            reservation = await jobs.writes.reserve_async([folder], jobs.io)
         except album_writes.Busy:
             return False  # the next sync sees this unfinished purchase again
-        with reservation.executing():
+
+        def write() -> bool:
             # A local action may have completed while this purchase waited.
             if folder.exists() and any(folder.iterdir()):
                 return False
             _download(
                 music_dir, {**_as_fresh_download(spec), "fmt": download_format}, progress_callback
             )
+            return True
+
+        async def complete() -> bool:
+            if not await jobs.write_io.run(write):
+                return False
             if post_download_callback:
                 # Match the real hook's separate tagging History action.
                 with activity_store.action():
-                    post_download_callback(folder)
-        return True
+                    await post_download_callback(folder)
+            return True
+
+        return await reservation.run_complete_async(complete, jobs.write_io)
 
     result = _Result()
-    _fill_in_existing_item_ids(music_dir, progress_callback=progress_callback)
+    await jobs.io.run(
+        partial(_fill_in_existing_item_ids, music_dir, progress_callback=progress_callback)
+    )
 
-    on_disk = _on_disk_item_ids(music_dir)
-    ignored = _read_ignored_ids(ignores_file)
+    on_disk = await jobs.io.run(partial(_on_disk_item_ids, music_dir))
+    ignored = await jobs.io.run(partial(_read_ignored_ids, ignores_file))
     # Owned purchases (by known URL→id) not linked on any sidecar — the input to
     # mis-tag detection (e.g. the Fever Dog live edition the album isn't tagged as).
     result.unmatched = [
@@ -959,7 +1009,11 @@ def run_demo_sync(
     for purchase in background.items(unmatched):
         iid = _purchase_item_id(purchase)
         folder = music_dir / _safe(purchase["artist"]) / _safe(purchase["album"])
-        exists = folder.exists() and any(formats.is_supported(p) for p in folder.rglob("*"))
+
+        def occupied(folder: Path = folder) -> bool:
+            return folder.exists() and any(formats.is_supported(p) for p in folder.rglob("*"))
+
+        exists = await jobs.io.run(occupied)
         # A purchase with an existing unlinked copy is a linking decision even
         # during a forced full sync. Never write new files into that album.
         approved = pending_downloads.is_approved(iid)
@@ -973,13 +1027,13 @@ def run_demo_sync(
                     fmt=download_format,
                 )
             )
-        elif download(purchase):
+        elif await download(purchase):
             result.new_items_downloaded = True
             result.new_items += 1
     pending_downloads.replace_all(pending)
 
     for spec in background.items(_archived_redownloads(on_disk)):
-        if download(spec):
+        if await download(spec):
             result.new_items_downloaded = True
             result.new_items += 1
     return result
@@ -1517,6 +1571,12 @@ def _front_answer(
 class DemoArchive(caa_async.Archive):
     """The background archive uses the same assets, with cancellable pacing."""
 
+    async def front_image(
+        self, mbid: str, release_group_mbid: str | None = None
+    ) -> cover_art.Front | None:
+        await self.jobs.read(lambda: asyncio.sleep(_delay()))
+        return await self.jobs.io.run(partial(front_image, mbid, release_group_mbid))
+
     async def check_front(
         self,
         mbid: str,
@@ -1560,6 +1620,38 @@ async def browse_release_group_editions_async(release_group_mbid: str) -> tuple[
     return browse_release_group_editions(release_group_mbid)
 
 
+async def lookup_by_bandcamp_url_async(bandcamp_url: str) -> list[str]:
+    return lookup_by_bandcamp_url(bandcamp_url)
+
+
+async def browse_release_group_releases_async(
+    release_group_mbid: str,
+) -> list[tuple[str, list[str]]]:
+    return browse_release_group_releases(release_group_mbid)
+
+
+async def fetch_video_media_async(mbid: str) -> tuple[int, ...]:
+    return fetch_video_media(mbid)
+
+
+async def search_releases_async(
+    artist: str, title: str, limit: int = 10
+) -> tuple[list[dict[str, Any]], int]:
+    return search_releases(artist, title, limit)
+
+
+async def search_artists_async(name: str, limit: int = 10) -> tuple[list[dict[str, Any]], int]:
+    return search_artists(name, limit)
+
+
+async def search_barcode_async(evidence: barcodes.Evidence) -> tuple[list[dict[str, Any]], int]:
+    return [], 0
+
+
+async def search_disc_id_async(disc_id: str) -> tuple[list[dict[str, Any]], int]:
+    return [], 0
+
+
 def install() -> None:
     """Monkey-patch demo implementations into the modules the web routes use.
 
@@ -1574,16 +1666,23 @@ def install() -> None:
     mb_lookup.fetch_artist = fetch_artist
     mb_lookup.fetch_artist_async = fetch_artist_async
     mb_lookup.fetch_video_media = fetch_video_media
+    mb_lookup.fetch_video_media_async = fetch_video_media_async
     mb_lookup.lookup_by_bandcamp_url = lookup_by_bandcamp_url
+    mb_lookup.lookup_by_bandcamp_url_async = lookup_by_bandcamp_url_async
     mb_lookup.browse_release_group_releases = browse_release_group_releases
+    mb_lookup.browse_release_group_releases_async = browse_release_group_releases_async
     mb_lookup.browse_release_group_editions = browse_release_group_editions
     mb_lookup.browse_release_group_editions_async = browse_release_group_editions_async
     mb_search.search_releases = search_releases
+    mb_search.search_releases_async = search_releases_async
     mb_search.search_artists = search_artists
+    mb_search.search_artists_async = search_artists_async
     # Barcode discovery is a separate search entry point; never let a demo
     # file carrying a barcode reach the real MusicBrainz service.
     mb_search.search_barcode = lambda evidence: ([], 0)
     mb_search.search_disc_id = lambda disc_id: ([], 0)
+    mb_search.search_barcode_async = search_barcode_async
+    mb_search.search_disc_id_async = search_disc_id_async
     cover_art.front_image = front_image
     cover_art.check_front = check_front
     cover_art.fetch_image = fetch_image

@@ -490,7 +490,7 @@ def test_withdrawn_album_is_not_surrendered_before_the_first_sync(music_dir):
 
     Before a sync it's an ordinary tagged-but-unlinked album; the surrender is
     then earned by the real post-sync pass, not faked at seed time."""
-    from harmonist.web.main import _report_unmatched_after_sync
+    from test.async_background import _report_unmatched_after_sync
 
     demo.install()
     demo.seed(music_dir)

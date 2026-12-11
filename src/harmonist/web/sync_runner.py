@@ -8,9 +8,10 @@ from __future__ import annotations
 
 import logging
 import threading
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any
 
 from harmonist import activity, background
@@ -69,7 +70,9 @@ class AlreadyRunningError(Exception):
 class SyncRunner:
     """Owns a single background sync job at a time."""
 
-    def __init__(self, runner_fn: Callable[[], Any], *, jobs: background.Jobs | None = None):
+    def __init__(
+        self, runner_fn: Callable[[], Awaitable[Any]], *, jobs: background.Jobs | None = None
+    ):
         """`runner_fn` is the callable that actually performs the sync.
         Typically a closure that constructs HarmonistSyncer with the right config.
         """
@@ -113,13 +116,13 @@ class SyncRunner:
                 state="running",
                 started_at=datetime.now(UTC),
             )
-        if not self.jobs.start("sync", self._run):
+        if not self.jobs.start_async("sync", self._run):
             with self._lock:
                 self._status.state = "idle"
             raise AlreadyRunningError("sync is stopping")
         return self._status
 
-    def _run(self) -> None:
+    async def _run(self) -> None:
         # No "started" entry here: it fired before runner_fn decides link-only
         # vs full, so it could never name the mode. The runner writes the single
         # authoritative line once it knows (#101).
@@ -132,7 +135,7 @@ class SyncRunner:
         try:
             if background.stopping():
                 return
-            result = self._runner_fn()
+            result = await self._runner_fn()
             # Real syncer exposes an int `new_items` (count of downloads); the
             # demo result exposes a `new_items_downloaded` bool. Prefer the count.
             new_items = int(
@@ -148,6 +151,8 @@ class SyncRunner:
             # the feed doesn't mirror, and carries on with the next — so without
             # this a full disk reads as a clean sync (#987). The demo has none.
             failures = list(getattr(result, "sync_errors", []))
+        except background.Stopped:
+            return
         except Exception as e:
             # `activity.error` below is the feed entry, with the reason in it.
             log.exception("sync failed", extra=_LOG_ONLY)
@@ -160,7 +165,9 @@ class SyncRunner:
                 self._status.new_items = new_items
                 self._status.current_item = ""
         if error:
-            activity.error(f"Bandcamp sync failed — {error}")
+            await activity.log_async(
+                self.jobs.store.events, partial(activity.error, f"Bandcamp sync failed — {error}")
+            )
         else:
             plural = "" if new_items == 1 else "s"
             msg = f"Bandcamp sync finished — {new_items} new item{plural}"
@@ -172,6 +179,9 @@ class SyncRunner:
                     "not released yet — each sync retries them"
                 )
             if failures:
-                activity.error(msg + _failures_clause(failures))
+                await activity.log_async(
+                    self.jobs.store.events,
+                    partial(activity.error, msg + _failures_clause(failures)),
+                )
             else:
-                activity.info(msg)
+                await activity.log_async(self.jobs.store.events, partial(activity.info, msg))

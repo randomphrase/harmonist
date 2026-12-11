@@ -149,9 +149,13 @@ def test_a_rips_physical_candidate_opens_for_review(tmp_path):
 
 
 @pytest.mark.parametrize("origin", [Origin.CD, Origin.AMAZON])
-def test_store_url_limitations_apply_only_to_downloads(tmp_path, monkeypatch, origin):
+def test_store_url_limitations_apply_only_to_downloads(
+    tmp_path, monkeypatch, origin, bridge_mb_stubs, loop_jobs
+):
     current = release(("Digital Media" if origin is Origin.CD else "CD",))
     client, folder = _app(tmp_path, monkeypatch, current)
+    loop_jobs(client.app.state.scan_runner.jobs, client=client)
+    bridge_mb_stubs(client.app.state.scan_runner.jobs)
     sc = sidecar.read(folder)
     assert sc is not None
     sidecar.write(folder, replace(sc, origin_override=origin))

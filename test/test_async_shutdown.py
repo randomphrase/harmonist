@@ -28,6 +28,46 @@ async def cancel(task):
         await asyncio.wait_for(task, 5)
 
 
+def test_responses_cancelled_before_start_do_not_exhaust_job_admission():
+    async def run():
+        jobs = background.Jobs()
+        jobs.attach_loop()
+        reads = []
+        release = asyncio.Event()
+
+        async def read():
+            reads.append("read")
+            return "available"
+
+        async def interrupted():
+            current = asyncio.current_task()
+            # Queue cancellation before respond queues its own task. The
+            # response coroutine never starts, so its finally cannot clean up.
+            asyncio.get_running_loop().call_soon(current.cancel)
+            return await jobs.respond(read)
+
+        async def held():
+            await release.wait()
+
+        try:
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.create_task(interrupted())
+            assert reads == [], "a response started after its requester had left"
+            for index in range(24):
+                assert jobs.start_async(f"held-{index}", held), (
+                    "cancelled response leaked admission"
+                )
+            release.set()
+            await asyncio.wait_for(jobs.wait_idle(), 5)
+            assert await jobs.respond(read) == "available"
+            assert reads == ["read"]
+        finally:
+            release.set()
+            await jobs.close()
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("fail", [False, True])
 def test_shutdown_retains_one_outcome_after_all_waiters_leave(fail, caplog):
     shutdown = Shutdown("test owner")

@@ -19,14 +19,16 @@ from harmonist.config import TestConfig as _TestConfig
 from harmonist.formats import owned
 from harmonist.models import AlbumState
 from harmonist.tagger import PicardCompatibleTagger
-from test.helpers import run_album_pass
+from test.async_background import run
 from test.test_gardener import _release, _tagged
 
 S = owned.Significance
 
 
 def _apply_due(*args, **kwargs):
-    return run_album_pass(auto_apply.apply_due, *args, **kwargs)
+    return run(
+        lambda jobs: auto_apply.apply_due(*args, io=jobs.io, write_io=jobs.write_io, **kwargs)
+    )
 
 
 @pytest.fixture(autouse=True)

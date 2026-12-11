@@ -112,11 +112,14 @@ def test_failed_submission_releases_the_confirmation(tmp_path, monkeypatch, loop
 
     try:
         with monkeypatch.context() as patch:
-            patch.setattr(jobs._loop, "call_soon_threadsafe", unavailable)
+            patch.setattr(jobs, "start_async", unavailable)
             with pytest.raises(RuntimeError, match="cannot start a new thread"):
-                main._start_confirm_write(
-                    app, album, album.folders, [], unavailable, mbid="rel-aaa", how=None
-                )
+                asyncio.run_coroutine_threadsafe(
+                    main._start_confirm_write(
+                        app, album, album.folders, [], unavailable, mbid="rel-aaa", how=None
+                    ),
+                    jobs._loop,
+                ).result(timeout=5)
         assert not jobs.writes.writing(album.folders)
         assert not jobs.writes.any_writing()
     finally:

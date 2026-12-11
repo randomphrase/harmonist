@@ -83,13 +83,18 @@ def test_checkbox_writes_do_not_use_the_legacy_connection(bookmark):
 
 
 @pytest.fixture(params=["album", "artist"])
-def file_write(request, monkeypatch, loop_jobs):
+def file_write(request, monkeypatch, loop_jobs, bridge_mb_stubs):
     read: Callable[[], object]
     if request.param == "album":
         from test import test_mb_merge as merge
+        from test.artwork_helpers import StubArchive
         from test.helpers import finish_writes
 
         browser = request.getfixturevalue("client")
+        bridge_mb_stubs(browser.app.state.scan_runner.jobs)
+        archive = StubArchive(browser.app.state.scan_runner.jobs)
+        browser.app.state.cover_archive = archive
+        request.addfinalizer(lambda: asyncio.run(archive.close()))
         config = request.getfixturevalue("cfg")
         folder = merge._album(config)
         merge._redirects_to(monkeypatch, merge.NEW_MBID)

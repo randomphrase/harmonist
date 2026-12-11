@@ -79,4 +79,9 @@ def search_disc_id(disc_id):
     return [mb_lookup.release_summary(demo.MB_RELEASES[FIRST])], 1
 
 
+async def search_disc_id_async(disc_id):
+    return search_disc_id(disc_id)
+
+
 mb_search.search_disc_id = search_disc_id
+mb_search.search_disc_id_async = search_disc_id_async

@@ -13,13 +13,14 @@ from __future__ import annotations
 
 import logging
 import threading
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from harmonist import activity, activity_store, background, live_counts, sidecar
+from harmonist import activity, activity_store, album_writes, background, live_counts, sidecar
 
 if TYPE_CHECKING:
     from harmonist.models import Album
@@ -81,7 +82,9 @@ def _iso(dt: datetime | None) -> str | None:
 class ReconcileRunner:
     """Owns a single background reconciliation job at a time."""
 
-    def __init__(self, runner_fn: Callable[..., None], *, jobs: background.Jobs | None = None):
+    def __init__(
+        self, runner_fn: Callable[..., Awaitable[None]], *, jobs: background.Jobs | None = None
+    ):
         """`runner_fn(status_updater)` is the callable that iterates orphans
         and reconciles them. The runner injects a status updater so the
         function can report progress (current_item, completed counters).
@@ -122,7 +125,7 @@ class ReconcileRunner:
                 state="running",
                 started_at=datetime.now(UTC),
             )
-        if not self.jobs.start("reconcile", self._run):
+        if not self.jobs.start_async("reconcile", self._run):
             with self._lock:
                 self._status.state = "idle"
             return False
@@ -136,14 +139,18 @@ class ReconcileRunner:
         since = datetime.now(UTC) - self._status.finished_at
         return since.total_seconds() >= RERUN_DEBOUNCE_SECONDS
 
-    def _run(self) -> None:
+    async def _run(self) -> None:
         error: str | None = None
         try:
             if background.stopping():
                 return
-            self._runner_fn(self._update_status)
+            await self._runner_fn(self._update_status)
+        except background.Stopped:
+            return
         except Exception as e:
-            log.exception("reconcile run failed")
+            await activity.log_async(
+                self.jobs.store.events, partial(log.error, "reconcile run failed", exc_info=e)
+            )
             error = str(e)
         finally:
             with self._lock:
@@ -424,6 +431,228 @@ def wrote_anything(stats: dict[str, int]) -> bool:
     best-effort bookkeeping — so an album that failed was not written.
     """
     return any(stats[key] for key in _WRITE_COUNTS)
+
+
+async def reconcile_pending_orphans_async(
+    music_dir: Path,
+    jobs: background.Jobs,
+    *,
+    status_updater: Callable[..., None] | None = None,
+    exempt_paths: set[Path] | None = None,
+    albums: list[Album] | None = None,
+) -> dict[str, int]:
+    """Own one complete album at a time, with no worker parked on MusicBrainz."""
+    from harmonist import mb_lookup, reconcile, scanner
+    from harmonist.models import AlbumState
+
+    exempt = exempt_paths or set()
+    if albums is None:
+        await activity.record_async(jobs.store.events, "Reconcile: scanning the library…")
+        albums = await jobs.io.run(partial(scanner.scan, music_dir))
+    pending = [
+        a
+        for a in albums
+        if a.state in (AlbumState.NEW, AlbumState.TAGGING) and a.path not in exempt
+    ]
+    stats = dict.fromkeys((*_WRITE_COUNTS, "skipped", "errors"), 0)
+    stats["total"] = len(pending)
+    pending_paths = {a.path for a in pending}
+    terminal = {AlbumState.COMPLETE, AlbumState.INCOMPLETE}
+    base_library = sum(a.state in terminal for a in albums)
+    base_sync = sum(a.state == AlbumState.NEEDS_SYNC for a in albums)
+    base_new = sum(a.state == AlbumState.NEW and a.path not in pending_paths for a in albums)
+    base_inbox = sum(a.state not in terminal and a.path not in pending_paths for a in albums)
+    completed = 0
+
+    def report() -> None:
+        if status_updater:
+            stuck = stats["skipped"] + stats["errors"]
+            status_updater(
+                total=len(pending),
+                completed=completed,
+                library=base_library + stats["reconciled_manual"],
+                needs_sync=base_sync + stats["reconciled_bandcamp"],
+                new=base_new + stuck,
+                inbox=base_inbox + stats["reconciled_bandcamp"] + stats["recovered_url"] + stuck,
+            )
+
+    report()
+    for album in background.items(albums):
+        if album.path in exempt:
+            continue
+        video = reconcile.needs_video_media(album)
+        external = reconcile.looks_externally_retagged(album)
+        if not video and not external:
+            continue
+        written = album.files_written_at
+        if (
+            external
+            and written is not None
+            and await _harmonist_wrote_last_async(album.id, written, jobs)
+        ):
+            external = False
+        if not video and not external:
+            continue
+        try:
+            reservation = await jobs.writes.reserve_async(album.folders, jobs.io)
+        except album_writes.Busy:
+            continue
+
+        async def maintain(
+            album: Album = album,
+            video: bool = video,
+            external: bool = external,
+            written: datetime | None = written,
+        ) -> None:
+            with activity_store.action():
+                current = await jobs.write_io.run(partial(sidecar.read, album.path))
+                if current != album.sidecar:
+                    return
+                if video and current is not None and current.mb_release_id:
+                    positions = await mb_lookup.fetch_video_media_async(current.mb_release_id)
+                    recorded = await jobs.write_io.run(
+                        partial(
+                            reconcile.record_video_media,
+                            album.path,
+                            fetch_video_media=lambda _: positions,
+                        )
+                    )
+                    if recorded is not None:
+                        stats["video_checked"] += 1
+                        if positions and album.absent_media <= set(positions):
+                            await activity.record_async(
+                                jobs.store.events,
+                                f"Disc(s) {', '.join(str(p) for p in sorted(album.absent_media))} are video-only — no longer counted as missing",
+                                album_id=album.id,
+                                album_label=f"{album.artist} — {album.title}".strip(" —"),
+                            )
+                if external and written is not None:
+                    # Admission can wait behind another write. History must be
+                    # asked again before calling its outcome an external edit.
+                    if await _harmonist_wrote_last_async(album.id, written, jobs):
+                        return
+                    if await jobs.write_io.run(
+                        partial(reconcile.adopt_external_retag, album.path, written)
+                    ):
+                        stats["adopted_external"] += 1
+                        await activity.record_async(
+                            jobs.store.events,
+                            "Noticed these files were re-tagged outside Harmonist",
+                            album_id=album.id,
+                            album_label=f"{album.artist} — {album.title}".strip(" —"),
+                        )
+
+        try:
+            await reservation.run_complete_async(maintain, jobs.write_io)
+        except Exception as error:
+            await activity.log_async(
+                jobs.store.events,
+                partial(
+                    log.error, "Reconcile maintenance failed for %s", album.path, exc_info=error
+                ),
+            )
+
+    if pending:
+        await activity.record_async(
+            jobs.store.events, f"Reconcile started — {len(pending)} album(s) to check"
+        )
+    for album in background.items(pending):
+        try:
+            reservation = await jobs.writes.reserve_async(album.folders, jobs.io)
+        except album_writes.Busy:
+            continue
+        if status_updater:
+            status_updater(current_item=f"{album.artist} / {album.title}")
+
+        async def adopt(album: Album = album) -> None:
+            with activity_store.action():
+                sc = await reconcile.reconcile_album_async(album.path, jobs)
+                if sc is None:
+                    stats["skipped"] += 1
+                    return
+                level = activity_store.Level.INFO
+                if album.state == AlbumState.TAGGING:
+                    key, message = (
+                        "adopted",
+                        f"Adopted external re-tag — sidecar now {sc.mb_release_id}",
+                    )
+                    level = activity_store.Level.WARNING
+                elif sc.mb_release_id and sc.store_url:
+                    key, message = (
+                        "reconciled_bandcamp",
+                        "New → Needs Linking (reconciled from tags)",
+                    )
+                    live_counts.move(AlbumState.NEW, AlbumState.NEEDS_SYNC)
+                elif sc.mb_release_id:
+                    key, message = "reconciled_manual", "New → Library (reconciled from tags)"
+                    live_counts.move(AlbumState.NEW, AlbumState.COMPLETE)
+                else:
+                    key = "recovered_url"
+                    message = (
+                        "New → Needs MBID (barcode match suggested for review)"
+                        if sc.mb_match_candidate
+                        else "New → Needs MBID (look up the barcode to choose a release)"
+                        if not sc.store_url
+                        else "New → Needs MBID (recovered Bandcamp URL from tags)"
+                    )
+                    live_counts.move(AlbumState.NEW, AlbumState.NEEDS_MBID)
+                stats[key] += 1
+                identity = await jobs.write_io.run(partial(sidecar.album_id_for, album.path))
+                await activity.record_async(
+                    jobs.store.events,
+                    message,
+                    level,
+                    album_id=identity,
+                    album_label=f"{album.artist} — {album.title}".strip(" —"),
+                )
+
+        try:
+            await reservation.run_complete_async(adopt, jobs.write_io)
+        except Exception as error:
+            stats["errors"] += 1
+            await activity.log_async(
+                jobs.store.events,
+                partial(log.error, "Reconcile failed for %s", album.path, exc_info=error),
+            )
+        else:
+            completed += 1
+        report()
+    if pending:
+        adopted_note = f", {stats['adopted']} re-tag(s) adopted" if stats["adopted"] else ""
+        await activity.record_async(
+            jobs.store.events,
+            f"Reconcile done: {stats['reconciled_bandcamp'] + stats['reconciled_manual'] + stats['recovered_url']} reconciled "
+            f"({stats['reconciled_bandcamp']} → Needs Linking, {stats['reconciled_manual']} → Library, "
+            f"{stats['recovered_url']} → Needs MBID){adopted_note}, {stats['skipped']} unchanged, {stats['errors']} failed",
+        )
+    return stats
+
+
+async def _harmonist_wrote_last_async(
+    album_id: str, written_at: datetime, jobs: background.Jobs
+) -> bool:
+    from harmonist import reconcile
+
+    try:
+        history = await jobs.store.album_history(album_id, with_detail=False)
+    except activity_store.StoreUnavailableError as error:
+        await activity.log_async(
+            jobs.store.events,
+            partial(
+                log.warning,
+                "could not read the history for %s — not reporting a re-tag",
+                album_id,
+                exc_info=error,
+            ),
+        )
+        return True
+    since = written_at - reconcile.RETAG_MARGIN
+    return any(
+        e.source is activity_store.Source.AUDIT
+        and e.message.partition(" ")[0] in _OWN_WRITES
+        and e.ts >= since
+        for e in history.events
+    )
 
 
 def _record_video_media(

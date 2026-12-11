@@ -183,6 +183,7 @@ def test_confirmation_updates_state_and_counts_without_full_scan(client, cfg, mo
     album_dir = _make_tagged_album(cfg, "Incomplete", mbid="rel-1", tagged_at=datetime.now(UTC))
     write_track_totals(album_dir, track_total=2)
     runner = client.app.state.scan_runner
+    monkeypatch.setattr(runner, "_io", runner.jobs.io)
     runner.refresh_now()
     live_counts.reset_from(runner.albums())
     assert live_counts.to_status()["incomplete"] == 1

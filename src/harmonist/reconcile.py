@@ -31,14 +31,19 @@ import logging
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 
 from . import (
+    activity,
     album_files,
     album_writes,
+    background,
     barcodes,
     formats,
     match,
+    mb_cache,
+    mb_lookup,
     mb_search,
     provenance,
     scanner,
@@ -48,6 +53,79 @@ from . import sidecar as sidecar_mod
 from .models import Album, FoundBy, Sidecar, is_bandcamp_url
 
 log = logging.getLogger(__name__)
+
+
+async def reconcile_album_async(album_dir: Path, jobs: background.Jobs) -> Sidecar | None:
+    """Reconcile inside an admitted reservation, awaiting discovery on the loop.
+
+    The final local snapshot check also catches edits by Picard while a lookup
+    was waiting. No provider call is made by the bounded sidecar writer.
+    """
+
+    def inspect() -> tuple[
+        tuple[tuple[Path, int, int, int], ...], Sidecar | None, list[Path], str | None, str | None
+    ]:
+        stamp = album_writes.snapshot([album_dir])
+        existing = sidecar_mod.read(album_dir)
+        files = album_files.audio_files(album_dir)
+        mbid = _consistent_file_mbid(files) if existing else _read_album_id_and_comment(files)[0]
+        return stamp, existing, files, mbid, url_recovery.recover_store_url(album_dir)
+
+    stamp, existing, files, mbid, url = await jobs.write_io.run(inspect)
+    if not files:
+        return None
+    now = datetime.now(UTC)
+    if existing is not None:
+        if not existing.mb_release_id or not mbid or mbid == existing.mb_release_id:
+            return None
+        result = replace(existing, mb_release_id=mbid, mb_match_candidate=None, tagged_at=now)
+    elif mbid:
+        if url and "/album/" not in url and "/track/" not in url:
+            try:
+                urls = await mb_cache.fetch_release_urls_async(mbid, jobs.store)
+            except mb_lookup.MBError as error:
+                # Embedded purchase evidence still permits adoption; the
+                # optional canonical URL can be resolved by a later sync.
+                await activity.log_async(
+                    jobs.store.events,
+                    partial(log.warning, "MB url-rels lookup failed for %s", mbid, exc_info=error),
+                )
+            else:
+                url = next((candidate for candidate in urls if is_bandcamp_url(candidate)), url)
+        result = Sidecar(store_url=url, mb_release_id=mbid, added_at=now, tagged_at=now)
+    elif url:
+        result = Sidecar(store_url=url, added_at=now)
+    else:
+        fields = await jobs.write_io.run(lambda: [formats.read_scan_fields(f) for f in files])
+        evidence = barcodes.evidence(fields)
+        if evidence is None:
+            return None
+        results, total = await mb_search.search_barcode_async(evidence)
+        album = await jobs.write_io.run(
+            partial(scanner.build_album, album_dir, files, scanner.AlbumIO(None, fields, None))
+        )
+        release = await mb_search.barcode_suggestion_async(
+            evidence,
+            results,
+            total,
+            origin=provenance.origin(album),
+            track_count=len(files),
+            store=jobs.store,
+        )
+        result = Sidecar(added_at=now)
+        if release is not None:
+            candidate = await jobs.write_io.run(partial(match.assess_match, album_dir, release))
+            result = replace(
+                result, mb_match_candidate=replace(candidate, found_by=FoundBy.BARCODE)
+            )
+
+    def write() -> Sidecar | None:
+        if album_writes.snapshot([album_dir]) != stamp:
+            return None
+        sidecar_mod.write(album_dir, result)
+        return result
+
+    return await jobs.write_io.run(write)
 
 
 @album_writes.protect("album_dir")

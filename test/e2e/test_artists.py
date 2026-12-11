@@ -111,9 +111,10 @@ def test_artist_views_preserve_page_filters_cookie_and_background_refresh(
     expect(card).to_contain_text("2 albums")
     expect(card.get_by_text("New", exact=True)).to_have_count(1)
     for title, option in (("NFO", "With NFO"), ("Artwork", "With artwork")):
-        panel.get_by_role("button", name=title + " filters", exact=True).click()
+        htmx_ready(panel.get_by_role("button", name=title + " filters", exact=True)).click()
         with page.expect_response(lambda r: "/artists?" in r.url and r.ok):
             htmx_ready(panel.get_by_role("link", name=re.compile("^" + option))).click()
+        expect(panel.get_by_role("button", name=title + " filters")).to_contain_text(option)
         expect(state).to_have_attribute("data-view", "cards")
     with page.expect_response(lambda r: "/artists?" in r.url and r.ok):
         htmx_ready(panel.get_by_role("button", name=re.compile("New"))).click()

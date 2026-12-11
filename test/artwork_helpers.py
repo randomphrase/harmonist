@@ -11,6 +11,9 @@ from harmonist import artwork_updates, background, caa_async, caa_cache, cover_a
 
 
 class StubArchive(caa_async.Archive):
+    async def front_image(self, mbid, release_group_mbid=None):
+        return await self.jobs.io.run(partial(cover_art.front_image, mbid, release_group_mbid))
+
     async def fetch_listing(self, kind, mbid):
         return await self.jobs.io.run(partial(cover_art.fetch_listing, kind, mbid))
 

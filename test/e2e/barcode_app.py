@@ -71,4 +71,9 @@ def search_barcode(evidence):
     ], count
 
 
+async def search_barcode_async(evidence):
+    return search_barcode(evidence)
+
+
 mb_search.search_barcode = search_barcode
+mb_search.search_barcode_async = search_barcode_async

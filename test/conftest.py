@@ -94,6 +94,34 @@ def bridge_mb_stubs(monkeypatch):
         monkeypatch.setattr(mb_lookup, "fetch_release_async", release)
         monkeypatch.setattr(mb_lookup, "browse_release_group_editions_async", editions)
 
+        def bridge(module, name):
+            async def call(*args, **kwargs):
+                return await jobs.io.run(partial(getattr(module, name), *args, **kwargs))
+
+            monkeypatch.setattr(module, name + "_async", call)
+
+        for name in (
+            "fetch_release_urls",
+            "fetch_video_media",
+            "lookup_by_bandcamp_url",
+            "browse_release_group_releases",
+        ):
+            bridge(mb_lookup, name)
+        for name in ("search_releases", "search_artists", "search_barcode", "search_disc_id"):
+            bridge(mb_search, name)
+
+        async def candidates(url, store):
+            return await jobs.io.run(partial(mb_lookup.candidate_summaries_for_url, url))
+
+        monkeypatch.setattr(mb_lookup, "candidate_summaries_for_url_async", candidates)
+
+        async def barcode_suggestion(evidence, results, total, *, store, **kwargs):
+            return await jobs.io.run(
+                partial(mb_search.barcode_suggestion, evidence, results, total, **kwargs)
+            )
+
+        monkeypatch.setattr(mb_search, "barcode_suggestion_async", barcode_suggestion)
+
     return install
 
 
@@ -113,17 +141,27 @@ _PRISTINE_GLOBALS = {
     (mb_lookup, "fetch_artist"): mb_lookup.fetch_artist,
     (mb_lookup, "fetch_artist_async"): mb_lookup.fetch_artist_async,
     (mb_lookup, "fetch_video_media"): mb_lookup.fetch_video_media,
+    (mb_lookup, "fetch_video_media_async"): mb_lookup.fetch_video_media_async,
     (mb_lookup, "browse_release_group_releases"): mb_lookup.browse_release_group_releases,
+    (
+        mb_lookup,
+        "browse_release_group_releases_async",
+    ): mb_lookup.browse_release_group_releases_async,
     (mb_lookup, "browse_release_group_editions"): mb_lookup.browse_release_group_editions,
     (
         mb_lookup,
         "browse_release_group_editions_async",
     ): mb_lookup.browse_release_group_editions_async,
     (mb_lookup, "lookup_by_bandcamp_url"): mb_lookup.lookup_by_bandcamp_url,
+    (mb_lookup, "lookup_by_bandcamp_url_async"): mb_lookup.lookup_by_bandcamp_url_async,
     (mb_search, "search_releases"): mb_search.search_releases,
+    (mb_search, "search_releases_async"): mb_search.search_releases_async,
     (mb_search, "search_artists"): mb_search.search_artists,
+    (mb_search, "search_artists_async"): mb_search.search_artists_async,
     (mb_search, "search_barcode"): mb_search.search_barcode,
+    (mb_search, "search_barcode_async"): mb_search.search_barcode_async,
     (mb_search, "search_disc_id"): mb_search.search_disc_id,
+    (mb_search, "search_disc_id_async"): mb_search.search_disc_id_async,
     (cover_art, "front_image"): cover_art.front_image,
     (cover_art, "check_front"): cover_art.check_front,
     (cover_art, "fetch_image"): cover_art.fetch_image,

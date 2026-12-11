@@ -279,7 +279,7 @@ def fetch_release_urls(mbid: str, *, max_age: timedelta | None = None) -> list[s
     age = _ttl if max_age is None else max_age
     if age > FRESH and (jobs := background.current()) is not None:
         return jobs.sync(
-            lambda: _fetch_release_urls_async(mbid, jobs.store, age),
+            lambda: fetch_release_urls_async(mbid, jobs.store, max_age=age),
             completing=album_writes.executing(),
         )
     inc = _key(mb_lookup.RELEASE_URL_INCLUDES)
@@ -294,7 +294,10 @@ def fetch_release_urls(mbid: str, *, max_age: timedelta | None = None) -> list[s
     return urls
 
 
-async def _fetch_release_urls_async(mbid: str, store: JobStore, age: timedelta) -> list[str]:
+async def fetch_release_urls_async(
+    mbid: str, store: JobStore, *, max_age: timedelta | None = None
+) -> list[str]:
+    age = _ttl if max_age is None else max_age
     inc = _key(mb_lookup.RELEASE_URL_INCLUDES)
     generation = activity_store.generation()
 
@@ -308,6 +311,8 @@ async def _fetch_release_urls_async(mbid: str, store: JobStore, age: timedelta) 
             await store.store_release(mbid, inc, payload, generation=generation)
         return payload
 
+    if age <= FRESH:
+        return _urls_of(await fetch())
     return _urls_of(await store.refreshes.run((mbid, inc, age, generation), fetch))
 
 
@@ -318,6 +323,11 @@ def stored_release_urls(mbid: str) -> list[str]:
     file's own Bandcamp comment. Continuing a review must not fetch them.
     """
     cached = _stored(mbid, _key(mb_lookup.RELEASE_URL_INCLUDES))
+    return _urls_of(cached.payload) if cached is not None else []
+
+
+async def stored_release_urls_async(mbid: str, store: JobStore) -> list[str]:
+    cached = await store.cached_release(mbid, _key(mb_lookup.RELEASE_URL_INCLUDES))
     return _urls_of(cached.payload) if cached is not None else []
 
 

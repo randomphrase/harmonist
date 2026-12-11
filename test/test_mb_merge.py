@@ -30,6 +30,7 @@ from harmonist import sidecar as sidecar_mod
 from harmonist.config import BandcampConfig, Config, PathsConfig, ServerConfig, TestConfig
 from harmonist.models import AlbumState, Sidecar
 from harmonist.web.main import create_app
+from test.artwork_helpers import StubArchive
 from test.helpers import finish_writes
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
@@ -64,7 +65,10 @@ def client(cfg, loop_jobs, bridge_mb_stubs):
     client = TestClient(create_app(cfg), headers={"HX-Request": "true"})
     loop_jobs(client.app.state.scan_runner.jobs, client=client)
     bridge_mb_stubs(client.app.state.scan_runner.jobs)
-    return client
+    archive = StubArchive(client.app.state.scan_runner.jobs)
+    client.app.state.cover_archive = archive
+    yield client
+    client.app.state.scan_runner.jobs.sync(archive.close, completing=True)
 
 
 def _release(mbid: str) -> dict:

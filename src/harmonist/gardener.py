@@ -73,6 +73,7 @@ from . import (
     activity,
     activity_store,
     album_files,
+    album_writes,
     artist_updates,
     background,
     contributions,
@@ -380,6 +381,26 @@ def refresh_after_fetch(
     return assessment
 
 
+async def refresh_flag_async(album: Album, release: Release, jobs: background.Jobs) -> Assessment:
+    """Assess local tags while awaiting cache validation on the application loop."""
+    return await _refresh_async(album, release, jobs, before=None)
+
+
+async def refresh_after_fetch_async(
+    album: Album,
+    release: Release,
+    jobs: background.Jobs,
+    *,
+    before: Release | None,
+    announce: bool = True,
+) -> Assessment:
+    """Publish and record the same transition as the synchronous compatibility API."""
+    assessment = await _refresh_async(album, release, jobs, before=before)
+    if assessment.news and announce:
+        await activity.log_async(jobs.store.events, partial(_record_updates, [assessment.album]))
+    return assessment
+
+
 def _refresh(album: Album, release: Release, *, before: Release | None) -> Assessment:
     owner = _owner
 
@@ -670,6 +691,165 @@ def _stored_release_of(album: Album) -> Release | None:
     if sc is None or not sc.mb_release_id:
         return None
     return mb_cache.stored_release(sc.mb_release_id)
+
+
+async def warm_from_cache_async(
+    albums: Sequence[Album],
+    jobs: background.Jobs,
+    *,
+    ignored: Mapping[str, activity_store.IgnoredUpdate],
+    held: Callable[[Album], bool] = lambda _: False,
+) -> CachedResult:
+    def closing(looked: int, flagged: int, assessed: Sequence[Album]) -> str:
+        waiting = sum(waiting_by_level(assessed, ignored).values())
+        review = len(for_review(assessed, ignored, _routing_now(), held))
+        found = _albums(waiting, "has a tag update", "have a tag update")
+        return f"{found}, {review} for review" if review else found
+
+    return await _refresh_from_cache_async(
+        albums, jobs, wanted=lambda _: True, label="Checking for tag updates", closing=closing
+    )
+
+
+async def recheck_rebuilt_async(albums: Sequence[Album], jobs: background.Jobs) -> CachedResult:
+    return await _refresh_from_cache_async(albums, jobs, wanted=lambda _: True, label=None)
+
+
+async def recheck_for_settings_async(
+    albums: Sequence[Album], before: TaggingChoices, after: TaggingChoices, jobs: background.Jobs
+) -> CachedResult:
+    changed_groups = {group for _, group in before.library_releases ^ after.library_releases}
+    return await _refresh_from_cache_async(
+        albums,
+        jobs,
+        wanted=lambda release: (
+            (release.get("release-group") or {}).get("id") in changed_groups
+            or tagger.tagsets_for(release, before) != tagger.tagsets_for(release, after)
+        ),
+        label="Re-checking tags",
+        closing=lambda looked, flagged, assessed: (
+            f"{_albums(looked, 'affected', 'affected')}, {flagged} with a tag update"
+            if looked
+            else "no albums affected"
+        ),
+    )
+
+
+async def _refresh_from_cache_async(
+    albums: Sequence[Album],
+    jobs: background.Jobs,
+    *,
+    wanted: Callable[[Release], bool],
+    label: str | None,
+    closing: Callable[[int, int, Sequence[Album]], str] | None = None,
+) -> CachedResult:
+    """Await stored evidence; only one album's file assessment occupies a worker."""
+    flagged = looked = 0
+    assessed: list[Album] = []
+    shown = (
+        progress.job(label, total=len(albums))
+        if label is not None
+        else contextlib.nullcontext(progress.Job("", len(albums)))
+    )
+    with shown as job:
+        for album in background.items(albums):
+            mbid = album.sidecar.mb_release_id if album.sidecar else None
+            cached = (
+                await mb_cache.stored_release_snapshot_async(mbid, jobs.store) if mbid else None
+            )
+            if cached is not None and wanted(cached.payload):
+                looked += 1
+                await jobs.io.run(_yield_to_requests)
+                if background.stopping():
+                    break
+                assessment = await _refresh_cached_album(album, cached, jobs)
+                album = assessment.album
+                if assessment.accepted and album.update_available:
+                    flagged += 1
+            assessed.append(album)
+            job.advance()
+        result = CachedResult(tuple(assessed), flagged)
+        job.closing = closing(looked, flagged, result.albums) if closing is not None else None
+    return result
+
+
+async def _refresh_cached_album(
+    album: Album, cached: activity_store.CachedRelease, jobs: background.Jobs
+) -> Assessment:
+    return await _refresh_async(
+        album, cached.payload, jobs, before=None, fetched_at=cached.fetched_at
+    )
+
+
+async def _refresh_async(
+    album: Album,
+    release: Release,
+    jobs: background.Jobs,
+    *,
+    before: Release | None,
+    fetched_at: datetime | None = None,
+) -> Assessment:
+    """Assess files, then await and validate the cache before publishing a flag."""
+    owner = _owner
+    io = jobs.write_io if album_writes.executing() else jobs.io
+
+    def rejected() -> Assessment:
+        if owner is not None:
+            owner.recheck(album)
+        return Assessment(plan=None, verdict=None, album=album, accepted=False)
+
+    current = owner.current(album) if owner is not None else album
+    if current is None:
+        return rejected()
+    reading = current
+    choices = _choices()
+    moved = before is not None and not _same_release(before, release)
+    earlier = (
+        await io.run(partial(_earlier_verdict, current, before, release, tagging=choices))
+        if moved
+        else _UNKNOWN
+    )
+    version = release_version(release)
+    prior_version = release_version(before) if before is not None else None
+    if fetched_at is None:
+        cached = await mb_cache.stored_release_snapshot_async(str(release["id"]), jobs.store)
+        fetched_at = cached.fetched_at if cached is not None else None
+    observed = await contributions.observe_async(current, release, fetched_at, jobs.store)
+    result = await io.run(partial(_assess, observed, release, tagging=choices))
+    while True:
+        current = owner.current(album) if owner is not None else album
+        if current is None or _choices() != choices:
+            return rejected()
+        if owner is not None:
+            stored = await mb_cache.stored_release_async(str(release["id"]), jobs.store)
+            if stored is not None and release_version(stored) != version:
+                return rejected()
+        previous = earlier
+        if version is not None and current.mb_version == version:
+            previous = _UNKNOWN
+        elif current.mb_version is not None and (
+            current.mb_version == prior_version or current.mb_version != reading.mb_version
+        ):
+            previous = (
+                owned.Significance(current.update_significance)
+                if current.update_significance
+                else None
+            )
+        candidate = result.album
+        if result.plan is None and result.verdict is None:
+            candidate = replace(current, contribution_observation=observed.contribution_observation)
+        news = (
+            moved
+            and result.verdict is not None
+            and _is_news(previous, candidate.update_significance)
+        )
+        if owner is None:
+            return replace(result, album=candidate, news=news)
+        published = owner.publish_assessment(
+            current, candidate, valid=lambda: _choices() == choices
+        )
+        if published is not None:
+            return replace(result, album=published, news=news)
 
 
 def _refresh_from_cache(
@@ -1180,7 +1360,16 @@ async def sweep(
             continue
         _answered()
         # URL-only edits can settle contributions without changing any tag.
-        group = await jobs.io.run(partial(_observe_release, group, release))
+        cached = await mb_cache.stored_release_snapshot_async(mbid, jobs.store)
+        group = [
+            _publish_contribution(
+                album,
+                await contributions.observe_async(
+                    album, release, cached.fetched_at if cached else None, jobs.store
+                ),
+            )
+            for album in group
+        ]
         try:
             group = await _browse_siblings(release, group, jobs)
         except background.Stopped:
@@ -1196,8 +1385,8 @@ async def sweep(
             # fields it reads. The digest is a statement about the difference
             # between the two verdicts, and this is the only moment both are
             # knowable.
-            assessment = await jobs.io.run(
-                partial(refresh_after_fetch, album, release, before=before, announce=False)
+            assessment = await refresh_after_fetch_async(
+                album, release, jobs, before=before, announce=False
             )
             assessments.append(assessment)
             album = assessment.album

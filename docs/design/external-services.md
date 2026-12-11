@@ -24,12 +24,14 @@ bytes**. That settles several things at once:
   ([principles](principles.md#spend-musicbrainzs-budget-carefully)).
 
 The budget belongs to the application, shared by interactive lookups and
-background album jobs. Native async HTTP makes a cancelled artist lookup stop
+background album jobs. Native async HTTP makes a cancelled interactive lookup stop
 waiting without keeping a network worker alive; it does not increase the
 service's throughput. Redirects and retries spend that same budget. The client
 outlives accepted writes so shutting down cannot strand a write waiting for
-its metadata. Existing synchronous album callers bridge to that client until
-their own call chains become async.
+its metadata. Album and artist workflows await provider and cache evidence before
+entering bounded file work; waiting for a service must not consume the capacity
+needed to read or write the library. Standalone synchronous callers retain an
+explicit compatibility boundary.
 
 JSON is adapted at the boundary to the dictionary shape existing tag readers
 and stored snapshots understand. Changing transport need not invalidate all

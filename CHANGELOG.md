@@ -29,6 +29,7 @@ versions follow [semantic versioning](https://semver.org).
 
 ### Changed
 
+- Interactive searches, reconciliation and album updates leave file workers available while waiting for remote services or stored history; Reconcile from tags now finishes in the background (#1166, #1167, #1168).
 - Background reporting and scan discovery leave file-worker capacity available while history storage is busy (#1151).
 - Library scans and unrelated album writes stay responsive while artwork checks or downloads wait on the Cover Art Archive (#1148).
 - **Every difference from MusicBrainz has an arrow**: a changed value's line

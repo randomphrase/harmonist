@@ -46,6 +46,7 @@ class Owner:
         self._ended = 0
         self._stopping = False
         self.on_completed: Callable[[frozenset[Path]], None] | None = None
+        self.on_completed_async: Callable[[frozenset[Path]], Awaitable[None]] | None = None
         self.pass_lock = threading.Lock()
         self.queue_lock = threading.Lock()
         self.queue: dict[str, str] = {}
@@ -143,6 +144,16 @@ class Reservation:
             self.owner.on_completed(self.paths)
             self._published = True
 
+    async def publish_async(self, io: async_workers.Workers) -> None:
+        """Await the inventory's database evidence without a file-worker bridge."""
+        if self._published:
+            return
+        if self.owner.on_completed_async is None:
+            await io.run(self.publish)
+        else:
+            await self.owner.on_completed_async(self.paths)
+            self._published = True
+
     def run(self, fn: Callable[[], T]) -> T:
         with self.executing():
             return fn()
@@ -185,6 +196,20 @@ class Reservation:
         Cancellation is then delivered before it can accept another album.
         The owned task also covers waiting for a worker and failed submission.
         """
+        return await self.run_complete_async(lambda: io.run(fn), io, prepare=prepare)
+
+    async def run_complete_async(
+        self,
+        fn: Callable[[], Awaitable[T]],
+        io: async_workers.Workers,
+        *,
+        prepare: Callable[[], Awaitable[None]] | None = None,
+    ) -> T:
+        """Own an async completion across evidence reads, file work and publication.
+
+        File steps inherit this reservation through their worker context. A
+        native storage/provider wait holds admission but consumes no file worker.
+        """
         task = asyncio.create_task(self._complete(fn, io, prepare))
         cancelled = False
         while True:
@@ -203,17 +228,25 @@ class Reservation:
 
     async def _complete(
         self,
-        fn: Callable[[], T],
+        fn: Callable[[], Awaitable[T]],
         io: async_workers.Workers,
         prepare: Callable[[], Awaitable[None]] | None,
     ) -> T:
         try:
             await self._acquire()
-            if prepare is not None:
-                # Database preparation belongs to the accepted action, without
-                # keeping a file worker occupied while SQLite is waiting.
-                await prepare()
-            return await io.run(lambda: self.run(fn))
+            token = _reservation.set(self)
+            try:
+                with using(self.owner):
+                    if prepare is not None:
+                        await prepare()
+                    try:
+                        return await fn()
+                    finally:
+                        # Publication can reread changed directories and records.
+                        # Keep the reservation and worker context through it.
+                        await self.publish_async(io)
+            finally:
+                _reservation.reset(token)
         finally:
             self.release()
 
@@ -334,6 +367,13 @@ def publish() -> None:
     held = _reservation.get()
     if held is not None:
         held.publish()
+
+
+async def publish_async(io: async_workers.Workers) -> None:
+    """Publish an accepted async action before reporting its new identity."""
+    held = _reservation.get()
+    if held is not None:
+        await held.publish_async(io)
 
 
 def snapshot(folders: Iterable[Path]) -> tuple[tuple[Path, int, int, int], ...]:

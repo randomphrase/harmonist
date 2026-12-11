@@ -30,7 +30,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from functools import partial, wraps
-from inspect import signature
+from inspect import iscoroutinefunction, signature
 from pathlib import Path
 from threading import Lock
 from typing import Annotated, Any, Literal, Protocol, get_args
@@ -52,7 +52,6 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import ValidationError as PydanticValidationError
-from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.types import ASGIApp, Receive, Scope, Send
 
@@ -143,7 +142,7 @@ from harmonist.transforms import NO_CHOICES, TaggingChoices, TagTransform
 from harmonist.web import artist_work, dir_watcher, periodic
 from harmonist.web.reconcile_runner import (
     ReconcileRunner,
-    reconcile_pending_orphans,
+    reconcile_pending_orphans_async,
     wrote_anything,
 )
 from harmonist.web.scan_runner import ScanRunner
@@ -189,6 +188,7 @@ _LOG_ONLY = {"_activity": True}
 # Cookie saves used to serialize by blocking the loop. Keep the actual file
 # writes serialized on their workers, including when a request stops waiting.
 _cookie_write_lock = Lock()
+_ignore_write_lock = Lock()
 
 
 HARMONY_BASE = "https://harmony.pulsewidth.org.uk"
@@ -778,7 +778,11 @@ def create_app(
     storage_paths.migrate_artwork_cache(cfg.artwork_dir / "caa", cfg.artwork_cache_dir)
 
     scan_runner = ScanRunner(cfg.paths.music_dir)
-    sync_runner = SyncRunner(runner_fn=lambda: None, jobs=scan_runner.jobs)
+
+    async def not_configured() -> None:
+        raise RuntimeError("Sync runner has not been configured")
+
+    sync_runner = SyncRunner(runner_fn=not_configured, jobs=scan_runner.jobs)
 
     if cfg.demo_mode:
         from harmonist import demo
@@ -791,31 +795,38 @@ def create_app(
         demo.install()
         demo.ensure_seeded(cfg.paths.music_dir, persistent_history=True)
 
-        def demo_resolve_after_download(album_dir: Path) -> None:
+        async def demo_resolve_after_download(album_dir: Path) -> None:
             # The demo twin of `resolve_after_download` below. MB is monkey-patched
             # by demo.install(), so this reaches the mocked catalogue rather than
             # the network — but it is otherwise the same code, which is the point:
             # a re-download's tagging is what the demo is there to show.
-            _resolve_by_store_url(album_dir, sync_runner.app.state.cfg, tagger)
+            await _resolve_by_store_url(
+                album_dir, sync_runner.app.state.cfg, tagger, scan_runner.jobs
+            )
 
-        def runner_fn() -> Any:
+        async def runner_fn() -> Any:
             cfg = sync_runner.app.state.cfg
             # Same link-only rule as the real runner: the popover override wins,
             # else auto-detect (any Needs-Link album or pending potential-download).
             override = sync_runner.link_only_override
             sync_runner.link_only_override = None
             auto = (
-                any(a.state == AlbumState.NEEDS_SYNC for a in scan_runner.scan_now())
+                any(
+                    a.state == AlbumState.NEEDS_SYNC
+                    for a in await scan_runner.jobs.io.run(scan_runner.scan_now)
+                )
                 or pending_downloads.count() > 0
             )
             link_only = override if override is not None else auto
-            activity.info(
+            await activity.record_async(
+                scan_runner.jobs.store.events,
                 "Sync started (link-only) — downloads are paused this sync."
                 if link_only
-                else "Sync started (full) — new purchases will be downloaded."
+                else "Sync started (full) — new purchases will be downloaded.",
             )
-            result = demo.run_demo_sync(
+            result = await demo.run_demo_sync_async(
                 cfg.paths.music_dir,
+                scan_runner.jobs,
                 link_only=link_only,
                 download_format=cfg.bandcamp.download_format,
                 max_downloads_per_sync=cfg.bandcamp.max_downloads_per_sync,
@@ -829,12 +840,11 @@ def create_app(
             # the demo-patched MB fns explicitly — the defaults were bound at import,
             # before demo.install() monkey-patched them.
             if result.unmatched_purchases():
-                _detect_mistags_after_sync(
+                await _detect_mistags_after_sync(
                     cfg,
                     result,
-                    browse_rg=mb_lookup.browse_release_group_releases,
-                    fetch_release=mb_cache.fetch_release,
-                    albums=scan_runner.scan_now(),
+                    scan_runner.jobs,
+                    albums=await scan_runner.jobs.io.run(scan_runner.scan_now),
                     progress=sync_runner.set_current_item,
                 )
             # Downloads done; the status bar shouldn't stay pinned to the last
@@ -848,9 +858,16 @@ def create_app(
             # Each freshly-downloaded album: look up its store URL on MB and
             # tag immediately, so an in-MB release lands straight in the
             # Library rather than waiting in NEEDS_MBID for a manual search.
-            _resolve_by_store_url(album_dir, cfg, tagger)
+            # bandcampsync's synchronous hook retains the destination reservation
+            # until async tagging, its records and publication have completed.
+            scan_runner.jobs.sync(
+                lambda: _resolve_by_store_url(
+                    album_dir, sync_runner.app.state.cfg, tagger, scan_runner.jobs
+                ),
+                completing=True,
+            )
 
-        def runner_fn() -> Any:
+        async def runner_fn() -> Any:
             # Read config FRESH each run (app.state.cfg, set just below) so a Settings
             # change — e.g. max-downloads — takes effect without a restart, rather
             # than using a value captured at create_app time.
@@ -861,7 +878,9 @@ def create_app(
             # any exist (clear the checkpoint; bandcampsync rewrites a fresh one
             # at the end, so later syncs go back to incremental). Self-limiting:
             # a full sync resolves every NEEDS_SYNC album (link OR surrender).
-            pending_links = _force_full_sync_if_pending_links(cfg, scan_runner)
+            pending_links = await scan_runner.jobs.io.run(
+                partial(_force_full_sync_if_pending_links, cfg, scan_runner)
+            )
             # Adopt the existing library before fetching anything new: while any
             # album is unlinked (Needs Linking), this sync runs LINK-ONLY — it links
             # every on-disk match and surrenders the rest, but downloads nothing,
@@ -873,21 +892,30 @@ def create_app(
             sync_runner.link_only_override = None
             link_only = override if override is not None else pending_links > 0
             if link_only and pending_links == 0:
-                _clear_bandcampsync_checkpoint(
-                    cfg.paths.music_dir, reason="link-only sync forced from the popover"
+                await scan_runner.jobs.io.run(
+                    partial(
+                        _clear_bandcampsync_checkpoint,
+                        cfg.paths.music_dir,
+                        reason="link-only sync forced from the popover",
+                    )
                 )
             # The ONE sync-start entry, written here because this is where the
             # mode is decided — the runner's generic "started" line fired before
             # this point and so could never name it (#101).
             if link_only:
-                activity.info(
+                await activity.record_async(
+                    scan_runner.jobs.store.events,
                     f"Sync started (link-only) — {pending_links} album(s) to match. "
                     "Downloads are paused this sync and resume on the next one.",
                 )
             else:
-                activity.info("Sync started (full) — new purchases will be downloaded.")
-            result = _run_bandcamp_sync(
+                await activity.record_async(
+                    scan_runner.jobs.store.events,
+                    "Sync started (full) — new purchases will be downloaded.",
+                )
+            result = await _run_bandcamp_sync(
                 cfg,
+                scan_runner.jobs,
                 progress_callback=sync_runner.set_current_item,
                 post_download_callback=resolve_after_download,
                 link_only=link_only,
@@ -910,40 +938,56 @@ def create_app(
             #      release's Bandcamp URLs than the tagged slug,
             #   2. spot mis-tags (release-group join → demote with a suggestion),
             #   3. surrender whatever's genuinely still unlinked.
-            if result.unmatched_purchases():
+            if await scan_runner.jobs.io.run(result.unmatched_purchases):
                 # The relink + mis-tag passes do one MB lookup per still-unlinked
                 # album, and MusicBrainz caps us at ~1/sec — so tell the user why
                 # "finishing up" can sit for minutes, rather than looking hung.
-                activity.record(
+                await activity.record_async(
+                    scan_runner.jobs.store.events,
                     "Cross-checking unmatched albums against MusicBrainz — limited to "
                     "~1 lookup/sec, so this can take a few minutes on a large sync.",
                 )
-                _link_unmatched_by_release_urls(
+                await _link_unmatched_by_release_urls(
                     cfg,
                     result,
-                    albums=scan_runner.scan_now(),
+                    scan_runner.jobs,
+                    albums=await scan_runner.jobs.io.run(scan_runner.scan_now),
                     progress=sync_runner.set_current_item,
                 )
-                _detect_mistags_after_sync(
+                await _detect_mistags_after_sync(
                     cfg,
                     result,
-                    albums=scan_runner.scan_now(),
+                    scan_runner.jobs,
+                    albums=await scan_runner.jobs.io.run(scan_runner.scan_now),
                     progress=sync_runner.set_current_item,
                 )
             # `collection_checkpoint_token is None` means bandcampsync paged the
             # WHOLE collection (no checkpoint applied) — only then is "no matching
             # purchase" conclusive enough to surrender an album to NEEDS_MBID.
             full_sync = getattr(result, "collection_checkpoint_token", None) is None
-            _report_unmatched_after_sync(cfg, full_sync=full_sync, albums=scan_runner.scan_now())
+            await _report_unmatched_after_sync(
+                cfg,
+                scan_runner.jobs,
+                full_sync=full_sync,
+                albums=await scan_runner.jobs.io.run(scan_runner.scan_now),
+            )
             # Observability for failed links: pair the surrender line's store_url
             # with the purchase URLs to answer "why didn't X link?". On a full
             # library these are few and meaningful (a real mismatch / re-download),
             # so log the count summary AND each purchase URL at INFO.
-            unmatched = result.unmatched_purchases()
+            unmatched = await scan_runner.jobs.io.run(result.unmatched_purchases)
             if unmatched:
-                audit.record("unmatched_purchases", count=len(unmatched))
+                await audit.record_async(
+                    scan_runner.jobs.store.events, "unmatched_purchases", count=len(unmatched)
+                )
                 for pid, purl, plabel in unmatched:
-                    audit.record("unmatched_purchase", item_id=pid, url=purl, label=plabel)
+                    await audit.record_async(
+                        scan_runner.jobs.store.events,
+                        "unmatched_purchase",
+                        item_id=pid,
+                        url=purl,
+                        label=plabel,
+                    )
             scan_runner.request_scan()  # downloads/links landed → refresh the snapshot
             return result
 
@@ -954,7 +998,7 @@ def create_app(
     # restart clears the set (acceptable tradeoff per user feedback).
     forgotten_paths: set[Path] = set()
 
-    def reconcile_runner_fn(status_updater: Callable[..., None]) -> None:
+    async def reconcile_runner_fn(status_updater: Callable[..., None]) -> None:
         # Scan ONCE, when the whole pass is done — not mid-pass. Rebuilding the
         # snapshot repeatedly while reconcile runs means a full filesystem walk
         # every few seconds, which is punishing on a network mount. The status
@@ -966,10 +1010,9 @@ def create_app(
         # scan only if the background scanner hasn't produced one yet.
         snapshot = scan_runner.albums() if scan_runner.has_completed() else None
         try:
-            stats = reconcile_pending_orphans(
+            stats = await reconcile_pending_orphans_async(
                 cfg.paths.music_dir,
-                fetch_urls=mb_cache.fetch_release_urls,
-                fetch_video_media=mb_lookup.fetch_video_media,
+                scan_runner.jobs,
                 status_updater=status_updater,
                 exempt_paths=forgotten_paths,
                 albums=snapshot,
@@ -1084,7 +1127,12 @@ def create_app(
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         # Fail fast on a bind-mount permission problem (otherwise it looks like
         # a silent scan/reconcile jam) and log the process uid/gid.
-        _validate_runtime_paths(cfg)
+        try:
+            await scan_runner.jobs.local_io.run(partial(_validate_runtime_paths, cfg))
+        except BaseException:
+            # Startup has not reached the normal lifespan cleanup yet.
+            await scan_runner.jobs.close()
+            raise
         musicbrainz = mb_client.Client(_app.state.cfg.musicbrainz.user_agent)
         await musicbrainz.start()
         _app.state.musicbrainz = musicbrainz
@@ -1236,6 +1284,8 @@ def create_app(
 
     app = FastAPI(title="Harmonist", lifespan=lifespan)
     app.state.cfg = cfg
+    app.state.settings_lock = asyncio.Lock()
+    app.state.purchase_lock = asyncio.Lock()
     sync_runner.app = app  # lets runner_fn read app.state.cfg fresh each sync
     # The update check plans what a re-tag would write, so it judges each album
     # under the spelling settings the write would apply (#685) — read off the
@@ -1401,7 +1451,11 @@ def _register_demo_routes(app: FastAPI) -> None:
     from harmonist import demo
 
     @app.post("/demo/reset", response_class=HTMLResponse)
-    def demo_reset(request: Request) -> Response:
+    async def demo_reset(request: Request) -> Response:
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+        return await jobs.complete(lambda: jobs.io.run(lambda: reset_files(request)))
+
+    def reset_files(request: Request) -> Response:
         if (
             request.app.state.sync_runner.is_running
             or request.app.state.reconcile_runner.is_running
@@ -1870,6 +1924,70 @@ def _templates(request: Request) -> Jinja2Templates:
     typed (Any), so going through here keeps route return types as Response."""
     templates: Jinja2Templates = request.app.state.templates
     return templates
+
+
+def _file_response(
+    fn: Callable[..., Response], *, local: bool = False
+) -> Callable[..., Coroutine[Any, Any, Response]]:
+    """Await a bounded file/render adapter after native request dependencies.
+
+    These adapters read files and render templates; provider and database reads
+    belong in awaited dependencies, before a file worker is occupied. Local
+    diagnostics use separate capacity so a slow library does not hide status.
+    """
+    parameters = signature(fn)
+
+    @wraps(fn)
+    async def response(*args: Any, **kwargs: Any) -> Response:
+        request: Request = parameters.bind(*args, **kwargs).arguments["request"]
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+        io = jobs.local_io if local else jobs.io
+        return await io.run(partial(fn, *args, **kwargs))
+
+    return response
+
+
+def _maintenance_action(
+    fn: Callable[..., Coroutine[Any, Any, Response]],
+    *,
+    settings: bool = False,
+) -> Callable[..., Coroutine[Any, Any, Response]]:
+    """Own a maintenance decision through persistence and its visible outcome."""
+    parameters = signature(fn)
+
+    @wraps(fn)
+    async def action(*args: Any, **kwargs: Any) -> Response:
+        request: Request = parameters.bind(*args, **kwargs).arguments["request"]
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+        accepted = False
+
+        async def complete() -> Response:
+            nonlocal accepted
+            accepted = True
+            # Read live config/purchases only after the preceding decision
+            # published its file changes and recorded its outcome.
+            lock = request.app.state.settings_lock if settings else request.app.state.purchase_lock
+            async with lock:
+                return await fn(*args, **kwargs)
+
+        try:
+            return await jobs.complete(complete)
+        except (background.Stopped, album_writes.Busy) as error:
+            if accepted:
+                raise
+            request.state.skip_rescan = True
+            return await jobs.local_io.run(
+                partial(
+                    _flash_response,
+                    "Not started",
+                    str(error) or "Harmonist is stopping",
+                    level=Level.WARNING,
+                    tasks_changed=False,
+                    record_activity=False,
+                )
+            )
+
+    return action
 
 
 def _completeness_oob(request: Request, album: Album) -> str:
@@ -2503,7 +2621,9 @@ def _release_title(
     return title, (release.get("disambiguation") or "").strip()
 
 
-def _matched_detail(mbid: str, how: str | None) -> str:
+def _matched_detail(
+    mbid: str, how: str | None, *, stored: artists.StoredRelease | None = None
+) -> str:
     """The release a match landed on, and how it was found: "Far & Off
     (24bits), found by store URL" (#639).
 
@@ -2512,7 +2632,7 @@ def _matched_detail(mbid: str, how: str | None) -> str:
     to say which release it was. `how` is None when nothing is known, and then
     the record says nothing about it.
     """
-    named = _release_title(mbid)
+    named = _release_title(mbid, stored=stored)
     if named is None:
         name = mbid
     else:
@@ -2598,11 +2718,12 @@ def _link_album_to_purchase(album_path: Path, sc: Sidecar, *, item_id: int, stor
     live_counts.move(AlbumState.NEEDS_SYNC, AlbumState.COMPLETE)
 
 
-def _link_unmatched_by_release_urls(
+async def _link_unmatched_by_release_urls(
     cfg: config_mod.Config,
     syncer: _UnmatchedSource,
+    jobs: background.Jobs,
     *,
-    fetch_urls: Callable[[str], list[str]] = mb_cache.fetch_release_urls,
+    fetch_urls: Callable[[str], Coroutine[Any, Any, list[str]]] | None = None,
     albums: list[Album] | None = None,
     progress: Callable[[str], None] | None = None,
 ) -> None:
@@ -2619,17 +2740,24 @@ def _link_unmatched_by_release_urls(
     raises into the sync runner."""
     try:
         owned: dict[str, tuple[int, str]] = {}  # slug -> (item_id, url)
-        for item_id, url, _label in syncer.unmatched_purchases():
+        for item_id, url, _label in await jobs.io.run(syncer.unmatched_purchases):
             if slug := album_slug(url):
                 owned.setdefault(slug, (item_id, url))
-        scanned = albums if albums is not None else scanner.scan(cfg.paths.music_dir)
+        scanned = (
+            albums
+            if albums is not None
+            else await jobs.io.run(partial(scanner.scan, cfg.paths.music_dir))
+        )
         unmatched = [
             a
             for a in scanned
             if a.state == AlbumState.NEEDS_SYNC and a.sidecar and a.sidecar.mb_release_id
         ]
-    except Exception:
-        log.exception("relink-by-release-urls: setup failed")
+    except Exception as error:
+        await activity.log_async(
+            jobs.store.events,
+            partial(log.error, "relink-by-release-urls: setup failed", exc_info=error),
+        )
         return
     if not unmatched or not owned:
         return
@@ -2642,7 +2770,11 @@ def _link_unmatched_by_release_urls(
         assert a.sidecar is not None  # guaranteed by the comprehension filter
         assert a.sidecar.mb_release_id is not None
         try:
-            urls = fetch_urls(a.sidecar.mb_release_id)
+            urls = await jobs.read(
+                partial(fetch_urls, a.sidecar.mb_release_id)
+                if fetch_urls
+                else partial(mb_cache.fetch_release_urls_async, a.sidecar.mb_release_id, jobs.store)
+            )
         except mb_lookup.MBError:
             continue
         release_slugs = {s for u in urls if (s := album_slug(u))}
@@ -2650,29 +2782,42 @@ def _link_unmatched_by_release_urls(
         if len(matches) != 1:
             continue  # 0 = no owned purchase for this release; ≥2 = ambiguous
         item_id, purchase_url = next(iter(matches.values()))
-        reservation = background.reserve(a)
-        if reservation is None:
+        try:
+            reservation = await jobs.writes.reserve_async(a.folders, jobs.io)
+        except album_writes.Busy:
             continue
-        with reservation.executing(), activity_store.action():
+
+        def write(a: Album = a, item_id: int = item_id, purchase_url: str = purchase_url) -> bool:
             if sidecar_mod.read(a.path) != a.sidecar:
-                continue  # Another action superseded the identity this lookup used.
+                return False
+            assert a.sidecar is not None
             _link_album_to_purchase(a.path, a.sidecar, item_id=item_id, store_url=purchase_url)
-            # Don't let a second album claim the same purchase this pass.
+            return True
+
+        async def complete(
+            a: Album = a, item_id: int = item_id, write: Callable[[], bool] = write
+        ) -> bool:
+            with activity_store.action():
+                if not await jobs.write_io.run(write):
+                    return False
+                await activity.record_async(
+                    jobs.store.events,
+                    f"{a.artist} — {a.title}: Needs Linking → Library "
+                    f"(linked to Bandcamp purchase {item_id} via the release's MB URL)",
+                )
+                return True
+
+        if await reservation.run_complete_async(complete, jobs.write_io):
             owned = {s: v for s, v in owned.items() if v[0] != item_id}
-            activity.record(
-                f"{a.artist} — {a.title}: Needs Linking → Library "
-                f"(linked to Bandcamp purchase {item_id} via the release's MB URL)"
-            )
 
 
-def _detect_mistags_after_sync(
+async def _detect_mistags_after_sync(
     cfg: config_mod.Config,
     syncer: _UnmatchedSource,
+    jobs: background.Jobs,
     *,
-    browse_rg: Callable[[str], list[tuple[str, list[str]]]] = (
-        mb_lookup.browse_release_group_releases
-    ),
-    fetch_release: Callable[[str], Release] = mb_cache.fetch_release,
+    browse_rg: Callable[[str], Coroutine[Any, Any, list[tuple[str, list[str]]]]] | None = None,
+    fetch_release: Callable[[str], Coroutine[Any, Any, Release]] | None = None,
     albums: list[Album] | None = None,
     progress: Callable[[str], None] | None = None,
 ) -> None:
@@ -2695,26 +2840,34 @@ def _detect_mistags_after_sync(
         # subdomain-agnostic, so a label vs artist page for the same edition
         # still matches.
         owned: dict[str, tuple[int, str, str]] = {}  # slug -> (item_id, url, label)
-        for item_id, url, label in syncer.unmatched_purchases():
+        for item_id, url, label in await jobs.io.run(syncer.unmatched_purchases):
             slug = album_slug(url)
             if slug:
                 owned.setdefault(slug, (item_id, url, label))
 
-        scanned = albums if albums is not None else scanner.scan(cfg.paths.music_dir)
+        scanned = (
+            albums
+            if albums is not None
+            else await jobs.io.run(partial(scanner.scan, cfg.paths.music_dir))
+        )
         albums = [
             a
             for a in scanned
             if a.state == AlbumState.NEEDS_SYNC and a.sidecar and a.sidecar.mb_release_id
         ]
-    except Exception:
-        log.exception("mis-tag detection: setup failed")
+    except Exception as error:
+        await activity.log_async(
+            jobs.store.events, partial(log.error, "mis-tag detection: setup failed", exc_info=error)
+        )
         return
     if not albums or not owned:
         return
     if len(albums) > _MISTAG_DETECTION_MAX_ALBUMS:
-        activity.warning(
+        await activity.record_async(
+            jobs.store.events,
             f"Mis-tag detection skipped: {len(albums)} unmatched albums after sync exceeds "
-            f"the cap of {_MISTAG_DETECTION_MAX_ALBUMS} — something looks wrong with this sync."
+            f"the cap of {_MISTAG_DETECTION_MAX_ALBUMS} — something looks wrong with this sync.",
+            Level.WARNING,
         )
         return
 
@@ -2729,7 +2882,11 @@ def _detect_mistags_after_sync(
         assert a.sidecar is not None  # guaranteed by the comprehension filter
         assert a.sidecar.mb_release_id is not None
         try:
-            tagged_release = fetch_release(a.sidecar.mb_release_id)
+            tagged_release = await jobs.read(
+                partial(fetch_release, a.sidecar.mb_release_id)
+                if fetch_release
+                else partial(mb_cache.fetch_release_async, a.sidecar.mb_release_id, jobs.store)
+            )
         except mb_lookup.MBError:
             continue
         rg = _release_group_id(tagged_release)
@@ -2743,7 +2900,9 @@ def _detect_mistags_after_sync(
         assert album.sidecar is not None
         tagged = album.sidecar.mb_release_id
         try:
-            siblings = browse_rg(rg)
+            siblings = await jobs.read(
+                partial(browse_rg or mb_lookup.browse_release_group_releases_async, rg)
+            )
         except mb_lookup.MBError:
             continue
         # Releases in this group the user OWNS (Bandcamp URL slug in `owned`),
@@ -2760,11 +2919,16 @@ def _detect_mistags_after_sync(
         owned_mbid, owned_slug = next(iter(owned_siblings.items()))
         owned_item_id, url, label = owned[owned_slug]
         try:
-            rel = fetch_release(owned_mbid)
+            rel = await jobs.read(
+                partial(fetch_release, owned_mbid)
+                if fetch_release
+                else partial(mb_cache.fetch_release_async, owned_mbid, jobs.store)
+            )
         except mb_lookup.MBError:
             continue
         # One release in, so the ranking has nothing to be ambiguous between.
-        ranking = match_releases(album.path, [rel])
+        ranking = await jobs.io.run(partial(match_releases, album.path, [rel]))
+        candidate = None
         if ranking is not None:
             candidate = ranking.best
             # Mis-tag provenance as STRUCTURED fields, not a free-text note — so
@@ -2781,26 +2945,51 @@ def _detect_mistags_after_sync(
             candidate.mistag_tagged_disambig = tagged_disambig
             candidate.mistag_release_group_mbid = rg
             candidate.found_by = FoundBy.STORE_URL  # the purchase's URL, on its sibling
-        reservation = background.reserve(album)
-        if reservation is None:
+        try:
+            reservation = await jobs.writes.reserve_async(album.folders, jobs.io)
+        except album_writes.Busy:
             continue
-        with reservation.executing(), activity_store.action():
+
+        def write(
+            album: Album = album,
+            candidate: MatchCandidate | None = candidate,
+            owned_item_id: int = owned_item_id,
+        ) -> tuple[str | None, str] | None:
             if sidecar_mod.read(album.path) != album.sidecar:
-                continue  # The lookup's input has been superseded.
+                return None
+            assert album.sidecar is not None
             _demote_to_needs_mbid(album.path, album.sidecar, candidate=candidate)
             pending_downloads.remove(owned_item_id)
-            mistag_id, mistag_label = _live_album_ref(album)
-            activity.warning(
-                f"Possible mis-tag. You own “{label}” on Bandcamp ({url}) — the same "
-                f"release group but a different release than it's tagged as. Moved to "
-                f"Needs MBID with {owned_mbid} suggested; confirm to re-tag.",
-                album_id=mistag_id,
-                album_label=mistag_label,
-            )
+            return _live_album_ref(album)
+
+        async def complete(
+            write: Callable[[], tuple[str | None, str] | None] = write,
+            label: str = label,
+            url: str = url,
+            owned_mbid: str = owned_mbid,
+        ) -> None:
+            with activity_store.action():
+                identity = await jobs.write_io.run(write)
+                if identity is not None:
+                    await activity.record_async(
+                        jobs.store.events,
+                        f"Possible mis-tag. You own “{label}” on Bandcamp ({url}) — the same "
+                        f"release group but a different release than it's tagged as. Moved to "
+                        f"Needs MBID with {owned_mbid} suggested; confirm to re-tag.",
+                        Level.WARNING,
+                        album_id=identity[0],
+                        album_label=identity[1],
+                    )
+
+        await reservation.run_complete_async(complete, jobs.write_io)
 
 
-def _report_unmatched_after_sync(
-    cfg: config_mod.Config, *, full_sync: bool, albums: list[Album] | None = None
+async def _report_unmatched_after_sync(
+    cfg: config_mod.Config,
+    jobs: background.Jobs,
+    *,
+    full_sync: bool,
+    albums: list[Album] | None = None,
 ) -> None:
     """After a sync, handle albums still lacking a Bandcamp link.
 
@@ -2822,9 +3011,15 @@ def _report_unmatched_after_sync(
     Best-effort: never raises into the sync runner.
     """
     try:
-        scanned = albums if albums is not None else scanner.scan(cfg.paths.music_dir)
-    except Exception:
-        log.exception("post-sync unmatched scan failed")
+        scanned = (
+            albums
+            if albums is not None
+            else await jobs.io.run(partial(scanner.scan, cfg.paths.music_dir))
+        )
+    except Exception as error:
+        await activity.log_async(
+            jobs.store.events, partial(log.error, "post-sync unmatched scan failed", exc_info=error)
+        )
         return
     unmatched = [a for a in scanned if a.state == AlbumState.NEEDS_SYNC]
     if not unmatched:
@@ -2840,9 +3035,11 @@ def _report_unmatched_after_sync(
         )
         for a in unmatched:
             store_url = a.sidecar.store_url if a.sidecar else None
-            activity.warning(
+            await activity.record_async(
+                jobs.store.events,
                 f"Not linked to a Bandcamp purchase: {a.artist} — {a.title} "
-                f"[{store_url or 'no store URL'}] (use 'Try a different URL' to link it)"
+                f"[{store_url or 'no store URL'}] (use 'Try a different URL' to link it)",
+                Level.WARNING,
             )
         return
 
@@ -2870,25 +3067,41 @@ def _report_unmatched_after_sync(
             track_count=a.track_count,
             unmatched_purchase=True,
         )
-        reservation = background.reserve(a)
-        if reservation is None:
+        try:
+            reservation = await jobs.writes.reserve_async(a.folders, jobs.io)
+        except album_writes.Busy:
             continue
-        with reservation.executing(), activity_store.action():
+
+        def write(a: Album = a, sc: Sidecar = sc, candidate: MatchCandidate = candidate) -> bool:
             if sidecar_mod.read(a.path) != sc:
-                continue  # A link or match completed after the scan.
+                return False
             _demote_to_needs_mbid(a.path, sc, candidate=candidate)
-            activity.warning(
-                f"No Bandcamp purchase matched {a.artist} — {a.title} — kept its tags, moved "
-                "to Needs MBID. Add its Bandcamp URL to the MusicBrainz release (or match it "
-                "manually) so it links instead of risking a duplicate download."
-            )
-            if twins:
-                activity.warning(
-                    f"Heads up: {a.artist} — {a.title} is tagged as the same MusicBrainz "
-                    f"release as “{twins[0].title}” ({twins[0].path.name}), which already "
-                    f"linked to a purchase — possibly a duplicate copy, or a release split "
-                    f"across directories."
+            return True
+
+        async def complete(
+            a: Album = a, twins: list[Album] = twins, write: Callable[[], bool] = write
+        ) -> None:
+            with activity_store.action():
+                if not await jobs.write_io.run(write):
+                    return
+                await activity.record_async(
+                    jobs.store.events,
+                    f"No Bandcamp purchase matched {a.artist} — {a.title} — kept its tags, moved "
+                    "to Needs MBID. Add its Bandcamp URL to the MusicBrainz release (or match it "
+                    "manually) so it links instead of risking a duplicate download.",
+                    Level.WARNING,
                 )
+                if twins:
+                    await activity.record_async(
+                        jobs.store.events,
+                        f"Heads up: {a.artist} — {a.title} is tagged as the same MusicBrainz "
+                        f"release as “{twins[0].title}” ({twins[0].path.name}), which already "
+                        f"linked to a purchase — possibly a duplicate copy, or a release split "
+                        f"across directories.",
+                        Level.WARNING,
+                    )
+
+        await reservation.run_complete_async(complete, jobs.write_io)
 
 
 def _artwork_plan(history: AlbumHistory, event_id: int) -> tuple[tag_history.ArtworkRevert, ...]:
@@ -3307,7 +3520,7 @@ def _listed_candidate(
 
 
 async def _save_artwork_decision(
-    request: Request, album: Album, save: Callable[[Album], bool]
+    request: Request, album: Album, save: Callable[[Album, caa_cache.Reads], bool]
 ) -> bool:
     """Admit only the file mutation, after async provider preparation.
 
@@ -3317,25 +3530,26 @@ async def _save_artwork_decision(
     """
     jobs: background.Jobs = request.app.state.scan_runner.jobs
 
-    def complete() -> bool:
-        fresh = _refreshed_from_disk(request, _find_album(request, album.id))
+    async def complete() -> bool:
+        fresh = await _refreshed_from_disk_async(
+            request, await jobs.io.run(lambda: _find_album(request, album.id))
+        )
         if fresh.sidecar != album.sidecar or fresh.folders != album.folders:
             raise HTTPException(
                 409, "The album changed; reload before changing its artwork choices."
             )
-        try:
-            changed = save(fresh)
-            if (mbid := _release_of(fresh)) is not None:
-                artwork_updates.observe(mbid)
-            return changed
-        finally:
-            album_writes.publish()
+        mbid = _release_of(fresh)
+        reads = await _artwork_reads(request, mbid)
+        changed = await jobs.write_io.run(lambda: save(fresh, reads))
+        if mbid is not None:
+            await artwork_updates.observe_async(mbid, jobs, completing=True)
+        return changed
 
     try:
         reservation = await jobs.writes.reserve_async(album.folders, jobs.io, interactive=True)
     except album_writes.Busy as error:
         raise HTTPException(409, str(error)) from error
-    return await reservation.run_async(complete, jobs.write_io)
+    return await reservation.run_complete_async(complete, jobs.write_io)
 
 
 async def _list_another_release(
@@ -3451,20 +3665,33 @@ def _tagging(request: Request, album: Album) -> TaggingChoices:
     return library_titles.choices(cfg.tagging.choices(), excluding=album.folders)
 
 
-def _settle_own_front(album: Album, mbid: str) -> bool:
-    reservation = background.reserve(album)
-    if reservation is None:
+async def _settle_own_front(album: Album, mbid: str, jobs: background.Jobs) -> bool:
+    if background.stopping():
+        return False
+    try:
+        reservation = await jobs.writes.reserve_async(album.folders, jobs.io, interactive=False)
+    except album_writes.Busy:
         return False  # The current write will publish; a later check can settle it.
-    with reservation.executing(), activity_store.action():
-        changed = _settle_own_front_complete(album, mbid)
-        if changed:
-            album_id, label = _live_album_ref(album)
-            activity.info(
-                "Artwork was previously borrowed, but now updated to match the release's own",
-                album_id=album_id,
-                album_label=label,
-            )
-        return changed
+
+    async def complete() -> bool:
+        with activity_store.action():
+            known = await jobs.store.cached_cover_art(mbid)
+            if known is None or not known.has_art or known.from_release_group:
+                return False
+            originals = await derived.originals_async(jobs.store)
+            with derived.using(originals):
+                changed = await jobs.write_io.run(lambda: _settle_own_front_complete(album, mbid))
+            if changed:
+                album_id, label = await jobs.write_io.run(lambda: _live_album_ref(album))
+                await activity.record_async(
+                    jobs.store.events,
+                    "Artwork was previously borrowed, but now updated to match the release's own",
+                    album_id=album_id,
+                    album_label=label,
+                )
+            return changed
+
+    return await reservation.run_complete_async(complete, jobs.write_io)
 
 
 def _settle_own_front_complete(album: Album, mbid: str) -> bool:
@@ -3478,7 +3705,8 @@ def _settle_own_front_complete(album: Album, mbid: str) -> bool:
     Every part of a multi-folder album carries its own sidecar, and the record
     is the album's, so each is re-read and rewritten if it held one.
     """
-    front = cover_art.cached_front(mbid, release_only=True)
+    # The accepted async caller has checked the release-only observation.
+    front = cover_art.cached_front(mbid)
     if front is None:
         return False
     own = images.digest(front.data)
@@ -3727,27 +3955,6 @@ def _artist_input(value: str) -> str | None:
 
 class _NoArtist(Exception):
     """Why there is no MusicBrainz artist to show, in words for the user."""
-
-
-def _read_artist(entered: str) -> Mapping[str, Any]:
-    """MusicBrainz's answer, now, for a pasted artist URL or MBID. Never served
-    from the store: every caller is the user asking at this moment, and one of
-    them writes. The answer is kept for the artist page (#1022)."""
-    mbid = _artist_input(entered)
-    if mbid is None:
-        raise _NoArtist("That isn't a MusicBrainz artist URL or MBID.")
-    return _fetch_artist(mbid)
-
-
-def _fetch_artist(mbid: str) -> Mapping[str, Any]:
-    """MusicBrainz's answer, now, for the artist `mbid`, as `_read_artist`."""
-    try:
-        return mb_cache.fetch_artist(mbid)
-    except mb_lookup.ArtistNotFoundError as exc:
-        raise _NoArtist("MusicBrainz has no artist with this ID.") from exc
-    except mb_lookup.MBError as exc:
-        log.warning("could not read MusicBrainz artist %s: %s", mbid, exc, extra=_LOG_ONLY)
-        raise _NoArtist("Couldn't read MusicBrainz. Try again later.") from exc
 
 
 async def _fetch_artist_async(
@@ -4787,17 +4994,11 @@ def _auto_apply_if_idle(
             ignored,
             io=scan_runner.jobs.io,
             write_io=scan_runner.jobs.write_io,
-            on_processed=_publish_processed,
         )
 
     if not scan_runner.jobs.start_async("auto-apply", _run):
         return "an apply pass is running or the application is stopping"
     return None
-
-
-def _publish_processed(album: Album) -> None:
-    """Publish even partially written albums, including on network mounts."""
-    album_writes.publish()
 
 
 def _start_bulk_apply(app: FastAPI, chosen: Mapping[str, str | None]) -> str | None:
@@ -4839,7 +5040,6 @@ def _start_bulk_apply(app: FastAPI, chosen: Mapping[str, str | None]) -> str | N
             ignored,
             io=scan_runner.jobs.io,
             write_io=scan_runner.jobs.write_io,
-            on_processed=_publish_processed,
         )
 
     return _submit_async_apply_pass(scan_runner.jobs, "bulk-apply", _run, auto_apply.release_claim)
@@ -4869,7 +5069,6 @@ def _start_bulk_artwork_apply(app: FastAPI, chosen: Mapping[str, str]) -> str | 
             state.cfg,
             io=scan_runner.jobs.io,
             write_io=scan_runner.jobs.write_io,
-            on_processed=_publish_processed,
         )
 
     return _submit_async_apply_pass(
@@ -4941,12 +5140,12 @@ def _submit_async_apply_pass(
                 release()
 
 
-def _start_confirm_write(
+async def _start_confirm_write(
     app: FastAPI,
     album: Album,
     folders: Sequence[Path],
     added: Sequence[Album],
-    write: Callable[[], tagger_mod.TaggingOutcome],
+    write: Callable[[], Coroutine[Any, Any, tagger_mod.TaggingOutcome]],
     *,
     mbid: str,
     how: str | None,
@@ -4966,33 +5165,33 @@ def _start_confirm_write(
     album, or of a folder the review added to it, is refused until it ends.
     """
     action_id = activity_store.current_action()
-    _, label = _live_album_ref(album)
+    jobs: background.Jobs = app.state.scan_runner.jobs
+    _, label = await jobs.io.run(partial(_live_album_ref, album))
 
-    def _run() -> None:
+    async def _run() -> None:
         with activity_store.continued(action_id), progress.job("Matching", total=1) as job:
             job.item = label
-            _write_confirmed(app, album, folders, added, write, job, mbid=mbid, how=how)
+            await _write_confirmed(app, album, folders, added, write, job, mbid=mbid, how=how)
 
-    jobs: background.Jobs = app.state.scan_runner.jobs
-    return jobs.start_write(folders, _run)
+    return await jobs.start_write_async(folders, _run)
 
 
-def _write_confirmed(
+async def _write_confirmed(
     app: FastAPI,
     album: Album,
     folders: Sequence[Path],
     added: Sequence[Album],
-    write: Callable[[], tagger_mod.TaggingOutcome],
+    write: Callable[[], Coroutine[Any, Any, tagger_mod.TaggingOutcome]],
     job: progress.Job,
     *,
     mbid: str,
     how: str | None,
 ) -> None:
-    """`_start_confirm_write`'s work, on the job's thread."""
+    """`_start_confirm_write`'s owned async preparation, write and completion."""
     outcome: tagger_mod.TaggingOutcome | None = None
     failure: tuple[str, str, Level] | None = None
     try:
-        outcome = write()
+        outcome = await write()
     except (retag_mod.ConfirmationChanged, track_assignment.AssignmentChanged) as e:
         # The review was checked when it was confirmed. This is what changed
         # since, and nothing was written.
@@ -5004,36 +5203,41 @@ def _write_confirmed(
         # thread; the traceback stays in the log, out of the feed.
         log.exception("confirmation tagging failed", extra=_LOG_ONLY)
         failure = ("Tagging failed", str(e), Level.ERROR)
+    jobs: background.Jobs = app.state.scan_runner.jobs
     # Refreshed whatever happened: a failure can leave some files written.
-    current = _refreshed_album(app, album)
-    album_id, label = _live_album_ref(album)
+    await album_writes.publish_async(jobs.write_io)
+    current = await jobs.write_io.run(
+        lambda: next((a for a in _library_albums(app) if album.path in a.folders), None)
+    )
+    album_id, label = await jobs.write_io.run(partial(_live_album_ref, album))
     if failure is None:
         assert outcome is not None
         if current is not None:
             # Confirmation can change the album's canonical id; links to the old
             # one, and to each folder the review added, lead to the album now.
-            if current.id != sidecar_mod.album_id_for(album.path):
-                activity_store.record_alias(album.id, current.id)
+            if current.id != album_id:
+                await jobs.store.events.record_alias(
+                    activity_store.AliasWrite(album.id, current.id)
+                )
             for part in added:
-                activity_store.record_alias(part.id, current.id)
+                if part.id != current.id:
+                    await jobs.store.events.record_alias(
+                        activity_store.AliasWrite(part.id, current.id)
+                    )
         incomplete = current is not None and current.state == AlbumState.INCOMPLETE
         verb = "Matched as incomplete" if incomplete else "Matched"
-        details = _confirmed_details(mbid, how, outcome)
+        release = await mb_cache.stored_release_async(mbid, jobs.store)
+        details = _confirmed_details(mbid, how, outcome, stored=lambda _: release)
         level = Level.INFO
     else:
         verb, details, level = failure
-    activity.record(f"{verb} — {details}", level, album_id=album_id, album_label=label)
+    await activity.record_async(
+        jobs.store.events, f"{verb} — {details}", level, album_id=album_id, album_label=label
+    )
     job.closing_verb = verb
     job.closing = f"{label} — {details}"
     job.closing_level = level
     job.advance()
-
-
-def _refreshed_album(app: FastAPI, album: Album) -> Album | None:
-    """`album` as its folders read now, with the snapshot and the open pages
-    told, as `_publish_processed` tells them after each album a pass writes."""
-    album_writes.publish()
-    return next((a for a in _library_albums(app) if album.path in a.folders), None)
 
 
 @dataclass(frozen=True)
@@ -5044,24 +5248,25 @@ class _AlbumOutcome:
     record: bool = True
 
 
-def _accept_album_write(
+async def _accept_album_write_async(
     request: Request,
     album: Album,
     label: str,
-    write: Callable[[], _AlbumOutcome],
+    write: Callable[[], Awaitable[_AlbumOutcome]],
 ) -> Response:
-    """Own completion independently of the response and the requesting page."""
+    """Accept awaited validation and file work through the recorded outcome."""
     app = request.app
+    jobs: background.Jobs = app.state.scan_runner.jobs
     action_id = activity_store.current_action()
 
-    def complete() -> None:
+    async def complete() -> None:
         with (
             activity_store.continued(action_id),
             progress.job(label, total=1, foreground=True) as job,
         ):
             job.item = album.label
             try:
-                outcome = write()
+                outcome = await write()
             except (
                 retag_mod.ConfirmationChanged,
                 track_assignment.AssignmentChanged,
@@ -5073,14 +5278,19 @@ def _accept_album_write(
                 # Accepted-operation boundary: report even if the page vanished.
                 log.exception("album write failed", extra=_LOG_ONLY)
                 outcome = _AlbumOutcome("Write failed", str(error), Level.ERROR)
-            _refreshed_album(app, album)
-            album_id, current_label = _live_album_ref(album)
+
+            await album_writes.publish_async(jobs.write_io)
+            album_id, current_label = await jobs.write_io.run(partial(_live_album_ref, album))
             if outcome.record:
                 message = outcome.verb
                 if outcome.details:
                     message += f" — {outcome.details}"
-                activity.record(
-                    message, outcome.level, album_id=album_id, album_label=current_label
+                await activity.record_async(
+                    jobs.store.events,
+                    message,
+                    outcome.level,
+                    album_id=album_id,
+                    album_label=current_label,
                 )
             job.closing_verb = outcome.verb
             job.closing = (
@@ -5089,55 +5299,74 @@ def _accept_album_write(
             job.closing_level = outcome.level
             job.advance()
 
-    reason = app.state.scan_runner.jobs.start_write(album.folders, complete)
+    reason = await jobs.start_write_async(album.folders, complete)
     request.state.skip_rescan = True
     if reason is not None:
-        return _flash_response(
-            "Not started",
-            reason,
-            level=Level.WARNING,
-            tasks_changed=False,
-            album=album,
-            record_activity=False,
-        )
-    return _flash_response(
-        label,
-        tasks_changed=False,
-        album=album,
-        record_activity=False,
-        extra_triggers={"album-write-accepted": {"album_id": album.id}},
-    )
-
-
-def _album_mutation(fn: Callable[..., Response]) -> Callable[..., Response]:
-    """Reserve a synchronous album action from its first read to publication."""
-    parameters = signature(fn)
-
-    @wraps(fn)
-    def guarded(*args: Any, **kwargs: Any) -> Response:
-        values = parameters.bind(*args, **kwargs).arguments
-        request: Request = values["request"]
-        album = _find_album(request, values["album_id"]) if "album_id" in values else None
-        folders = album.folders if album is not None else [request.app.state.cfg.paths.music_dir]
-
-        def complete() -> Response:
-            try:
-                return fn(*args, **kwargs)
-            finally:
-                album_writes.publish()
-
-        try:
-            return album_writes.run(folders, complete)
-        except album_writes.Busy as error:
-            request.state.skip_rescan = True
-            return _flash_response(
+        return await jobs.local_io.run(
+            lambda: _flash_response(
                 "Not started",
-                str(error),
+                reason,
                 level=Level.WARNING,
                 tasks_changed=False,
                 album=album,
                 record_activity=False,
             )
+        )
+    return await jobs.local_io.run(
+        lambda: _flash_response(
+            label,
+            tasks_changed=False,
+            album=album,
+            record_activity=False,
+            extra_triggers={"album-write-accepted": {"album_id": album.id}},
+        )
+    )
+
+
+def _album_mutation(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """Await admission, then own a complete album action through publication.
+
+    Synchronous bodies are bounded file adapters. Async bodies await evidence
+    and dispatch their local steps without relinquishing the reservation.
+    """
+    parameters = signature(fn)
+
+    @wraps(fn)
+    async def guarded(*args: Any, **kwargs: Any) -> Response:
+        values = parameters.bind(*args, **kwargs).arguments
+        request: Request = values["request"]
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+        album = (
+            await jobs.io.run(lambda: _find_album(request, values["album_id"]))
+            if "album_id" in values
+            else None
+        )
+        folders = album.folders if album is not None else [request.app.state.cfg.paths.music_dir]
+
+        async def complete() -> Response:
+            response: Response
+            if iscoroutinefunction(fn):
+                response = await fn(*args, **kwargs)
+            else:
+                response = await jobs.write_io.run(lambda: fn(*args, **kwargs))
+            return response
+
+        try:
+            reservation = await jobs.writes.reserve_async(folders, jobs.io, interactive=True)
+        except album_writes.Busy as error:
+            request.state.skip_rescan = True
+            return await jobs.local_io.run(
+                partial(
+                    _flash_response,
+                    "Not started",
+                    str(error),
+                    level=Level.WARNING,
+                    tasks_changed=False,
+                    album=album,
+                    record_activity=False,
+                )
+            )
+        return await reservation.run_complete_async(complete, jobs.write_io)
 
     return guarded
 
@@ -5168,11 +5397,17 @@ def _retag_details(outcome: tagger_mod.TaggingOutcome, accept_short: bool) -> st
     return ", ".join(parts) or None
 
 
-def _confirmed_details(mbid: str, how: str | None, outcome: tagger_mod.TaggingOutcome) -> str:
+def _confirmed_details(
+    mbid: str,
+    how: str | None,
+    outcome: tagger_mod.TaggingOutcome,
+    *,
+    stored: artists.StoredRelease | None = None,
+) -> str:
     """What a confirmed review's write did: which release and how it was found
     (#639), and whatever happened to the tags and artwork the user would not
     otherwise know."""
-    details = [_matched_detail(mbid, how)]
+    details = [_matched_detail(mbid, how, stored=stored)]
     if not outcome.tags_changed:
         details.append("tags already matched")
     if outcome.artwork_withheld:
@@ -5212,13 +5447,8 @@ def _start_flag_warm_up(scan_runner: ScanRunner) -> None:
     async def _run() -> None:
         try:
             ignored = await _ignored_updates(scan_runner.jobs)
-            await scan_runner.jobs.io.run(
-                partial(
-                    gardener.warm_from_cache,
-                    scan_runner.albums(),
-                    ignored=ignored,
-                    held=auto_apply.is_held,
-                )
+            await gardener.warm_from_cache_async(
+                scan_runner.albums(), scan_runner.jobs, ignored=ignored, held=auto_apply.is_held
             )
         except Exception as error:
             # Boundary catch: one unforeseen failure in a background hint must
@@ -5244,16 +5474,21 @@ def _start_rebuilt_recheck(scan_runner: ScanRunner, albums: list[Album]) -> None
 
     scan_runner.queue_rechecks(albums)
 
-    def _run() -> None:
+    async def _run() -> None:
         try:
-            gardener.recheck_rebuilt(scan_runner.take_rechecks())
-        except Exception:
+            await gardener.recheck_rebuilt_async(scan_runner.take_rechecks(), scan_runner.jobs)
+        except Exception as error:
             # Boundary catch, as for the warm-up: a background hint must not die
             # silently, and its symptom would be albums quietly missing from the
             # Library's filter and the Inbox, which reads as "no updates".
-            log.exception("update-available re-check after a rescan failed")
+            await activity.log_async(
+                scan_runner.jobs.store.events,
+                partial(
+                    log.error, "update-available re-check after a rescan failed", exc_info=error
+                ),
+            )
 
-    scan_runner.jobs.start("flag-rebuilt", _run, repeat=True)
+    scan_runner.jobs.start_async("flag-rebuilt", _run, repeat=True)
 
 
 def _start_settings_recheck(
@@ -5282,14 +5517,23 @@ def _start_settings_recheck(
             then()
         return
 
-    def _run() -> None:
+    async def _run() -> None:
         try:
-            gardener.recheck_for_settings(scan_runner.albums(), before, after)
-        except Exception:
+            await gardener.recheck_for_settings_async(
+                scan_runner.albums(), before, after, scan_runner.jobs
+            )
+        except Exception as error:
             # Boundary catch, as for the warm-up: a background hint must not die
             # silently, and the symptom would otherwise be a filter that still
             # describes the setting the user just changed.
-            log.exception("update-available re-check after a settings change failed")
+            await activity.log_async(
+                scan_runner.jobs.store.events,
+                partial(
+                    log.error,
+                    "update-available re-check after a settings change failed",
+                    exc_info=error,
+                ),
+            )
             return
         if then is not None:
             then()
@@ -5297,41 +5541,21 @@ def _start_settings_recheck(
     # Retain every affected local copy when settings changes overlap. The
     # normal settings pass remains selective; its coalesced successor judges
     # current cached inputs for the accumulated copies.
-    if not scan_runner.jobs.start("flag-recheck", _run) and not background.stopping():
+    if not scan_runner.jobs.start_async("flag-recheck", _run) and not background.stopping():
         _start_rebuilt_recheck(scan_runner, scan_runner.albums())
 
 
-def _refreshed_from_disk(request: Request, album: Album) -> Album:
-    """Re-read this album's directories and return it as it is on disk NOW (#151).
-
-    The album page is where the user decides whether to re-tag, so it is the one
-    page whose reading must not be a snapshot of whenever the last scan ran —
-    and on a network mount the watcher never fires, so "whenever" can be
-    startup. One directory listing and a `stat` per file buys the guarantee.
-
-    Not wired to the inbox or the Library: those render every album, so the same
-    check there would be a walk of the library per page view — which is the
-    hourly rescan's job, on the hourly rescan's cadence.
-
-    When the runner isn't engaged (a TestClient without the lifespan) every
-    request already scans, so there is nothing to refresh.
-
-    The album is re-resolved by DIRECTORY rather than by id, because the reading
-    that just landed may have changed the id — an externally-written sidecar
-    naming a different release, or parts merging into one album (#197). The
-    pre-refresh album is the fallback for the case where the refresh dropped it:
-    saying "not found" about an album the user is looking at, on the strength of
-    one directory read, is the worse answer.
-    """
+async def _refreshed_from_disk_async(request: Request, album: Album) -> Album:
+    """Refresh one album using awaited cache evidence and bounded file reads."""
     runner: ScanRunner = request.app.state.scan_runner
     if not runner.is_engaged():
         return album
     known = album.paths or (album.path,)
-    runner.refresh_album(known)
-    for a in runner.albums():
-        if any(p in known for p in (a.paths or (a.path,))):
-            return a
-    return album
+    await runner.refresh_album_async(known)
+    return next(
+        (a for a in runner.albums() if any(p in known for p in (a.paths or (a.path,)))),
+        album,
+    )
 
 
 def _snapshot_album(albums: list[Album], album_id: str) -> Album | None:
@@ -5680,6 +5904,18 @@ def _ignored_ids(text: str) -> set[str]:
     return ids
 
 
+def _ignore_file_mutation[T](fn: Callable[..., T]) -> Callable[..., T]:
+    """Keep each ignores-file read/modify/write intact across its callers."""
+
+    @wraps(fn)
+    def write(*args: Any, **kwargs: Any) -> T:
+        with _ignore_write_lock:
+            return fn(*args, **kwargs)
+
+    return write
+
+
+@_ignore_file_mutation
 def _append_ignore(ignores_file: Path, item_id: int, label: str) -> None:
     """Record a purchase the user declined, in ignores.txt's USER region.
 
@@ -5744,6 +5980,7 @@ def _read_user_ignores(ignores_file: Path) -> list[dict[str, Any]]:
     return out
 
 
+@_ignore_file_mutation
 def _remove_user_ignore(ignores_file: Path, item_id: int) -> bool:
     """Drop one id from the USER region so the next sync considers it again.
     Returns True if a line was removed. Never touches the auto-managed region —
@@ -5768,6 +6005,7 @@ def _remove_user_ignore(ignores_file: Path, item_id: int) -> bool:
     return True
 
 
+@_ignore_file_mutation
 def _remove_ignore_anywhere(
     ignores_file: Path, item_id: int
 ) -> Literal["removed", "absent", "failed"]:
@@ -6011,8 +6249,9 @@ _IGNORES_TEMPLATE = """\
 """
 
 
-def _run_bandcamp_sync(
+async def _run_bandcamp_sync(
     cfg: config_mod.Config,
+    jobs: background.Jobs,
     *,
     progress_callback: Callable[[str], None] | None = None,
     post_download_callback: Callable[[Path], None] | None = None,
@@ -6023,6 +6262,27 @@ def _run_bandcamp_sync(
     ``link_only`` runs the sync in adopt mode: link on-disk matches + surrender
     the rest, download nothing (used while any album is still Needs Linking).
     """
+    syncer = await jobs.io.run(
+        partial(
+            _make_bandcamp_syncer,
+            cfg,
+            progress_callback=progress_callback,
+            post_download_callback=post_download_callback,
+            link_only=link_only,
+        )
+    )
+    await syncer.run_async(jobs)
+    return syncer
+
+
+def _make_bandcamp_syncer(
+    cfg: config_mod.Config,
+    *,
+    progress_callback: Callable[[str], None] | None,
+    post_download_callback: Callable[[Path], None] | None,
+    link_only: bool,
+) -> HarmonistSyncer:
+    """Blocking upstream initialization: authentication, collection and local index."""
     if not cfg.cookies_file.exists():
         raise FileNotFoundError(
             f"cookies file not found at {cfg.cookies_file} — Bandcamp sync requires a cookies.txt"
@@ -6048,6 +6308,7 @@ def _run_bandcamp_sync(
         progress_callback=progress_callback,
         post_download_callback=post_download_callback,
         link_only=link_only,
+        auto_run=False,
     )
 
 
@@ -6059,11 +6320,12 @@ def _reassigns_release(files: Sequence[Path], mbid: str) -> bool:
     )
 
 
-def _apply_best_match(
+async def _apply_best_match(
     album_path: Path,
     mbids: list[str],
     cfg: config_mod.Config,
     tagger: Tagger,
+    jobs: background.Jobs,
     *,
     found_by: FoundBy,
     download: bool = False,
@@ -6084,8 +6346,8 @@ def _apply_best_match(
     """
     # Cached: this is assessment, not action. `retag.tag_with_release` below re-reads
     # the chosen release fresh before it writes anything (#127).
-    releases = [mb_cache.fetch_release(m) for m in mbids]
-    ranking = match_releases(album_path, releases)
+    releases = [await mb_cache.fetch_release_async(m, jobs.store) for m in mbids]
+    ranking = await jobs.write_io.run(partial(match_releases, album_path, releases))
     if ranking is None:
         return "no_match", "No MusicBrainz release linked."
     if download and not ranking.unique:
@@ -6105,13 +6367,26 @@ def _apply_best_match(
         )
         return "ambiguous", message
 
-    if candidate.confidence == "exact" and not _reassigns_release(
-        album_files.audio_files(album_path), candidate.mb_release_id
+    if candidate.confidence == "exact" and not await jobs.write_io.run(
+        lambda: _reassigns_release(album_files.audio_files(album_path), candidate.mb_release_id)
     ):
-        retag_mod.tag_with_release(album_path, candidate.mb_release_id, cfg, tagger)
+        prepared = await retag_mod.prepare_tagging_async(
+            album_path, candidate.mb_release_id, cfg, jobs
+        )
+        await retag_mod.validate_prepared_async(prepared, jobs.store)
+        await jobs.write_io.run(
+            partial(
+                retag_mod.tag_with_release,
+                album_path,
+                candidate.mb_release_id,
+                cfg,
+                tagger,
+                prepared=prepared,
+            )
+        )
         return "tagged", "Match exact — files tagged."
 
-    existing = sidecar_mod.read(album_path)
+    existing = await jobs.write_io.run(partial(sidecar_mod.read, album_path))
     # `replace` off whatever is there (#263) — a lookup that lands a suggestion
     # must not also silently undo a surrender the user recorded.
     new = replace(
@@ -6121,7 +6396,7 @@ def _apply_best_match(
         mb_match_candidate=replace(candidate, found_by=found_by),
         accepted_release_id=None,  # of a release this album no longer has (#618)
     )
-    sidecar_mod.write(album_path, new)
+    await jobs.write_io.run(partial(sidecar_mod.write, album_path, new))
     return (
         "needs_confirmation",
         f"Match found ({candidate.confidence}) — please review and confirm.",
@@ -6185,8 +6460,8 @@ def _album_location(request: Request, album_id: str, *, edit_assignments: bool =
     return location + ("#album-tracks" if edit_assignments else "")
 
 
-def _tag_as_redownloaded(
-    album_path: Path, sc: Sidecar, cfg: config_mod.Config, tagger: Tagger
+async def _tag_as_redownloaded(
+    album_path: Path, sc: Sidecar, cfg: config_mod.Config, tagger: Tagger, jobs: background.Jobs
 ) -> str | None:
     """Tag a just-downloaded album as the release its archived copy was (#132).
 
@@ -6219,14 +6494,28 @@ def _tag_as_redownloaded(
     if carried.added_at is not None:
         # Preserve this even when the carried match fails: replacement files
         # still belong to an album already known to Harmonist.
-        sidecar_mod.write(album_path, replace(sc, added_at=carried.added_at))
+        await jobs.write_io.run(
+            partial(sidecar_mod.write, album_path, replace(sc, added_at=carried.added_at))
+        )
     mbid = carried.mb_release_id
     try:
         # `incomplete` is carried, not decided here. An album that was already
         # short keeps being taggable while short — refusing would cost it its
         # tags over a shortfall it had before the user pressed anything. One that
         # was COMPLETE gets the strict guard, so a truncated download is caught.
-        retag_mod.tag_with_release(album_path, mbid, cfg, tagger, incomplete=carried.incomplete)
+        prepared = await retag_mod.prepare_tagging_async(album_path, mbid, cfg, jobs)
+        await retag_mod.validate_prepared_async(prepared, jobs.store)
+        await jobs.write_io.run(
+            partial(
+                retag_mod.tag_with_release,
+                album_path,
+                mbid,
+                cfg,
+                tagger,
+                incomplete=carried.incomplete,
+                prepared=prepared,
+            )
+        )
     except tagger_mod.TagMismatchError as e:
         # The replacement doesn't fit the release the old copy was. Genuinely
         # possible and worth seeing: MusicBrainz may not have caught up with a
@@ -6234,28 +6523,40 @@ def _tag_as_redownloaded(
         # assignment review either way. Fall through to the normal path,
         # which stashes a suggestion and puts it in the inbox with the tools.
         log.info("re-download of %s doesn't fit release %s: %s", album_path.name, mbid, e)
-        activity.record(
+        await activity.record_async(
+            jobs.store.events,
             "Re-downloaded — the new files don't fit the release it was tagged as, "
             "so it needs a look",
-            album_id=sidecar_mod.album_id_for(album_path),
+            album_id=await jobs.write_io.run(partial(sidecar_mod.album_id_for, album_path)),
             album_label=album_path.name,
             level=Level.WARNING,
         )
         return None
-    except mb_lookup.MBError:
+    except mb_lookup.MBError as error:
         # The release is gone from MusicBrainz, or MB is down. Same answer.
-        log.exception("could not fetch release %s for the re-download of %s", mbid, album_path)
+        await activity.log_async(
+            jobs.store.events,
+            partial(
+                log.error,
+                "could not fetch release %s for the re-download of %s",
+                mbid,
+                album_path,
+                exc_info=error,
+            ),
+        )
         return None
-    activity.info(
+    await activity.record_async(
+        jobs.store.events,
         "Re-downloaded and tagged as the same MusicBrainz release",
-        album_id=sidecar_mod.album_id_for(album_path),
+        album_id=await jobs.write_io.run(partial(sidecar_mod.album_id_for, album_path)),
         album_label=album_path.name,
     )
     return "tagged"
 
 
-@album_writes.protect("album_path")
-def _resolve_by_store_url(album_path: Path, cfg: config_mod.Config, tagger: Tagger) -> str:
+async def _resolve_by_store_url(
+    album_path: Path, cfg: config_mod.Config, tagger: Tagger, jobs: background.Jobs
+) -> str:
     """Auto-resolve a sidecar's store_url against MusicBrainz.
 
     Used right after a Bandcamp download so a release that IS in MB goes
@@ -6269,10 +6570,10 @@ def _resolve_by_store_url(album_path: Path, cfg: config_mod.Config, tagger: Tagg
     the release its archived copy was, because that match is not what the user
     asked to revisit. Only if those files won't fit it does this run.
     """
-    sc = sidecar_mod.read(album_path)
+    sc = await jobs.write_io.run(partial(sidecar_mod.read, album_path))
     if sc is None or not sc.store_url or sc.mb_release_id:
         return "skipped"  # nothing to resolve, or already resolved
-    if (carried := _tag_as_redownloaded(album_path, sc, cfg, tagger)) is not None:
+    if (carried := await _tag_as_redownloaded(album_path, sc, cfg, tagger, jobs)) is not None:
         return carried
     # The album's name for the feed's album column. No artist/title is available
     # on this path — neither MatchCandidate nor BandcampInfo carries one, and
@@ -6280,29 +6581,34 @@ def _resolve_by_store_url(album_path: Path, cfg: config_mod.Config, tagger: Tagg
     # is what these messages already displayed and what bandcampsync put on disk.
     label = album_path.name
     try:
-        mbids = mb_lookup.lookup_by_bandcamp_url(sc.store_url)
+        mbids = await mb_lookup.lookup_by_bandcamp_url_async(sc.store_url)
         if not mbids:
             # Ids are read back from disk AFTER each mutation below, never from
             # `sc` above: tagging drops temp_uid for the MBID, so the id captured
             # before the write is often already dead (#65).
-            activity.record(
+            await activity.record_async(
+                jobs.store.events,
                 "Synced — no MusicBrainz match yet",
-                album_id=sidecar_mod.album_id_for(album_path),
+                album_id=await jobs.write_io.run(partial(sidecar_mod.album_id_for, album_path)),
                 album_label=label,
             )
             return "no_match"
-        status_str, msg = _apply_best_match(
+        status_str, msg = await _apply_best_match(
             album_path,
             mbids,
             cfg,
             tagger,
+            jobs,
             found_by=FoundBy.STORE_URL,
             download=sc.bandcamp_downloaded,
         )
-        album_id = sidecar_mod.album_id_for(album_path)
+        album_id = await jobs.write_io.run(partial(sidecar_mod.album_id_for, album_path))
         if status_str == "tagged":
-            activity.info(
-                "Auto-tagged from MusicBrainz after sync", album_id=album_id, album_label=label
+            await activity.record_async(
+                jobs.store.events,
+                "Auto-tagged from MusicBrainz after sync",
+                album_id=album_id,
+                album_label=label,
             )
         elif status_str == "ambiguous":
             # The download landed and nothing is wrong with it — but the edition
@@ -6310,16 +6616,25 @@ def _resolve_by_store_url(album_path: Path, cfg: config_mod.Config, tagger: Tagg
             # waiting on one has to say so rather than sit in the inbox looking
             # like every other unmatched download. The message names the count,
             # since "several" is the whole reason it stopped.
-            activity.warning(f"Synced — {msg}", album_id=album_id, album_label=label)
+            await activity.record_async(
+                jobs.store.events,
+                f"Synced — {msg}",
+                Level.WARNING,
+                album_id=album_id,
+                album_label=label,
+            )
         else:
-            activity.info(
+            await activity.record_async(
+                jobs.store.events,
                 "Synced — MusicBrainz suggestion to review",
                 album_id=album_id,
                 album_label=label,
             )
         return status_str
     except Exception as e:
-        log.warning("auto-resolve failed for %s: %s", album_path, e)
+        await activity.log_async(
+            jobs.store.events, partial(log.warning, "auto-resolve failed for %s: %s", album_path, e)
+        )
         return "error"
 
 
@@ -6364,6 +6679,10 @@ def _register_routes(app: FastAPI) -> None:
 
     @app.exception_handler(_ReplacementUnavailable)
     async def replacement_unavailable(request: Request, exc: _ReplacementUnavailable) -> Response:
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+        return await jobs.local_io.run(partial(_replacement_unavailable, request, exc))
+
+    def _replacement_unavailable(request: Request, exc: _ReplacementUnavailable) -> Response:
         log.warning("replacement review unavailable: %s", exc, extra=_LOG_ONLY)
         if request.url.path.startswith("/assignments/") and not request.url.path.endswith(
             "/artwork"
@@ -6382,6 +6701,7 @@ def _register_routes(app: FastAPI) -> None:
         )
 
     @app.get("/", response_class=HTMLResponse)
+    @_file_response
     def index(
         request: Request,
         ignored: AlbumBookmarks,
@@ -6456,6 +6776,7 @@ def _register_routes(app: FastAPI) -> None:
         return response
 
     @app.get("/artists", response_class=HTMLResponse, dependencies=[Depends(_artist_names)])
+    @_file_response
     def artist_list(
         request: Request,
         ignored: AlbumBookmarks,
@@ -6811,6 +7132,7 @@ def _register_routes(app: FastAPI) -> None:
         )
 
     @app.get("/artist/{artist_key}/image")
+    @_file_response
     def artist_image(request: Request, artist_key: str) -> Response:
         runner: ScanRunner = request.app.state.scan_runner
         if runner.is_engaged():
@@ -6843,33 +7165,69 @@ def _register_routes(app: FastAPI) -> None:
             raise HTTPException(status_code=503, detail="local artist artwork unavailable") from exc
 
     @app.get("/artist/{artist_key}/search", response_class=HTMLResponse)
-    def artist_search(request: Request, artist_key: str, file: str, name: str = "") -> Response:
+    async def artist_search(
+        request: Request, artist_key: str, file: str, name: str = ""
+    ) -> Response:
         """MusicBrainz artists by name, each with Identify, for one of this
         page's NFOs (#981). A search the user asked for, so never cached."""
-        _nfo_file(_nfo_inventory(request), artist_key, file)
-        try:
-            results, total = mb_search.search_artists(name)
-        except mb_search.MBSearchError as exc:
-            log.warning("artist search failed: %s", exc, extra=_LOG_ONLY)
-            return _artist_results(
-                request, artist_key, file, error="Couldn't search MusicBrainz. Try again later."
+        async with _artist_runtime(request) as work:
+            await work.io.run(lambda: _nfo_file(_nfo_inventory(request), artist_key, file))
+            try:
+                results, total = await work.lookup(lambda: mb_search.search_artists_async(name))
+            except mb_search.MBSearchError as exc:
+                log.warning("artist search failed: %s", exc, extra=_LOG_ONLY)
+                return await work.io.run(
+                    partial(
+                        _artist_results,
+                        request,
+                        artist_key,
+                        file,
+                        error="Couldn't search MusicBrainz. Try again later.",
+                    )
+                )
+            return await work.io.run(
+                partial(
+                    _artist_results,
+                    request,
+                    artist_key,
+                    file,
+                    results=results,
+                    total=total,
+                    query=name.strip(),
+                )
             )
-        return _artist_results(
-            request, artist_key, file, results=results, total=total, query=name.strip()
-        )
 
     @app.get("/artist/{artist_key}/lookup", response_class=HTMLResponse)
-    def artist_lookup(request: Request, artist_key: str, file: str, artist: str = "") -> Response:
+    async def artist_lookup(
+        request: Request, artist_key: str, file: str, artist: str = ""
+    ) -> Response:
         """The MusicBrainz artist a pasted URL or MBID names, listed as a search
         finds one (#981)."""
-        _nfo_file(_nfo_inventory(request), artist_key, file)
-        try:
-            answer = _read_artist(artist)
-        except _NoArtist as exc:
-            return _artist_results(request, artist_key, file, error=str(exc))
-        return _artist_results(
-            request, artist_key, file, results=[mb_lookup.artist_summary(answer)]
-        )
+        async with _artist_runtime(request) as work:
+            await work.io.run(lambda: _nfo_file(_nfo_inventory(request), artist_key, file))
+            try:
+                mbid = _artist_input(artist)
+                if mbid is None:
+                    raise _NoArtist("That isn't a MusicBrainz artist URL or MBID.")
+                read = await work.lookup(
+                    lambda: _fetch_artist_async(
+                        mbid, work, deadline=asyncio.get_running_loop().time() + 30
+                    )
+                )
+                answer = read.payload
+            except _NoArtist as exc:
+                return await work.io.run(
+                    partial(_artist_results, request, artist_key, file, error=str(exc))
+                )
+            return await work.io.run(
+                partial(
+                    _artist_results,
+                    request,
+                    artist_key,
+                    file,
+                    results=[mb_lookup.artist_summary(answer)],
+                )
+            )
 
     @app.post("/artist/{artist_key}/identify", response_class=HTMLResponse)
     async def artist_identify(
@@ -7317,7 +7675,9 @@ def _register_routes(app: FastAPI) -> None:
                 )
 
     @app.post("/artist-updates/apply", response_class=HTMLResponse)
-    def apply_artist_updates(request: Request, artist: list[str] = Form(default=[])) -> Response:
+    async def apply_artist_updates(
+        request: Request, artist: list[str] = Form(default=[])
+    ) -> Response:
         """Apply the Inbox artist updates the user selected (#1078), in the
         background, as `/updates/apply` does for albums' tags.
 
@@ -7332,18 +7692,22 @@ def _register_routes(app: FastAPI) -> None:
             if file_key and token:
                 chosen[file_key] = token
         if not chosen:
-            return _flash_response(
+            return await _flash_response_async(
+                request,
                 "Nothing applied",
                 "no artist updates were selected",
                 level=Level.WARNING,
                 tasks_changed=False,
             )
-        refused = _start_bulk_artist_apply(request.app, chosen)
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+        refused = await jobs.io.run(partial(_start_bulk_artist_apply, request.app, chosen))
         if refused is not None:
-            return _flash_response("Not applied", refused, level=Level.WARNING, tasks_changed=False)
+            return await _flash_response_async(
+                request, "Not applied", refused, level=Level.WARNING, tasks_changed=False
+            )
         count = len(chosen)
-        return _flash_response(
-            "Applying updates", f"{count} artist{'s' if count != 1 else ''} selected"
+        return await _flash_response_async(
+            request, "Applying updates", f"{count} artist{'s' if count != 1 else ''} selected"
         )
 
     @app.post("/artist/{artist_key}/undo", response_class=HTMLResponse)
@@ -7441,6 +7805,7 @@ def _register_routes(app: FastAPI) -> None:
         )
 
     @app.get("/tasks", response_class=HTMLResponse)
+    @_file_response
     def tasks(
         request: Request,
         ignored: AlbumBookmarks,
@@ -7502,26 +7867,35 @@ def _register_routes(app: FastAPI) -> None:
     # ----- Potential-download actions (in-memory; see pending_downloads) -----
 
     @app.post("/pending/{item_id}/skip", response_class=HTMLResponse)
-    def pending_skip(request: Request, item_id: int) -> Response:
+    @_maintenance_action
+    async def pending_skip(request: Request, item_id: int) -> Response:
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
         cfg: config_mod.Config = request.app.state.cfg
         p = pending_downloads.get(item_id)
         label = f"{p.band} — {p.title}" if p else str(item_id)
-        _append_ignore(cfg.ignores_file, item_id, label)
+        await jobs.local_io.run(partial(_append_ignore, cfg.ignores_file, item_id, label))
         pending_downloads.remove(item_id)
-        activity.info(f"Won't download {label} — added to your Bandcamp ignores")
+        await activity.record_async(
+            jobs.store.events, f"Won't download {label} — added to your Bandcamp ignores"
+        )
         request.state.skip_rescan = True  # only removed a pending; no album changed
-        return _render_pending_section(request)
+        return await jobs.io.run(partial(_render_pending_section, request))
 
     @app.post("/pending/{item_id}/download", response_class=HTMLResponse)
-    def pending_download(request: Request, item_id: int) -> Response:
+    @_maintenance_action
+    async def pending_download(request: Request, item_id: int) -> Response:
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
         p = pending_downloads.get(item_id)
         label = f"{p.band} — {p.title}" if p else str(item_id)
         pending_downloads.approve(item_id)
-        activity.record(f"Will download {label} on the next sync — click Sync")
+        await activity.record_async(
+            jobs.store.events, f"Will download {label} on the next sync — click Sync"
+        )
         request.state.skip_rescan = True  # only approved a pending; no album changed
-        return _render_pending_section(request)
+        return await jobs.io.run(partial(_render_pending_section, request))
 
     @app.get("/pending/{item_id}/match/results", response_class=HTMLResponse)
+    @_file_response
     def pending_match_results(request: Request, item_id: int, q: str = "") -> Response:
         # Live results for a card's inline "already in your library?" search. Empty
         # query → the seeded auto-match is already shown by the card, so return the
@@ -7532,6 +7906,7 @@ def _register_routes(app: FastAPI) -> None:
         )
 
     @app.post("/pending/{item_id}/match", response_class=HTMLResponse)
+    @_maintenance_action
     @_album_mutation
     def pending_match_link(request: Request, item_id: int, album_id: FormAlbumRouteId) -> Response:
         cfg: config_mod.Config = request.app.state.cfg
@@ -7560,7 +7935,8 @@ def _register_routes(app: FastAPI) -> None:
         return _render_pending_section(request)
 
     @app.post("/ignored/{item_id}/restore", response_class=HTMLResponse)
-    def ignored_restore(request: Request, item_id: int) -> Response:
+    @_maintenance_action
+    async def ignored_restore(request: Request, item_id: int) -> Response:
         """Un-ignore a declined purchase so the next sync considers it again (#19).
 
         "Considers", not "offers": whether it resurfaces as a potential-download
@@ -7569,16 +7945,25 @@ def _register_routes(app: FastAPI) -> None:
         Only ever removes from the USER region — the auto-managed region records
         what is already downloaded, and dropping an id from there would make the
         next sync re-download an album the user already has."""
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
         cfg: config_mod.Config = request.app.state.cfg
-        entry = next(
-            (i for i in _read_user_ignores(cfg.ignores_file) if i["item_id"] == item_id), None
-        )
-        if _remove_user_ignore(cfg.ignores_file, item_id):
-            label = entry["label"] if entry else str(item_id)
-            activity.info(f"Restored {label} — the next sync will consider it again")
+
+        def restore() -> str | None:
+            entry = next(
+                (i for i in _read_user_ignores(cfg.ignores_file) if i["item_id"] == item_id), None
+            )
+            if _remove_user_ignore(cfg.ignores_file, item_id):
+                return str(entry["label"]) if entry else str(item_id)
+            return None
+
+        label = await jobs.local_io.run(restore)
+        if label is not None:
+            await activity.record_async(
+                jobs.store.events, f"Restored {label} — the next sync will consider it again"
+            )
         # Nothing on disk changed; a rescan here would just flicker the inbox.
         request.state.skip_rescan = True
-        return _render_ignored_section(request)
+        return await jobs.io.run(partial(_render_ignored_section, request))
 
     @app.get("/activity", response_class=HTMLResponse)
     async def activity_feed(
@@ -7645,6 +8030,7 @@ def _register_routes(app: FastAPI) -> None:
         return await jobs.io.run(render)
 
     @app.get("/about", response_class=HTMLResponse)
+    @_file_response
     def about_page(request: Request) -> Response:
         ctx = _ctx(request, app_version=_app_version(), git_sha=_git_sha(), credits=_credits())
         return _templates(request).TemplateResponse(request, "about.html", ctx)
@@ -7693,6 +8079,7 @@ def _register_routes(app: FastAPI) -> None:
         )
 
     @app.get("/settings", response_class=HTMLResponse)
+    @_file_response
     def settings_page(
         request: Request,
         ignored: AlbumBookmarks,
@@ -7733,7 +8120,8 @@ def _register_routes(app: FastAPI) -> None:
         )
 
     @app.post("/settings", response_class=HTMLResponse)
-    def settings_save(
+    @partial(_maintenance_action, settings=True)
+    async def settings_save(
         request: Request,
         ignored: AlbumBookmarks,
         update_times: Annotated[dict[str, datetime] | None, Depends(_update_check_times)],
@@ -7768,6 +8156,7 @@ def _register_routes(app: FastAPI) -> None:
         fanart_tv: str | None = Form(None),
         fanart_tv_personal_key: str | None = Form(None),
     ) -> Response:
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
         cfg: config_mod.Config = request.app.state.cfg
         # Re-validate by constructing fresh sub-models (model_copy does NOT
         # validate). Bad values (e.g. an unknown gardener level) raise here.
@@ -7834,48 +8223,54 @@ def _register_routes(app: FastAPI) -> None:
                 }
             )
         except (PydanticValidationError, ValueError) as e:
-            return _templates(request).TemplateResponse(
-                request,
-                "settings.html",
-                _settings_ctx(
-                    request, cfg, ignored=ignored, update_times=update_times, error=str(e)
-                ),
+            error = str(e)
+            return await jobs.io.run(
+                lambda: _templates(request).TemplateResponse(
+                    request,
+                    "settings.html",
+                    _settings_ctx(
+                        request, cfg, ignored=ignored, update_times=update_times, error=error
+                    ),
+                )
             )
 
-        config_mod.write_settings(
-            cfg.paths.config_dir,
-            {
-                "bandcamp.download_format": new_bandcamp.download_format,
-                "bandcamp.max_downloads_per_sync": new_bandcamp.max_downloads_per_sync,
-                "musicbrainz.user_agent": new_mb.user_agent,
-                "gardener.level": new_gardener.level,
-                # A plain string for the reason `.value` is used below.
-                "gardener.review_from": str(new_gardener.review_from),
-                "gardener.apply_up_to": str(new_gardener.apply_up_to),
-                "gardener.activity_from": str(new_gardener.activity_from),
-                "gardener.artwork_review_from": str(new_gardener.artwork_review_from),
-                "gardener.artwork_apply_up_to": str(new_gardener.artwork_apply_up_to),
-                "gardener.artwork_activity_from": str(new_gardener.artwork_activity_from),
-                # `.value` so the file holds the plain string the loader
-                # parses, rather than relying on StrEnum's str-ness surviving
-                # tomlkit and every reader of the file after it.
-                "tagging.folder_cover": new_tagging.folder_cover.value,
-                # `.value` for the reason above — and a list even when empty, so
-                # turning the last transform off REWRITES the key rather than
-                # leaving the old one in the file to be read back at startup.
-                "tagging.transforms": [t.value for t in new_tagging.transforms],
-                # Picard's own option names and values (#678), `.value` for the
-                # reason above; the bool always written, so unticking the box
-                # rewrites the key rather than leaving `true` to be read back.
-                "tagging.standardize_artist_names": new_tagging.standardize_artist_names.value,
-                "tagging.always_standardize_multivalue_artist": (
-                    new_tagging.always_standardize_multivalue_artist
-                ),
-                # Always written, so emptying the field rewrites the key
-                # rather than leaving the old one to be read back at startup.
-                "artists.fanart_tv_personal_key": new_artists.fanart_tv_personal_key,
-                "log_level": new_cfg.log_level,
-            },
+        await jobs.local_io.run(
+            partial(
+                config_mod.write_settings,
+                cfg.paths.config_dir,
+                {
+                    "bandcamp.download_format": new_bandcamp.download_format,
+                    "bandcamp.max_downloads_per_sync": new_bandcamp.max_downloads_per_sync,
+                    "musicbrainz.user_agent": new_mb.user_agent,
+                    "gardener.level": new_gardener.level,
+                    # A plain string for the reason `.value` is used below.
+                    "gardener.review_from": str(new_gardener.review_from),
+                    "gardener.apply_up_to": str(new_gardener.apply_up_to),
+                    "gardener.activity_from": str(new_gardener.activity_from),
+                    "gardener.artwork_review_from": str(new_gardener.artwork_review_from),
+                    "gardener.artwork_apply_up_to": str(new_gardener.artwork_apply_up_to),
+                    "gardener.artwork_activity_from": str(new_gardener.artwork_activity_from),
+                    # `.value` so the file holds the plain string the loader
+                    # parses, rather than relying on StrEnum's str-ness surviving
+                    # tomlkit and every reader of the file after it.
+                    "tagging.folder_cover": new_tagging.folder_cover.value,
+                    # `.value` for the reason above — and a list even when empty, so
+                    # turning the last transform off REWRITES the key rather than
+                    # leaving the old one in the file to be read back at startup.
+                    "tagging.transforms": [t.value for t in new_tagging.transforms],
+                    # Picard's own option names and values (#678), `.value` for the
+                    # reason above; the bool always written, so unticking the box
+                    # rewrites the key rather than leaving `true` to be read back.
+                    "tagging.standardize_artist_names": new_tagging.standardize_artist_names.value,
+                    "tagging.always_standardize_multivalue_artist": (
+                        new_tagging.always_standardize_multivalue_artist
+                    ),
+                    # Always written, so emptying the field rewrites the key
+                    # rather than leaving the old one to be read back at startup.
+                    "artists.fanart_tv_personal_key": new_artists.fanart_tv_personal_key,
+                    "log_level": new_cfg.log_level,
+                },
+            )
         )
         # Apply live — code reads these from app.state.cfg at use-time. The
         # MB user-agent is applied at startup, so re-configure it now too.
@@ -7906,19 +8301,20 @@ def _register_routes(app: FastAPI) -> None:
             _start_settings_recheck(state.scan_runner, before, after, then=_apply)
         else:
             _apply()
-        activity.info("Settings updated")
+        await activity.record_async(jobs.store.events, "Settings updated")
 
-        return _templates(request).TemplateResponse(
-            request,
-            "settings.html",
-            _settings_ctx(request, new_cfg, ignored=ignored, update_times=update_times, saved=True),
+        return await jobs.io.run(
+            lambda: _templates(request).TemplateResponse(
+                request,
+                "settings.html",
+                _settings_ctx(
+                    request, new_cfg, ignored=ignored, update_times=update_times, saved=True
+                ),
+            )
         )
 
     @app.get("/settings/update-check", response_class=HTMLResponse)
-    async def update_check_status(
-        request: Request,
-        update_times: Annotated[dict[str, datetime] | None, Depends(_update_check_times)],
-    ) -> Response:
+    async def update_check_status(request: Request) -> Response:
         """The background check's status line, which polls this (#623).
 
         It replaced **Check now**, which ran one ordinary batch — a couple of
@@ -7929,22 +8325,34 @@ def _register_routes(app: FastAPI) -> None:
 
         Read-only: one database read for the counts, and no request.
         """
-        context = _ctx(request, **_update_check_ctx(request, update_times))
-        # Template loading can read files; only rendering needs a worker.
-        return await run_in_threadpool(
-            _templates(request).TemplateResponse, request, "partials/_update_check.html", context
-        )
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+
+        async def respond() -> Response:
+            update_times = await _update_check_times(request)
+            context = _ctx(request, **_update_check_ctx(request, update_times))
+            # Template loading can read local files. Its capacity stays
+            # available while the library's NAS reads are occupied.
+            return await jobs.local_io.run(
+                partial(
+                    _templates(request).TemplateResponse,
+                    request,
+                    "partials/_update_check.html",
+                    context,
+                )
+            )
+
+        return await jobs.respond(respond)
 
     @app.get("/sync/status")
-    def sync_status(request: Request) -> Response:
+    async def sync_status(request: Request) -> Response:
         return JSONResponse(request.app.state.sync_runner.status())
 
     @app.get("/reconcile/status")
-    def reconcile_status(request: Request) -> Response:
+    async def reconcile_status(request: Request) -> Response:
         return JSONResponse(request.app.state.reconcile_runner.status())
 
     @app.get("/scan/status")
-    def scan_status(request: Request) -> Response:
+    async def scan_status(request: Request) -> Response:
         return JSONResponse(request.app.state.scan_runner.status())
 
     def _nav_counts(
@@ -7982,7 +8390,7 @@ def _register_routes(app: FastAPI) -> None:
         return counts
 
     @app.get("/status")
-    def app_status(
+    async def app_status(
         request: Request,
         ignored: AlbumBookmarks,
         artist_listing: ArtistListingRead,
@@ -8012,13 +8420,16 @@ def _register_routes(app: FastAPI) -> None:
         )
 
     @app.post("/reconcile", response_class=HTMLResponse)
-    def reconcile_start(request: Request) -> Response:
+    async def reconcile_start(request: Request) -> Response:
         """Manual trigger — same handler the inbox auto-kicks. Useful when
         the user wants to force a re-run after dropping files in."""
         started = request.app.state.reconcile_runner.start()
         if started:
-            return _flash_response("Reconcile started", "watch the inbox", tasks_changed=False)
-        return _flash_response(
+            return await _flash_response_async(
+                request, "Reconcile started", "watch the inbox", tasks_changed=False
+            )
+        return await _flash_response_async(
+            request,
             "Reconcile busy",
             "already running or just finished",
             level=Level.WARNING,
@@ -8026,7 +8437,7 @@ def _register_routes(app: FastAPI) -> None:
         )
 
     @app.post("/sync", response_class=HTMLResponse)
-    def start_sync(
+    async def start_sync(
         request: Request,
         link_only: bool | None = Form(None),
         from_popover: bool = Form(False),
@@ -8036,7 +8447,8 @@ def _register_routes(app: FastAPI) -> None:
         # disabled client-side, but a stale page or the race window before the
         # next /status poll could still POST here.
         if request.app.state.reconcile_runner.is_running:
-            return _flash_response(
+            return await _flash_response_async(
+                request,
                 "Sync unavailable",
                 "reconciling — try again in a moment",
                 level=Level.WARNING,
@@ -8049,7 +8461,8 @@ def _register_routes(app: FastAPI) -> None:
         # on a completed one), leaving later rescans free to overlap a sync.
         scan = request.app.state.scan_runner.status()
         if scan.get("state") == "scanning" and scan.get("seq") == 0:
-            return _flash_response(
+            return await _flash_response_async(
+                request,
                 "Sync unavailable",
                 "still scanning your library — try again when it finishes",
                 level=Level.WARNING,
@@ -8069,7 +8482,8 @@ def _register_routes(app: FastAPI) -> None:
         try:
             runner.start()
         except AlreadyRunningError:
-            return _flash_response(
+            return await _flash_response_async(
+                request,
                 "Sync busy",
                 "already running",
                 level=Level.WARNING,
@@ -8078,11 +8492,12 @@ def _register_routes(app: FastAPI) -> None:
             )
         # No activity entry here: the runner writes the single sync-start line
         # once it knows link-only vs full (#101). This is just the status flash.
-        return _flash_response(
-            "Sync started", "watch the inbox", tasks_changed=False, record_activity=False
+        return await _flash_response_async(
+            request, "Sync started", "watch the inbox", tasks_changed=False, record_activity=False
         )
 
     @app.get("/bandcamp/setup", response_class=HTMLResponse)
+    @_file_response
     def bandcamp_setup(request: Request) -> Response:
         """Return the cookie-setup modal fragment."""
         return _templates(request).TemplateResponse(
@@ -8131,6 +8546,7 @@ def _register_routes(app: FastAPI) -> None:
         return HTMLResponse("", headers={"HX-Refresh": "true"})
 
     @app.get("/library", response_class=HTMLResponse, dependencies=[Depends(_artist_names)])
+    @_file_response
     def library(
         request: Request,
         ignored: AlbumBookmarks,
@@ -8200,6 +8616,7 @@ def _register_routes(app: FastAPI) -> None:
         return response
 
     @app.get("/album/{album_id}/revision")
+    @_file_response
     def album_revision(request: Request, album_id: AlbumRouteId) -> JSONResponse:
         """What the album is now, for a page open on it (#975).
 
@@ -8318,9 +8735,8 @@ def _register_routes(app: FastAPI) -> None:
                 query = f"?{request.url.query}" if request.url.query else ""
                 return RedirectResponse(f"/album/{quote(back.id, safe='')}{query}", status_code=303)
 
-        album = await jobs.io.run(
-            lambda: _refreshed_from_disk(request, _find_album(request, album_id))
-        )
+        album = await jobs.io.run(partial(_find_album, request, album_id))
+        album = await _refreshed_from_disk_async(request, album)
         cached = (
             await mb_cache.stored_release_snapshot_async(album.sidecar.mb_release_id, jobs.store)
             if album.sidecar and album.sidecar.mb_release_id
@@ -8472,9 +8888,11 @@ def _register_routes(app: FastAPI) -> None:
         return _templates(request).TemplateResponse(request, "album.html", ctx)
 
     @app.get("/library/{album_id}/contributions/editions", response_class=HTMLResponse)
-    def contribution_editions(request: Request, album_id: AlbumRouteId) -> Response:
+    async def contribution_editions(request: Request, album_id: AlbumRouteId) -> Response:
         """An explicit, bounded sibling search; never replace the current match."""
-        album = _refreshed_from_disk(request, _find_album(request, album_id))
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+        album = await jobs.io.run(partial(_find_album, request, album_id))
+        album = await _refreshed_from_disk_async(request, album)
         contribution = contributions.assess(album)
         check: contributions.SiblingCheck | None = None
         current_release: dict[str, Any] | None = None
@@ -8485,9 +8903,13 @@ def _register_routes(app: FastAPI) -> None:
             error = "No confirmed download or CD rip with source evidence to check."
         else:
             try:
-                release = mb_cache.stored_release(sc.mb_release_id)
+                cached = await mb_cache.stored_release_snapshot_async(sc.mb_release_id, jobs.store)
+                release = cached.payload if cached else None
                 if release is None:
-                    release = mb_cache.fetch_release(sc.mb_release_id)
+                    release = await mb_cache.fetch_release_async(sc.mb_release_id, jobs.store)
+                    cached = await mb_cache.stored_release_snapshot_async(
+                        str(release["id"]), jobs.store
+                    )
                 if release["id"] != sc.mb_release_id:
                     error = "MusicBrainz merged this release. Refresh the album header first."
                 elif not (group_id := (release.get("release-group") or {}).get("id")):
@@ -8497,11 +8919,13 @@ def _register_routes(app: FastAPI) -> None:
                         # Fetched just now for want of a stored one: what it says
                         # about media and links is the observation.
                         observed = contributions.observe(
-                            album, release, mb_cache.fetched_at(str(release["id"]))
+                            album, release, cached.fetched_at if cached else None
                         )
                         request.app.state.scan_runner.publish_observations(album, observed)
                         album = observed
-                    releases, total = mb_cache.fetch_release_group_editions(str(group_id))
+                    releases, total = await mb_cache.fetch_release_group_editions_async(
+                        str(group_id), jobs.store
+                    )
                     # The live album, so the Library's filters see this browse.
                     observed = contributions.observe_group(album, releases, total)
                     request.app.state.scan_runner.publish_observations(album, observed)
@@ -8519,47 +8943,74 @@ def _register_routes(app: FastAPI) -> None:
             except mb_lookup.ReleaseGoneError:
                 error = "MusicBrainz no longer has this release. Review its match."
             except mb_lookup.MBError as exc:
-                log.warning("digital-release discovery failed for %s: %s", sc.mb_release_id, exc)
+                await activity.log_async(
+                    jobs.store.events,
+                    partial(
+                        log.warning,
+                        "digital-release discovery failed for %s: %s",
+                        sc.mb_release_id,
+                        exc,
+                    ),
+                )
                 error = f"Could not check digital releases: {exc}"
-        return _templates(request).TemplateResponse(
-            request,
-            "partials/_contribution_editions.html",
-            _ctx(
+        return await jobs.io.run(
+            lambda: _templates(request).TemplateResponse(
                 request,
-                album=album,
-                contribution=contribution,
-                check=check,
-                current_release=current_release,
-                panel=contributions.panel(contribution, check) if check else None,
-                editions_group=group_id,
-                editions_error=error,
-                suggested_edition=(
-                    linked[0]
-                    if check
-                    and check.complete
-                    and len(linked := check.source_matches) == 1
-                    and linked[0]["track_count"] == album.track_count
-                    else None
+                "partials/_contribution_editions.html",
+                _ctx(
+                    request,
+                    album=album,
+                    contribution=contribution,
+                    check=check,
+                    current_release=current_release,
+                    panel=contributions.panel(contribution, check) if check else None,
+                    editions_group=group_id,
+                    editions_error=error,
+                    suggested_edition=(
+                        linked[0]
+                        if check
+                        and check.complete
+                        and len(linked := check.source_matches) == 1
+                        and linked[0]["track_count"] == album.track_count
+                        else None
+                    ),
                 ),
-            ),
+            )
         )
 
     @app.get("/library/{album_id}/origin", response_class=HTMLResponse)
-    def edit_origin(request: Request, album_id: AlbumRouteId) -> Response:
-        album = _refreshed_from_disk(request, _find_album(request, album_id))
-        return _templates(request).TemplateResponse(
-            request,
-            "partials/origin_modal.html",
-            _ctx(request, album=album, origins=list(provenance.Origin)),
+    async def edit_origin(request: Request, album_id: AlbumRouteId) -> Response:
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+        album = await jobs.io.run(partial(_find_album, request, album_id))
+        album = await _refreshed_from_disk_async(request, album)
+        return await jobs.io.run(
+            lambda: _templates(request).TemplateResponse(
+                request,
+                "partials/origin_modal.html",
+                _ctx(request, album=album, origins=list(provenance.Origin)),
+            )
         )
 
     @app.post("/library/{album_id}/origin", response_class=HTMLResponse)
     @_album_mutation
-    def set_origin(request: Request, album_id: AlbumRouteId, origin: str = Form(...)) -> Response:
+    async def set_origin(
+        request: Request, album_id: AlbumRouteId, origin: str = Form(...)
+    ) -> Response:
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+        album = await jobs.io.run(partial(_find_album, request, album_id))
+        album = await _refreshed_from_disk_async(request, album)
+        changed, response = await jobs.write_io.run(
+            partial(_set_origin_files, request, album, origin)
+        )
+        runner: ScanRunner = request.app.state.scan_runner
+        if changed and runner.is_engaged():
+            await runner.refresh_album_async(album.folders)
+        return response
+
+    def _set_origin_files(request: Request, album: Album, origin: str) -> tuple[bool, Response]:
         if origin != "automatic" and origin not in {o.value for o in provenance.Origin}:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "Unknown origin choice")
         target = None if origin == "automatic" else provenance.Origin(origin)
-        album = _refreshed_from_disk(request, _find_album(request, album_id))
         changed = False
         # Each folder remains independently usable. Re-read its own sidecar,
         # never write the merged view back over unrelated per-folder decisions.
@@ -8593,11 +9044,8 @@ def _register_routes(app: FastAPI) -> None:
                 )
             sidecar_mod.write(folder, updated)
             changed = True
-        runner = request.app.state.scan_runner
-        if changed and runner.is_engaged():
-            runner.refresh_album(album.folders)
         request.state.skip_rescan = True
-        return _flash_response(
+        return changed, _flash_response(
             "Origin changed" if changed else "No change",
             "Automatic detection" if target is None else target.value,
             album=album,
@@ -8607,13 +9055,41 @@ def _register_routes(app: FastAPI) -> None:
 
     @app.post("/library/{album_id}/release-accepted", response_class=HTMLResponse)
     @_album_mutation
-    def set_release_accepted(
+    async def set_release_accepted(
         request: Request,
         album_id: AlbumRouteId,
         mbid: str = Form(...),
         accept: bool = Form(False),
         evidence: str = Form(""),
     ) -> Response:
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+        album = await jobs.io.run(partial(_find_album, request, album_id))
+        album = await _refreshed_from_disk_async(request, album)
+        result = await jobs.write_io.run(
+            partial(_set_release_accepted, request, album, mbid, accept, evidence)
+        )
+        if isinstance(result, str):
+            return await _flash_response_async(
+                request,
+                "Not changed",
+                result,
+                level=Level.WARNING,
+                album=album,
+                tasks_changed=False,
+                status_code=status.HTTP_409_CONFLICT,
+            )
+        await album_writes.publish_async(jobs.write_io)
+        if not isinstance(result, Album):
+            return result
+        rendered = await contribution_editions(request, album_id)
+        rendered.headers["HX-Trigger"] = _quiet_response().headers["HX-Trigger"]
+        rendered.headers["HX-Retarget"] = f"#contribution-editions-{result.id}"
+        rendered.headers["HX-Reswap"] = "innerHTML settle:0ms"
+        return rendered
+
+    def _set_release_accepted(
+        request: Request, album: Album, mbid: str, accept: bool, evidence: str
+    ) -> Response | Album | str:
         """Dismiss the shown candidate evidence until better evidence appears (#779).
 
         `mbid` is the release the page showed: an acceptance of whatever the
@@ -8625,30 +9101,15 @@ def _register_routes(app: FastAPI) -> None:
         legacy acceptance replaces the panel to change its meaning and actions.
         A refusal is an error status, which puts the box back.
         """
-        album = _refreshed_from_disk(request, _find_album(request, album_id))
         sc = album.sidecar
         if sc is None or not sc.mb_release_id:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "no confirmed release to accept")
         if sc.mb_release_id != mbid:
-            return _flash_response(
-                "Not changed",
-                "this album is now matched to a different release; reload the page",
-                level=Level.WARNING,
-                album=album,
-                tasks_changed=False,
-                status_code=status.HTTP_409_CONFLICT,
-            )
+            return "this album is now matched to a different release; reload the page"
         assessment = contributions.assess(album)
         target = assessment.dismissal if accept else None
         if accept and (target is None or evidence != assessment.dismissal_token):
-            return _flash_response(
-                "Not changed",
-                "the release comparison changed or is incomplete; reload the page",
-                level=Level.WARNING,
-                album=album,
-                tasks_changed=False,
-                status_code=status.HTTP_409_CONFLICT,
-            )
+            return "the release comparison changed or is incomplete; reload the page"
         parts = [(folder, sidecar_mod.read(folder)) for folder in album.folders]
         if any(part is None or part.mb_release_id != mbid for _, part in parts):
             raise HTTPException(status.HTTP_409_CONFLICT, "album folders changed; reload the page")
@@ -8665,20 +9126,13 @@ def _register_routes(app: FastAPI) -> None:
             updated = replace(part, accepted_release_id=None, mismatch_dismissal=target)
             if updated != part:
                 sidecar_mod.write(folder, updated)
-        runner = request.app.state.scan_runner
-        if runner.is_engaged():
-            runner.refresh_now()
         request.state.skip_rescan = True
         response = _quiet_response()
         if sc.accepted_release_id == mbid:
             # Retiring an older permanent acceptance changes the available
             # contribution and checkbox meaning. Swap it in this response, not
             # a later GET that could replace a release button mid-click.
-            rendered = contribution_editions(request, album_id)
-            rendered.headers["HX-Trigger"] = response.headers["HX-Trigger"]
-            rendered.headers["HX-Retarget"] = f"#contribution-editions-{album.id}"
-            rendered.headers["HX-Reswap"] = "innerHTML settle:0ms"
-            return rendered
+            return album
         return response
 
     @app.get("/library/{album_id}/compare", response_class=HTMLResponse)
@@ -8753,6 +9207,48 @@ def _register_routes(app: FastAPI) -> None:
             # Read artwork evidence afterwards, so its sibling control is live
             # even if the later, out-of-band archive request fails.
             caa_reads = await _artwork_reads(request, sc.mb_release_id)
+            prepared = cached
+            fetched_over = None
+            if isinstance(lookup, mb_lookup.ReleaseGoneError):
+                prepared = None
+                await activity.log_async(
+                    jobs.store.events,
+                    partial(
+                        log.warning,
+                        "album %s names release %s, which MusicBrainz no longer has",
+                        album.path,
+                        sc.mb_release_id,
+                    ),
+                )
+            elif isinstance(lookup, mb_lookup.MBError):
+                prepared = await mb_cache.stored_release_snapshot_async(
+                    sc.mb_release_id, jobs.store
+                )
+                if prepared is not None:
+                    await activity.log_async(
+                        jobs.store.events,
+                        partial(
+                            log.warning,
+                            "could not refresh release %s: %s",
+                            sc.mb_release_id,
+                            lookup,
+                        ),
+                    )
+            elif lookup is not None:
+                observed = await mb_cache.stored_release_snapshot_async(
+                    str(lookup["id"]), jobs.store
+                )
+                prepared = activity_store.CachedRelease(
+                    lookup, observed.fetched_at if observed is not None else datetime.now(UTC)
+                )
+                fetched_over = cached.payload if cached is not None else None
+            assessment = (
+                await gardener.refresh_after_fetch_async(
+                    album, prepared.payload, jobs, before=fetched_over
+                )
+                if prepared is not None
+                else None
+            )
             return await jobs.io.run(
                 partial(
                     _compare_response,
@@ -8761,6 +9257,8 @@ def _register_routes(app: FastAPI) -> None:
                     sc.mb_release_id,
                     cached,
                     lookup,
+                    prepared=prepared,
+                    assessment=assessment,
                     caa_reads=caa_reads,
                     ignored=ignored,
                     check=check,
@@ -8775,6 +9273,8 @@ def _register_routes(app: FastAPI) -> None:
         cached: activity_store.CachedRelease | None,
         lookup: Release | mb_lookup.MBError | None,
         *,
+        prepared: activity_store.CachedRelease | None,
+        assessment: gardener.Assessment | None,
         caa_reads: caa_cache.Reads,
         ignored: Mapping[str, activity_store.IgnoredUpdate],
         check: bool,
@@ -8791,6 +9291,7 @@ def _register_routes(app: FastAPI) -> None:
         precondition in the signature instead of leaving it as something the
         two functions have to agree about silently."""
         if not (check or reread) and cached is not None:
+            assert assessment is not None
             # The stored payload, at any age, and no network at all (#387). An
             # album read last night has the whole answer sitting in SQLite, and
             # the page used to show "Checking tags against MusicBrainz…" over the
@@ -8810,13 +9311,12 @@ def _register_routes(app: FastAPI) -> None:
                 album,
                 mbid,
                 cached.payload,
+                assessment=assessment,
                 caa_reads=caa_reads,
                 ignored=ignored,
                 refreshing=mb_cache.release_answer_due(cached),
                 read_at=cached.fetched_at,
             )
-        # What the fetch is judged against, for whether its update is news (#1024).
-        before = cached.payload if cached is not None else None
         try:
             if isinstance(lookup, mb_lookup.MBError):
                 raise lookup
@@ -8837,11 +9337,6 @@ def _register_routes(app: FastAPI) -> None:
             # Both panels still render, from the files alone (#228). MusicBrainz
             # is gone; the tags are not, and they are what the user needs to go
             # find the replacement release.
-            log.warning(
-                "album %s names release %s, which MusicBrainz no longer has",
-                album.path,
-                mbid,
-            )
             gone_reads = _album_file_tags(album.path, album.folders)
             comparison, tracks = _album_disk_view(album.path, album.folders, reads=gone_reads)
             gone_artwork = _artwork_view(
@@ -8890,14 +9385,15 @@ def _register_routes(app: FastAPI) -> None:
             # than the placeholder it replaced — so keep showing what we had, and
             # say what it is. The re-read control comes back with it, which is
             # the way to try again.
-            stored = mb_cache.stored_release(mbid)
-            if stored is not None:
-                log.warning("could not refresh release %s: %s", mbid, e)
+            if prepared is not None:
+                assert assessment is not None
                 return _comparison_response(
                     request,
                     album,
                     mbid,
-                    stored,
+                    prepared.payload,
+                    assessment=assessment,
+                    read_at=prepared.fetched_at,
                     caa_reads=caa_reads,
                     ignored=ignored,
                     refreshing=False,
@@ -8938,15 +9434,17 @@ def _register_routes(app: FastAPI) -> None:
                     caa_check_due=_caa_check_due(mbid, failed_artwork, reads=caa_reads),
                 ),
             )
+        assert prepared is not None and assessment is not None
         return _comparison_response(
             request,
             album,
             mbid,
             release,
+            assessment=assessment,
+            read_at=prepared.fetched_at,
             caa_reads=caa_reads,
             ignored=ignored,
             asking=check or reread,
-            fetched_over=before,
         )
 
     def _comparison_response(
@@ -8955,13 +9453,13 @@ def _register_routes(app: FastAPI) -> None:
         mbid: str,
         release: Release,
         *,
+        assessment: gardener.Assessment,
+        read_at: datetime,
         caa_reads: caa_cache.Reads,
         ignored: Mapping[str, activity_store.IgnoredUpdate],
         refreshing: bool = False,
         refresh_error: str | None = None,
         asking: bool = False,
-        fetched_over: Release | None = None,
-        read_at: datetime | None = None,
     ) -> Response:
         """Render the comparison from `release`, whether it came off the wire or
         out of the store (#387).
@@ -8981,15 +9479,13 @@ def _register_routes(app: FastAPI) -> None:
         inferred from `refreshing`, which is false on a refresh response and
         equally false on the first render of an album whose payload is fresh.
 
-        `fetched_over` is the payload stored before `release` was fetched, on
-        the render that fetched it; an update the fetch turned up is recorded
-        in Activity if it is news (#1024). A render from the store passes none,
-        and records nothing."""
-        observed_at = read_at or mb_cache.fetched_at(mbid) or datetime.now(UTC)
+        `assessment` has already published the matching update verdict and
+        recorded any news through the async owner (#1024); only file reads and
+        rendering remain here."""
         known: dict[str, activity_store.CachedRelease | None] = getattr(
             request.state, "release_answers", {}
         )
-        known[str(release["id"])] = activity_store.CachedRelease(release, observed_at)
+        known[str(release["id"])] = activity_store.CachedRelease(release, read_at)
         request.state.release_answers = known
         # No `assess_match` here any more (#135). It re-opened every file in the
         # album for a duration and a title that `_album_comparison` had just
@@ -9013,8 +9509,8 @@ def _register_routes(app: FastAPI) -> None:
             included_pregaps=album.sidecar.included_pregaps if album.sidecar else (),
         )
         # Opening an album is a look at exactly the question the Library filter
-        # asks, against a release already in hand — so answer it here too and
-        # record it on the snapshot's Album (#287). That is what lets the filter
+        # asks, against a release already in hand — the prepared assessment has
+        # recorded it on the snapshot's Album (#287). That is what lets the filter
         # be useful before the background pass exists (#270): browsing fills it
         # in, and a re-tag taken from this very page clears the flag on the next
         # visit, because the plan then comes back empty.
@@ -9022,7 +9518,6 @@ def _register_routes(app: FastAPI) -> None:
         # Costs one read per file on top of the comparison, which is affordable
         # on a page the user asked for and is exactly why the Library's own
         # render cannot do this for every tile.
-        assessment = gardener.refresh_after_fetch(album, release, before=fetched_over)
         album = assessment.album
         plan = assessment.plan
         assignment_review = tagger_mod.assignment_review(release, [t for _, t in reads[0]])
@@ -9097,7 +9592,7 @@ def _register_routes(app: FastAPI) -> None:
             # Falls back to now only when the row is somehow missing (a store
             # that failed the write it was just asked for) — "read just now" is
             # then still true of the fetch that produced this response.
-            mb_read_at=observed_at,
+            mb_read_at=read_at,
             # The Artwork header's date, if this response renders that section.
             caa_checked_at=(caa_answer.fetched_at if caa_answer else None),
             # What the Artwork section shows, rendered out of band from here
@@ -9202,9 +9697,23 @@ def _register_routes(app: FastAPI) -> None:
 
     @app.post("/library/{album_id}/rematch", response_class=HTMLResponse)
     @_album_mutation
-    def library_rematch(
+    async def library_rematch(
         request: Request, album_id: AlbumRouteId, on_album_page: bool = Form(False)
     ) -> Response:
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+        album = await jobs.io.run(partial(_find_album, request, album_id))
+        album = await _refreshed_from_disk_async(request, album)
+        changed, response = await jobs.write_io.run(
+            partial(_rematch_files, request, album, on_album_page)
+        )
+        runner: ScanRunner = request.app.state.scan_runner
+        if changed and runner.is_engaged():
+            await runner.refresh_album_async(album.folders)
+        return response
+
+    def _rematch_files(
+        request: Request, album: Album, on_album_page: bool
+    ) -> tuple[bool, Response]:
         """Mark the MusicBrainz match as wrong, deriving the album back to Needs
         MBID — where the manual search / store-URL-candidate tools let the user
         pick the correct release and re-tag.
@@ -9222,10 +9731,9 @@ def _register_routes(app: FastAPI) -> None:
 
         The on-disk tags are left untouched until the user re-tags.
         Non-destructive."""
-        album = _refreshed_from_disk(request, _find_album(request, album_id))
         sc = sidecar_mod.read(album.path)
         if sc is None or not sc.mb_release_id:
-            return _flash_response(
+            return False, _flash_response(
                 "Nothing to re-match",
                 "no MusicBrainz release to replace",
                 level=Level.WARNING,
@@ -9249,9 +9757,6 @@ def _register_routes(app: FastAPI) -> None:
         # knows the bare release ID. Preserve links to this particular copy.
         if album.id != sc.mb_release_id:
             activity_store.record_alias(album.id, uid)
-        runner = request.app.state.scan_runner
-        if runner.is_engaged():
-            runner.refresh_now()
         request.state.skip_rescan = True
         response = _flash_response(
             _MATCH_CLEARED,
@@ -9260,11 +9765,23 @@ def _register_routes(app: FastAPI) -> None:
         )
         if on_album_page:
             response.headers["HX-Redirect"] = _album_location(request, uid)
-        return response
+        return True, response
 
     @app.post("/library/{album_id}/rematch/undo", response_class=HTMLResponse)
     @_album_mutation
-    def undo_rematch(request: Request, album_id: AlbumRouteId) -> Response:
+    async def undo_rematch(request: Request, album_id: AlbumRouteId) -> Response:
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+        album = await jobs.io.run(partial(_find_album, request, album_id))
+        album = await _refreshed_from_disk_async(request, album)
+        result = await jobs.write_io.run(partial(_undo_rematch_files, request, album))
+        if isinstance(result, Response):
+            return result
+        runner: ScanRunner = request.app.state.scan_runner
+        if runner.is_engaged():
+            await runner.refresh_album_async(album.folders)
+        return await jobs.write_io.run(partial(_undo_rematch_response, request, album, result))
+
+    def _undo_rematch_files(request: Request, album: Album) -> Response | str:
         """Put back the release the "wrong match" pencil cleared (#639).
 
         The release is the one the files still carry (`_cleared_release`): the
@@ -9277,7 +9794,6 @@ def _register_routes(app: FastAPI) -> None:
         Idempotent: once relinked there is nothing to put back, and a second
         press writes nothing — not even a History line saying so.
         """
-        album = _refreshed_from_disk(request, _find_album(request, album_id))
         mbid = _cleared_release(album)
         if album.sidecar is None or mbid is None:
             return _flash_response(
@@ -9301,10 +9817,10 @@ def _register_routes(app: FastAPI) -> None:
                     part, mb_release_id=mbid, mb_match_candidate=None, tagged_at=datetime.now(UTC)
                 ),
             )
-        runner = request.app.state.scan_runner
-        if runner.is_engaged():
-            runner.refresh_now()
         request.state.skip_rescan = True
+        return mbid
+
+    def _undo_rematch_response(request: Request, album: Album, mbid: str) -> Response:
         current = next(a for a in _albums(request) if album.path in a.folders)
         if current.id != mbid:
             activity_store.record_alias(album.id, current.id)
@@ -9316,7 +9832,7 @@ def _register_routes(app: FastAPI) -> None:
         )
 
     @app.post("/retag/{album_id}", response_class=HTMLResponse)
-    def retag(
+    async def retag(
         request: Request,
         album_id: AlbumRouteId,
         overwrite_art: bool = Form(False),
@@ -9382,42 +9898,56 @@ def _register_routes(app: FastAPI) -> None:
         nothing had changed at all.
         """
         artwork_included = include_artwork == "true"
-        album = _find_album(request, album_id)
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+        album = await jobs.io.run(partial(_find_album, request, album_id))
         sc = album.sidecar
         if not sc or not sc.mb_release_id:
             raise HTTPException(
                 status.HTTP_400_BAD_REQUEST, "no mb_release_id on sidecar to re-tag from"
             )
         try:
-            inputs = album_writes.snapshot(album.folders)
-            fingerprint = retag_mod.prepare_apply(
-                album,
+            inputs = await jobs.io.run(partial(album_writes.snapshot, album.folders))
+            prepared = await retag_mod.prepare_tagging_async(
+                album.path,
+                sc.mb_release_id,
                 request.app.state.cfg,
-                # An album already known to be missing tracks has to be
-                # re-tagged in incomplete mode, or the tagger's file-count guard
-                # refuses it and re-tagging is impossible for exactly the albums
-                # a MusicBrainz correction is most likely to affect (#133).
-                #
-                # Keyed on the album's DERIVED state (#195), which is the honest
-                # form of what this always meant. It used to test
-                # `track_count_expected is not None` and call that "the persisted
-                # confirmation" — but `retag.tag_with_release` wrote that field on
-                # every tag, incomplete or not, so the test was true for every
-                # album Harmonist had ever tagged and distinguished nothing. The
-                # state does distinguish: a COMPLETE album still gets
-                # `incomplete=False` and the count guard still applies to it.
-                #
-                # `accept_short` is the residual half (#252): the state answers
-                # "were the files short of what MusicBrainz said when they were
-                # tagged", and the guard asks "are they short of what it says
-                # now". They diverge on exactly the album a MusicBrainz
-                # correction has grown, and no derived fact can settle that — so
-                # the refusal below turns into a question, and this carries the
-                # user's answer to it.
-                incomplete=accept_short
-                or album.state == AlbumState.INCOMPLETE
-                or bool(album.included_pregap_count),
+                jobs,
+                paths=album.folders,
                 expected_release=release_fingerprint or None,
+                artwork_included=False,
+            )
+            fingerprint = await jobs.io.run(
+                partial(
+                    retag_mod.prepare_apply,
+                    album,
+                    request.app.state.cfg,
+                    # An album already known to be missing tracks has to be
+                    # re-tagged in incomplete mode, or the tagger's file-count guard
+                    # refuses it and re-tagging is impossible for exactly the albums
+                    # a MusicBrainz correction is most likely to affect (#133).
+                    #
+                    # Keyed on the album's DERIVED state (#195), which is the honest
+                    # form of what this always meant. It used to test
+                    # `track_count_expected is not None` and call that "the persisted
+                    # confirmation" — but `retag.tag_with_release` wrote that field on
+                    # every tag, incomplete or not, so the test was true for every
+                    # album Harmonist had ever tagged and distinguished nothing. The
+                    # state does distinguish: a COMPLETE album still gets
+                    # `incomplete=False` and the count guard still applies to it.
+                    #
+                    # `accept_short` is the residual half (#252): the state answers
+                    # "were the files short of what MusicBrainz said when they were
+                    # tagged", and the guard asks "are they short of what it says
+                    # now". They diverge on exactly the album a MusicBrainz
+                    # correction has grown, and no derived fact can settle that — so
+                    # the refusal below turns into a question, and this carries the
+                    # user's answer to it.
+                    incomplete=accept_short
+                    or album.state == AlbumState.INCOMPLETE
+                    or bool(album.included_pregap_count),
+                    expected_release=release_fingerprint or None,
+                    prepared=prepared,
+                )
             )
         except retag_mod.ConfirmationChanged:
             # The page showed an update judged against a release that is no
@@ -9425,13 +9955,14 @@ def _register_routes(app: FastAPI) -> None:
             # drawn again, as after a re-tag, so the update it shows now is the
             # one Apply would write.
             request.state.skip_rescan = True
-            return _flash_response(
+            return await _flash_response_async(
+                request,
                 "Not re-tagged",
                 "MusicBrainz's release changed since the page showed it, so nothing was written",
                 level=Level.WARNING,
                 tasks_changed=False,
                 album=album,
-                extra_triggers=_retagged_trigger(album),
+                extra_triggers=await jobs.local_io.run(partial(_retagged_trigger, album)),
             )
         except mb_lookup.ReleaseGoneError:
             # Not a failure to report as one: MusicBrainz has deleted the release
@@ -9443,7 +9974,8 @@ def _register_routes(app: FastAPI) -> None:
             log.warning(
                 "retag: MusicBrainz no longer has release %s", sc.mb_release_id, extra=_LOG_ONLY
             )
-            return _flash_response(
+            return await _flash_response_async(
+                request,
                 "That release is gone from MusicBrainz",
                 "use Wrong MusicBrainz match to pick the current one",
                 level=Level.WARNING,
@@ -9463,41 +9995,71 @@ def _register_routes(app: FastAPI) -> None:
                 # in *both* modes without an assignment review, so there is no decision to
                 # offer — it stays an error, as it was.
                 log.exception("retag failed", extra=_LOG_ONLY)
-                return _flash_response(
-                    "Re-tag failed", str(e), level=Level.ERROR, tasks_changed=False, album=album
+                return await _flash_response_async(
+                    request,
+                    "Re-tag failed",
+                    str(e),
+                    level=Level.ERROR,
+                    tasks_changed=False,
+                    album=album,
                 )
             # Not a failure to report as one (#252). Nothing was written and the
             # guard did its job; what the user needs is the two counts and the
             # one control that resolves them, which rides back out of band.
             log.info("retag: %s", e)
-            return _flash_response(
-                "MusicBrainz lists more tracks than you have",
-                f"{e.tracks} there, {e.files} here — re-tag as incomplete to take its tags anyway",
-                level=Level.WARNING,
-                tasks_changed=False,
-                album=album,
-                oob=_retag_short_oob(
+            mismatch = e
+            oob = await jobs.local_io.run(
+                partial(
+                    _retag_short_oob,
                     request,
                     album,
-                    files=e.files,
-                    tracks=e.tracks,
+                    files=mismatch.files,
+                    tracks=mismatch.tracks,
                     overwrite_art=overwrite_art,
                     include_artwork=artwork_included,
                     art_plan=art_plan,
                     artwork_scope=artwork_scope,
                     use=use,
-                ),
+                )
+            )
+            return await _flash_response_async(
+                request,
+                "MusicBrainz lists more tracks than you have",
+                f"{mismatch.tracks} there, {mismatch.files} here — re-tag as incomplete to take its tags anyway",
+                level=Level.WARNING,
+                tasks_changed=False,
+                album=album,
+                oob=oob,
             )
         except Exception as e:
             log.exception("retag failed", extra=_LOG_ONLY)
-            return _flash_response(
-                "Re-tag failed", str(e), level=Level.ERROR, tasks_changed=False, album=album
+            return await _flash_response_async(
+                request,
+                "Re-tag failed",
+                str(e),
+                level=Level.ERROR,
+                tasks_changed=False,
+                album=album,
             )
         app = request.app
         tagger = app.state.tagger
         mbid = sc.mb_release_id
 
-        def write() -> _AlbumOutcome:
+        async def write() -> _AlbumOutcome:
+            prepared = await retag_mod.prepare_tagging_async(
+                album.path,
+                mbid,
+                app.state.cfg,
+                jobs,
+                paths=album.folders,
+                expected_release=fingerprint,
+                artwork_included=artwork_included,
+                read_unreviewed_artwork=not release_fingerprint,
+            )
+            await retag_mod.validate_prepared_async(prepared, jobs.store)
+            return await jobs.write_io.run(partial(write_files, prepared))
+
+        def write_files(prepared: retag_mod.PreparedTagging) -> _AlbumOutcome:
             if album_writes.snapshot(album.folders) != inputs:
                 raise retag_mod.ConfirmationChanged(
                     "The album's files changed before Apply started"
@@ -9518,10 +10080,11 @@ def _register_routes(app: FastAPI) -> None:
                 choices=artwork.parse_choices(use),
                 expected_release=fingerprint,
                 read_unreviewed_artwork=not release_fingerprint,
+                prepared=prepared,
             )
             return _AlbumOutcome("Re-tagged", _retag_details(outcome, accept_short))
 
-        return _accept_album_write(request, album, "Applying updates", write)
+        return await _accept_album_write_async(request, album, "Applying updates", write)
 
     @app.post("/artwork/restore/{album_id}", response_class=HTMLResponse)
     async def restore_artwork(
@@ -9583,8 +10146,8 @@ def _register_routes(app: FastAPI) -> None:
                 "Artwork restored", "; ".join(done), Level.WARNING if outcome.stale else Level.INFO
             )
 
-        return await jobs.io.run(
-            lambda: _accept_album_write(request, album, "Undoing artwork", write)
+        return await _accept_album_write_async(
+            request, album, "Undoing artwork", lambda: jobs.write_io.run(write)
         )
 
     @app.post("/tags/restore/{album_id}", response_class=HTMLResponse)
@@ -9637,7 +10200,9 @@ def _register_routes(app: FastAPI) -> None:
             unlinked = _unlink_after_revert(album, outcome)
             return _AlbumOutcome("Tags put back", _revert_detail(outcome, unlinked=unlinked))
 
-        return await jobs.io.run(lambda: _accept_album_write(request, album, "Undoing tags", write))
+        return await _accept_album_write_async(
+            request, album, "Undoing tags", lambda: jobs.write_io.run(write)
+        )
 
     @app.post("/library/{album_id}/redownload", response_class=HTMLResponse)
     @_album_mutation
@@ -9809,6 +10374,7 @@ def _register_routes(app: FastAPI) -> None:
         return _flash_response("Forgotten", "reverted to NEW", album=album)
 
     @app.get("/healthz")
+    @partial(_file_response, local=True)
     def healthz(request: Request) -> Response:
         cfg: config_mod.Config = request.app.state.cfg
         music = cfg.paths.music_dir
@@ -9824,6 +10390,7 @@ def _register_routes(app: FastAPI) -> None:
         )
 
     @app.get("/debug/memory")
+    @partial(_file_response, local=True)
     def debug_memory(request: Request) -> Response:
         """Live memory snapshot for diagnosis: process RSS, the size of the
         in-memory scan snapshot + cache, GC generation counts, and (when
@@ -9875,8 +10442,8 @@ def _register_routes(app: FastAPI) -> None:
         request.state.skip_rescan = True
         jobs: background.Jobs = request.app.state.scan_runner.jobs
         archive: caa_async.Archive = request.app.state.cover_archive
-        album = await jobs.io.run(
-            lambda: _refreshed_from_disk(request, _find_album(request, album_id))
+        album = await _refreshed_from_disk_async(
+            request, await jobs.io.run(lambda: _find_album(request, album_id))
         )
         if _release_of(album) != release:
             raise HTTPException(
@@ -9909,11 +10476,11 @@ def _register_routes(app: FastAPI) -> None:
                     archive,
                 )
                 changed = await _save_artwork_decision(
-                    request, album, lambda fresh: artwork_watch.save(fresh, decision)
+                    request, album, lambda fresh, reads: artwork_watch.save(fresh, decision)
                 )
             elif not watch and current is not None:
                 changed = await _save_artwork_decision(
-                    request, album, lambda fresh: artwork_watch.save(fresh, None)
+                    request, album, lambda fresh, reads: artwork_watch.save(fresh, None)
                 )
         except (cover_art.CoverArtError, mb_lookup.MBError) as exc:
             log.exception("could not start artwork watch for %s", release, extra=_LOG_ONLY)
@@ -9926,8 +10493,8 @@ def _register_routes(app: FastAPI) -> None:
             await jobs.io.run(report)
         # The checkbox is the report: the sidecar write is audited, and nothing
         # goes to the Activity feed (#911). A failure to start still does, above.
-        fresh_album = await jobs.io.run(
-            lambda: _refreshed_from_disk(request, _find_album(request, album_id))
+        fresh_album = await _refreshed_from_disk_async(
+            request, await jobs.io.run(lambda: _find_album(request, album_id))
         )
         reads = await _artwork_reads(request, _release_of(fresh_album))
         caa = caa_cache.stored(release, reads=reads)
@@ -9969,8 +10536,8 @@ def _register_routes(app: FastAPI) -> None:
     ) -> Response:
         request.state.skip_rescan = True
         jobs: background.Jobs = request.app.state.scan_runner.jobs
-        album = await jobs.io.run(
-            lambda: _refreshed_from_disk(request, _find_album(request, album_id))
+        album = await _refreshed_from_disk_async(
+            request, await jobs.io.run(lambda: _find_album(request, album_id))
         )
         mbid = _release_of(album)
         reads = await _artwork_reads(request, mbid)
@@ -9997,16 +10564,16 @@ def _register_routes(app: FastAPI) -> None:
                 )
             )
 
-        def save(current: Album) -> bool:
-            if _listed_candidate(mbid, image_id) is None:
+        def save(current: Album, current_reads: caa_cache.Reads) -> bool:
+            if _listed_candidate(mbid, image_id, reads=current_reads) is None:
                 raise HTTPException(
                     409, "The artwork listing changed; reload before changing its choices."
                 )
             return artwork_watch.reject(current, image_id, rejected)
 
         await _save_artwork_decision(request, album, save)
-        fresh = await jobs.io.run(
-            lambda: _refreshed_from_disk(request, _find_album(request, album_id))
+        fresh = await _refreshed_from_disk_async(
+            request, await jobs.io.run(lambda: _find_album(request, album_id))
         )
         reads = await _artwork_reads(request, _release_of(fresh))
         # A rejected suggestion disappears from the preview, while other row
@@ -10115,8 +10682,8 @@ def _register_routes(app: FastAPI) -> None:
         render sends the check (`caa_listings.front_listed_since_answer`).
         """
         jobs: background.Jobs = request.app.state.scan_runner.jobs
-        album = await jobs.io.run(
-            lambda: _refreshed_from_disk(request, _find_album(request, album_id))
+        album = await _refreshed_from_disk_async(
+            request, await jobs.io.run(lambda: _find_album(request, album_id))
         )
         mbid = _release_of(album)
         reads = await _artwork_reads(request, mbid)
@@ -10205,10 +10772,10 @@ def _register_routes(app: FastAPI) -> None:
             if (
                 album.sidecar is not None
                 and album.sidecar.borrowed_artwork
-                and await jobs.write_io.run(partial(_settle_own_front, album, mbid))
+                and await _settle_own_front(album, mbid, jobs)
             ):
-                album = await jobs.io.run(
-                    lambda: _refreshed_from_disk(request, _find_album(request, album_id))
+                album = await _refreshed_from_disk_async(
+                    request, await jobs.io.run(lambda: _find_album(request, album_id))
                 )
             reads = await _artwork_reads(request, mbid)
         caa = caa_cache.stored(mbid, reads=reads) if mbid else None
@@ -10432,32 +10999,32 @@ def _register_routes(app: FastAPI) -> None:
         refreshes the page as well: its cover and History also changed.
         """
         jobs: background.Jobs = request.app.state.scan_runner.jobs
-        album = await jobs.io.run(
-            lambda: _refreshed_from_disk(request, _find_album(request, album_id))
+        album = await _refreshed_from_disk_async(
+            request, await jobs.io.run(lambda: _find_album(request, album_id))
         )
         reads = await _artwork_reads(request, _release_of(album))
-        return await jobs.io.run(
-            partial(_artwork_update_response, request, album_id, album, reads, plan, use)
-        )
+        return await _artwork_update_response(request, album_id, album, reads, plan, use)
 
-    def _artwork_update_response(
+    async def _artwork_update_response(
         request: Request, album_id: str, album: Album, reads: caa_cache.Reads, plan: str, use: str
     ) -> Response:
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
         mbid = album.sidecar.mb_release_id if album.sidecar else None
         caa = caa_cache.stored(mbid, reads=reads) if mbid else None
-        view = _artwork_view(
-            album,
-            caa,
-            album_artwork_mod.archive_image(mbid),
-            choices=artwork.parse_choices(use),
-            folder_cover=_folder_cover_policy(request),
-            reads=reads,
+        view = await jobs.io.run(
+            lambda: _artwork_view(
+                album,
+                caa,
+                album_artwork_mod.archive_image(mbid, reads=reads),
+                choices=artwork.parse_choices(use),
+                folder_cover=_folder_cover_policy(request),
+                reads=reads,
+            )
         )
 
-        def section(*, changed_since: bool = False) -> Response:
+        def section(fresh: Album, *, changed_since: bool = False) -> Response:
             # Re-read from disk: the files may just have changed, and the
             # section describes what they carry.
-            fresh = _refreshed_from_disk(request, _find_album(request, album_id))
             return _templates(request).TemplateResponse(
                 request,
                 "partials/_artwork.html",
@@ -10467,7 +11034,7 @@ def _register_routes(app: FastAPI) -> None:
                     artwork=_artwork_view(
                         fresh,
                         caa,
-                        album_artwork_mod.archive_image(mbid),
+                        album_artwork_mod.archive_image(mbid, reads=reads),
                         folder_cover=_folder_cover_policy(request),
                         reads=reads,
                     ),
@@ -10481,28 +11048,42 @@ def _register_routes(app: FastAPI) -> None:
 
         if view.plan is None or plan != view.fingerprint:
             log.info("artwork for %s changed since the page was drawn; not applying", album.path)
-            return section(changed_since=True)
+            fresh = await _refreshed_from_disk_async(
+                request, await jobs.io.run(lambda: _find_album(request, album_id))
+            )
+            return await jobs.io.run(lambda: section(fresh, changed_since=True))
         policy = _folder_cover_policy(request)
 
-        def write() -> _AlbumOutcome:
-            fresh = replace(
-                album,
-                cover_path=cover_art.cached_cover(album.path),
-                sidecar=sidecar_mod.read(album.path),
+        async def write() -> _AlbumOutcome:
+            fresh = await jobs.write_io.run(
+                lambda: replace(
+                    album,
+                    cover_path=cover_art.cached_cover(album.path),
+                    sidecar=sidecar_mod.read(album.path),
+                )
             )
             current_mbid = fresh.sidecar.mb_release_id if fresh.sidecar else None
             if fresh.sidecar != album.sidecar:
                 raise tagger_mod.ArtworkChangedError("The album changed while waiting")
+            current_reads = await _artwork_reads(request, current_mbid)
+            return await jobs.write_io.run(lambda: apply(fresh, current_mbid, current_reads))
+
+        def apply(
+            fresh: Album, current_mbid: str | None, current_reads: caa_cache.Reads
+        ) -> _AlbumOutcome:
             current = _artwork_view(
                 fresh,
-                caa_cache.stored(current_mbid) if current_mbid else None,
-                album_artwork_mod.archive_image(current_mbid),
+                caa_cache.stored(current_mbid, reads=current_reads) if current_mbid else None,
+                album_artwork_mod.archive_image(current_mbid, reads=current_reads),
                 choices=artwork.parse_choices(use),
                 folder_cover=policy,
+                reads=current_reads,
             )
             if current.plan is None or current.fingerprint != plan:
                 raise retag_mod.ConfirmationChanged("Artwork changed since the page showed it")
-            outcome = album_artwork_mod.apply(fresh, current.plan, current.choices)
+            outcome = album_artwork_mod.apply(
+                fresh, current.plan, current.choices, reads=current_reads
+            )
             notes = [
                 f"{why}: {', '.join(names)}"
                 for why, names in (
@@ -10519,7 +11100,7 @@ def _register_routes(app: FastAPI) -> None:
                 record=False,
             )
 
-        return _accept_album_write(request, album, "Applying artwork", write)
+        return await _accept_album_write_async(request, album, "Applying artwork", write)
 
     # No `/album/{id}/artwork/load-archive`. It fetched the archive's one front
     # cover when it lost on size, so it could be looked at (#448); since #659
@@ -10652,25 +11233,26 @@ def _register_routes(app: FastAPI) -> None:
         if not _DIGEST.fullmatch(digest):
             raise HTTPException(status.HTTP_404_NOT_FOUND, "no such image")
         jobs: background.Jobs = request.app.state.scan_runner.jobs
-        album, mbid = await jobs.io.run(partial(_artwork_image_album, request, album_id))
+        album, mbid = await _artwork_image_album(request, album_id)
         reads = await _artwork_reads(request, mbid)
         return await jobs.io.run(
             partial(_artwork_image_response, request, album, mbid, digest, reads)
         )
 
-    def _artwork_image_album(request: Request, album_id: str) -> tuple[Album, str | None]:
-        album = _find_album(request, album_id)
+    async def _artwork_image_album(request: Request, album_id: str) -> tuple[Album, str | None]:
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+        album = await jobs.io.run(partial(_find_album, request, album_id))
         mbid = album.sidecar.mb_release_id if album.sidecar else None
         # A sibling or a chosen release under review is named only by the query.
         if request.query_params.get("replacement") or request.query_params.get("release"):
             try:
-                candidate = _assignment_candidate(request, album)
+                candidate = await _assignment_candidate(request, album)
             except _ReplacementUnavailable as exc:
                 raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
             mbid = candidate.mb_release_id if candidate else None
         elif not mbid and album.sidecar and album.sidecar.mb_match_candidate:
             selected = album.sidecar.mb_match_candidate.mb_release_id
-            release = mb_cache.stored_release(selected)
+            release = await mb_cache.stored_release_async(selected, jobs.store)
             mbid = release["id"] if release else selected
         return album, mbid
 
@@ -10708,9 +11290,9 @@ def _register_routes(app: FastAPI) -> None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "no such image")
 
     @app.get("/cover/{album_id}")
+    @_file_response
     def cover(request: Request, album_id: AlbumRouteId) -> Response:
-        # Sync route → FastAPI runs it in its threadpool, so the (blocking)
-        # cover read is already off the event loop.
+        # File response preparation belongs to the application's bounded pool.
         album = _find_album(request, album_id)
         if album.cover_path and album.cover_path.exists():
             media_type = "image/png" if album.cover_path.suffix.lower() == ".png" else "image/jpeg"
@@ -10736,59 +11318,48 @@ def _register_routes(app: FastAPI) -> None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "no cover")
 
     @app.post("/reconcile/{album_id}", response_class=HTMLResponse)
-    @_album_mutation
-    def reconcile_album_route(request: Request, album_id: AlbumRouteId) -> Response:
+    async def reconcile_album_route(request: Request, album_id: AlbumRouteId) -> Response:
         """Per-album reconcile trigger. Idempotent — safe to click even if
         the album has already been reconciled by the background runner.
 
         Also clears any prior Forget exemption: explicit user intent wins.
         """
-        album = _find_album(request, album_id)
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+        album = await jobs.io.run(partial(_find_album, request, album_id))
         request.app.state.forgotten_paths.discard(album.path)
-        try:
-            sc = reconcile.reconcile_album(album.path, fetch_urls=mb_cache.fetch_release_urls)
-        except Exception as e:
-            log.exception("reconcile failed", extra=_LOG_ONLY)
-            return _flash_response(
-                "Reconcile failed",
-                str(e),
-                level=Level.ERROR,
-                tasks_changed=False,
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                album=album,
-            )
-        if sc is None:
-            # reconcile_album returns None for two reasons: existing sidecar
-            # (already reconciled, often by the auto-runner) or no MBID atom.
-            if sidecar_mod.has_sidecar(album.path):
-                return _flash_response("Already reconciled", album=album)
-            return _flash_response(
-                "No MBID atom",
-                "no MusicBrainz Album Id in its tags",
-                level=Level.WARNING,
-                tasks_changed=False,
-                album=album,
-            )
-        label = "Bandcamp source" if sc.store_url else "manual source"
-        return _flash_response("Reconciled", label, album=album)
 
-    def _assignment_candidate(
+        async def write() -> _AlbumOutcome:
+            sc = await reconcile.reconcile_album_async(album.path, jobs)
+            if sc is None:
+                if await jobs.write_io.run(partial(sidecar_mod.has_sidecar, album.path)):
+                    return _AlbumOutcome("Already reconciled")
+                return _AlbumOutcome(
+                    "No MBID atom", "no MusicBrainz Album Id in its tags", Level.WARNING
+                )
+            return _AlbumOutcome(
+                "Reconciled", "Bandcamp source" if sc.store_url else "manual source"
+            )
+
+        return await _accept_album_write_async(request, album, "Reconciling", write)
+
+    async def _assignment_candidate(
         request: Request, album: Album, *, load_replacement: bool = False, reread: bool = False
     ) -> MatchCandidate | None:
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
         replacement = request.query_params.get("replacement", "")
         if replacement:
             original, separator, selected = replacement.partition(":")
-            sc = sidecar_mod.read(album.path)
+            sc = await jobs.io.run(partial(sidecar_mod.read, album.path))
             if not separator or not selected or sc is None or sc.mb_release_id != original:
                 raise _ReplacementUnavailable(
                     "The album's release changed. Close this review and choose again."
                 )
-            current = mb_cache.stored_release(original)
-            release = mb_cache.stored_release(selected)
+            current = await mb_cache.stored_release_async(original, jobs.store)
+            release = await mb_cache.stored_release_async(selected, jobs.store)
             if load_replacement and (release is None or reread):
                 try:
-                    release = mb_cache.fetch_release(
-                        selected, max_age=mb_cache.FRESH if reread else None
+                    release = await mb_cache.fetch_release_async(
+                        selected, jobs.store, max_age=mb_cache.FRESH if reread else None
                     )
                 except mb_lookup.MBError as exc:
                     raise _ReplacementUnavailable(f"Could not load the release: {exc}") from exc
@@ -10815,11 +11386,11 @@ def _register_routes(app: FastAPI) -> None:
         if chosen:
             # A release the user picked, reviewed without storing it (#933):
             # nothing is written until Confirm, so closing has nothing to undo.
-            release = mb_cache.stored_release(chosen)
+            release = await mb_cache.stored_release_async(chosen, jobs.store)
             if load_replacement and (release is None or reread):
                 try:
-                    release = mb_cache.fetch_release(
-                        chosen, max_age=mb_cache.FRESH if reread else None
+                    release = await mb_cache.fetch_release_async(
+                        chosen, jobs.store, max_age=mb_cache.FRESH if reread else None
                     )
                 except mb_lookup.MBError as exc:
                     raise _ReplacementUnavailable(f"Could not load the release: {exc}") from exc
@@ -10976,7 +11547,7 @@ def _register_routes(app: FastAPI) -> None:
             out.update(a.id for a in filled.values())
         return out
 
-    def _assignment_editor(
+    async def _assignment_editor(
         request: Request,
         album_id: str,
         *,
@@ -10992,8 +11563,9 @@ def _register_routes(app: FastAPI) -> None:
         release_only: bool = False,
         album_tracks: bool = False,
     ) -> Response:
-        album = _find_album(request, album_id)
-        candidate = _assignment_candidate(
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+        album = await jobs.io.run(partial(_find_album, request, album_id))
+        candidate = await _assignment_candidate(
             request, album, load_replacement=request.method == "GET", reread=reread
         )
         if candidate is None:
@@ -11008,24 +11580,27 @@ def _register_routes(app: FastAPI) -> None:
         tagging = _tagging(request, album)
         # Opening the inbox may display many candidates. Only an explicit
         # refresh (or entering an uncached editor) may spend an MB request.
-        release = mb_cache.stored_release(candidate.mb_release_id)
+        release = await mb_cache.stored_release_async(candidate.mb_release_id, jobs.store)
         if release is not None or not cancel or reread:
             try:
                 if draft:
-                    release = retag_mod.reviewed_release(
-                        candidate.mb_release_id, release_fingerprint, tagging
+                    release = await retag_mod.reviewed_release_async(
+                        candidate.mb_release_id, release_fingerprint, jobs.store, tagging
                     )
                 elif (reread and not request.query_params.get("replacement")) or release is None:
-                    release = mb_cache.fetch_release(
-                        candidate.mb_release_id, max_age=mb_cache.FRESH if reread else None
+                    release = await mb_cache.fetch_release_async(
+                        candidate.mb_release_id,
+                        jobs.store,
+                        max_age=mb_cache.FRESH if reread else None,
                     )
                 current = retag_mod.release_fingerprint(release, candidate.mb_release_id, tagging)
-                checked_at = mb_cache.fetched_at(release["id"])
+                cached = await mb_cache.stored_release_snapshot_async(release["id"], jobs.store)
+                checked_at = cached.fetched_at if cached else None
                 if draft and current != release_fingerprint:
                     raise track_assignment.AssignmentChanged(
                         "MusicBrainz changed. Reset assignments to review the current release."
                     )
-                added = _review_fill(request, album, fill)
+                added = await jobs.io.run(partial(_review_fill, request, album, fill))
 
                 def build(added: Mapping[int, Album]) -> track_assignment.Panel:
                     assert release is not None
@@ -11043,15 +11618,19 @@ def _register_routes(app: FastAPI) -> None:
                         fill={d: album_files.for_paths(a.folders) for d, a in added.items()},
                     )
 
-                panel = build(added)
-                fill_choices = _fill_choices(request, album, panel, release, added)
+                panel = await jobs.io.run(partial(build, added))
+                fill_choices = await jobs.io.run(
+                    partial(_fill_choices, request, album, panel, release, added)
+                )
                 if not fill_decided and draft is None and not added:
                     # The one folder that fits a missing disc is filled in on
                     # first sight; the user can still take it out (#876).
                     added = disc_fill.automatic(fill_choices)
                     if added:
-                        panel = build(added)
-                        fill_choices = _fill_choices(request, album, panel, release, added)
+                        panel = await jobs.io.run(partial(build, added))
+                        fill_choices = await jobs.io.run(
+                            partial(_fill_choices, request, album, panel, release, added)
+                        )
                 release_fingerprint = current
                 if move:
                     panel.move(move)
@@ -11071,53 +11650,63 @@ def _register_routes(app: FastAPI) -> None:
             error = "Track comparison is not cached. Read MusicBrainz to load it."
         if panel is not None and release is not None:
             try:
-                assignment_changes = tagger_mod.plan_album(
-                    album.path,
-                    release,
-                    files=panel.files,
-                    artwork=False,
-                    assignment=panel.mapping(),
-                    # The preview is of what the apply will write, so it plans
-                    # under the same spelling settings the apply uses (#544).
-                    tagging=tagging,
+                assignment_changes = (
+                    await jobs.io.run(
+                        partial(
+                            tagger_mod.plan_album,
+                            album.path,
+                            release,
+                            files=panel.files,
+                            artwork=False,
+                            assignment=panel.mapping(),
+                            # The preview is of what the apply will write, so it plans
+                            # under the same spelling settings the apply uses (#544).
+                            tagging=tagging,
+                        )
+                    )
                 ).changes
             except (ValueError, OSError, tagger_mod.TagMismatchError) as e:
                 log.warning("could not preview assignment tags: %s", e, extra=_LOG_ONLY)
                 assignment_error = str(e)
-        return _templates(request).TemplateResponse(
-            request,
-            "partials/_assignment_editor.html",
-            _ctx(
+        reads = await _artwork_reads(request, _release_of(album))
+        return await jobs.io.run(
+            lambda: _templates(request).TemplateResponse(
                 request,
-                album=album,
-                candidate=candidate,
-                panel=panel,
-                error=error,
-                release_fingerprint=release_fingerprint,
-                on_album_page=on_album_page,
-                album_tracks=album_tracks,
-                cancel=cancel,
-                checked_at=checked_at,
-                fragment=True,
-                assignment_changes=assignment_changes,
-                assignment_error=assignment_error,
-                review_draft=review_draft,
-                added=added,
-                fill_choices=fill_choices,
-                artwork=(
-                    _artwork_view(
-                        _with_fill(album, added), folder_cover=_folder_cover_policy(request)
-                    )
-                    if panel is not None and not album_tracks
-                    else None
+                "partials/_assignment_editor.html",
+                _ctx(
+                    request,
+                    album=album,
+                    candidate=candidate,
+                    panel=panel,
+                    error=error,
+                    release_fingerprint=release_fingerprint,
+                    on_album_page=on_album_page,
+                    album_tracks=album_tracks,
+                    cancel=cancel,
+                    checked_at=checked_at,
+                    fragment=True,
+                    assignment_changes=assignment_changes,
+                    assignment_error=assignment_error,
+                    review_draft=review_draft,
+                    added=added,
+                    fill_choices=fill_choices,
+                    artwork=(
+                        _artwork_view(
+                            _with_fill(album, added),
+                            folder_cover=_folder_cover_policy(request),
+                            reads=reads,
+                        )
+                        if panel is not None and not album_tracks
+                        else None
+                    ),
+                    field_label=tag_history.label_for,
+                    display_tag=tag_history.display,
                 ),
-                field_label=tag_history.label_for,
-                display_tag=tag_history.display,
-            ),
+            )
         )
 
     @app.get("/review/{album_id}", response_class=HTMLResponse)
-    def review_dialog(
+    async def review_dialog(
         request: Request,
         album_id: AlbumRouteId,
         on_album_page: bool = False,
@@ -11132,20 +11721,23 @@ def _register_routes(app: FastAPI) -> None:
         sibling from the release group check (`replacement`), or a `release`
         the user picked from a search or pasted. None of them is written until
         Confirm, so closing decides nothing."""
-        album = _find_album(request, album_id)
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+        album = await jobs.io.run(partial(_find_album, request, album_id))
         replacement = request.query_params.get("replacement", "")
         candidate = album.sidecar.mb_match_candidate if album.sidecar else None
         review = urlencode({"replacement": replacement}) if replacement else ""
         if release:
             mbid = _extract_mbid(release)
             if mbid is None:
-                response = _flash_response(
-                    "Could not parse",
-                    "Paste a full MB release URL or the 36-char MBID",
-                    level=Level.ERROR,
-                    tasks_changed=False,
-                    album=album,
-                    record_activity=False,
+                response = await jobs.local_io.run(
+                    lambda: _flash_response(
+                        "Could not parse",
+                        "Paste a full MB release URL or the 36-char MBID",
+                        level=Level.ERROR,
+                        tasks_changed=False,
+                        album=album,
+                        record_activity=False,
+                    )
                 )
                 response.headers["HX-Reswap"] = "none"
                 return response
@@ -11153,15 +11745,18 @@ def _register_routes(app: FastAPI) -> None:
             # after a merge that isn't the one asked for, and the store keeps
             # it under the one it has (#268), where every later step finds it.
             try:
-                mbid = str(mb_cache.fetch_release(mbid)["id"])
+                mbid = str((await mb_cache.fetch_release_async(mbid, jobs.store))["id"])
             except mb_lookup.MBError as e:
-                response = _flash_response(
-                    "MB lookup failed",
-                    str(e),
-                    level=Level.ERROR,
-                    tasks_changed=False,
-                    album=album,
-                    record_activity=False,
+                response = await jobs.local_io.run(
+                    partial(
+                        _flash_response,
+                        "MB lookup failed",
+                        str(e),
+                        level=Level.ERROR,
+                        tasks_changed=False,
+                        album=album,
+                        record_activity=False,
+                    )
                 )
                 response.headers["HX-Reswap"] = "none"
                 return response
@@ -11169,20 +11764,22 @@ def _register_routes(app: FastAPI) -> None:
             candidate = None
         elif not replacement and candidate is None:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "no suggestion to review")
-        return _templates(request).TemplateResponse(
-            request,
-            "partials/_review_dialog.html",
-            _ctx(
+        return await jobs.io.run(
+            lambda: _templates(request).TemplateResponse(
                 request,
-                album=album,
-                candidate=None if replacement else candidate,
-                on_album_page=on_album_page,
-                review=review,
-            ),
+                "partials/_review_dialog.html",
+                _ctx(
+                    request,
+                    album=album,
+                    candidate=None if replacement else candidate,
+                    on_album_page=on_album_page,
+                    review=review,
+                ),
+            )
         )
 
     @app.get("/assignments/{album_id}", response_class=HTMLResponse)
-    def assignment_editor(
+    async def assignment_editor(
         request: Request,
         album_id: AlbumRouteId,
         on_album_page: bool = False,
@@ -11190,7 +11787,7 @@ def _register_routes(app: FastAPI) -> None:
         reread: bool = False,
         album_tracks: bool = False,
     ) -> Response:
-        return _assignment_editor(
+        return await _assignment_editor(
             request,
             album_id,
             on_album_page=on_album_page,
@@ -11200,7 +11797,7 @@ def _register_routes(app: FastAPI) -> None:
         )
 
     @app.post("/assignments/{album_id}", response_class=HTMLResponse)
-    def move_assignment(
+    async def move_assignment(
         request: Request,
         album_id: AlbumRouteId,
         disk_order: str = Form(...),
@@ -11226,7 +11823,7 @@ def _register_routes(app: FastAPI) -> None:
         if add or fill_remove:
             # Different files make a different review: pair them afresh, and
             # stay on whichever view the folder was chosen from.
-            return _assignment_editor(
+            return await _assignment_editor(
                 request,
                 album_id,
                 fill=_fill_changed(fill, add, fill_remove),
@@ -11250,7 +11847,7 @@ def _register_routes(app: FastAPI) -> None:
             editor_draft = None
         elif assignment_action == "cancel":
             editor_draft = baseline
-        return _assignment_editor(
+        return await _assignment_editor(
             request,
             album_id,
             fill=fill,
@@ -11283,7 +11880,7 @@ def _register_routes(app: FastAPI) -> None:
         jobs: background.Jobs = request.app.state.scan_runner.jobs
         archive: caa_async.Archive = request.app.state.cover_archive
         album = await jobs.io.run(lambda: _find_album(request, album_id))
-        candidate = await jobs.io.run(partial(_assignment_candidate, request, album))
+        candidate = await _assignment_candidate(request, album)
         if candidate is None:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "no candidate to review")
         view = None
@@ -11294,10 +11891,8 @@ def _register_routes(app: FastAPI) -> None:
         release_only = bool(request.query_params.get("replacement"))
         try:
             added = await jobs.io.run(partial(_review_fill, request, album, fill))
-            release = await jobs.io.run(
-                lambda: retag_mod.reviewed_release(
-                    candidate.mb_release_id, release_fingerprint, _tagging(request, album)
-                )
+            release = await retag_mod.reviewed_release_async(
+                candidate.mb_release_id, release_fingerprint, jobs.store, _tagging(request, album)
             )
             answer = await archive.front(
                 release["id"],
@@ -11386,7 +11981,7 @@ def _register_routes(app: FastAPI) -> None:
         return response
 
     @app.get("/confirm/{album_id}/preview", response_class=HTMLResponse)
-    def confirmation_preview(
+    async def confirmation_preview(
         request: Request,
         album_id: AlbumRouteId,
         incomplete: bool = False,
@@ -11395,7 +11990,7 @@ def _register_routes(app: FastAPI) -> None:
         release_only: bool = False,
     ) -> Response:
         # Legacy read-only entry point uses the same inline review.
-        return _assignment_editor(
+        return await _assignment_editor(
             request,
             album_id,
             on_album_page=on_album_page,
@@ -11406,7 +12001,7 @@ def _register_routes(app: FastAPI) -> None:
     @app.post("/confirm/{album_id}/accept", response_class=HTMLResponse)
     @app.post("/confirm/{album_id}", response_class=HTMLResponse)
     @app.post("/confirm/{album_id}/incomplete", response_class=HTMLResponse)
-    def confirm_match(
+    async def confirm_match(
         request: Request,
         album_id: AlbumRouteId,
         candidate_mbid: str = Form(""),
@@ -11420,9 +12015,11 @@ def _register_routes(app: FastAPI) -> None:
         included_pregaps: list[str] = Form([]),
         fill: list[str] = Form([]),
     ) -> Response:
-        album = _refreshed_from_disk(request, _find_album(request, album_id))
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+        album = await jobs.io.run(partial(_find_album, request, album_id))
+        album = await _refreshed_from_disk_async(request, album)
         sc = album.sidecar
-        candidate = _assignment_candidate(request, album)
+        candidate = await _assignment_candidate(request, album)
         # A chosen release (#933) may be confirmed on an album with no sidecar
         # yet: it was never stored, so the reviewed draft is all there is.
         if candidate is None or (sc is None and not request.query_params.get("release")):
@@ -11446,23 +12043,34 @@ def _register_routes(app: FastAPI) -> None:
         try:
             # The folders the review added are tagged with the album's own, and
             # the draft's fingerprint holds them to the files that were shown.
-            added = _review_fill(request, album, fill)
+            added = await jobs.io.run(partial(_review_fill, request, album, fill))
             folders = list(_with_fill(album, added).folders)
             if candidate_mbid and candidate_mbid != candidate.mb_release_id:
                 raise retag_mod.ConfirmationChanged(
                     "The selected release changed. Review the new suggestion."
                 )
             if release_fingerprint and include_artwork:
-                reviewed = retag_mod.reviewed_release(
-                    candidate.mb_release_id, release_fingerprint, _tagging(request, album)
+                reviewed = await retag_mod.reviewed_release_async(
+                    candidate.mb_release_id,
+                    release_fingerprint,
+                    jobs.store,
+                    _tagging(request, album),
                 )
                 release_only = bool(request.query_params.get("replacement"))
-                view = _artwork_view(
-                    _with_fill(album, added),
-                    caa_cache.stored(reviewed["id"], release_only=release_only),
-                    album_artwork_mod.archive_image(reviewed["id"], release_only=release_only),
-                    chosen=artwork.Source.ARCHIVE,
-                    folder_cover=_folder_cover_policy(request),
+                reads = await caa_cache.read_async(
+                    [str(reviewed["id"])], jobs.store, siblings=True, measurements=True
+                )
+                view = await jobs.io.run(
+                    lambda: _artwork_view(
+                        _with_fill(album, added),
+                        caa_cache.stored(reviewed["id"], release_only=release_only, reads=reads),
+                        album_artwork_mod.archive_image(
+                            reviewed["id"], release_only=release_only, reads=reads
+                        ),
+                        chosen=artwork.Source.ARCHIVE,
+                        folder_cover=_folder_cover_policy(request),
+                        reads=reads,
+                    )
                 )
                 if not art_plan or view.fingerprint != art_plan:
                     raise retag_mod.ConfirmationChanged(
@@ -11471,24 +12079,44 @@ def _register_routes(app: FastAPI) -> None:
             if release_fingerprint:
                 # Answered here, while the review is open to show it: the write
                 # runs after the request has answered (#1053).
-                retag_mod.check_review(
+                prepared = await retag_mod.prepare_tagging_async(
                     album.path,
                     candidate.mb_release_id,
                     request.app.state.cfg,
+                    jobs,
                     paths=folders,
                     expected_release=release_fingerprint,
-                    assignment_draft=draft,
+                    artwork_included=False,
+                )
+                await jobs.io.run(
+                    partial(
+                        retag_mod.check_review,
+                        album.path,
+                        candidate.mb_release_id,
+                        request.app.state.cfg,
+                        paths=folders,
+                        expected_release=release_fingerprint,
+                        assignment_draft=draft,
+                        prepared=prepared,
+                    )
                 )
         except (retag_mod.ConfirmationChanged, track_assignment.AssignmentChanged) as e:
             log.warning("could not apply reviewed changes: %s", e, extra=_LOG_ONLY)
-            return _confirmation_error(request, str(e))
+            return await jobs.local_io.run(partial(_confirmation_error, request, str(e)))
         except Exception as e:
             # Per-album request boundary: retain the review and report the failure.
             log.exception("confirmation check failed", extra=_LOG_ONLY)
             if release_fingerprint:
-                return _confirmation_error(request, f"Tagging failed: {e}")
-            return _flash_response(
-                "Tagging failed", str(e), level=Level.ERROR, tasks_changed=False, album=album
+                return await jobs.local_io.run(
+                    partial(_confirmation_error, request, f"Tagging failed: {e}")
+                )
+            return await _flash_response_async(
+                request,
+                "Tagging failed",
+                str(e),
+                level=Level.ERROR,
+                tasks_changed=False,
+                album=album,
             )
         cfg = request.app.state.cfg
         tagger = request.app.state.tagger
@@ -11500,23 +12128,38 @@ def _register_routes(app: FastAPI) -> None:
             album.has_tag_mbid and not (album.sidecar and album.sidecar.mb_release_id)
         )
 
-        def write() -> tagger_mod.TaggingOutcome:
-            return retag_mod.tag_with_release(
+        async def write() -> tagger_mod.TaggingOutcome:
+            prepared = await retag_mod.prepare_tagging_async(
                 album.path,
                 candidate.mb_release_id,
                 cfg,
-                tagger,
-                incomplete=incomplete,
-                store_url_override=candidate.mistag_owned_url,
+                jobs,
                 paths=folders,
                 expected_release=release_fingerprint or None,
-                expected_artwork=art_plan or None,
                 artwork_included=include_artwork and bool(release_fingerprint and art_plan),
-                scope=artwork.Scope.ALL,
-                chosen=artwork.Source.ARCHIVE,
-                assignment_draft=draft,
                 release_artwork_only=replacement,
-                accept_release=accept_release,
+            )
+            await retag_mod.validate_prepared_async(prepared, jobs.store)
+            return await jobs.write_io.run(
+                partial(
+                    retag_mod.tag_with_release,
+                    album.path,
+                    candidate.mb_release_id,
+                    cfg,
+                    tagger,
+                    incomplete=incomplete,
+                    store_url_override=candidate.mistag_owned_url,
+                    paths=folders,
+                    expected_release=release_fingerprint or None,
+                    expected_artwork=art_plan or None,
+                    artwork_included=include_artwork and bool(release_fingerprint and art_plan),
+                    scope=artwork.Scope.ALL,
+                    chosen=artwork.Source.ARCHIVE,
+                    assignment_draft=draft,
+                    release_artwork_only=replacement,
+                    accept_release=accept_release,
+                    prepared=prepared,
+                )
             )
 
         # The decision is the event (#639): which release, and how it was found.
@@ -11529,7 +12172,7 @@ def _register_routes(app: FastAPI) -> None:
             if candidate.found_by
             else None
         )
-        refused = _start_confirm_write(
+        refused = await _start_confirm_write(
             request.app,
             album,
             folders,
@@ -11542,20 +12185,27 @@ def _register_routes(app: FastAPI) -> None:
         request.state.skip_rescan = True
         if refused is not None:
             if release_fingerprint:
-                return _confirmation_error(request, refused)
-            return _flash_response(
-                "Not matched", refused, level=Level.WARNING, tasks_changed=False, album=album
+                return await jobs.local_io.run(partial(_confirmation_error, request, refused))
+            return await _flash_response_async(
+                request,
+                "Not matched",
+                refused,
+                level=Level.WARNING,
+                tasks_changed=False,
+                album=album,
             )
         # The outcome is the write's to record, once there is one. This only
         # closes the review and redraws the Inbox, which covers the album's card
         # while its folders are held. An album page keeps its own cover up until
         # the write ends and then redraws where the album is (album.html): a
         # redirect now would draw it half-written, or at an address it has left.
-        return _flash_response(
-            "Matching",
-            album=album,
-            record_activity=False,
-            extra_triggers={"confirmation-applied": True},
+        return await jobs.local_io.run(
+            lambda: _flash_response(
+                "Matching",
+                album=album,
+                record_activity=False,
+                extra_triggers={"confirmation-applied": True},
+            )
         )
 
     @app.post("/reject/{album_id}", response_class=HTMLResponse)
@@ -11580,9 +12230,22 @@ def _register_routes(app: FastAPI) -> None:
 
     @app.post("/library/{album_id}/tracks-unavailable", response_class=HTMLResponse)
     @_album_mutation
-    def set_tracks_unavailable(
+    async def set_tracks_unavailable(
         request: Request, album_id: AlbumRouteId, accept: bool = Form(False)
     ) -> Response:
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+        album = await jobs.io.run(partial(_find_album, request, album_id))
+        changed, response = await jobs.write_io.run(
+            partial(_set_tracks_unavailable_files, request, album, accept)
+        )
+        runner: ScanRunner = request.app.state.scan_runner
+        if changed and runner.is_engaged():
+            await runner.refresh_album_async(album.folders)
+        return response
+
+    def _set_tracks_unavailable_files(
+        request: Request, album: Album, accept: bool
+    ) -> tuple[bool, Response]:
         """Accept an INCOMPLETE album as finished, or take that acceptance back.
 
         The claim being recorded is about the SOURCE — there are no more tracks
@@ -11600,7 +12263,6 @@ def _register_routes(app: FastAPI) -> None:
         badge and stops listing it as something to fix; the album page retains
         the count as a neutral reminder (#196, #720).
         """
-        album = _find_album(request, album_id)
         sc = album.sidecar
         if sc is None:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "no sidecar on this album")
@@ -11614,20 +12276,19 @@ def _register_routes(app: FastAPI) -> None:
             # here keeps a double-click out of the audit log entirely. Still
             # re-states the badge, so a checkbox that raced itself ends up
             # showing what is on disk rather than what the last click typed.
-            return _quiet_response(oob=_completeness_oob(request, album))
+            return False, _quiet_response(oob=_completeness_oob(request, album))
         updated = replace(sc, tracks_unavailable=accept)
         sidecar_mod.write(album.path, updated)
         # The Library's filter counts change, and nothing else does — the state is
         # untouched, so there is no live_counts move to make. Refresh the snapshot
         # in one render rather than letting the async rescan dim the page (#11).
-        runner = request.app.state.scan_runner
-        if runner.is_engaged():
-            runner.refresh_now()
         request.state.skip_rescan = True
         # The album page states the completeness beside this control (#227), so it
         # is now stale on the very page the click came from. Swap it out of band
         # from the album as it is AFTER the write — `album` was resolved before it.
-        return _quiet_response(oob=_completeness_oob(request, replace(album, sidecar=updated)))
+        return True, _quiet_response(
+            oob=_completeness_oob(request, replace(album, sidecar=updated))
+        )
 
     @app.post("/library/{album_id}/ignore-update", response_class=HTMLResponse)
     async def ignore_update(
@@ -11744,7 +12405,7 @@ def _register_routes(app: FastAPI) -> None:
         return await reservation.run_async(complete, jobs.write_io, prepare=prepare)
 
     @app.post("/updates/apply", response_class=HTMLResponse)
-    def apply_updates(request: Request, album: list[str] = Form(default=[])) -> Response:
+    async def apply_updates(request: Request, album: list[str] = Form(default=[])) -> Response:
         """Apply the Inbox tag updates the user selected (#814), in the background.
 
         Each `album` is an album id and the MusicBrainz version its card was
@@ -11765,24 +12426,30 @@ def _register_routes(app: FastAPI) -> None:
             if album_id:
                 chosen[album_id] = version or None
         if not chosen:
-            return _flash_response(
+            return await _flash_response_async(
+                request,
                 "Nothing applied",
                 "no updates were selected",
                 level=Level.WARNING,
                 tasks_changed=False,
             )
-        refused = _start_bulk_apply(request.app, chosen)
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+        refused = await jobs.io.run(partial(_start_bulk_apply, request.app, chosen))
         if refused is not None:
-            return _flash_response("Not applied", refused, level=Level.WARNING, tasks_changed=False)
+            return await _flash_response_async(
+                request, "Not applied", refused, level=Level.WARNING, tasks_changed=False
+            )
         # The Inbox re-renders now so the selected cards show they are queued;
         # each album's own refresh then takes it out as it is written.
         count = len(chosen)
-        return _flash_response(
-            "Applying updates", f"{count} album{'s' if count != 1 else ''} selected"
+        return await _flash_response_async(
+            request, "Applying updates", f"{count} album{'s' if count != 1 else ''} selected"
         )
 
     @app.post("/artwork-updates/apply", response_class=HTMLResponse)
-    def apply_artwork_updates(request: Request, album: list[str] = Form(default=[])) -> Response:
+    async def apply_artwork_updates(
+        request: Request, album: list[str] = Form(default=[])
+    ) -> Response:
         """Apply the Inbox artwork updates the user selected (#859), in the
         background, as `/updates/apply` does for tags.
 
@@ -11798,30 +12465,42 @@ def _register_routes(app: FastAPI) -> None:
             if album_id and fingerprint:
                 chosen[album_id] = fingerprint
         if not chosen:
-            return _flash_response(
+            return await _flash_response_async(
+                request,
                 "Nothing applied",
                 "no artwork updates were selected",
                 level=Level.WARNING,
                 tasks_changed=False,
             )
-        refused = _start_bulk_artwork_apply(request.app, chosen)
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+        refused = await jobs.io.run(partial(_start_bulk_artwork_apply, request.app, chosen))
         if refused is not None:
-            return _flash_response("Not applied", refused, level=Level.WARNING, tasks_changed=False)
+            return await _flash_response_async(
+                request, "Not applied", refused, level=Level.WARNING, tasks_changed=False
+            )
         count = len(chosen)
-        return _flash_response(
-            "Applying artwork", f"{count} album{'s' if count != 1 else ''} selected"
+        return await _flash_response_async(
+            request, "Applying artwork", f"{count} album{'s' if count != 1 else ''} selected"
         )
 
     @app.post("/surrender/{album_id}/keep", response_class=HTMLResponse)
     @_album_mutation
-    def surrender_keep(request: Request, album_id: AlbumRouteId) -> Response:
+    async def surrender_keep(request: Request, album_id: AlbumRouteId) -> Response:
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+        album = await jobs.io.run(partial(_find_album, request, album_id))
+        response = await jobs.write_io.run(partial(_surrender_keep_files, request, album))
+        runner: ScanRunner = request.app.state.scan_runner
+        if runner.is_engaged():
+            await runner.refresh_album_async(album.folders)
+        return response
+
+    def _surrender_keep_files(request: Request, album: Album) -> Response:
         """Accept a surrendered album as done — there's no purchase to link (the
         release was withdrawn from Bandcamp, or it was bought elsewhere / ripped).
         Restore the release id from the read-only candidate, flag the purchase as
         unavailable, and clear the candidate → the scanner classifies it as a
         terminal Library album (COMPLETE/INCOMPLETE) and no future sync re-surrenders
         it. The files are already tagged with this release, so nothing is re-written."""
-        album = _find_album(request, album_id)
         sc = album.sidecar
         cand = sc.mb_match_candidate if sc else None
         if sc is None or cand is None or not cand.unmatched_purchase:
@@ -11841,13 +12520,8 @@ def _register_routes(app: FastAPI) -> None:
         )
         if album.state not in _TERMINAL_STATES:
             live_counts.move(album.state, AlbumState.COMPLETE)
-        # Reflect the move in one render: refresh the snapshot synchronously and opt
-        # out of the async post-mutation rescan, whose "scanning" status dims the
-        # inbox — the #11 flicker. (When not engaged, the render re-scans fresh, so
-        # nothing to refresh and skip_rescan is a harmless no-op.)
-        runner = request.app.state.scan_runner
-        if runner.is_engaged():
-            runner.refresh_now()
+        # The route awaits the targeted refresh before returning this response,
+        # without the whole-library rescan whose scanning status dims the Inbox.
         request.state.skip_rescan = True
         return _flash_response("Moved to Library", album=album)
 
@@ -11872,7 +12546,7 @@ def _register_routes(app: FastAPI) -> None:
         return _flash_response("URL updated", "run Sync to confirm", album=album)
 
     @app.post("/manual/{album_id}/search", response_class=HTMLResponse)
-    def manual_search(
+    async def manual_search(
         request: Request,
         album_id: AlbumRouteId,
         artist: str = Form(""),
@@ -11883,44 +12557,55 @@ def _register_routes(app: FastAPI) -> None:
         on_album_page: bool = Form(False),
     ) -> Response:
         # Validate album exists; a 404 is the right signal for a stale UI.
-        album = _find_album(request, album_id)
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+        album = await jobs.io.run(partial(_find_album, request, album_id))
         try:
             # Cap to what a scrolled list can sensibly offer (#878) — beyond
             # this, MB's own search is the better tool, and the list ends with
             # a link to it. Each row links out to the release for closer
             # inspection.
-            results, total = mb_search.search_releases(artist, title, limit=15)
+            results, total = await jobs.read(
+                lambda: mb_search.search_releases_async(artist, title, limit=15)
+            )
         except mb_search.MBSearchError as e:
-            return _flash_response(
+            return await _flash_response_async(
+                request,
                 "MB search failed",
                 str(e),
                 level=Level.ERROR,
                 tasks_changed=False,
                 album=album,
             )
-        return _render_release_picker(
-            request,
-            album,
-            results,
-            total,
-            heading="MusicBrainz search results",
-            on_album_page=on_album_page,
-            mb_query=mb_search.release_query(artist, title),
+        return await jobs.io.run(
+            partial(
+                _render_release_picker,
+                request,
+                album,
+                results,
+                total,
+                heading="MusicBrainz search results",
+                on_album_page=on_album_page,
+                mb_query=mb_search.release_query(artist, title),
+            )
         )
 
     @app.post("/manual/{album_id}/barcode", response_class=HTMLResponse)
-    def barcode_lookup(
+    async def barcode_lookup(
         request: Request, album_id: AlbumRouteId, on_album_page: bool = Form(False)
     ) -> Response:
         from harmonist import barcodes
 
         request.state.skip_rescan = True
-        album = _find_album(request, album_id)
-        evidence = barcodes.evidence(
-            [formats.read_scan_fields(f) for f in album_files.for_paths(album.folders)]
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+        album = await jobs.io.run(partial(_find_album, request, album_id))
+        evidence = await jobs.io.run(
+            lambda: barcodes.evidence(
+                [formats.read_scan_fields(f) for f in album_files.for_paths(album.folders)]
+            )
         )
         if evidence is None or (album.sidecar and album.sidecar.mb_release_id):
-            response = _flash_response(
+            response = await _flash_response_async(
+                request,
                 "Barcode lookup unavailable",
                 "Requires an unmatched album with consistent barcode tags",
                 level=Level.WARNING,
@@ -11930,24 +12615,28 @@ def _register_routes(app: FastAPI) -> None:
             response.headers["HX-Retarget"] = f"#mbid-results-{album.id}"
             return response
         try:
-            results, total = mb_search.search_barcode(evidence)
+            results, total = await jobs.read(lambda: mb_search.search_barcode_async(evidence))
             # The release the evidence narrows the barcode to, if one, is the
             # list's suggested row. A search only lists: nothing is stored
             # until a review of one of its rows is confirmed (#933).
             release = (
                 None
                 if album.has_tag_mbid
-                else mb_search.barcode_suggestion(
-                    evidence,
-                    results,
-                    total,
-                    origin=provenance.origin(album),
-                    track_count=album.track_count,
-                    max_age=mb_cache.FRESH,
+                else await jobs.read(
+                    lambda: mb_search.barcode_suggestion_async(
+                        evidence,
+                        results,
+                        total,
+                        origin=provenance.origin(album),
+                        track_count=album.track_count,
+                        max_age=mb_cache.FRESH,
+                        store=jobs.store,
+                    )
                 )
             )
         except (mb_search.MBSearchError, mb_lookup.MBError) as exc:
-            response = _flash_response(
+            response = await _flash_response_async(
+                request,
                 "Barcode lookup failed",
                 str(exc),
                 level=Level.ERROR,
@@ -11958,20 +12647,23 @@ def _register_routes(app: FastAPI) -> None:
             # the page and immediately triggering another lookup.
             response.headers["HX-Retarget"] = f"#mbid-results-{album.id}"
             return response
-        return _render_release_picker(
-            request,
-            album,
-            results,
-            total,
-            heading=None,
-            on_album_page=on_album_page,
-            retarget=True,
-            barcode=evidence.barcode,
-            suggested=release["id"] if release else None,
+        return await jobs.io.run(
+            partial(
+                _render_release_picker,
+                request,
+                album,
+                results,
+                total,
+                heading=None,
+                on_album_page=on_album_page,
+                retarget=True,
+                barcode=evidence.barcode,
+                suggested=release["id"] if release else None,
+            )
         )
 
     @app.post("/manual/{album_id}/disc-id", response_class=HTMLResponse)
-    def disc_id_lookup(
+    async def disc_id_lookup(
         request: Request,
         album_id: AlbumRouteId,
         on_album_page: bool = Form(False),
@@ -11983,9 +12675,11 @@ def _register_routes(app: FastAPI) -> None:
         have been synthesized by a transcoder, so it is evidence of nothing.
         """
         request.state.skip_rescan = True
-        album = _find_album(request, album_id)
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+        album = await jobs.io.run(partial(_find_album, request, album_id))
         if album.disc_id is None or (album.sidecar and album.sidecar.mb_release_id):
-            response = _flash_response(
+            response = await _flash_response_async(
+                request,
                 "Disc ID lookup unavailable",
                 "Requires an unmatched album with a complete CD table of contents",
                 level=Level.WARNING,
@@ -11995,9 +12689,11 @@ def _register_routes(app: FastAPI) -> None:
             response.headers["HX-Retarget"] = f"#mbid-results-{album.id}"
             return response
         try:
-            results, total = mb_search.search_disc_id(album.disc_id)
+            disc_id = album.disc_id
+            results, total = await jobs.read(lambda: mb_search.search_disc_id_async(disc_id))
         except mb_search.MBSearchError as exc:
-            response = _flash_response(
+            response = await _flash_response_async(
+                request,
                 "Disc ID lookup failed",
                 str(exc),
                 level=Level.ERROR,
@@ -12008,15 +12704,18 @@ def _register_routes(app: FastAPI) -> None:
             # the page and immediately triggering another lookup.
             response.headers["HX-Retarget"] = f"#mbid-results-{album.id}"
             return response
-        picker = _render_release_picker(
-            request,
-            album,
-            results,
-            total,
-            heading=None,
-            on_album_page=on_album_page,
-            retarget=True,
-            disc_id=album.disc_id,
+        picker = await jobs.io.run(
+            partial(
+                _render_release_picker,
+                request,
+                album,
+                results,
+                total,
+                heading=None,
+                on_album_page=on_album_page,
+                retarget=True,
+                disc_id=album.disc_id,
+            )
         )
         # Few releases have disc IDs attached, so a miss says little. One the
         # user didn't ask for moves on to the search that usually works; one
@@ -12028,7 +12727,7 @@ def _register_routes(app: FastAPI) -> None:
         return picker
 
     @app.post("/manual/{album_id}/candidates", response_class=HTMLResponse)
-    def manual_candidates(
+    async def manual_candidates(
         request: Request,
         album_id: AlbumRouteId,
         on_album_page: bool = Form(False),
@@ -12037,14 +12736,19 @@ def _register_routes(app: FastAPI) -> None:
         pick the right one. Fresh lookup each call — no caching — so a fix made
         on MusicBrainz shows up immediately."""
         request.state.skip_rescan = True
-        album = _find_album(request, album_id)
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+        album = await jobs.io.run(partial(_find_album, request, album_id))
         sc = album.sidecar
         if sc is None or not sc.store_url:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "no store URL on sidecar")
         try:
-            results, total = mb_lookup.candidate_summaries_for_url(sc.store_url)
+            url = sc.store_url
+            results, total = await jobs.read(
+                lambda: mb_lookup.candidate_summaries_for_url_async(url, jobs.store)
+            )
         except mb_lookup.MBError as e:
-            response = _flash_response(
+            response = await _flash_response_async(
+                request,
                 "MB lookup failed",
                 str(e),
                 level=Level.ERROR,
@@ -12053,24 +12757,29 @@ def _register_routes(app: FastAPI) -> None:
             )
             response.headers["HX-Retarget"] = f"#mbid-results-{album.id}"
             return response
-        return _render_release_picker(
-            request,
-            album,
-            results,
-            total,
-            heading=None,
-            on_album_page=on_album_page,
-            retarget=True,
-            store_url=sc.store_url,
+        return await jobs.io.run(
+            partial(
+                _render_release_picker,
+                request,
+                album,
+                results,
+                total,
+                heading=None,
+                on_album_page=on_album_page,
+                retarget=True,
+                store_url=sc.store_url,
+            )
         )
 
     @app.get("/manual/{album_id}/siblings", response_class=HTMLResponse)
-    def release_siblings(
+    async def release_siblings(
         request: Request, album_id: AlbumRouteId, on_album_page: bool = False, reread: bool = False
     ) -> Response:
         """One live group browse, with the same rows and review as Inbox search."""
-        album = _refreshed_from_disk(request, _find_album(request, album_id))
-        previous = _cleared_release(album)
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+        album = await jobs.io.run(partial(_find_album, request, album_id))
+        album = await _refreshed_from_disk_async(request, album)
+        previous = await jobs.io.run(partial(_cleared_release, album))
         releases: list[Release] = []
         total = 0
         no_alternatives = previous is None
@@ -12079,13 +12788,15 @@ def _register_routes(app: FastAPI) -> None:
         if previous:
             try:
                 release = (
-                    mb_cache.fetch_release(previous, max_age=mb_cache.FRESH)
+                    await mb_cache.fetch_release_async(previous, jobs.store, max_age=mb_cache.FRESH)
                     if reread
-                    else mb_cache.fetch_release(previous)
+                    else await mb_cache.fetch_release_async(previous, jobs.store)
                 )
                 group = _release_group_id(release)
                 if group:
-                    releases, total = mb_cache.fetch_release_group_editions(group)
+                    releases, total = await mb_cache.fetch_release_group_editions_async(
+                        group, jobs.store
+                    )
                     no_alternatives = total <= len(releases) and not any(
                         r["id"] != release["id"] for r in releases
                     )
@@ -12099,25 +12810,27 @@ def _register_routes(app: FastAPI) -> None:
                 log.warning("could not load sibling releases: %s", exc, extra=_LOG_ONLY)
                 error = f"Could not load releases in this group: {exc}"
                 retryable = True
-        response = _templates(request).TemplateResponse(
-            request,
-            "partials/_release_siblings.html",
-            _ctx(
+        response = await jobs.io.run(
+            lambda: _templates(request).TemplateResponse(
                 request,
-                album=album,
-                album_id=album.id,
-                previous_release=previous,
-                siblings_error=error,
-                siblings_retryable=retryable,
-                results=[mb_lookup.release_summary(r) for r in releases],
-                more_count=total,
-                heading=None,
-                local_track_count=album.track_count,
-                local_artist=album.artist,
-                on_album_page=on_album_page,
-                found_by=FoundBy.RELEASE_GROUP,
-                **_waiting_rows(album),
-            ),
+                "partials/_release_siblings.html",
+                _ctx(
+                    request,
+                    album=album,
+                    album_id=album.id,
+                    previous_release=previous,
+                    siblings_error=error,
+                    siblings_retryable=retryable,
+                    results=[mb_lookup.release_summary(r) for r in releases],
+                    more_count=total,
+                    heading=None,
+                    local_track_count=album.track_count,
+                    local_artist=album.artist,
+                    on_album_page=on_album_page,
+                    found_by=FoundBy.RELEASE_GROUP,
+                    **_waiting_rows(album),
+                ),
+            )
         )
         if no_alternatives:
             response.headers["HX-Trigger-After-Swap"] = json.dumps(
@@ -12240,6 +12953,55 @@ def _retagged_trigger(album: Album) -> dict[str, Any]:
     """
     album_id, _ = _live_album_ref(album)
     return {"album-retagged": {"album_id": album_id}}
+
+
+async def _flash_response_async(
+    request: Request,
+    verb: str,
+    details: str | None = None,
+    *,
+    level: Level = Level.INFO,
+    tasks_changed: bool = True,
+    status_code: int = 200,
+    extra_triggers: dict[str, Any] | None = None,
+    album: Album | None = None,
+    artist: tuple[str, str] | None = None,
+    record_activity: bool = True,
+    oob: str = "",
+) -> HTMLResponse:
+    """Await the action's Activity record, with file identity reads kept local."""
+    jobs: background.Jobs = request.app.state.scan_runner.jobs
+    if record_activity:
+        album_id, album_label = (
+            (None, None)
+            if album is None
+            else await jobs.local_io.run(partial(_live_album_ref, album))
+        )
+        artist_id, artist_label = artist if artist is not None else (None, None)
+        await activity.record_async(
+            jobs.store.events,
+            verb if not details else f"{verb} — {details}",
+            level,
+            album_id=album_id,
+            album_label=album_label,
+            artist_id=artist_id,
+            artist_label=artist_label,
+        )
+    return await jobs.local_io.run(
+        partial(
+            _flash_response,
+            verb,
+            details,
+            level=level,
+            tasks_changed=tasks_changed,
+            status_code=status_code,
+            extra_triggers=extra_triggers,
+            album=album,
+            artist=artist,
+            record_activity=False,
+            oob=oob,
+        )
+    )
 
 
 def _flash_response(

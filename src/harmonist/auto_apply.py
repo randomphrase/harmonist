@@ -51,6 +51,7 @@ from . import (
     background,
     caa_cache,
     cover_art,
+    derived,
     gardener,
     library_titles,
     mb_cache,
@@ -167,8 +168,9 @@ async def apply_due(
     A pass already running is left to finish, and this returns having done
     nothing: it is working through the same albums.
 
-    Coordination stays on the loop; each complete album runs on `write_io`.
-    Prerequisite reads use `io`, without occupying active write capacity.
+    Coordination and database evidence stay on the loop. An admitted album's
+    local reads and writes use `write_io`, retaining its reservation throughout.
+    Path resolution uses `io` before occupying active write capacity.
     `on_processed` refreshes the snapshot after each attempt, even a failed one
     that may have written some of the files.
     """
@@ -183,6 +185,8 @@ async def apply_due(
         # Even a plan from the published snapshot can cold-load the durable
         # derived-image map. Keep that read off-loop without a worker handoff
         # when automatic artwork is disabled.
+        if cfg.gardener.artwork_apply_up_to != "none" and (jobs := background.current()):
+            await derived.originals_async(jobs.store)
         art_todo = (
             await io.run(
                 partial(
@@ -208,6 +212,7 @@ async def apply_due(
                     on_processed,
                     io=io,
                     write_io=write_io,
+                    native=partial(_apply_one_async, album, cfg, tagger),
                 )
                 if result is not None:
                     written, judged = result
@@ -222,6 +227,7 @@ async def apply_due(
                     on_processed,
                     io=io,
                     write_io=write_io,
+                    native=partial(_apply_artwork_async, album, cfg),
                 ):
                     added += 1
                 elif is_artwork_held(album):
@@ -245,6 +251,7 @@ async def _write_album[T](
     *,
     io: async_workers.Workers,
     write_io: async_workers.Workers,
+    native: Callable[[background.Jobs], Awaitable[T]],
     selected: bool = False,
 ) -> T | None:
     try:
@@ -267,9 +274,13 @@ async def _write_album[T](
             raise
         return None
 
-    def complete() -> T:
+    async def complete() -> T:
         try:
-            return fn()
+            if jobs := background.current():
+                return await native(jobs)
+            # Standalone callers have no application store owner. Their
+            # compatibility operation is explicitly bounded by this worker.
+            return await write_io.run(fn)
         finally:
             if selected:
                 owner = album_writes.current()
@@ -277,12 +288,12 @@ async def _write_album[T](
                     owner.queue.pop(album.id, None)
                     owner.artwork_queue.pop(album.id, None)
             if on_processed is not None:
-                on_processed(album)
+                await write_io.run(partial(on_processed, album))
 
     # A selection may inherit its initiating request's action. Each album is
     # independently undoable, so its entire operation needs a fresh action.
     with activity_store.outside_action(), activity_store.action():
-        return await reservation.run_async(complete, write_io)
+        return await reservation.run_complete_async(complete, write_io)
 
 
 def _summary(applied: int, held: int, added: int = 0) -> str:
@@ -297,7 +308,9 @@ def _summary(applied: int, held: int, added: int = 0) -> str:
     return ", ".join(parts)
 
 
-def _apply_artwork_one(album: Album, cfg: config_mod.Config) -> bool:
+def _apply_artwork_one(
+    album: Album, cfg: config_mod.Config, *, reads: caa_cache.Reads | None = None
+) -> bool:
     """Add one album's artwork, or hold it with a reason. True when written.
 
     Re-judged from the files at write time, as the album page's Apply is: the
@@ -318,9 +331,10 @@ def _apply_artwork_one(album: Album, cfg: config_mod.Config) -> bool:
     album = replace(album, cover_path=cover_art.cached_cover(album.path))
     view = album_artwork.view(
         album,
-        caa_cache.stored(mbid) if mbid else None,
-        album_artwork.archive_image(mbid),
+        caa_cache.stored(mbid, reads=reads) if mbid else None,
+        album_artwork.archive_image(mbid, reads=reads),
         folder_cover=cfg.tagging.folder_cover,
+        reads=reads,
     )
     plan = view.plan
     op = plan.operation(artwork.Scope.ALL) if plan is not None else None
@@ -336,7 +350,12 @@ def _apply_artwork_one(album: Album, cfg: config_mod.Config) -> bool:
     with activity_store.action():
         try:
             outcome = album_artwork.apply(
-                album, plan, view.choices, scope=artwork.Scope.ADDITIONS, automatic=True
+                album,
+                plan,
+                view.choices,
+                scope=artwork.Scope.ADDITIONS,
+                automatic=True,
+                reads=reads,
             )
         except tagger_mod.ArtworkChangedError:
             failure = "Its artwork changed before it could be written"
@@ -363,6 +382,142 @@ def _hold_artwork(album: Album, key: str | None, reason: str) -> None:
 def _release_artwork_hold(album: Album) -> None:
     with _held_lock:
         _artwork_held.pop(album.id, None)
+
+
+async def _apply_artwork_async(
+    album: Album,
+    cfg: config_mod.Config,
+    jobs: background.Jobs,
+    *,
+    fingerprint: str | None = None,
+) -> bool | str | None:
+    mbid = album.sidecar.mb_release_id if album.sidecar else None
+    reads = await caa_cache.read_async(
+        [mbid] if mbid else [], jobs.store, siblings=True, measurements=True
+    )
+    await derived.originals_async(jobs.store)
+    write = (
+        partial(_apply_artwork_one, album, cfg, reads=reads)
+        if fingerprint is None
+        else partial(_apply_chosen_artwork_one, album, fingerprint, cfg, reads=reads)
+    )
+    return await jobs.write_io.run(write)
+
+
+async def _apply_one_async(
+    album: Album, cfg: config_mod.Config, tagger: tagger_mod.Tagger, jobs: background.Jobs
+) -> tuple[bool, Album]:
+    if not await jobs.write_io.run(partial(_same_sidecars, album)):
+        _hold(album, "The album changed while waiting; review it on its page")
+        return False, album
+    mbid = album.sidecar.mb_release_id if album.sidecar else None
+    release = await mb_cache.stored_release_async(mbid, jobs.store) if mbid else None
+    if mbid is None or release is None:
+        _hold(album, "Its MusicBrainz release isn't stored, so it is applied from its page")
+        return False, album
+    await derived.originals_async(jobs.store)
+    assessment = await gardener.refresh_flag_async(album, release, jobs)
+    if not assessment.accepted:
+        return False, album
+    album = assessment.album
+    if not album.update_available or album.update_significance is None:
+        _release_hold(album)
+        return False, album
+    level = owned.Significance(album.update_significance)
+    if not gardener.applies(level, cfg.gardener.apply_up_to):
+        _hold(album, f"Its update now reaches {level.value}")
+        return False, album
+    if album.state == AlbumState.INCOMPLETE:
+        _hold(album, "Tracks are missing, so it is applied from its page")
+        return False, album
+    failure = await _write_async(
+        album,
+        mbid,
+        release,
+        cfg,
+        tagger,
+        jobs,
+        incomplete=bool(album.included_pregap_count),
+        outcome=f"Tag update applied automatically ({level.value})",
+    )
+    if failure is not None:
+        _hold(album, failure)
+        return False, album
+    _release_hold(album)
+    return True, album
+
+
+async def _write_async(
+    album: Album,
+    mbid: str,
+    release: Release,
+    cfg: config_mod.Config,
+    tagger: tagger_mod.Tagger,
+    jobs: background.Jobs,
+    *,
+    incomplete: bool,
+    outcome: str,
+    report_failure: bool = False,
+) -> str | None:
+    paths = list(album.folders)
+    tagging = library_titles.choices(cfg.tagging.choices(), excluding=paths)
+    reviewed = retag.release_fingerprint(release, mbid, tagging)
+    failure: str | None = None
+    with activity_store.action():
+        try:
+            prepared = await retag.prepare_tagging_async(
+                album.path,
+                mbid,
+                cfg,
+                jobs,
+                paths=paths,
+                artwork_included=False,
+                expected_release=reviewed,
+            )
+            await retag.validate_prepared_async(prepared, jobs.store)
+
+            def write() -> None:
+                if not _same_sidecars(album):
+                    raise retag.ConfirmationChanged(
+                        "The album changed before its update was written"
+                    )
+                retag.tag_with_release(
+                    album.path,
+                    mbid,
+                    cfg,
+                    tagger,
+                    incomplete=incomplete,
+                    paths=paths,
+                    artwork_included=False,
+                    expected_release=reviewed,
+                    prepared=prepared,
+                )
+
+            await jobs.write_io.run(write)
+        except tagger_mod.TrackAssignmentRequired:
+            failure = "Track assignments need review"
+        except (retag.ConfirmationChanged, tagger_mod.TagMismatchError) as error:
+            failure = str(error)
+        except Exception as error:
+            # Per-album boundary: a failure must not retire the rest of a pass.
+            await activity.log_async(
+                jobs.store.events,
+                partial(log.exception, "could not write the tag update for %s", album.path),
+            )
+            failure = f"Couldn't be written: {error}"
+        album_id = await jobs.write_io.run(partial(sidecar_mod.album_id_for, album.path))
+        album_label = tagger_mod.album_label(release, album.path)
+        if failure is None:
+            await activity.record_async(
+                jobs.store.events, outcome, album_id=album_id, album_label=album_label
+            )
+        elif report_failure:
+            await activity.log_async(
+                jobs.store.events,
+                partial(_report, failure, album_id=album_id, album_label=album_label),
+            )
+    await gardener.refresh_flag_async(album, release, jobs)
+    return failure
 
 
 def _apply_one(
@@ -565,6 +720,9 @@ async def write_claimed(
                         on_processed,
                         io=io,
                         write_io=write_io,
+                        native=partial(
+                            _apply_chosen_one_async, album, chosen[album.id], cfg, tagger, ignored
+                        ),
                         selected=True,
                     )
                     if outcome is True:
@@ -666,6 +824,9 @@ async def write_claimed_artwork(
                         on_processed,
                         io=io,
                         write_io=write_io,
+                        native=partial(
+                            _apply_artwork_async, album, cfg, fingerprint=chosen[album.id]
+                        ),
                         selected=True,
                     )
                     if outcome is True:
@@ -782,7 +943,7 @@ def _artists_summary(applied: int, failed: int) -> str:
 
 
 def _apply_chosen_artwork_one(
-    album: Album, fingerprint: str, cfg: config_mod.Config
+    album: Album, fingerprint: str, cfg: config_mod.Config, *, reads: caa_cache.Reads | None = None
 ) -> bool | str | None:
     """True when written; a reason, already reported, when not; None when there
     was nothing left to write."""
@@ -803,9 +964,10 @@ def _apply_chosen_artwork_one(
     album = replace(album, cover_path=cover_art.cached_cover(album.path))
     view = album_artwork.view(
         album,
-        caa_cache.stored(mbid) if mbid else None,
-        album_artwork.archive_image(mbid),
+        caa_cache.stored(mbid, reads=reads) if mbid else None,
+        album_artwork.archive_image(mbid, reads=reads),
         folder_cover=cfg.tagging.folder_cover,
+        reads=reads,
     )
     plan = view.plan
     if plan is None or plan.operation(artwork.Scope.ALL) is None:
@@ -815,7 +977,7 @@ def _apply_chosen_artwork_one(
     failure: str | None = None
     with activity_store.action():
         try:
-            outcome = album_artwork.apply(album, plan, view.choices)
+            outcome = album_artwork.apply(album, plan, view.choices, reads=reads)
         except tagger_mod.ArtworkChangedError:
             failure = "Its artwork changed before it could be written"
         except Exception as e:
@@ -834,6 +996,59 @@ def _chosen_summary(applied: int, failed: int) -> str:
         return "Nothing to apply: already up to date"
     done = f"{applied} album updated" if applied == 1 else f"{applied} albums updated"
     return f"{done}, {failed} couldn't be: see Activity" if failed else done
+
+
+async def _apply_chosen_one_async(
+    album: Album,
+    version: str | None,
+    cfg: config_mod.Config,
+    tagger: tagger_mod.Tagger,
+    ignored: Mapping[str, activity_store.IgnoredUpdate],
+    jobs: background.Jobs,
+) -> bool | str | None:
+    async def refuse(reason: str) -> str:
+        await activity.log_async(
+            jobs.store.events, partial(_report, reason, album_id=album.id, album_label=album.label)
+        )
+        return reason
+
+    if not await jobs.write_io.run(partial(_same_sidecars, album)):
+        return await refuse("The album changed after it was selected")
+    shown = gardener.waiting_at(album, ignored)
+    if shown is None:
+        return None
+    if album.mb_version != version:
+        return await refuse("MusicBrainz changed after it was selected")
+    if shown == owned.Significance.STRUCTURE:
+        return await refuse("A tracklist change is applied from its page")
+    mbid = album.sidecar.mb_release_id if album.sidecar else None
+    release = await mb_cache.stored_release_async(mbid, jobs.store) if mbid else None
+    if mbid is None or release is None:
+        return await refuse("Its MusicBrainz release isn't stored, so it is applied from its page")
+    await derived.originals_async(jobs.store)
+    assessment = await gardener.refresh_flag_async(album, release, jobs)
+    if not assessment.accepted:
+        return await refuse("The album changed after it was selected")
+    album = assessment.album
+    if not album.update_available or album.update_significance is None:
+        return None
+    if album.mb_version != version:
+        return await refuse("MusicBrainz changed after it was selected")
+    level = owned.Significance(album.update_significance)
+    if owned.ranked(level) > owned.ranked(shown):
+        return await refuse(f"Its update now reaches {level.value}")
+    failure = await _write_async(
+        album,
+        mbid,
+        release,
+        cfg,
+        tagger,
+        jobs,
+        incomplete=album.state == AlbumState.INCOMPLETE or bool(album.included_pregap_count),
+        outcome=f"Tag update applied ({level.value})",
+        report_failure=True,
+    )
+    return True if failure is None else failure
 
 
 def _apply_chosen_one(

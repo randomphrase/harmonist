@@ -809,7 +809,7 @@ def test_needs_sync_card_renders(client, cfg):
 def test_post_sync_starts_runner(client):
     # Replace the runner_fn to a no-op so we don't try to hit Bandcamp
     runner = client.app.state.sync_runner
-    runner._runner_fn = lambda: None
+    runner._runner_fn = mock.AsyncMock(return_value=None)
     r = client.post("/sync")
     assert r.status_code == 200
     assert "Sync started" in r.text
@@ -825,7 +825,7 @@ def test_sync_route_does_not_duplicate_the_start_entry(client):
     from harmonist import activity
 
     runner = client.app.state.sync_runner
-    runner._runner_fn = lambda: None
+    runner._runner_fn = mock.AsyncMock(return_value=None)
     activity.clear()
 
     r = client.post("/sync")
@@ -853,7 +853,7 @@ def test_post_sync_409_when_already_running(client):
 def test_post_sync_409_while_reconciling(client):
     # A sync must not start while a reconcile pass is in flight — it mutates
     # sidecars and the inbox. The endpoint backstops the disabled button.
-    client.app.state.sync_runner._runner_fn = lambda: None
+    client.app.state.sync_runner._runner_fn = mock.AsyncMock(return_value=None)
     client.app.state.reconcile_runner._status.state = "running"
     r = client.post("/sync")
     assert r.status_code == 409
@@ -864,7 +864,7 @@ def test_post_sync_409_during_the_cold_start_scan(client):
     # Until the first scan lands there's no snapshot, so a sync would run
     # against a library it can't see. The button is disabled client-side; this
     # is the backstop for a stale page or the window before the next poll.
-    client.app.state.sync_runner._runner_fn = lambda: None
+    client.app.state.sync_runner._runner_fn = mock.AsyncMock(return_value=None)
     client.app.state.scan_runner._status.state = "scanning"
     client.app.state.scan_runner._status.seq = 0
     r = client.post("/sync")
@@ -875,7 +875,7 @@ def test_post_sync_409_during_the_cold_start_scan(client):
 def test_post_sync_allowed_during_a_later_rescan(client):
     # Only the FIRST scan blocks: a later rescan (seq > 0) has a usable
     # snapshot behind it, so it must not lock the user out of syncing.
-    client.app.state.sync_runner._runner_fn = lambda: None
+    client.app.state.sync_runner._runner_fn = mock.AsyncMock(return_value=None)
     client.app.state.scan_runner._status.state = "scanning"
     client.app.state.scan_runner._status.seq = 3
     assert client.post("/sync").status_code == 200
@@ -1072,7 +1072,7 @@ def test_report_unmatched_partial_sync_warns_but_does_not_demote(cfg):
     below the checkpoint. The album stays NEEDS_SYNC; nothing is demoted."""
     from harmonist import activity, scanner
     from harmonist.models import AlbumState
-    from harmonist.web.main import _report_unmatched_after_sync
+    from test.async_background import _report_unmatched_after_sync
 
     cfg.paths.music_dir.mkdir(parents=True, exist_ok=True)
     d1 = _needs_sync_album(cfg, "Stranded", "rel-Stranded")
@@ -1095,7 +1095,7 @@ def test_report_unmatched_full_sync_surrenders_to_needs_mbid(cfg):
     NEEDS_MBID with its current release kept as a read-only suggestion."""
     from harmonist import activity, scanner
     from harmonist.models import AlbumState
-    from harmonist.web.main import _report_unmatched_after_sync
+    from test.async_background import _report_unmatched_after_sync
 
     cfg.paths.music_dir.mkdir(parents=True, exist_ok=True)
     d = _needs_sync_album(cfg, "Orphan", "rel-orphan")
@@ -1122,7 +1122,7 @@ def test_surrender_leaves_on_disk_file_tags_intact(cfg):
     user-assigned-MBID behavior: a manually-assigned tag is re-inboxed, never
     erased — see docs/design/model.md.)"""
     from harmonist import formats
-    from harmonist.web.main import _report_unmatched_after_sync
+    from test.async_background import _report_unmatched_after_sync
 
     cfg.paths.music_dir.mkdir(parents=True, exist_ok=True)
     d = _needs_sync_album(cfg, "Orphan", "rel-orphan")
@@ -1141,7 +1141,7 @@ def test_surrender_flags_possible_duplicate_of_linked_album(cfg):
     linked to a purchase, log a non-committal 'possible duplicate / split'
     warning (we don't auto-resolve — a release can legitimately span dirs)."""
     from harmonist import activity
-    from harmonist.web.main import _report_unmatched_after_sync
+    from test.async_background import _report_unmatched_after_sync
 
     cfg.paths.music_dir.mkdir(parents=True, exist_ok=True)
     # The linked copy (has an item_id) — COMPLETE.
@@ -1166,7 +1166,7 @@ def test_surrender_flags_possible_duplicate_of_linked_album(cfg):
 def test_report_unmatched_after_sync_quiet_when_all_linked(cfg):
     """A linked album (item_id set) is COMPLETE, not NEEDS_SYNC — no warning."""
     from harmonist import activity
-    from harmonist.web.main import _report_unmatched_after_sync
+    from test.async_background import _report_unmatched_after_sync
 
     cfg.paths.music_dir.mkdir(parents=True, exist_ok=True)
     d = _make_album(cfg, "Linked", mbid="rel-y")
@@ -1288,7 +1288,7 @@ def test_detect_mistag_by_release_group_demotes_with_suggestion(cfg):
     costs nothing — detection is driven by the album + one release-group browse."""
     from harmonist import activity, scanner
     from harmonist.models import AlbumState
-    from harmonist.web.main import _detect_mistags_after_sync
+    from test.async_background import _detect_mistags_after_sync
 
     cfg.paths.music_dir.mkdir(parents=True, exist_ok=True)
     d = _needs_sync_album(cfg, "Mistag", "rel-wrong")
@@ -1366,7 +1366,7 @@ def test_detect_mistag_by_release_group_demotes_with_suggestion(cfg):
 
 def test_detect_mistag_no_action_when_no_owned_sibling(cfg):
     """No edition in the album's release group is owned → not a mis-tag."""
-    from harmonist.web.main import _detect_mistags_after_sync
+    from test.async_background import _detect_mistags_after_sync
 
     cfg.paths.music_dir.mkdir(parents=True, exist_ok=True)
     d = _needs_sync_album(cfg, "Solo", "rel-a")
@@ -1383,7 +1383,7 @@ def test_detect_mistag_no_action_when_no_owned_sibling(cfg):
 
 def test_detect_mistag_skips_when_multiple_owned_editions(cfg):
     """You own two editions in the album's release group → ambiguous → skip."""
-    from harmonist.web.main import _detect_mistags_after_sync
+    from test.async_background import _detect_mistags_after_sync
 
     cfg.paths.music_dir.mkdir(parents=True, exist_ok=True)
     d = _needs_sync_album(cfg, "Amb", "rel-wrong")
@@ -1423,7 +1423,9 @@ def test_detect_mistag_bails_over_album_cap(cfg, monkeypatch):
         return []
 
     activity.clear()
-    main_mod._detect_mistags_after_sync(
+    from test.async_background import _detect_mistags_after_sync
+
+    _detect_mistags_after_sync(
         cfg,
         syncer,
         browse_rg=browse_rg,
@@ -1440,7 +1442,7 @@ def test_link_unmatched_by_release_urls_links_via_alternate_slug(cfg):
     """A release with two Bandcamp URLs (…/idleness and …/idleness-2): the album
     is tagged with one slug but the purchase used the other → the plain slug
     match misses it. Linking via the release's *full* URL set fills item_id."""
-    from harmonist.web.main import _link_unmatched_by_release_urls
+    from test.async_background import _link_unmatched_by_release_urls
 
     cfg.paths.music_dir.mkdir(parents=True, exist_ok=True)
     d = _needs_sync_album(cfg, "Idleness", "rel-x")  # store_url slug 'idleness'
@@ -1462,7 +1464,7 @@ def test_link_unmatched_by_release_urls_links_via_alternate_slug(cfg):
 def test_link_unmatched_by_release_urls_no_match_leaves_album(cfg):
     """No owned purchase among the release's URLs → album untouched (it goes on
     to mis-tag detection / surrender)."""
-    from harmonist.web.main import _link_unmatched_by_release_urls
+    from test.async_background import _link_unmatched_by_release_urls
 
     cfg.paths.music_dir.mkdir(parents=True, exist_ok=True)
     d = _needs_sync_album(cfg, "Solo", "rel-y")
@@ -5180,13 +5182,13 @@ def test_deep_link_resolves_through_the_alias_chain_after_a_restart(client, cfg)
     assert 'hx-get="/library/rel-al/compare"' in r.text
 
 
-def test_post_sync_auto_tag_entry_links_to_the_album(cfg, monkeypatch):
+def test_post_sync_auto_tag_entry_links_to_the_album(client, cfg, monkeypatch):
     """#75: the entry a user is most likely to want to click — Harmonist tagged
     something on its own initiative after a sync — was plain text. The id must be
     read back AFTER tagging, since that write moves the album's identity."""
     from harmonist import activity
     from harmonist.tagger import PicardCompatibleTagger
-    from harmonist.web.main import _resolve_by_store_url
+    from test.async_background import _resolve_by_store_url
 
     d = _make_album(cfg, "AutoTagged")
     sc.write(d, Sidecar(store_url="https://x.bandcamp.com/album/auto"))
@@ -5208,14 +5210,14 @@ def test_post_sync_auto_tag_entry_links_to_the_album(cfg, monkeypatch):
     assert "AutoTagged" not in entry.message
 
 
-def test_a_download_matching_two_editions_equally_is_not_tagged_as_either(cfg, monkeypatch):
+def test_a_download_matching_two_editions_equally_is_not_tagged_as_either(client, cfg, monkeypatch):
     """#426. A store URL that resolves to two releases with the same tracklist
     used to be tagged as whichever MusicBrainz listed first — an ordering
     silently treated as an identification. The post-download flow stops and asks
     instead, and does the same thing whichever order they arrive in."""
     from harmonist import activity
     from harmonist.tagger import PicardCompatibleTagger
-    from harmonist.web.main import _resolve_by_store_url
+    from test.async_background import _resolve_by_store_url
 
     monkeypatch.setattr(
         "harmonist.mb_lookup.fetch_release", lambda mbid: _release_for_match(mbid, n_tracks=1)
@@ -5249,12 +5251,14 @@ def _release_on(mbid: str, media_format: str | None) -> dict:
     return release
 
 
-def test_a_download_matching_two_editions_equally_is_tagged_as_the_digital_one(cfg, monkeypatch):
+def test_a_download_matching_two_editions_equally_is_tagged_as_the_digital_one(
+    client, cfg, monkeypatch
+):
     """#715. One Bandcamp page is linked from every edition sold on it, so the
     digital release and the vinyl tie on tracklist and lengths. A download can
     only be the digital one, so that settles it, whichever order they arrive in."""
     from harmonist.tagger import PicardCompatibleTagger
-    from harmonist.web.main import _resolve_by_store_url
+    from test.async_background import _resolve_by_store_url
 
     formats = {"rel-digital": "Digital Media", "rel-vinyl": '12" Vinyl'}
     monkeypatch.setattr(
@@ -5287,11 +5291,11 @@ def test_a_download_matching_two_editions_equally_is_tagged_as_the_digital_one(c
         ({"rel-a": "Digital Media", "rel-b": "CD"}, False),
     ],
 )
-def test_media_leaves_a_tie_it_cannot_settle(cfg, monkeypatch, formats, downloaded):
+def test_media_leaves_a_tie_it_cannot_settle(client, cfg, monkeypatch, formats, downloaded):
     """#715's tie-break only acts on a single digital edition among the tied
     ones, for files known to be a download. Anything less stays #426's question."""
     from harmonist.tagger import PicardCompatibleTagger
-    from harmonist.web.main import _resolve_by_store_url
+    from test.async_background import _resolve_by_store_url
 
     monkeypatch.setattr(
         "harmonist.mb_lookup.fetch_release", lambda mbid: _release_on(mbid, formats[mbid])
@@ -5590,7 +5594,8 @@ def test_reconcile_is_idempotent_on_already_reconciled_album(client, cfg, monkey
     aid = _id_for(cfg, d)
     r = client.post(f"/reconcile/{aid}")
     assert r.status_code == 200, r.text
-    assert "already reconciled" in r.text.lower() or "reconcile" in r.text.lower()
+    finish_writes(client.app)
+    assert "Already reconciled" in finished_message()
 
 
 def test_reconcile_returns_warning_when_no_mbid_atom(client, cfg):
@@ -5599,7 +5604,8 @@ def test_reconcile_returns_warning_when_no_mbid_atom(client, cfg):
     aid = _id_for(cfg, d)
     r = client.post(f"/reconcile/{aid}")
     assert r.status_code == 200
-    assert "MusicBrainz Album Id" in r.text or "no" in r.text.lower()
+    finish_writes(client.app)
+    assert "MusicBrainz Album Id" in finished_message()
 
 
 def test_forget_deletes_sidecar(client, cfg):
@@ -8741,7 +8747,9 @@ def test_run_bandcamp_sync_precreates_ignores_file(cfg, monkeypatch):
     called: dict[str, bool] = {}
     monkeypatch.setattr(main_mod, "HarmonistSyncer", lambda *a, **k: called.setdefault("yes", True))
 
-    main_mod._run_bandcamp_sync(cfg)
+    main_mod._make_bandcamp_syncer(
+        cfg, progress_callback=None, post_download_callback=None, link_only=False
+    )
 
     assert cfg.ignores_file.exists()  # pre-created → bandcampsync won't copy the template
     # Seeded from the vendored template, not left blank.
@@ -8758,7 +8766,9 @@ def test_run_bandcamp_sync_keeps_existing_ignores_file(cfg, monkeypatch):
     cfg.ignores_file.write_text("12345  # keep me\n", encoding="utf-8")
     monkeypatch.setattr(main_mod, "HarmonistSyncer", lambda *a, **k: None)
 
-    main_mod._run_bandcamp_sync(cfg)
+    main_mod._make_bandcamp_syncer(
+        cfg, progress_callback=None, post_download_callback=None, link_only=False
+    )
 
     assert cfg.ignores_file.read_text() == "12345  # keep me\n"
 
@@ -8768,12 +8778,11 @@ def _sync_finished_message(monkeypatch, **result_fields) -> str:
     Activity line it wrote."""
     from types import SimpleNamespace
 
-    from harmonist.web.sync_runner import SyncRunner
+    from test.async_background import sync_runner
 
     said: list[str] = []
     monkeypatch.setattr("harmonist.activity.info", lambda msg, **kw: said.append(msg))
-    runner = SyncRunner(runner_fn=lambda: SimpleNamespace(**result_fields))
-    runner._run()
+    sync_runner(lambda: SimpleNamespace(**result_fields))
     assert len(said) == 1
     return said[0]
 
@@ -8783,14 +8792,14 @@ def test_a_failed_sync_is_reported_once(client):
     also logged it, and `_ActivityLogHandler` mirrors ERROR log records into the
     feed, so a failed sync wrote a second, bare "sync failed" beside it."""
     from harmonist import activity
-    from harmonist.web.sync_runner import SyncRunner
+    from test.async_background import sync_runner
 
     def boom():
         raise RuntimeError("Bandcamp said no")
 
     before = {e.id for e in activity.recent(50)}
 
-    SyncRunner(runner_fn=boom)._run()
+    sync_runner(boom)
 
     new = [e.message for e in activity.recent(50) if e.id not in before]
     assert new == ["Bandcamp sync failed — Bandcamp said no"]
@@ -8824,12 +8833,12 @@ def test_sync_finish_reports_failed_items_in_one_entry(client):
     the count and the first reason; the log has the full list."""
     from types import SimpleNamespace
 
-    from harmonist.web.sync_runner import SyncRunner
+    from test.async_background import sync_runner
 
     before = {e.id for e in activity.recent(50)}
     errors = [f"All 3 attempts failed for Band / Album {i}: 503. Skipping." for i in range(40)]
 
-    SyncRunner(runner_fn=lambda: SimpleNamespace(new_items=1, sync_errors=errors))._run()
+    sync_runner(lambda: SimpleNamespace(new_items=1, sync_errors=errors))
 
     new = [e for e in activity.recent(100) if e.id not in before]
     expected = (
@@ -8849,7 +8858,7 @@ def test_a_single_failed_item_is_reported_once_through_bandcampsyncs_own_handler
     from bandcampsync.sync import Syncer
 
     from harmonist.bandcamp_hook import HarmonistSyncer
-    from harmonist.web.sync_runner import SyncRunner
+    from test.async_background import sync_runner
 
     syncer = HarmonistSyncer.__new__(HarmonistSyncer)
     syncer.new_items = 0
@@ -8868,7 +8877,7 @@ def test_a_single_failed_item_is_reported_once_through_bandcampsyncs_own_handler
         assert Syncer.sync_item(syncer, item) is False
         return syncer
 
-    SyncRunner(runner_fn=run_sync)._run()
+    sync_runner(run_sync)
 
     new = [e for e in activity.recent(50) if e.id not in before]
     expected = (
@@ -10206,7 +10215,7 @@ def quiet_sync(client):
     re-download can start one without reaching the network (or the missing
     cookies file). Returns the runner for assertions about whether it ran."""
     runner = client.app.state.sync_runner
-    runner._runner_fn = lambda: None
+    runner._runner_fn = mock.AsyncMock(return_value=None)
     return runner
 
 
@@ -10332,7 +10341,7 @@ def test_redownload_clears_the_collection_checkpoint(client, cfg, quiet_sync):
 
 def test_redownload_starts_a_sync(client, cfg, quiet_sync):
     started = []
-    quiet_sync._runner_fn = lambda: started.append(True)
+    quiet_sync._runner_fn = mock.AsyncMock(side_effect=lambda: started.append(True))
     d = _make_tagged_album(
         cfg, "Fetch Me", mbid="rel-rd-5", tagged_at=datetime.now(UTC), item_id=31337
     )
@@ -10670,7 +10679,7 @@ def no_cover_fetch(monkeypatch):
 def _resolve_the_download(cfg, album_dir: Path) -> str:
     """Run the post-download hook the sync runs, against a just-landed album."""
     from harmonist.tagger import PicardCompatibleTagger
-    from harmonist.web.main import _resolve_by_store_url
+    from test.async_background import _resolve_by_store_url
 
     return _resolve_by_store_url(album_dir, cfg, PicardCompatibleTagger())
 

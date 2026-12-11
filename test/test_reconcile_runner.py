@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
 import shutil
-import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -11,6 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 from mutagen.mp4 import MP4
 
+from harmonist import background
 from harmonist import sidecar as sc
 from harmonist.config import (
     BandcampConfig,
@@ -52,7 +53,10 @@ def _make_album(
 
 
 def test_runner_starts_idle():
-    runner = ReconcileRunner(runner_fn=lambda updater: None)
+    async def idle(updater):
+        return None
+
+    runner = ReconcileRunner(runner_fn=idle)
     assert runner.is_running is False
     assert runner.status()["state"] == "idle"
 
@@ -60,79 +64,104 @@ def test_runner_starts_idle():
 def test_runner_runs_runner_fn():
     called = []
 
-    def fn(updater):
+    async def fn(updater):
         called.append(True)
 
-    runner = ReconcileRunner(runner_fn=fn)
-    assert runner.start() is True
-    # Wait for the thread
-    for _ in range(50):
-        if not runner.is_running:
-            break
-        time.sleep(0.02)
-    assert called == [True]
-    assert runner.status()["state"] == "idle"
+    async def run():
+        jobs = background.Jobs()
+        jobs.attach_loop()
+        runner = ReconcileRunner(runner_fn=fn, jobs=jobs)
+        try:
+            assert runner.start() is True
+            await asyncio.wait_for(jobs.wait_idle(), 5)
+            assert called == [True]
+            assert runner.status()["state"] == "idle"
+        finally:
+            await jobs.close()
+
+    asyncio.run(run())
 
 
 def test_runner_refuses_concurrent_start():
-    def slow_fn(updater):
-        time.sleep(0.1)
+    async def run():
+        jobs = background.Jobs()
+        jobs.attach_loop()
+        release = asyncio.Event()
 
-    runner = ReconcileRunner(runner_fn=slow_fn)
-    assert runner.start() is True
-    # Second start should refuse while first is running
-    assert runner.start() is False
-    # Wait for completion
-    for _ in range(50):
-        if not runner.is_running:
-            break
-        time.sleep(0.02)
+        async def slow_fn(updater):
+            await release.wait()
+
+        runner = ReconcileRunner(runner_fn=slow_fn, jobs=jobs)
+        try:
+            assert runner.start() is True
+            assert runner.start() is False
+        finally:
+            release.set()
+            await jobs.close()
+
+    asyncio.run(run())
 
 
 def test_runner_debounces_back_to_back_starts():
-    runner = ReconcileRunner(runner_fn=lambda updater: None)
-    assert runner.start() is True
-    # Wait for finish
-    for _ in range(50):
-        if not runner.is_running:
-            break
-        time.sleep(0.02)
-    # Within the debounce window, can't restart
-    assert runner.start() is False
-    # Force the finished_at back so debounce window passes
-    runner._status.finished_at = datetime.now(UTC) - timedelta(seconds=10)
-    assert runner.start() is True
+    async def run():
+        jobs = background.Jobs()
+        jobs.attach_loop()
+
+        async def work(updater):
+            pass
+
+        runner = ReconcileRunner(runner_fn=work, jobs=jobs)
+        try:
+            assert runner.start() is True
+            await asyncio.wait_for(jobs.wait_idle(), 5)
+            assert runner.start() is False
+            runner._status.finished_at = datetime.now(UTC) - timedelta(seconds=10)
+            assert runner.start() is True
+            await asyncio.wait_for(jobs.wait_idle(), 5)
+        finally:
+            await jobs.close()
+
+    asyncio.run(run())
 
 
 def test_runner_captures_exception_in_status():
-    def boom(updater):
+    async def boom(updater):
         raise RuntimeError("kaboom")
 
-    runner = ReconcileRunner(runner_fn=boom)
-    runner.start()
-    for _ in range(50):
-        if not runner.is_running:
-            break
-        time.sleep(0.02)
-    assert "kaboom" in runner.status()["last_error"]
+    async def run():
+        jobs = background.Jobs()
+        jobs.attach_loop()
+        runner = ReconcileRunner(runner_fn=boom, jobs=jobs)
+        try:
+            runner.start()
+            await asyncio.wait_for(jobs.wait_idle(), 5)
+            assert "kaboom" in runner.status()["last_error"]
+        finally:
+            await jobs.close()
+
+    asyncio.run(run())
 
 
 def test_runner_status_updater_propagates_to_status():
-    def fn(updater):
+    async def fn(updater):
         updater(total=3)
         updater(current_item="Album A", completed=1)
         updater(current_item="Album B", completed=2)
 
-    runner = ReconcileRunner(runner_fn=fn)
-    runner.start()
-    for _ in range(50):
-        if not runner.is_running:
-            break
-        time.sleep(0.02)
-    s = runner.status()
-    # current_item gets cleared back to "" on completion
-    assert s["total"] == 3
-    assert s["completed"] == 2
+    async def run():
+        jobs = background.Jobs()
+        jobs.attach_loop()
+        runner = ReconcileRunner(runner_fn=fn, jobs=jobs)
+        try:
+            runner.start()
+            await asyncio.wait_for(jobs.wait_idle(), 5)
+            s = runner.status()
+            assert s["total"] == 3
+            assert s["completed"] == 2
+        finally:
+            await jobs.close()
+
+    asyncio.run(run())
 
 
 # ---------- reconcile_pending_orphans ----------
@@ -358,7 +387,17 @@ def _count_scans(client, monkeypatch) -> list[int]:
 
 def _run_pass(client) -> None:
     """One reconcile pass, in this thread, exactly as the runner would run it."""
-    client.app.state.reconcile_runner._runner_fn(lambda **kw: None)
+
+    async def run():
+        jobs = client.app.state.scan_runner.jobs
+        jobs.attach_loop()
+        try:
+            with background.using(jobs):
+                await client.app.state.reconcile_runner._runner_fn(lambda **kw: None)
+        finally:
+            await jobs.close()
+
+    asyncio.run(run())
 
 
 def test_pass_that_wrote_nothing_does_not_rescan(client, tmp_path, monkeypatch):
@@ -385,10 +424,10 @@ def test_pass_that_dies_partway_still_rescans(client, monkeypatch):
     unknown — the snapshot is refreshed rather than left stale on a guess."""
     from harmonist.web import main
 
-    def dies(*args, **kwargs):
+    async def dies(*args, **kwargs):
         raise RuntimeError("mid-pass")
 
-    monkeypatch.setattr(main, "reconcile_pending_orphans", dies)
+    monkeypatch.setattr(main, "reconcile_pending_orphans_async", dies)
     scans = _count_scans(client, monkeypatch)
     with pytest.raises(RuntimeError, match="mid-pass"):
         _run_pass(client)

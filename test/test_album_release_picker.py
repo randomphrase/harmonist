@@ -2,6 +2,7 @@
 
 import json
 from dataclasses import replace
+from unittest.mock import AsyncMock
 
 import pytest
 from bs4 import BeautifulSoup
@@ -60,13 +61,13 @@ def test_siblings_use_shared_rows_and_one_browse(client, cfg, monkeypatch):
     aid = test_web._id_for(cfg, root)
     calls = []
     original = dict(release, id=REL_A, **{"release-group": {"id": "group"}})
-    monkeypatch.setattr(mb_cache, "fetch_release", lambda mbid: original)
+    monkeypatch.setattr(mb_cache, "fetch_release_async", AsyncMock(return_value=original))
 
-    def browse(group):
+    async def browse(group, store):
         calls.append(group)
         return [original, release], 2
 
-    monkeypatch.setattr(mb_cache, "fetch_release_group_editions", browse)
+    monkeypatch.setattr(mb_cache, "fetch_release_group_editions_async", browse)
     response = client.get(f"/manual/{aid}/siblings?on_album_page=true")
     assert response.status_code == 200
     assert calls == ["group"]
@@ -128,10 +129,10 @@ def test_sibling_failure_keeps_restore_search_and_paste(client, cfg, monkeypatch
     client.post(f"/library/{REL_A}/rematch")
     aid = test_web._id_for(cfg, folder)
 
-    def fail(*args, **kwargs):
+    async def fail(*args, **kwargs):
         raise mb_lookup.ReleaseGoneError("deleted") if gone else mb_lookup.MBError("offline")
 
-    monkeypatch.setattr(mb_cache, "fetch_release", fail)
+    monkeypatch.setattr(mb_cache, "fetch_release_async", fail)
     response = client.get(f"/manual/{aid}/siblings?on_album_page=true")
     soup = BeautifulSoup(response.text, "html.parser")
     assert soup.select_one('[role="alert"]')
@@ -154,13 +155,13 @@ def test_unavailable_group_switches_to_search_without_retry(client, cfg, monkeyp
         formats.write_owned(track, dict(formats.read_owned(track), mb_album_id=None))
     calls = []
 
-    def fetch(mbid):
+    async def fetch(mbid, store):
         calls.append(mbid)
         release = test_web._release_for_match(mbid, n_tracks=2)
         release.pop("release-group", None)
         return release
 
-    monkeypatch.setattr(mb_cache, "fetch_release", fetch)
+    monkeypatch.setattr(mb_cache, "fetch_release_async", fetch)
     monkeypatch.setattr(
         mb_cache, "fetch_release_group_editions", lambda *a: pytest.fail("no group to browse")
     )

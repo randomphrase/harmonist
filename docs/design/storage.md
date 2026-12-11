@@ -11,6 +11,14 @@ readers put it:
 
 Everything else is either derived or held in memory and rebuilt.
 
+An accepted Settings save keeps its file, live configuration and Activity outcome
+together even if the browser disconnects. Saves are serialized through that
+completion: a form that omits a newer setting must keep the latest saved value,
+not an older value it read while another save was waiting for disk. Purchase
+decisions likewise finish their file and in-memory changes with their outcome.
+Their local work has separate bounded capacity from library reads, so those reads
+cannot consume the capacity needed for settings status and health checks.
+
 ## The sidecar
 
 ### Why a file beside the music, not a database
@@ -151,8 +159,10 @@ Before-and-after values and source attribution are captured before waiting for
 storage, so later changes to the caller's data cannot rewrite the recorded facts.
 An NFO whose file changed but whose Undo detail could not be saved remains a
 partial outcome; recording cannot pretend to roll back the file. Synchronous
-writers retain their worker while joining this completion until their file and
-database phases have async orchestration.
+file libraries retain their worker while joining the audit and History records
+that must precede or accompany each mutation. The surrounding workflow awaits
+cache evidence, preparation and inventory publication separately, so those waits
+do not occupy a file worker.
 
 An image resized during an artwork write has the same completion requirement:
 its original/copy pair cannot be reconstructed from the resulting file. Retaining

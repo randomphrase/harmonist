@@ -359,9 +359,9 @@ def test_every_background_entry_point_belongs_to_lifespan(cfg, monkeypatch, job)
         target = {
             "tag-check": (gardener, "sweep"),
             "artwork-check": (artwork_updates, "sweep"),
-            "warm-up": (gardener, "warm_from_cache"),
-            "rebuilt": (gardener, "recheck_rebuilt"),
-            "settings": (gardener, "recheck_for_settings"),
+            "warm-up": (gardener, "warm_from_cache_async"),
+            "rebuilt": (gardener, "recheck_rebuilt_async"),
+            "settings": (gardener, "recheck_for_settings_async"),
             "auto-apply": (auto_apply, "apply_due"),
             "bulk-tags": (auto_apply, "write_claimed"),
             "bulk-artwork": (auto_apply, "write_claimed_artwork"),
@@ -374,9 +374,7 @@ def test_every_background_entry_point_belongs_to_lifespan(cfg, monkeypatch, job)
 
         monkeypatch.setattr(
             *target,
-            held_async
-            if job in {"tag-check", "artwork-check", "auto-apply", "bulk-tags", "bulk-artwork"}
-            else held,
+            held_async,
         )
         monkeypatch.setattr(runner.jobs, "stop", stop)
         lifespan = app.router.lifespan_context(app)

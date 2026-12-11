@@ -31,6 +31,7 @@ from harmonist import sidecar as sidecar_mod
 from harmonist.config import BandcampConfig, Config, PathsConfig, ServerConfig, TestConfig
 from harmonist.models import BandcampInfo, MatchCandidate, Sidecar
 from harmonist.web.main import create_app
+from test.artwork_helpers import StubArchive
 from test.helpers import finish_writes
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
@@ -56,13 +57,17 @@ def no_cover_fetch(monkeypatch):
 
 
 @pytest.fixture
-def client(cfg, loop_jobs):
+def client(cfg, loop_jobs, bridge_mb_stubs):
     cfg.paths.music_dir.mkdir(parents=True, exist_ok=True)
     cfg.paths.config_dir.mkdir(parents=True, exist_ok=True)
     # HX-Request: the CSRF middleware requires it on every state-changing call.
     client = TestClient(create_app(cfg), headers={"HX-Request": "true"})
     loop_jobs(client.app.state.scan_runner.jobs, client=client)
-    return client
+    bridge_mb_stubs(client.app.state.scan_runner.jobs)
+    archive = StubArchive(client.app.state.scan_runner.jobs)
+    client.app.state.cover_archive = archive
+    yield client
+    client.app.state.scan_runner.jobs.sync(archive.close, completing=True)
 
 
 def _release(*, video_disc: bool) -> dict:

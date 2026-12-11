@@ -13,8 +13,9 @@ import hashlib
 import json
 import logging
 from collections.abc import Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 
 from . import (
@@ -23,9 +24,12 @@ from . import (
     album_writes,
     artwork,
     audit,
+    background,
     bookmark_writes,
+    caa_cache,
     caa_listings,
     cover_art,
+    derived,
     formats,
     library_titles,
     match,
@@ -38,6 +42,7 @@ from . import (
 from . import config as config_mod
 from . import sidecar as sidecar_mod
 from . import tagger as tagger_mod
+from .job_store import JobStore
 from .models import Album, IncludedPregap, Release, Sidecar
 from .tagger import Tagger
 from .transforms import NO_CHOICES, TaggingChoices, album_title
@@ -115,6 +120,153 @@ class ConfirmationChanged(Exception):
     """The selected release no longer describes the confirmation preview."""
 
 
+@dataclass(frozen=True)
+class PreparedTagging:
+    """Provider evidence pinned before bounded local validation and mutation."""
+
+    requested_mbid: str
+    release: Release
+    fingerprint: str
+    archive: cover_art.Front | None
+    urls: tuple[str, ...]
+    artwork_reads: caa_cache.Reads
+
+
+async def reviewed_release_async(
+    mbid: str, fingerprint: str, store: JobStore, tagging: TaggingChoices = NO_CHOICES
+) -> Release:
+    canonical, separator, _ = fingerprint.partition(":")
+    release = await mb_cache.stored_release_async(canonical, store) if separator else None
+    return _reviewed_release(mbid, fingerprint, tagging, release)
+
+
+async def validate_prepared_async(prepared: PreparedTagging, store: JobStore) -> None:
+    """Recheck the selected provider snapshot after admission, without fetching."""
+    current = await mb_cache.stored_release_async(str(prepared.release["id"]), store)
+    if current != prepared.release:
+        raise ConfirmationChanged(
+            "MusicBrainz changed since the preview. Refresh the comparison and review again."
+        )
+
+
+async def prepare_tagging_async(
+    album_path: Path,
+    mbid: str,
+    cfg: config_mod.Config,
+    jobs: background.Jobs,
+    *,
+    paths: Sequence[Path] | None = None,
+    expected_release: str | None = None,
+    artwork_included: bool = True,
+    release_artwork_only: bool = False,
+    read_unreviewed_artwork: bool = False,
+) -> PreparedTagging:
+    """Await provider evidence; reviewed writes never ask a provider anything.
+
+    File inspection and the final write stay bounded synchronous adapters. The
+    accepted caller validates this evidence again immediately before writing.
+    """
+    io = jobs.write_io if album_writes.executing() else jobs.io
+    await derived.originals_async(jobs.store)
+    if expected_release is not None:
+        tagging = library_titles.choices(cfg.tagging.choices(), excluding=paths or [album_path])
+        release = await reviewed_release_async(mbid, expected_release, jobs.store, tagging)
+    else:
+        release = await mb_cache.fetch_release_async(mbid, jobs.store, max_age=mb_cache.FRESH)
+        # The fetch may establish group membership used by conditional titles.
+        tagging = library_titles.choices(cfg.tagging.choices(), excluding=paths or [album_path])
+    canonical = str(release["id"])
+    archive = None
+    cover = await io.run(partial(cover_art.cached_cover, album_path)) if artwork_included else None
+    if (
+        artwork_included
+        and not release_artwork_only
+        and cover is None
+        and (expected_release is None or read_unreviewed_artwork)
+    ):
+        if jobs.cover_archive is None:
+            raise RuntimeError("Tagging requires the application's archive owner")
+        try:
+            archive = await jobs.cover_archive.front_image(
+                canonical, (release.get("release-group") or {}).get("id")
+            )
+        except cover_art.CoverArtError:
+            # Artwork is incidental to tagging; preserve its existing visible
+            # warning and continue with the files' own images.
+            log.exception(
+                "Cover Art Archive unavailable for %s — tagging without it",
+                album_path,
+                extra=_LOG_ONLY,
+            )
+            album_id = await io.run(partial(sidecar_mod.album_id_for, album_path))
+            await activity.log_async(
+                jobs.store.events,
+                lambda: activity.warning(
+                    "Cover Art Archive unavailable — tagged without its artwork",
+                    album_id=album_id,
+                    album_label=tagger_mod.album_label(release, album_path),
+                ),
+            )
+    reads = await caa_cache.read_async([canonical], jobs.store, siblings=True, measurements=True)
+    if artwork_included and release_artwork_only:
+        known = caa_cache.stored(canonical, release_only=True, reads=reads)
+        archive = (
+            await io.run(partial(cover_art.cached_front, canonical))
+            if known and known.has_art
+            else None
+        )
+        if archive is None:
+            raise ConfirmationChanged(
+                "Artwork changed since the review. Go back and review the artwork again."
+            )
+
+    def needs_urls() -> bool:
+        sc = sidecar_mod.read(album_path)
+        if sc is not None and sc.store_url:
+            return False
+        asked = False
+
+        def probe(_mbid: str) -> list[str]:
+            nonlocal asked
+            asked = True
+            return []
+
+        reconcile.store_url_for_tagging(album_path, canonical, fetch_urls=probe)
+        return asked
+
+    urls: list[str] = []
+    if expected_release is not None:
+        # A reviewed write only needs the stored evidence. Leave incidental
+        # comment parsing to the local writer, including its existing failure
+        # boundary; preflight must not turn URL enrichment into a tagging gate.
+        urls = await mb_cache.stored_release_urls_async(canonical, jobs.store)
+    else:
+        try:
+            wanted_urls = await io.run(needs_urls)
+        except Exception:
+            # Incidental URL enrichment has the same boundary as the final
+            # tag writer. A failed probe is reported, never allowed to prevent
+            # the independently validated tag write.
+            await activity.log_async(
+                jobs.store.events,
+                partial(log.exception, "store_url derivation during tagging failed"),
+            )
+            wanted_urls = False
+        if wanted_urls:
+            try:
+                urls = await mb_cache.fetch_release_urls_async(canonical, jobs.store)
+            except mb_lookup.MBError:
+                # URL enrichment is incidental; the local comment still gives
+                # the same artist-root fallback as synchronous tagging.
+                await activity.log_async(
+                    jobs.store.events,
+                    partial(log.exception, "store_url derivation during tagging failed"),
+                )
+    return PreparedTagging(
+        mbid, release, release_fingerprint(release, mbid, tagging), archive, tuple(urls), reads
+    )
+
+
 def release_fingerprint(
     release: Release, requested_mbid: str, tagging: TaggingChoices = NO_CHOICES
 ) -> str:
@@ -132,6 +284,12 @@ def reviewed_release(mbid: str, fingerprint: str, tagging: TaggingChoices = NO_C
     """Resolve a reviewed snapshot locally; never substitute a different one."""
     canonical, separator, _ = fingerprint.partition(":")
     release = mb_cache.stored_release(canonical) if separator else None
+    return _reviewed_release(mbid, fingerprint, tagging, release)
+
+
+def _reviewed_release(
+    mbid: str, fingerprint: str, tagging: TaggingChoices, release: Release | None
+) -> Release:
     if release is None:
         raise ConfirmationChanged(
             "The reviewed release is no longer available. Refresh MusicBrainz and review again."
@@ -170,6 +328,7 @@ def check_review(
     paths: Sequence[Path],
     expected_release: str,
     assignment_draft: track_assignment.Draft | None,
+    prepared: PreparedTagging | None = None,
 ) -> None:
     """Refuse a reviewed confirmation whose review no longer holds, with the
     error `tag_with_release` would raise, while the review is still open to
@@ -189,6 +348,7 @@ def check_review(
         paths=paths,
         expected_release=expected_release,
         assignment_draft=assignment_draft,
+        prepared=prepared,
     )
     if assignment is not None:
         tagger_mod.refuse_unassigned_track_ids(
@@ -204,12 +364,18 @@ def _inputs(
     paths: Sequence[Path] | None,
     expected_release: str | None,
     assignment_draft: track_assignment.Draft | None,
+    prepared: PreparedTagging | None = None,
 ) -> tuple[Release, TaggingChoices, dict[Path, int] | None, tuple[IncludedPregap, ...] | None]:
     """The release, spelling choices and track assignment a tagging writes,
     refusing one whose review no longer holds before anything is written."""
     # Reviewed actions apply what the user saw. Unreviewed tagging still asks
     # fresh; the exception must not silently spread to automatic operations.
-    if expected_release is not None:
+    if prepared is not None:
+        tagging = library_titles.choices(cfg.tagging.choices(), excluding=paths or [album_path])
+        release = _reviewed_release(
+            mbid, expected_release or prepared.fingerprint, tagging, prepared.release
+        )
+    elif expected_release is not None:
         tagging = library_titles.choices(cfg.tagging.choices(), excluding=paths or [album_path])
         release = reviewed_release(mbid, expected_release, tagging)
     else:
@@ -243,6 +409,7 @@ def prepare_apply(
     *,
     expected_release: str | None,
     incomplete: bool,
+    prepared: PreparedTagging | None = None,
 ) -> str:
     """Validate a page Apply before accepting its background write.
 
@@ -259,6 +426,7 @@ def prepare_apply(
         paths=album.folders,
         expected_release=expected_release,
         assignment_draft=None,
+        prepared=prepared,
     )
     tagger_mod.plan_album(
         album.path,
@@ -292,6 +460,7 @@ def tag_with_release(
     release_artwork_only: bool = False,
     accept_release: bool = False,
     read_unreviewed_artwork: bool = False,
+    prepared: PreparedTagging | None = None,
 ) -> tagger_mod.TaggingOutcome:
     """Fetch MB release, fetch cover, write tags, update sidecar.
 
@@ -346,6 +515,7 @@ def tag_with_release(
         paths=paths,
         expected_release=expected_release,
         assignment_draft=assignment_draft,
+        prepared=prepared,
     )
     # MusicBrainz REDIRECTS a merged MBID, so the release that comes back can
     # carry a different id from the one asked for. That difference IS the merge
@@ -370,8 +540,8 @@ def tag_with_release(
     requested_mbid, mbid = mbid, release["id"]
     rg = release.get("release-group") or {}
     cover_path = cover_art.cached_cover(album_path) if artwork_included else None
-    archive: cover_art.Front | None = None
-    if artwork_included and release_artwork_only:
+    archive: cover_art.Front | None = prepared.archive if prepared else None
+    if prepared is None and artwork_included and release_artwork_only:
         # Pin the validated bytes before tagging. Passing None would let the
         # tagger independently reuse a group image from the shared cache.
         archive = cover_art.cached_front(mbid, release_only=True)
@@ -387,7 +557,8 @@ def tag_with_release(
         # cover already exists weighs the archive only from the cache, which
         # the album page's own check fills.
         if (
-            artwork_included
+            prepared is None
+            and artwork_included
             and not release_artwork_only
             and cover_path is None
             and (expected_release is None or read_unreviewed_artwork)
@@ -445,7 +616,9 @@ def tag_with_release(
         # and the ones chosen row by row, for the same reason (#659).
         chosen=chosen,
         choices=choices,
-        picks=caa_listings.picked_originals(mbid, choices or {}),
+        picks=caa_listings.picked_originals(
+            mbid, choices or {}, reads=prepared.artwork_reads if prepared else None
+        ),
         assignment=assignment,
         # The album page built its preview under this same policy, so the plan
         # rebuilt at write time is the one the fingerprint was taken of (#516).
@@ -466,7 +639,9 @@ def tag_with_release(
             store_url = reconcile.store_url_for_tagging(
                 album_path,
                 mbid,
-                fetch_urls=mb_cache.stored_release_urls
+                fetch_urls=(lambda _: list(prepared.urls))
+                if prepared is not None
+                else mb_cache.stored_release_urls
                 if expected_release is not None
                 else mb_cache.fetch_release_urls,
             )
@@ -513,6 +688,7 @@ def tag_with_release(
                 mbid,
                 base.borrowed_artwork,
                 outcome.artwork.written,
+                reads=prepared.artwork_reads if prepared is not None else None,
             ),
             artwork_watch=(
                 None

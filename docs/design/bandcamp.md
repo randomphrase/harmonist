@@ -6,6 +6,14 @@ reimplementing it. Most of the design here is about the opposite problem:
 **not** downloading an album the user already has, and linking each purchase to
 the right album on disk without guessing.
 
+Sync orchestration belongs to the application's async lifetime. The upstream
+client still performs blocking login, collection and per-item download work,
+so those calls use explicit bounded adapters. An item's synchronous completion
+hook keeps its folder reservation while the async metadata and tagging chain
+finishes. Releasing it when the download returns would let another writer
+overtake the item's audit, History or publication, and stopping a sync must not
+leave those accepted phases unfinished.
+
 ## A first sync must never re-download a library
 
 A user adopting an existing library already has most of their purchases on disk,

@@ -174,27 +174,27 @@ def in_hand(
     return None
 
 
-def _has_own_front(mbid: str) -> bool:
+def _has_own_front(mbid: str, *, reads: caa_cache.Reads | None = None) -> bool:
     """Whether the release has a front of its own on the archive, as far as
     what is stored says (#663) — its own listing names one, or the archive
     check's answer came from the release rather than its group."""
-    if any(c.front for c in caa_cache.stored_listing("release", mbid) or []):
+    if any(c.front for c in caa_cache.stored_listing("release", mbid, reads=reads) or []):
         return True
-    caa = caa_cache.stored(mbid)
+    caa = caa_cache.stored(mbid, reads=reads)
     return caa is not None and caa.image_url is not None and not caa.from_release_group
 
 
-def _borrowable(mbid: str) -> dict[str, BorrowedArtwork]:
+def _borrowable(mbid: str, *, reads: caa_cache.Reads | None = None) -> dict[str, BorrowedArtwork]:
     """The archive images in hand that would be stand-ins if written now (#663):
     the release group's and other releases', by digest, as their record would
     read. The release's own images are not, and neither is anything not in hand
     — an image is written only once its original is.
     """
     found: dict[str, BorrowedArtwork] = {}
-    for listed in listings(mbid):
+    for listed in listings(mbid, reads=reads):
         if listed.origin == artwork.Candidate.RELEASE:
             continue
-        original = in_hand(mbid, listed.listing)
+        original = in_hand(mbid, listed.listing, reads=reads)
         if original is None:
             continue
         found.setdefault(
@@ -211,8 +211,8 @@ def _borrowable(mbid: str) -> dict[str, BorrowedArtwork]:
         )
     # The archive check's own answer when it came from the group: the fallback
     # a tagging has written since #434, measured before any listing was kept.
-    caa = caa_cache.stored(mbid)
-    group = group_of(mbid)
+    caa = caa_cache.stored(mbid, reads=reads)
+    group = group_of(mbid, reads=reads)
     if (
         caa is not None
         and caa.from_release_group
@@ -230,6 +230,8 @@ def stand_ins_after(
     mbid: str,
     recorded: Sequence[BorrowedArtwork],
     written: Sequence[str],
+    *,
+    reads: caa_cache.Reads | None = None,
 ) -> tuple[BorrowedArtwork, ...]:
     """The album's stand-in covers once an action has written `written` (#663).
 
@@ -262,8 +264,8 @@ def stand_ins_after(
         kept = list(current)
     else:
         kept = [b for b in current if b.digest in carried]
-    if not _has_own_front(mbid):
-        borrowable = _borrowable(mbid)
+    if not _has_own_front(mbid, reads=reads):
+        borrowable = _borrowable(mbid, reads=reads)
         originals = derived.originals()
         held = {b.digest for b in kept}
         for d in written:

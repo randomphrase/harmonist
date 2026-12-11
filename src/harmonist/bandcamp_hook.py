@@ -12,11 +12,13 @@ collection.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -396,6 +398,7 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
         # in sync_items; read in sync_item before a purchase is recorded pending.
         self._adopt_index: dict[str, list[tuple[tuple[str, ...], Path]]] = {}
         self._adopt_consumed: set[Path] = set()
+        self._prepared_urls: dict[str, list[str] | mb_lookup.MBError] | None = None
         options = BandcampSyncOptions(
             cookies=cookies,
             dir_path=Path(dir_path),
@@ -496,6 +499,82 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
         # Swap this run's potential downloads into the in-memory store atomically.
         # Full syncs can also leave purchases pending when a destination is blocked.
         pending_downloads.replace_all(self._pending_this_run)
+
+    async def run_async(self, jobs: background.Jobs) -> None:
+        """Bound bandcampsync's blocking hooks without its private event loop.
+
+        The dependency's constructor and sync_item are synchronous even though
+        sync_items is async. The application owns this loop and awaits native
+        provider evidence before each bounded item hook. Its synchronous
+        post-download hook joins an async continuation while retaining the
+        item's reservation: this is the intentional dependency adapter boundary.
+        """
+        if background.stopping():
+            self._unfinished.update(_item_id(item) for item in self.bandcamp.purchases)
+            return
+        self.ignores.ids |= library_index.item_ids()
+
+        def prepare() -> None:
+            media_dir = getattr(self.local_media, "media_dir", None)
+            survey = survey_album_links(Path(media_dir)) if media_dir else ({}, [], set())
+            self._backfill_ignored_purchases(survey)
+            self._adopt_index = self._build_adopt_index(survey[1]) if self._link_only else {}
+            self._adopt_consumed = set()
+
+        await jobs.io.run(prepare)
+        items = await jobs.io.run(self._select_items_to_sync)
+        for position, item in enumerate(items):
+            if background.stopping():
+                self._unfinished.update(_item_id(value) for value in items[position:])
+                break
+            prepared: dict[str, list[str] | mb_lookup.MBError] = {}
+            url = construct_bandcamp_url(item)
+            if url and library_index.dir_for_url(url) is None:
+                for copy in library_index.slug_copies(url):
+                    mbid = copy.mb_release_id
+                    if copy.same_host or mbid is None or mbid in prepared:
+                        continue
+                    try:
+                        prepared[mbid] = await jobs.read(
+                            partial(mb_cache.fetch_release_urls_async, mbid, jobs.store)
+                        )
+                    except mb_lookup.MBError as error:
+                        prepared[mbid] = error
+            self._prepared_urls = prepared
+
+            async def process(item: Any = item) -> None:
+                await jobs.io.run(partial(self.sync_item, item))
+
+            try:
+                operation = asyncio.create_task(jobs.complete(process))
+                cancelled = False
+                while True:
+                    try:
+                        await asyncio.shield(operation)
+                        break
+                    except asyncio.CancelledError:
+                        if operation.cancelled():
+                            raise
+                        # A synchronous upstream callback still owns this item.
+                        # Keep its evidence and sync status until it has returned.
+                        cancelled = True
+                if cancelled:
+                    raise asyncio.CancelledError
+            finally:
+                self._prepared_urls = None
+        pending_downloads.replace_all(self._pending_this_run)
+
+        def finish() -> None:
+            if self.show_id_file_warning and not self.sync_ignore_file:
+                log.warning(
+                    "Some downloads use bandcamp_item_id.txt while %s tracks purchases",
+                    self.ign_file_path,
+                )
+            self._log_sync_error_summary()
+            self._save_collection_checkpoint()
+            self.notify()
+
+        await jobs.io.run(finish)
 
     def _backfill_ignored_purchases(
         self, survey: tuple[dict[str, list[Path]], list[Path], set[int]]
@@ -854,7 +933,13 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
         if copy.mb_release_id is None:
             return False
         try:
-            known = mb_cache.fetch_release_urls(copy.mb_release_id)
+            if self._prepared_urls is None:
+                known = mb_cache.fetch_release_urls(copy.mb_release_id)
+            else:
+                answer = self._prepared_urls[copy.mb_release_id]
+                if isinstance(answer, mb_lookup.MBError):
+                    raise answer
+                known = answer
         except mb_lookup.MBError as e:
             log.warning(
                 "could not ask MusicBrainz whether %s is also sold at %s: %s",

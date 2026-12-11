@@ -16,6 +16,7 @@ from typing import Any
 from harmonist import mb_client
 
 from . import barcodes, mb_cache, mb_lookup, mb_tracks
+from .job_store import JobStore
 from .models import Release, host_is
 from .provenance import Origin
 
@@ -53,6 +54,25 @@ def search_barcode(evidence: barcodes.Evidence) -> tuple[list[dict[str, Any]], i
         mb_client.AuthenticationError,
     ) as exc:
         raise MBSearchError(f"MusicBrainz barcode lookup failed: {exc}") from exc
+    return _barcode_results(response, evidence)
+
+
+async def search_barcode_async(evidence: barcodes.Evidence) -> tuple[list[dict[str, Any]], int]:
+    spellings = barcodes.variants(evidence.barcode)
+    if not spellings:
+        return [], 0
+    try:
+        response = await mb_client.search_releases_async(
+            query="barcode:(" + " OR ".join(spellings) + ")", limit=100
+        )
+    except (mb_client.NetworkError, mb_client.ResponseError) as exc:
+        raise MBSearchError(f"MusicBrainz barcode lookup failed: {exc}") from exc
+    return _barcode_results(response, evidence)
+
+
+def _barcode_results(
+    response: dict[str, Any], evidence: barcodes.Evidence
+) -> tuple[list[dict[str, Any]], int]:
     releases = response.get("release-list", [])
     total = int(response["release-count"])
     results: dict[str, dict[str, Any]] = {}
@@ -122,6 +142,49 @@ def barcode_suggestion(
     return next(iter(candidates.values())) if len(candidates) == 1 else None
 
 
+async def search_disc_id_async(disc_id: str) -> tuple[list[dict[str, Any]], int]:
+    try:
+        response = await mb_client.get_releases_by_discid_async(
+            disc_id, includes=["artist-credits", "labels"], cdstubs=False
+        )
+    except mb_client.NotFoundError:
+        return [], 0  # An ID nobody submitted is an ordinary, uncached miss.
+    except (mb_client.NetworkError, mb_client.ResponseError) as exc:
+        raise MBSearchError(f"MusicBrainz disc ID lookup failed: {exc}") from exc
+    releases = response["disc"]["release-list"]
+    return [mb_lookup.release_summary(release) for release in releases], len(releases)
+
+
+async def barcode_suggestion_async(
+    evidence: barcodes.Evidence,
+    results: list[dict[str, Any]],
+    total: int,
+    *,
+    origin: Origin,
+    track_count: int,
+    store: JobStore,
+    max_age: timedelta | None = None,
+) -> Release | None:
+    if not results or total != len(results):
+        return None
+    narrow = len(results) > 1
+    if narrow and (origin is not Origin.QOBUZ or len(results) > MAX_BARCODE_CANDIDATES):
+        return None
+    candidates: dict[str, Release] = {}
+    for result in results:
+        release = await mb_cache.fetch_release_async(result["id"], store, max_age=max_age)
+        if not matches_barcode(release, evidence):
+            raise MBSearchError("Release metadata changed since the barcode search")
+        candidates[release["id"]] = release
+    if narrow:
+        candidates = {
+            mbid: release
+            for mbid, release in candidates.items()
+            if _qobuz_compatible(release, track_count)
+        }
+    return next(iter(candidates.values())) if len(candidates) == 1 else None
+
+
 def _qobuz_compatible(release: Release, track_count: int) -> bool:
     media = release.get("medium-list") or []
     return (
@@ -167,6 +230,23 @@ def search_releases(artist: str, title: str, limit: int = 10) -> tuple[list[dict
     ) as e:
         raise MBSearchError(f"MB search failed: {e}") from e
 
+    return _release_results(result)
+
+
+async def search_releases_async(
+    artist: str, title: str, limit: int = 10
+) -> tuple[list[dict[str, Any]], int]:
+    query = release_query(artist, title)
+    if not query:
+        return [], 0
+    try:
+        result = await mb_client.search_releases_async(query=query, limit=limit)
+    except (mb_client.NetworkError, mb_client.ResponseError) as exc:
+        raise MBSearchError(f"MB search failed: {exc}") from exc
+    return _release_results(result)
+
+
+def _release_results(result: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
     out: list[dict[str, Any]] = []
     for rel in result.get("release-list", []):
         out.append(
@@ -210,6 +290,21 @@ def search_artists(name: str, limit: int = 10) -> tuple[list[dict[str, Any]], in
         mb_client.AuthenticationError,
     ) as e:
         raise MBSearchError(f"MB search failed: {e}") from e
+    out = [mb_lookup.artist_summary(artist) for artist in result.get("artist-list", [])]
+    return out, max(int(result.get("artist-count", 0)), len(out))
+
+
+async def search_artists_async(name: str, limit: int = 10) -> tuple[list[dict[str, Any]], int]:
+    name = (name or "").strip()
+    if not name:
+        return [], 0
+    phrase = _escape(name)
+    try:
+        result = await mb_client.search_artists_async(
+            query=f'artist:"{phrase}" OR alias:"{phrase}"', limit=limit
+        )
+    except (mb_client.NetworkError, mb_client.ResponseError) as exc:
+        raise MBSearchError(f"MB search failed: {exc}") from exc
     out = [mb_lookup.artist_summary(artist) for artist in result.get("artist-list", [])]
     return out, max(int(result.get("artist-count", 0)), len(out))
 

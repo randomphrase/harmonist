@@ -94,6 +94,12 @@ def artist_client(tmp_path, monkeypatch):
         return mb_lookup.fetch_artist(mbid)
 
     monkeypatch.setattr(mb_lookup, "fetch_artist_async", artist_answer)
+    from harmonist import mb_search
+
+    async def artist_search(name, limit=10):
+        return mb_search.search_artists(name)
+
+    monkeypatch.setattr(mb_search, "search_artists_async", artist_search)
     # Identifying an artist looks for a picture where the folder has none
     # (#1020). Neither fanart.tv nor Commons has one unless a test says so,
     # and neither is ever really asked.

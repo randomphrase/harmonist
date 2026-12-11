@@ -71,6 +71,7 @@ def test_a_store_url_choice_carries_how_without_recording_a_match(client, cfg, m
     barcode_album.services(monkeypatch, [barcode_album.release()])
     lookup = Mock(return_value=([{"id": barcode_album.MBID}], 1))
     monkeypatch.setattr("harmonist.mb_lookup.candidate_summaries_for_url", lookup)
+    monkeypatch.setattr("harmonist.mb_lookup.fetch_release", lambda mbid: barcode_album.release())
 
     response = client.post(f"/manual/{aid}/candidates", data={"suggest": "true"})
 

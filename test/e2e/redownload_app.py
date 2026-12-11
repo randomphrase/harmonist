@@ -6,7 +6,7 @@ what to draw. `POST /test/sync/hold` makes the next sync wait for
 `POST /test/sync/release`.
 """
 
-import threading
+import asyncio
 
 from fastapi import FastAPI
 from test.e2e import demo_app
@@ -15,12 +15,12 @@ from harmonist import demo
 
 app: FastAPI = demo_app.app
 _held = False
-_release = threading.Event()
-_run_demo_sync = demo.run_demo_sync
+_release = asyncio.Event()
+_run_demo_sync = demo.run_demo_sync_async
 
 
 @app.post("/test/sync/hold")
-def hold():
+async def hold():
     global _held
     _held = True
     _release.clear()
@@ -28,18 +28,17 @@ def hold():
 
 
 @app.post("/test/sync/release")
-def release():
+async def release():
     _release.set()
     return {}
 
 
-def run_demo_sync(*args, **kwargs):
+async def run_demo_sync(*args, **kwargs):
     global _held
     if _held:
         _held = False
-        if not _release.wait(timeout=10):
-            raise RuntimeError("browser did not release the held test sync")
-    return _run_demo_sync(*args, **kwargs)
+        await asyncio.wait_for(_release.wait(), timeout=10)
+    return await _run_demo_sync(*args, **kwargs)
 
 
-demo.run_demo_sync = run_demo_sync
+demo.run_demo_sync_async = run_demo_sync

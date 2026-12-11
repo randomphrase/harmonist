@@ -17,7 +17,7 @@ from test.test_web import _confirmation_fields
 
 
 @pytest.fixture
-def library(tmp_path, loop_jobs):
+def library(tmp_path, loop_jobs, bridge_mb_stubs):
     cfg = Config(paths=PathsConfig(music_dir=tmp_path / "music", config_dir=tmp_path / "config"))
     cfg.paths.config_dir.mkdir()
     activity_store.init(tmp_path / "activity.db")
@@ -25,6 +25,7 @@ def library(tmp_path, loop_jobs):
     make_files(cfg.paths.music_dir, "Reissue", mbid="other-edition")
     client = TestClient(create_app(cfg), headers={"HX-Request": "true"})
     loop_jobs(client.app.state.scan_runner.jobs, client=client)
+    bridge_mb_stubs(client.app.state.scan_runner.jobs)
     archive = StubArchive(client.app.state.scan_runner.jobs)
     client.app.state.cover_archive = archive
     activity_store.store_release(MBID, mb_cache._key(mb_lookup.RELEASE_INCLUDES), release(("CD",)))

@@ -125,6 +125,7 @@ class ScanRunner:
         self._positions: dict[tuple[str, tuple[Path, ...]], int] = {}
         self.jobs = background.Jobs()
         self.jobs.writes.on_completed = self._publish_write
+        self.jobs.writes.on_completed_async = self._publish_write_async
         self._rechecks: dict[tuple[str, tuple[Path, ...]], Album] = {}
         self._recheck_lock = threading.Lock()
         self._stopping = False
@@ -223,6 +224,23 @@ class ScanRunner:
             # Publication is incidental to the completed mutation. Keep its
             # outcome, report the fault, and let the next scan recover it.
             log.exception("Could not refresh written album folders %s", folders)
+        self.request_scan()
+
+    async def _publish_write_async(self, folders: frozenset[Path]) -> None:
+        if not self.has_completed():
+            return
+        try:
+            if await self.refresh_album_async(tuple(folders), notify=True):
+                return
+        except Exception as error:
+            # The mutation is complete; report failed publication and schedule
+            # recovery while its reservation and storage are still owned.
+            await activity.log_async(
+                self.jobs.store.events,
+                partial(
+                    log.error, "Could not refresh written album folders %s", folders, exc_info=error
+                ),
+            )
         self.request_scan()
 
     # ----- reads (called from request handlers / threadpool) -----
@@ -510,8 +528,7 @@ class ScanRunner:
 
     async def refresh_album_async(self, dirs: Sequence[Path], *, notify: bool = False) -> bool:
         """The scan owner's targeted refresh, with SQL outside the file worker."""
-        io = self._io
-        assert io is not None
+        io = self._io or self.jobs.io
         complete = True
         for _ in range(2):
             baseline = self._scanned

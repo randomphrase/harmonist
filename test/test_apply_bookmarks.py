@@ -64,7 +64,6 @@ def test_unreadable_bookmarks_stop_writes_report_failure_and_allow_retry(
     monkeypatch.setattr(activity_store, "open_async_connection", opened)
     conn = activity_store._ensure()
     conn.set_authorizer(authorizer)
-    monkeypatch.setattr(main, "_publish_processed", lambda album: None)
 
     async def run():
         jobs = background.Jobs(workers=1)

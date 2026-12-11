@@ -206,6 +206,14 @@ def browse_urls(*, resource: str, includes: list[str]) -> dict[str, Any]:
     }
 
 
+async def browse_urls_async(*, resource: str, includes: list[str]) -> dict[str, Any]:
+    return {
+        "url": mb_payload.normalize(
+            await current().request(lambda c: c.lookup_by_url(resource, includes=includes))
+        )
+    }
+
+
 def browse_releases(*, release_group: str, includes: list[str], limit: int) -> dict[str, Any]:
     return mb_payload.page(
         current().sync(
@@ -233,8 +241,36 @@ def search_artists(*, query: str, limit: int) -> dict[str, Any]:
     )
 
 
+async def search_releases_async(*, query: str, limit: int) -> dict[str, Any]:
+    return mb_payload.page(
+        await current().request(lambda c: c.search("release", query, limit=limit)), "release"
+    )
+
+
+async def search_artists_async(*, query: str, limit: int) -> dict[str, Any]:
+    return mb_payload.page(
+        await current().request(lambda c: c.search("artist", query, limit=limit)), "artist"
+    )
+
+
 def get_releases_by_discid(disc_id: str, *, includes: list[str], cdstubs: bool) -> dict[str, Any]:
     releases = current().sync(
+        lambda c: c.lookup_by_discid(disc_id, includes=includes, cdstubs=cdstubs)
+    )
+    return {
+        "disc": {
+            "release-list": [
+                mb_payload.normalize(r.model_dump(by_alias=True, exclude_unset=True))
+                for r in releases
+            ]
+        }
+    }
+
+
+async def get_releases_by_discid_async(
+    disc_id: str, *, includes: list[str], cdstubs: bool
+) -> dict[str, Any]:
+    releases = await current().request(
         lambda c: c.lookup_by_discid(disc_id, includes=includes, cdstubs=cdstubs)
     )
     return {

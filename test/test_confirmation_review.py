@@ -1,6 +1,7 @@
 """Confirmation continues a reviewed snapshot without network requests."""
 
 from datetime import timedelta
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -44,7 +45,7 @@ def test_review_uses_its_snapshot_or_stops_without_fetching(client, cfg, monkeyp
     reviewed_title = release["title"]
     release["title"] = "Not reviewed upstream change"
     if missing:
-        monkeypatch.setattr(mb_cache, "stored_release", lambda mbid: None)
+        monkeypatch.setattr(mb_cache, "stored_release_async", AsyncMock(return_value=None))
     calls.clear()
     response = client.post(f"/confirm/{aid}", data=fields)
     finish_writes(client.app)

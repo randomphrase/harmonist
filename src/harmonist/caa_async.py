@@ -7,6 +7,7 @@ Synchronous consumers keep using the same cover_art files and caa_cache rows.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -14,8 +15,19 @@ from pathlib import Path
 
 import httpx
 
-from . import activity, activity_store, background, caa_cache, cover_art, images, timing
+from . import (
+    activity,
+    activity_store,
+    album_writes,
+    background,
+    caa_cache,
+    cover_art,
+    images,
+    timing,
+)
 from .models import Release
+
+log = logging.getLogger(__name__)
 
 
 def create(jobs: background.Jobs) -> Archive:
@@ -67,6 +79,52 @@ class Archive:
     async def fetch_image(self, mbid: str, url: str) -> Path | None:
         data, mime = await self.fetch_bytes(url)
         return await self.jobs.io.run(partial(cover_art.cache_image, mbid, data, mime))
+
+    async def front_image(
+        self, mbid: str, release_group_mbid: str | None = None
+    ) -> cover_art.Front | None:
+        """Tagging's original front-image lookup, preserving its fallback budget."""
+        io = self.jobs.write_io if album_writes.executing() else self.jobs.io
+        known = await io.run(partial(cover_art.cached_front, mbid))
+        if known is not None:
+            return known
+        targets = [("release", mbid)]
+        if release_group_mbid:
+            targets.append(("release-group", release_group_mbid))
+        failure: cover_art.CoverArtError | None = None
+        for kind, key in targets:
+            url = f"{cover_art.CAA_BASE}/{kind}/{key}/front"
+            try:
+                response = await self._get(url)
+            except cover_art.CoverArtError as exc:
+                await activity.log_async(
+                    self.jobs.store.events,
+                    partial(log.warning, "CAA front unavailable: %s", exc, exc_info=True),
+                )
+                failure = failure or exc
+                continue
+            if response.status_code == 404:
+                continue
+            if not response.is_success:
+                await activity.log_async(
+                    self.jobs.store.events,
+                    partial(log.warning, "CAA: %s returned %d", url, response.status_code),
+                )
+                failure = failure or cover_art.CoverArtError(
+                    f"CAA returned status {response.status_code} for {url}"
+                )
+                continue
+            mime = (
+                "image/png"
+                if "png" in response.headers.get("content-type", "").lower()
+                else "image/jpeg"
+            )
+            front = cover_art.Front(response.content, mime)
+            await io.run(partial(cover_art.cache_image, mbid, front.data, front.mime))
+            return front
+        if failure is not None:
+            raise failure
+        return None
 
     async def candidate_image(self, candidate: cover_art.Candidate) -> cover_art.Front:
         known = await self.jobs.io.run(

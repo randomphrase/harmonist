@@ -16,7 +16,7 @@ import re
 import shutil
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -450,19 +450,22 @@ def engaged(tmp_path):
         test=TestConfig(mode="fixture"),
     )
     activity_store.init(tmp_path / "activity.db")
-    yield cfg, lambda: _engage(cfg)
+    with ExitStack() as stack:
+        yield cfg, lambda: _engage(cfg, stack)
 
 
-def _engage(cfg):
+def _engage(cfg, stack):
     from fastapi.testclient import TestClient
 
     from harmonist.web.main import create_app
 
     app = create_app(cfg)
     runner: ScanRunner = app.state.scan_runner
-    asyncio.run(_scan_via_runner(runner))
     # HX-Request for the CSRF middleware, exactly as the other web fixtures do.
-    return TestClient(app, headers={"HX-Request": "true"}), runner
+    client = stack.enter_context(TestClient(app, headers={"HX-Request": "true"}))
+    client.portal.call(_scan_via_runner, runner)
+    client.portal.call(runner.jobs.wait_idle)
+    return client, runner
 
 
 def test_opening_an_album_records_that_it_has_an_update(engaged, monkeypatch):
@@ -2999,7 +3002,7 @@ def test_ignoring_an_album_nothing_has_compared_is_refused(engaged):
     assert activity_store.ignored_updates() == {}
 
 
-def test_taking_the_update_clears_the_ignore(engaged, monkeypatch, loop_jobs):
+def test_taking_the_update_clears_the_ignore(engaged, monkeypatch, loop_jobs, request):
     """The files now say what MusicBrainz says, so there is nothing to wait for.
     A bookmark left behind would mute the NEXT divergence on this album if
     MusicBrainz happened not to move in between — which is what an external
@@ -3013,6 +3016,11 @@ def test_taking_the_update_clears_the_ignore(engaged, monkeypatch, loop_jobs):
     monkeypatch.setattr("harmonist.cover_art.front_image", lambda *a, **kw: None)
     client, runner = engage()
     loop_jobs(runner.jobs, client=client)
+    from test.artwork_helpers import StubArchive
+
+    archive = StubArchive(runner.jobs)
+    client.app.state.cover_archive = archive
+    request.addfinalizer(lambda: asyncio.run(archive.close()))
     album_id = _flagged(runner).id
     client.get(f"/library/{album_id}/compare")
     client.post(f"/library/{album_id}/ignore-update", data={"ignore": "true"})
