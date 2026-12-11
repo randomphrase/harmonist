@@ -14,7 +14,7 @@ from harmonist import sidecar as sidecar_mod
 from harmonist.background import Jobs
 from harmonist.tagger import PicardCompatibleTagger
 from harmonist.web import main
-from test.helpers import run_album_pass
+from test.helpers import run_album_pass, start_file_write
 from test.test_auto_apply import _catalogue_number, _catalogued, _cfg, _flagged, _no_musicbrainz
 
 
@@ -131,19 +131,20 @@ def test_unrelated_interactive_write_proceeds_during_a_pass(tmp_path, loop_jobs)
     entered, release, interactive = threading.Event(), threading.Event(), threading.Event()
     first, second = tmp_path / "first", tmp_path / "second"
 
-    def pass_():
+    async def pass_():
         def write():
             entered.set()
             assert release.wait(5)
 
-        album_writes.run([first], write, interactive=False)
+        reservation = await jobs.writes.reserve_async([first], jobs.io)
+        await reservation.run_async(write, jobs.write_io)
 
     try:
-        assert jobs.start("bulk", pass_)
+        assert jobs.start_async("bulk", pass_)
         assert entered.wait(5)
-        reason = jobs.start_write([first], lambda: None)
+        reason = jobs.sync(lambda: start_file_write(jobs, [first], lambda: None))
         assert reason is not None and "already being written" in reason
-        assert jobs.start_write([second], interactive.set) is None
+        assert jobs.sync(lambda: start_file_write(jobs, [second], interactive.set)) is None
         assert interactive.wait(5)
         assert jobs.writes.writing([first])
     finally:
@@ -164,15 +165,20 @@ def test_pending_writes_are_bounded_and_shutdown_drains_their_publication(tmp_pa
 
     try:
         for i in range(2):
-            assert jobs.start_write([tmp_path / str(i)], held) is None
+            assert jobs.sync(lambda i=i: start_file_write(jobs, [tmp_path / str(i)], held)) is None
         entered.wait(timeout=5)
         for i in range(2, 8):
-            assert jobs.start_write([tmp_path / str(i)], lambda: None) is None
-        reason = jobs.start_write([tmp_path / "overflow"], lambda: None)
+            assert (
+                jobs.sync(lambda i=i: start_file_write(jobs, [tmp_path / str(i)], lambda: None))
+                is None
+            )
+        reason = jobs.sync(lambda: start_file_write(jobs, [tmp_path / "overflow"], lambda: None))
         assert reason is not None and "full" in reason
         assert all(jobs.writes.writing([tmp_path / str(i)]) for i in range(8))
         jobs.stop()
-        reason = jobs.start_write([tmp_path / "late"], lambda: None)
+        reason = jobs.sync(
+            lambda: start_file_write(jobs, [tmp_path / "late"], lambda: None), completing=True
+        )
         assert reason is not None and "stopping" in reason
         assert not published
     finally:
@@ -232,10 +238,10 @@ def test_shutdown_drains_a_synchronous_route_outside_the_job_pool(tmp_path, monk
     assert recorded == ["history", "published"]
 
 
-def test_interactive_work_gets_capacity_before_the_next_background_item(
+def test_interactive_work_gets_capacity_before_the_next_synchronous_item(
     tmp_path, monkeypatch, loop_jobs
 ):
-    jobs = loop_jobs(Jobs(workers=1))
+    jobs = loop_jobs(Jobs(workers=2))
     jobs.writes = album_writes.Owner(capacity=1)
     entered, release = threading.Event(), threading.Event()
     pool_ready, pool_release = threading.Barrier(3), threading.Event()
@@ -254,8 +260,7 @@ def test_interactive_work_gets_capacity_before_the_next_background_item(
     wait = jobs.writes._condition.wait
 
     def waiting(timeout=None):
-        if threading.current_thread().name.startswith("harmonist-job"):
-            deferred.set()
+        deferred.set()
         return wait(timeout)
 
     monkeypatch.setattr(jobs.writes._condition, "wait", waiting)
@@ -270,10 +275,14 @@ def test_interactive_work_gets_capacity_before_the_next_background_item(
         album_writes.run([tmp_path / "second"], lambda: order.append("second"), interactive=False)
 
     try:
-        assert jobs.start("pass", pass_)
+        assert jobs.start_async("pass", lambda: jobs.io.run(pass_))
         assert entered.wait(5)
         assert (
-            jobs.start_write([tmp_path / "interactive"], lambda: order.append("interactive"))
+            jobs.sync(
+                lambda: start_file_write(
+                    jobs, [tmp_path / "interactive"], lambda: order.append("interactive")
+                )
+            )
             is None
         )
         release.set()

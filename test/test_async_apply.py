@@ -22,6 +22,7 @@ from harmonist.async_workers import Workers
 from harmonist.background import Jobs
 from harmonist.tagger import PicardCompatibleTagger
 from harmonist.web import main
+from test.helpers import start_file_write
 from test.test_auto_apply import _catalogue_number, _cfg, _no_musicbrainz
 from test.test_gardener import _release, _tagged
 
@@ -67,9 +68,8 @@ def test_busy_file_reads_cannot_hold_idle_album_write_capacity(tmp_path, monkeyp
         jobs = Jobs(workers=1)
         jobs.attach_loop()
         loop = asyncio.get_running_loop()
-        read_started = asyncio.Event()
-        interactive_started = [asyncio.Event(), asyncio.Event()]
-        release_read, release_writes = threading.Event(), threading.Event()
+        read_started, published = asyncio.Event(), asyncio.Event()
+        release_read = threading.Event()
         reads = []
         reserve = jobs.writes._reserve
 
@@ -85,11 +85,11 @@ def test_busy_file_reads_cannot_hold_idle_album_write_capacity(tmp_path, monkeyp
                 reads.append(asyncio.create_task(jobs.io.run(held_read)))
             return reservation
 
-        def interactive(index):
-            loop.call_soon_threadsafe(interactive_started[index].set)
-            assert release_writes.wait(10)
+        def publish(paths):
+            loop.call_soon_threadsafe(published.set)
 
         monkeypatch.setattr(jobs.writes, "_reserve", reserved)
+        jobs.writes.on_completed = publish
         app = FastAPI()
         app.state.cfg = _cfg(tmp_path)
         app.state.tagger = PicardCompatibleTagger()
@@ -100,18 +100,11 @@ def test_busy_file_reads_cannot_hold_idle_album_write_capacity(tmp_path, monkeyp
         try:
             assert main._start_bulk_apply(app, {a.id: a.mb_version for a in albums}) is None
             await asyncio.wait_for(read_started.wait(), 5)
-            for index in range(2):
-                assert (
-                    jobs.start_write([tmp_path / str(index)], partial(interactive, index)) is None
-                )
-            started = asyncio.gather(*(event.wait() for event in interactive_started))
-            done, _ = await asyncio.wait([started], timeout=5)
-            assert done, "a background write held idle capacity behind a general file read"
+            await asyncio.wait_for(published.wait(), 5)
             assert _catalogue_number(albums[0]) == "WARPCD-999"
             assert not release_read.is_set()
         finally:
             release_read.set()
-            release_writes.set()
             await asyncio.wait_for(jobs.close(), 5)
             await asyncio.gather(*reads)
 
@@ -141,9 +134,9 @@ def test_interactive_admission_waits_without_occupying_write_workers(tmp_path, m
         monkeypatch.setattr(album_writes.Reservation, "_ready", checking)
         probe = None
         try:
-            assert jobs.start_write([tmp_path / "first"], held) is None
+            assert await start_file_write(jobs, [tmp_path / "first"], held) is None
             await asyncio.wait_for(entered.wait(), 5)
-            assert jobs.start_write([second], lambda: None) is None
+            assert await start_file_write(jobs, [second], lambda: None) is None
             await asyncio.wait_for(waiting.wait(), 5)
             # One actual write uses one worker. A second accepted write waiting
             # on shared admission must not occupy the other execution worker.
@@ -193,7 +186,7 @@ def test_async_admission_keeps_workers_free_and_honours_interactive_priority(tmp
         interactive = None
         submitted = False
         try:
-            assert jobs.start_write([tmp_path / "first"], held) is None
+            assert await start_file_write(jobs, [tmp_path / "first"], held) is None
             await asyncio.wait_for(entered.wait(), 5)
             folder = tmp_path / "background"
             folder.mkdir()
@@ -384,9 +377,7 @@ def test_cancelling_accepted_pass_keeps_claim_through_publication(tmp_path, monk
     asyncio.run(run())
 
 
-def test_bulk_submission_runs_with_busy_general_pool_and_separate_album_actions(
-    tmp_path, monkeypatch
-):
+def test_bulk_submission_keeps_separate_album_actions(tmp_path, monkeypatch):
     albums = _albums(tmp_path)
     _no_musicbrainz(monkeypatch)
 
@@ -394,14 +385,9 @@ def test_bulk_submission_runs_with_busy_general_pool_and_separate_album_actions(
         jobs = Jobs(workers=1)
         jobs.attach_loop()
         loop = asyncio.get_running_loop()
-        busy, published = asyncio.Event(), asyncio.Event()
-        release = threading.Event()
+        published = asyncio.Event()
         actions = []
         loop_thread = threading.get_ident()
-
-        def hold():
-            loop.call_soon_threadsafe(busy.set)
-            assert release.wait(5)
 
         def publish(paths):
             assert threading.get_ident() != loop_thread
@@ -421,8 +407,6 @@ def test_bulk_submission_runs_with_busy_general_pool_and_separate_album_actions(
             jobs=jobs, has_completed=lambda: True, albums=lambda: albums
         )
         try:
-            assert jobs.start("busy", hold)
-            await asyncio.wait_for(busy.wait(), 5)
             with activity_store.action() as initiating:
                 assert main._start_bulk_apply(app, {a.id: a.mb_version for a in albums}) is None
             await asyncio.wait_for(published.wait(), 5)
@@ -433,7 +417,6 @@ def test_bulk_submission_runs_with_busy_general_pool_and_separate_album_actions(
                 assert sum(e.message.startswith("tag.album") for e in audit[action]) == 1
                 assert activity_store.tag_changes_for([e.id for e in audit[action]])
         finally:
-            release.set()
             await asyncio.wait_for(jobs.close(), 5)
 
     asyncio.run(run())

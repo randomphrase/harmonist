@@ -102,7 +102,11 @@ async def originals_async(store: JobStore) -> Mapping[str, str]:
 
 
 def originals() -> Mapping[str, str]:
-    """Each squished image's digest, mapped to its original's.
+    """Each squished image's digest, mapped to its original's; may read storage.
+
+    A prepared scope or warm cache needs no I/O. A cold call reads SQL or joins
+    the application's loop from a worker. Async planning awaits originals_async
+    and supplies that answer with using(), including a degraded empty answer.
 
     Empty, and logged, when the store can't be read: copies then read as
     images of their own until it can, which shows as an update still to apply

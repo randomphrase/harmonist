@@ -140,7 +140,7 @@ class ScanRunner:
         # Guards the read-modify-write of that pair. Everything else on the
         # runner is either loop-thread-only or a single GIL-atomic assignment,
         # but `refresh_album` reads `_scanned`, rebuilds it and publishes both —
-        # from FastAPI's threadpool, while a background scan may be about to
+        # from a bounded file worker, while the async scan may be about to
         # publish its own. Held only for pure-CPU work over data already read.
         self._snapshot_lock = threading.Lock()
         self._completed_once = False
@@ -243,7 +243,7 @@ class ScanRunner:
             )
         self.request_scan()
 
-    # ----- reads (called from request handlers / threadpool) -----
+    # ----- reads (called from the loop and bounded file workers) -----
 
     def albums(self) -> list[Album]:
         """The most recent snapshot. Empty until the first scan completes.
@@ -492,7 +492,7 @@ class ScanRunner:
         library, which is cheap after a mutation and not cheap per page view on
         a NAS, which is the case this exists for.
 
-        Blocking I/O, so call it from a worker thread (a sync route handler),
+        Blocking I/O, so call it from a file worker,
         never the event loop. Only the directories named are re-read: an album
         gaining a WHOLE NEW directory (a second disc dropped in elsewhere) is
         beyond what one album's paths can find, and stays the hourly rescan's job.
@@ -827,9 +827,8 @@ class ScanRunner:
 
     def request_scan(self) -> None:
         """Mark the library dirty and ensure a scan runs. Thread-safe — safe to
-        call from FastAPI's sync route handlers (threadpool) and the sync/
-        reconcile runner threads. No-op until engaged, and again after the app
-        shuts down — a sync/reconcile thread finishing its last pass during
+        call from the loop or a file worker. No-op until engaged, and again after the app
+        shuts down — a file worker finishing a pass during
         teardown must not die with 'Event loop is closed' (issue #52)."""
         self._kick_threadsafe(self._kick)
 
@@ -1034,7 +1033,7 @@ class ScanRunner:
         # Fold the directories that hold parts of one release into single albums.
         # Pure CPU over tags already read, so it stays on the loop thread.
         # Under the lock so it can't interleave with a per-album refresh
-        # rebuilding the same pair from the threadpool (#151).
+        # rebuilding the same pair from a file worker (#151).
         with self._snapshot_lock:
             current = {entry.album.path: entry for entry in self._scanned}
             collected = {entry.album.path: entry for entry in scanned}

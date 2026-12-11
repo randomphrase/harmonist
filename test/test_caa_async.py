@@ -189,15 +189,11 @@ def test_http_wait_occupies_no_worker_and_shutdown_closes_the_stream():
             assert jobs.start_async("artwork-check", lambda: archive.front(MBID))
             try:
                 await asyncio.wait_for(entered.wait(), 5)
-                # Both real worker pools can still do useful work during the read.
+                # File workers remain available during the provider read.
                 assert (
                     await asyncio.wait_for(jobs.io.run(lambda: "files available"), 5)
                     == "files available"
                 )
-                free = asyncio.Event()
-                loop = asyncio.get_running_loop()
-                assert jobs.start("other", lambda: loop.call_soon_threadsafe(free.set))
-                await asyncio.wait_for(free.wait(), 5)
                 await asyncio.wait_for(jobs.close(), 5)
                 assert cancelled.is_set() and closed.is_set()
                 assert caa_cache.stored(MBID) is None

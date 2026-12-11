@@ -15,6 +15,7 @@ import aiosqlite
 import pytest
 
 from harmonist import activity, activity_store, artwork_store, audit, background
+from test.helpers import start_file_write
 from test.test_artwork_store import _album_action, _image, _replaced
 from test.test_async_shutdown import checkpoint
 
@@ -129,7 +130,7 @@ def test_cap_eviction_keeps_accepted_ownership_and_audit_through_shutdown(
                 activity.info("Backups kept", album_id="album-a")
 
         try:
-            assert jobs.start_write([folder], write) is None
+            assert await start_file_write(jobs, [folder], write) is None
             await asyncio.wait_for(entered.wait(), 5)
             if stop_before_read:
                 jobs.stop()
@@ -137,7 +138,9 @@ def test_cap_eviction_keeps_accepted_ownership_and_audit_through_shutdown(
             await asyncio.wait_for(held.entered.wait(), 5)
             assert old_path.exists() and spare_path.exists()
             assert outcomes == [] and jobs.writes.writing([folder])
-            assert jobs.start_write([folder], lambda: pytest.fail("overlapping writer ran"))
+            assert await start_file_write(
+                jobs, [folder], lambda: pytest.fail("overlapping writer ran")
+            )
             assert await asyncio.wait_for(jobs.io.run(lambda: "free"), 1) == "free"
             closing = asyncio.create_task(jobs.close())
             await checkpoint()

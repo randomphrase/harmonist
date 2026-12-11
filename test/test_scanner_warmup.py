@@ -398,7 +398,7 @@ def test_lifespan_keeps_storage_through_the_final_scan_owed_by_a_job(
             monkeypatch.setattr(runner.jobs, "wait_idle", waiting)
             monkeypatch.setattr(runner, "_scan_once", scanning)
             monkeypatch.setattr(runner.jobs.store, "close", store_closed)
-            assert runner.jobs.start("completion", accepted)
+            assert runner.jobs.start_async("completion", lambda: runner.jobs.io.run(accepted))
             await asyncio.wait_for(entered.wait(), 5)
             closing = asyncio.create_task(lifespan.__aexit__(None, None, None))
             await asyncio.wait_for(draining.wait(), 5)

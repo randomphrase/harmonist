@@ -7,7 +7,7 @@ name — conftest is loaded by pytest, not importable as `conftest` from a test.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Coroutine, Mapping, Sequence
+from collections.abc import Callable, Coroutine, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +29,13 @@ def finish_writes(app: Any) -> None:
     """Wait for the writes `app` accepted in the background, such as a
     confirmed review's (#1053), so a test can read what they did."""
     asyncio.run(app.state.scan_runner.jobs.wait_idle())
+
+
+async def start_file_write(
+    jobs: Any, folders: Iterable[Path], fn: Callable[[], object]
+) -> str | None:
+    """Submit a fixture's blocking file step through native write ownership."""
+    return await jobs.start_write_async(folders, lambda: jobs.write_io.run(fn))
 
 
 def refresh_changed(runner: Any, paths: set[Path]) -> bool:

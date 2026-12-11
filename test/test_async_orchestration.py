@@ -35,9 +35,8 @@ def test_update_check_awaits_native_http_without_holding_a_worker(cfg, monkeypat
     create_client = mb_client.Client
 
     async def run():
-        loop = asyncio.get_running_loop()
-        busy, requested, cancelled = asyncio.Event(), asyncio.Event(), asyncio.Event()
-        worker_release, network_release = threading.Event(), asyncio.Event()
+        requested, cancelled = asyncio.Event(), asyncio.Event()
+        network_release = asyncio.Event()
         calls = []
 
         async def respond(request):
@@ -50,10 +49,6 @@ def test_update_check_awaits_native_http_without_holding_a_worker(cfg, monkeypat
                 raise
             return httpx.Response(200, json={"id": "rel-aaa", "title": "A release"})
 
-        def held_worker():
-            loop.call_soon_threadsafe(busy.set)
-            assert worker_release.wait(10)
-
         monkeypatch.setattr(
             mb_client,
             "Client",
@@ -61,8 +56,6 @@ def test_update_check_awaits_native_http_without_holding_a_worker(cfg, monkeypat
         )
         async with app.router.lifespan_context(app):
             await asyncio.wait_for(runner._task, 5)
-            assert runner.jobs.start("busy", held_worker)
-            await asyncio.wait_for(busy.wait(), 5)
             try:
                 assert (
                     main._update_check_if_idle(
@@ -71,8 +64,7 @@ def test_update_check_awaits_native_http_without_holding_a_worker(cfg, monkeypat
                     is None
                 )
                 await asyncio.wait_for(requested.wait(), 5)
-                # A live provider wait holds neither the general worker nor
-                # the single file-worker slot. Real cache work still progresses.
+                # The live provider wait leaves the sole file worker available.
                 assert await asyncio.wait_for(runner.jobs.io.run(lambda: 42), 5) == 42
                 if stop:
                     runner.jobs.stop()
@@ -81,7 +73,6 @@ def test_update_check_awaits_native_http_without_holding_a_worker(cfg, monkeypat
                     network_release.set()
             finally:
                 network_release.set()
-                worker_release.set()
                 await asyncio.wait_for(runner.jobs.wait_idle(), 5)
             assert calls == ["/ws/2/release/rel-aaa"]
             cached = await runner.jobs.io.run(partial(mb_cache.stored_release, "rel-aaa"))
@@ -91,7 +82,7 @@ def test_update_check_awaits_native_http_without_holding_a_worker(cfg, monkeypat
     asyncio.run(run())
 
 
-def test_async_jobs_coalesce_exclude_sync_duplicates_and_keep_action_scopes():
+def test_async_jobs_coalesce_reject_duplicates_and_keep_action_scopes():
     async def run():
         jobs = background.Jobs(workers=1)
         jobs.attach_loop()
@@ -116,7 +107,6 @@ def test_async_jobs_coalesce_exclude_sync_duplicates_and_keep_action_scopes():
         try:
             for value in range(20):
                 assert jobs.start_async("pass", partial(again, value), repeat=True)
-            assert not jobs.start("pass", lambda: completed.append("sync"), repeat=True)
             assert not jobs.start_async("pass", first)
             waiting = asyncio.Event()
 

@@ -8,8 +8,8 @@ NAS that turned five minutes of work into twenty, every restart, even with no
 one there to be in the way of.
 
 What actually needs the machine is a request being served, and that can be
-counted. The web layer brackets each one in `serving`; a pass asks
-`wait_for_idle` between albums. A request then waits for at most the rest of one
+counted. The web layer brackets each one in `serving`; a pass awaits
+`wait_for_idle_async` between albums. A request then waits for at most the rest of one
 album, and a pass nobody is waiting on runs at the speed of its work.
 
 In flight, never "recently": the status bar polls every 1.5 s on every page, so
@@ -22,6 +22,7 @@ depending on the web layer.
 
 from __future__ import annotations
 
+import asyncio
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -33,6 +34,9 @@ _in_flight = 0
 # request ends rather than on its next poll.
 _idle = threading.Event()
 _idle.set()
+# Request accounting is shared with synchronous callers. The lock protects the
+# counter and registrations; each future is completed only on its own loop.
+_waiters: set[asyncio.Future[None]] = set()
 
 
 @contextmanager
@@ -49,11 +53,41 @@ def serving() -> Iterator[None]:
             _in_flight -= 1
             if _in_flight == 0:
                 _idle.set()
+                for waiter in _waiters:
+                    waiter.get_loop().call_soon_threadsafe(_wake, waiter)
+
+
+def _wake(waiter: asyncio.Future[None]) -> None:
+    # Timeout or cancellation may have retired it before this callback ran.
+    if not waiter.done():
+        waiter.set_result(None)
+
+
+async def wait_for_idle_async(limit: timedelta) -> bool:
+    """Await an idle moment without occupying a worker, bounded by `limit`.
+
+    Registration and request completion share the lock, so a request finishing
+    as this starts cannot lose the wake-up. Cancellation removes the waiter;
+    no loop-bound event survives between application lifetimes.
+    """
+    with _lock:
+        if _in_flight == 0:
+            return True
+        waiter = asyncio.get_running_loop().create_future()
+        _waiters.add(waiter)
+    try:
+        async with asyncio.timeout(limit.total_seconds()):
+            await waiter
+        return True
+    except TimeoutError:
+        return False
+    finally:
+        with _lock:
+            _waiters.discard(waiter)
 
 
 def wait_for_idle(limit: timedelta) -> bool:
-    """Block until no request is in flight, or `limit` has passed. Returns
-    whether it is idle.
+    """Blocking adapter for synchronous passes; return whether idle was reached.
 
     Bounded, so one request that never finishes — a client that stopped
     reading, a handler stuck on a dead mount — slows a pass to one album per

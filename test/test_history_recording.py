@@ -16,6 +16,7 @@ import pytest
 from harmonist import activity, activity_store, audit, background, derived, nfo_history, sidecar
 from harmonist.models import Sidecar
 from harmonist.web.artist_work import ArtistWork
+from test.helpers import start_file_write
 from test.test_async_shutdown import checkpoint
 
 
@@ -173,10 +174,12 @@ def test_pending_history_keeps_album_ownership_through_cancelled_shutdown(
 
         closing = None
         try:
-            assert jobs.start_write([folder], write) is None
+            assert await start_file_write(jobs, [folder], write) is None
             await held.reached()
             assert jobs.writes.writing([folder])
-            assert jobs.start_write([folder], lambda: pytest.fail("overlapping writer ran"))
+            assert await start_file_write(
+                jobs, [folder], lambda: pytest.fail("overlapping writer ran")
+            )
             assert not published
             assert await asyncio.wait_for(jobs.io.run(lambda: "files free"), 1) == "files free"
             if kind == "alias":
@@ -574,7 +577,7 @@ def test_already_accepted_writer_can_begin_history_after_shutdown_stops_admissio
                 outcomes.append("finished")
 
         try:
-            assert jobs.start_write([tmp_path / "Album"], write) is None
+            assert await start_file_write(jobs, [tmp_path / "Album"], write) is None
             await asyncio.wait_for(entered.wait(), 5)
             jobs.stop()
             release.set()

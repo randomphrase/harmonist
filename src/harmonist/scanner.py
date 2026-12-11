@@ -848,9 +848,8 @@ def build_album(
         # embedded art (album art is on every track; first is representative).
         has_cover=io.cover_path is not None or (bool(fields) and fields[0].has_cover),
         artwork_local=io.artwork_local,
-        # Reconcilable iff some track carries an MB Album Id atom (matches what
-        # reconcile.reconcile_album reads). Lets the inbox skip kicking
-        # reconcile for untagged orphans it could never resolve.
+        # Keep the tag evidence used by reconciliation in the snapshot, so the
+        # Inbox can consider an existing release ID without reopening audio.
         has_tag_mbid=any(sf.album_id for sf in fields),
         tagged_release_group=(tagged_group[0], tagged_group[1])
         if tagged_group[0] and tagged_group[1]

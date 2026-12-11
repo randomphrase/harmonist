@@ -15,7 +15,7 @@ from harmonist import (
     tagger,
 )
 from test import test_web
-from test.helpers import finish_writes, finished_message
+from test.helpers import finish_writes, finished_message, start_file_write
 
 cfg = test_web.cfg
 client = test_web.client
@@ -95,7 +95,7 @@ def test_page_apply_rechecks_its_review_after_waiting_for_capacity(
         assert proceed.wait(5)
 
     try:
-        assert jobs.start_write([tmp_path / "unrelated"], blocker) is None
+        assert jobs.sync(lambda: start_file_write(jobs, [tmp_path / "unrelated"], blocker)) is None
         assert entered.wait(5)
         response = client.post(f"/retag/{aid}")
         assert "album-write-accepted" in response.headers["HX-Trigger"]

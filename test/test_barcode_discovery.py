@@ -1,5 +1,6 @@
 """Barcode discovery uses purchased tags; it never writes to the audio files."""
 
+import asyncio
 import re
 import shutil
 from unittest.mock import Mock
@@ -9,9 +10,10 @@ from bs4 import BeautifulSoup
 from mutagen.flac import FLAC
 from mutagen.mp4 import MP4
 
-from harmonist import mb_cache, mb_search, reconcile, scanner, sidecar
+from harmonist import mb_cache, mb_search, scanner, sidecar
 from harmonist.models import FoundBy, MatchCandidate, Sidecar
 from harmonist.provenance import Origin
+from test import async_reconcile as reconcile
 from test import test_web
 
 cfg = test_web.cfg
@@ -67,8 +69,17 @@ def release(mbid=MBID, barcode=BARCODE):
 def services(monkeypatch, releases):
     search = Mock(return_value={"release-list": releases, "release-count": len(releases)})
     fetch = Mock(side_effect=lambda mbid, **kw: next(r for r in releases if r["id"] == mbid))
+
+    async def search_async(**kwargs):
+        return await asyncio.to_thread(search, **kwargs)
+
+    async def fetch_async(mbid, store, **kwargs):
+        return await asyncio.to_thread(fetch, mbid, **kwargs)
+
     monkeypatch.setattr("harmonist.mb_client.search_releases", search)
     monkeypatch.setattr("harmonist.mb_cache.fetch_release", fetch)
+    monkeypatch.setattr("harmonist.mb_client.search_releases_async", search_async)
+    monkeypatch.setattr("harmonist.mb_cache.fetch_release_async", fetch_async)
     return search, fetch
 
 
@@ -263,8 +274,17 @@ def test_qobuz_adoption_reuses_cached_candidate_payloads(tmp_path, monkeypatch):
     candidates = [release(), qobuz_release()]
     search = Mock(return_value={"release-list": candidates, "release-count": 2})
     fetch = Mock(side_effect=lambda mbid: next(r for r in candidates if r["id"] == mbid))
+
+    async def search_async(**kwargs):
+        return await asyncio.to_thread(search, **kwargs)
+
+    async def fetch_async(mbid):
+        return await asyncio.to_thread(fetch, mbid)
+
     monkeypatch.setattr("harmonist.mb_client.search_releases", search)
     monkeypatch.setattr(mb_lookup, "fetch_release", fetch)
+    monkeypatch.setattr("harmonist.mb_client.search_releases_async", search_async)
+    monkeypatch.setattr(mb_lookup, "fetch_release_async", fetch_async)
 
     for copy in ("first", "second"):
         path, _ = qobuz_album(tmp_path / copy)

@@ -420,7 +420,9 @@ def test_shutdown_cancels_a_sync_cache_reader_without_reporting_job_failure(
             await asyncio.Future()
 
         monkeypatch.setattr(mb_lookup, "fetch_release_async", fetch)
-        assert jobs.start("passive", lambda: mb_cache.fetch_release("release"))
+        assert jobs.start_async(
+            "passive", lambda: jobs.io.run(lambda: mb_cache.fetch_release("release"))
+        )
         await asyncio.wait_for(entered.wait(), 5)
         await asyncio.wait_for(jobs.close(), 5)
         assert (

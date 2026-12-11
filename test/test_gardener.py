@@ -2370,7 +2370,7 @@ def test_a_tick_does_nothing_while_the_level_is_off(monkeypatch):
     assert reason
 
 
-def test_a_pass_still_running_is_not_started_on_top_of_itself(monkeypatch):
+def test_a_pass_still_running_is_not_started_on_top_of_itself(monkeypatch, loop_jobs):
     """A pass is capped and normally takes two minutes, but a MusicBrainz that
     answers slowly rather than failing can stretch one past the hour. Two at
     once would ask about the same albums twice and pay twice for the answer."""
@@ -2385,7 +2385,8 @@ def test_a_pass_still_running_is_not_started_on_top_of_itself(monkeypatch):
         entered.set()
         assert release.wait(5)
 
-    assert args[-1].jobs.start("update-check", held)
+    jobs = loop_jobs(args[-1].jobs)
+    assert jobs.start_async("update-check", lambda: jobs.io.run(held))
     try:
         assert entered.wait(5)
         assert web_main._update_check_waiting(app, *args) == "running"
@@ -2398,12 +2399,10 @@ def test_a_pass_still_running_is_not_started_on_top_of_itself(monkeypatch):
     assert web_main._update_check_waiting(app, *args) is None
 
     async def run_again():
-        args[-1].jobs.attach_loop()
         assert web_main._update_check_if_idle(app, *args) is None
-        await asyncio.wait_for(args[-1].jobs.wait_idle(), 5)
-        await args[-1].jobs.close()
+        await asyncio.wait_for(jobs.wait_idle(), 5)
 
-    asyncio.run(run_again())
+    jobs.sync(run_again)
     assert done.is_set()
 
 

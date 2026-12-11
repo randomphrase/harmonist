@@ -81,8 +81,8 @@ FRESH = timedelta(0)
 # and parsing one is CPU-bound, so the gap is the hardware, not the network.
 #
 # The first value here was five seconds, chosen against the one-per-second pacing
-# floor (`MB_RATE_LIMIT_SECONDS`) on the reasoning that a threshold near the floor
-# would warn on every album. Right principle, wrong reference point: the floor is
+# floor (the shared client's one-second request interval), reasoning that a
+# threshold near it would warn on every album. Wrong reference point: the floor is
 # not the cost. On a NAS it warned on 11 fetches out of 11, which is the failure
 # the reasoning was trying to avoid — and a warning that fires every time is one
 # nobody reads, which costs us the stalled request (#299) the guard exists to

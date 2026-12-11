@@ -4,7 +4,7 @@ import asyncio
 import sqlite3
 import threading
 from html import unescape
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from starlette.requests import Request
@@ -39,8 +39,8 @@ def test_unreadable_detail_is_unavailable_and_cannot_accept_undo(
     else:
         album_id, directory, anchor = _tagging_with_tag_changes(cfg, "UnreadableTags")
     before = {p: p.read_bytes() for p in directory.iterdir() if p.is_file()}
-    start = Mock(side_effect=AssertionError("unreadable history must not accept a write"))
-    monkeypatch.setattr(client.app.state.scan_runner.jobs, "start_write", start)
+    start = AsyncMock(side_effect=AssertionError("unreadable history must not accept a write"))
+    monkeypatch.setattr(client.app.state.scan_runner.jobs, "start_write_async", start)
     original = activity_store.open_async_connection
     failing = True
 
@@ -213,8 +213,8 @@ def test_cancelled_undo_preparation_never_accepts_write_and_shutdown_drains(
     async def run():
         jobs = background.Jobs(workers=1)
         monkeypatch.setattr(client.app.state.scan_runner, "jobs", jobs)
-        start = Mock(side_effect=AssertionError("cancelled Undo must not start writing"))
-        monkeypatch.setattr(jobs, "start_write", start)
+        start = AsyncMock(side_effect=AssertionError("cancelled Undo must not start writing"))
+        monkeypatch.setattr(jobs, "start_write_async", start)
         loop = asyncio.get_running_loop()
         entered, preparing, closing_started = (asyncio.Event() for _ in range(3))
         release = threading.Event()

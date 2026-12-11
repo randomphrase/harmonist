@@ -22,6 +22,7 @@ from harmonist import (
     tag_history,
     tagger,
 )
+from test.helpers import start_file_write
 from test.test_async_shutdown import checkpoint
 from test.test_history_recording import HeldHistory
 
@@ -129,7 +130,7 @@ def test_squished_artwork_keeps_ownership_until_provenance_is_saved(album_with_t
             outcomes.append(_apply_archive(album_dir, small, big)[1])
 
         try:
-            assert jobs.start_write([album_dir], write) is None
+            assert await start_file_write(jobs, [album_dir], write) is None
             await held.reached()
             copy = images.digest((album_dir / "cover.jpg").read_bytes())
             assert copy != images.digest(big)
@@ -137,7 +138,9 @@ def test_squished_artwork_keeps_ownership_until_provenance_is_saved(album_with_t
             assert known == {} and activity_store.derived_images() == {}
             assert outcomes == []
             assert jobs.writes.writing([album_dir])
-            assert jobs.start_write([album_dir], lambda: pytest.fail("overlapping writer ran"))
+            assert await start_file_write(
+                jobs, [album_dir], lambda: pytest.fail("overlapping writer ran")
+            )
             closing = asyncio.create_task(jobs.close())
             await checkpoint()
             assert not closing.done()

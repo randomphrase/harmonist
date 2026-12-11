@@ -8,7 +8,7 @@ import asyncio
 
 import pytest
 
-from harmonist import background, gardener, mb_lookup
+from harmonist import album_writes, background, gardener, mb_lookup
 
 
 @pytest.fixture
@@ -27,7 +27,8 @@ async def owned_sweep(albums, **kwargs):
     jobs = background.Jobs()
     jobs.attach_loop()
     try:
-        return await gardener.sweep(albums, jobs=jobs, **kwargs)
+        with background.using(jobs), album_writes.using(jobs.writes):
+            return await gardener.sweep(albums, jobs=jobs, **kwargs)
     finally:
         await jobs.close()
 

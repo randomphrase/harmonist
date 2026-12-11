@@ -1,6 +1,6 @@
 """Noticing a re-tag done outside Harmonist (#220).
 
-Harmonist asks users to re-tag in Picard. `reconcile_album` already adopts an
+Harmonist asks users to re-tag in Picard. `reconcile_album_async` already adopts an
 external re-tag — but only when the RELEASE changes, which is the rarer case. A
 re-tag that keeps the release and corrects everything else left the album
 deriving COMPLETE, reconcile never looking at it, and the change passing in
@@ -35,8 +35,8 @@ from harmonist import (
 from harmonist import sidecar as sidecar_mod
 from harmonist.models import Sidecar
 from harmonist.scanner import scan
-from harmonist.web.reconcile_runner import reconcile_pending_orphans
 from harmonist.web.scan_runner import ScanRunner
+from test.async_reconcile import reconcile_pending_orphans
 from test.test_tagger import _detail, _release_2_tracks
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
@@ -78,7 +78,7 @@ def _touch(album_dir: Path, when: datetime) -> None:
 
 
 def _run(tmp_path, **kw):
-    return reconcile_pending_orphans(tmp_path, fetch_urls=lambda m: [], rate_limit_seconds=0, **kw)
+    return reconcile_pending_orphans(tmp_path, fetch_urls=lambda m: [], **kw)
 
 
 # ---------------------------------------------------------------------------

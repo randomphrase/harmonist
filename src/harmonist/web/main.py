@@ -1331,8 +1331,8 @@ def create_app(
         # One action scope per state-changing request, so the activity entry the
         # handler writes and every audit record beneath it share an action_id
         # (#84). Opened HERE, before call_next, because the id must be in scope
-        # while the handler runs — Starlette copies the context into its
-        # threadpool, so a sync `def` handler sees it without any plumbing.
+        # while the handler runs. Tasks and the bounded file adapters copy the
+        # context, so awaited storage and synchronous writers share the action.
         # GETs are excluded: they mutate nothing, so they produce no audit rows.
         response: Response
         if request.method in ("POST", "PUT", "PATCH", "DELETE"):
@@ -1976,15 +1976,12 @@ def _maintenance_action(
             if accepted:
                 raise
             request.state.skip_rescan = True
-            return await jobs.local_io.run(
-                partial(
-                    _flash_response,
-                    "Not started",
-                    str(error) or "Harmonist is stopping",
-                    level=Level.WARNING,
-                    tasks_changed=False,
-                    record_activity=False,
-                )
+            return _flash_response(
+                "Not started",
+                str(error) or "Harmonist is stopping",
+                level=Level.WARNING,
+                tasks_changed=False,
+                record_activity=False,
             )
 
     return action
@@ -2021,10 +2018,10 @@ def _update_ignore_oob(request: Request, album: Album, *, ignored: bool) -> str:
 
 
 async def _update_check_times(request: Request) -> dict[str, datetime] | None:
-    """Read before entering a synchronous Settings renderer or save handler.
+    """Read before rendering Settings or accepting a Settings save.
 
-    Those handlers still own unrelated filesystem work. Their status query
-    awaits the application's connection without occupying a request/file worker.
+    The handlers dispatch their filesystem work separately. This status query
+    awaits the application's connection without occupying a file worker.
     """
     try:
         return await mb_cache.fetch_times_async(request.app.state.scan_runner.jobs.store)
@@ -5302,24 +5299,20 @@ async def _accept_album_write_async(
     reason = await jobs.start_write_async(album.folders, complete)
     request.state.skip_rescan = True
     if reason is not None:
-        return await jobs.local_io.run(
-            lambda: _flash_response(
-                "Not started",
-                reason,
-                level=Level.WARNING,
-                tasks_changed=False,
-                album=album,
-                record_activity=False,
-            )
-        )
-    return await jobs.local_io.run(
-        lambda: _flash_response(
-            label,
+        return _flash_response(
+            "Not started",
+            reason,
+            level=Level.WARNING,
             tasks_changed=False,
             album=album,
             record_activity=False,
-            extra_triggers={"album-write-accepted": {"album_id": album.id}},
         )
+    return _flash_response(
+        label,
+        tasks_changed=False,
+        album=album,
+        record_activity=False,
+        extra_triggers={"album-write-accepted": {"album_id": album.id}},
     )
 
 
@@ -5355,16 +5348,13 @@ def _album_mutation(fn: Callable[..., Any]) -> Callable[..., Any]:
             reservation = await jobs.writes.reserve_async(folders, jobs.io, interactive=True)
         except album_writes.Busy as error:
             request.state.skip_rescan = True
-            return await jobs.local_io.run(
-                partial(
-                    _flash_response,
-                    "Not started",
-                    str(error),
-                    level=Level.WARNING,
-                    tasks_changed=False,
-                    album=album,
-                    record_activity=False,
-                )
+            return _flash_response(
+                "Not started",
+                str(error),
+                level=Level.WARNING,
+                tasks_changed=False,
+                album=album,
+                record_activity=False,
             )
         return await reservation.run_complete_async(complete, jobs.write_io)
 
@@ -5434,13 +5424,13 @@ def _start_flag_warm_up(scan_runner: ScanRunner) -> None:
 
     The flags live in process memory, so a restart leaves the Library's "Update
     available" filter reading zero until something looks at each album again.
-    `gardener.warm_from_cache` refills it from stored MusicBrainz payloads and
+    `gardener.warm_from_cache_async` refills it from stored MusicBrainz payloads and
     the files on disk, spending **no** MusicBrainz requests.
 
-    The application's worker pool keeps these file reads off the event loop
-    and lets the scan complete before this potentially long pass finishes.
+    The owned async pass dispatches file reads to bounded workers and awaits
+    storage separately. The scan can complete before this pass finishes.
 
-    The app owns the worker through shutdown. It stops between albums, after
+    The app owns the pass through shutdown. It stops between albums, after
     the current file read and its publication have completed.
     """
 
@@ -5468,8 +5458,8 @@ def _start_rebuilt_recheck(scan_runner: ScanRunner, albums: list[Album]) -> None
 
     The warm-up covers the first scan; this covers every publish after it, for
     only the albums it rebuilt — on an hourly rescan of an untouched library,
-    none, and no job is started. It shares the application's worker pool with
-    the warm-up, coalescing repeat requests for the same local copies.
+    none, and no job is started. Like the warm-up, the async pass awaits storage
+    and dispatches file work, coalescing repeat requests for the same local copies.
     """
 
     scan_runner.queue_rechecks(albums)
@@ -5501,8 +5491,8 @@ def _start_settings_recheck(
 
     The Library follows the setting without anyone opening the albums: an album
     whose tags the new setting would rewrite gains a Settings update, and one
-    it no longer would loses it. Like the warm-up, its file reads run in the
-    application's worker pool.
+    it no longer would loses it. Like the warm-up, the owned async pass awaits
+    storage separately from its bounded file work.
 
     `then` runs once the re-check is done, so the updates it found can be
     applied straight away when the user trusts Harmonist with them (#273).
@@ -11729,15 +11719,13 @@ def _register_routes(app: FastAPI) -> None:
         if release:
             mbid = _extract_mbid(release)
             if mbid is None:
-                response = await jobs.local_io.run(
-                    lambda: _flash_response(
-                        "Could not parse",
-                        "Paste a full MB release URL or the 36-char MBID",
-                        level=Level.ERROR,
-                        tasks_changed=False,
-                        album=album,
-                        record_activity=False,
-                    )
+                response = _flash_response(
+                    "Could not parse",
+                    "Paste a full MB release URL or the 36-char MBID",
+                    level=Level.ERROR,
+                    tasks_changed=False,
+                    album=album,
+                    record_activity=False,
                 )
                 response.headers["HX-Reswap"] = "none"
                 return response
@@ -11747,16 +11735,13 @@ def _register_routes(app: FastAPI) -> None:
             try:
                 mbid = str((await mb_cache.fetch_release_async(mbid, jobs.store))["id"])
             except mb_lookup.MBError as e:
-                response = await jobs.local_io.run(
-                    partial(
-                        _flash_response,
-                        "MB lookup failed",
-                        str(e),
-                        level=Level.ERROR,
-                        tasks_changed=False,
-                        album=album,
-                        record_activity=False,
-                    )
+                response = _flash_response(
+                    "MB lookup failed",
+                    str(e),
+                    level=Level.ERROR,
+                    tasks_changed=False,
+                    album=album,
+                    record_activity=False,
                 )
                 response.headers["HX-Reswap"] = "none"
                 return response
@@ -12199,13 +12184,11 @@ def _register_routes(app: FastAPI) -> None:
         # while its folders are held. An album page keeps its own cover up until
         # the write ends and then redraws where the album is (album.html): a
         # redirect now would draw it half-written, or at an address it has left.
-        return await jobs.local_io.run(
-            lambda: _flash_response(
-                "Matching",
-                album=album,
-                record_activity=False,
-                extra_triggers={"confirmation-applied": True},
-            )
+        return _flash_response(
+            "Matching",
+            album=album,
+            record_activity=False,
+            extra_triggers={"confirmation-applied": True},
         )
 
     @app.post("/reject/{album_id}", response_class=HTMLResponse)

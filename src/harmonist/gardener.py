@@ -759,7 +759,7 @@ async def _refresh_from_cache_async(
             )
             if cached is not None and wanted(cached.payload):
                 looked += 1
-                await jobs.io.run(_yield_to_requests)
+                await jobs.read(lambda: request_load.wait_for_idle_async(_LONGEST_WAIT))
                 if background.stopping():
                     break
                 assessment = await _refresh_cached_album(album, cached, jobs)

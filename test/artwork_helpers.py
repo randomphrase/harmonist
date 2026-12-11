@@ -1,13 +1,13 @@
 """Run existing artwork policy cases with their synchronous provider stubs.
 
-Native HTTP, cancellation and cache ownership have separate transport tests.
-The old cases retain their inputs and assertions across the async signature.
+Provider stubs stay in workers, while orchestration uses the application's
+attached loop and ownership context. Native HTTP has separate transport tests.
 """
 
 import asyncio
 from functools import partial
 
-from harmonist import artwork_updates, background, caa_async, caa_cache, cover_art
+from harmonist import album_writes, artwork_updates, background, caa_async, caa_cache, cover_art
 
 
 class StubArchive(caa_async.Archive):
@@ -36,9 +36,11 @@ class StubArchive(caa_async.Archive):
 def sweep(albums, **kwargs):
     async def run():
         jobs = background.Jobs()
+        jobs.attach_loop()
         archive = StubArchive(jobs)
         try:
-            return await artwork_updates.sweep(albums, archive=archive, **kwargs)
+            with background.using(jobs), album_writes.using(jobs.writes):
+                return await artwork_updates.sweep(albums, archive=archive, **kwargs)
         finally:
             await jobs.close()
             await archive.close()

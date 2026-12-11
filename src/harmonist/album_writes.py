@@ -286,6 +286,8 @@ def _wake(waiter: asyncio.Future[None]) -> None:
         waiter.set_result(None)
 
 
+# Standalone synchronous callers have no application lifespan. Application
+# workflows install Jobs.writes in their context; this fallback is not their owner.
 _standalone = Owner()
 _owner: contextvars.ContextVar[Owner] = contextvars.ContextVar(
     "album_write_owner", default=_standalone
@@ -300,7 +302,7 @@ def current() -> Owner:
 
 
 def executing() -> bool:
-    """Whether this worker is completing an accepted, still-owned file write."""
+    """Whether this context is completing an accepted album mutation."""
     return _reservation.get() is not None
 
 

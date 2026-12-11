@@ -1,16 +1,11 @@
 """Per-album reconciliation: derive a sidecar from existing tags + MB lookup.
 
-For an album that's already tagged (has a `MusicBrainz Album Id` atom) but
-has no `.harmonist.json` sidecar, reconcile_album decides what `store_url`
-to record (if any):
-
-  * If the file's `©cmt` tag contains any `bandcamp.com` URL **and** MB has
-    a Bandcamp URL relationship for the release → `store_url` set to MB's
-    canonical URL, `bandcamp.item_id=None`. The album shows as NEEDS_SYNC
-    until the next sync fills in item_id by matching against the user's
-    purchase list.
-
-  * Otherwise → no `store_url`. Album shows as DONE.
+For an album with a `MusicBrainz Album Id` atom but no sidecar,
+`reconcile_album_async` adopts the tagged release. A precise embedded Bandcamp
+URL is already purchase evidence; an artist-root URL can be refined by the
+release's MusicBrainz relationships. If that optional lookup fails or has no
+Bandcamp URL, the embedded artist-root URL remains. Without embedded Bandcamp
+evidence, the album is adopted as a manual release without a store link.
 
 If the album has **no** MBID atom (e.g. a Bandcamp download added by hand,
 never run through Picard), we instead try to recover its Bandcamp store URL
@@ -57,6 +52,11 @@ log = logging.getLogger(__name__)
 
 async def reconcile_album_async(album_dir: Path, jobs: background.Jobs) -> Sidecar | None:
     """Reconcile inside an admitted reservation, awaiting discovery on the loop.
+
+    Existing sidecars change only when a consistent file MBID differs from the
+    recorded release: an external re-tag wins, while a surrendered release is
+    never re-promoted. New sidecars come from tagged releases, embedded purchase
+    URLs, or barcode evidence; audio files are never changed here.
 
     The final local snapshot check also catches edits by Picard while a lookup
     was waiting. No provider call is made by the bounded sidecar writer.
@@ -126,146 +126,6 @@ async def reconcile_album_async(album_dir: Path, jobs: background.Jobs) -> Sidec
         return result
 
     return await jobs.write_io.run(write)
-
-
-@album_writes.protect("album_dir")
-def reconcile_album(
-    album_dir: Path,
-    *,
-    fetch_urls: Callable[[str], list[str]],
-    recover_url: Callable[[Path], str | None] = url_recovery.recover_store_url,
-) -> Sidecar | None:
-    """Inspect the album, write a sidecar, return it. None if nothing to do.
-
-    Two jobs:
-      * No sidecar → derive one from the file tags (or recover a Bandcamp URL).
-      * Sidecar present but its `mb_release_id` disagrees with a *consistent*
-        file MBID → **adopt the file tags** (the user re-tagged in Picard, as we
-        ask them to). Otherwise leave an existing sidecar untouched.
-    """
-    files = album_files.audio_files(album_dir)
-    if not files:
-        return None
-
-    existing: Sidecar | None = None
-    if sidecar_mod.has_sidecar(album_dir):
-        try:
-            existing = sidecar_mod.read(album_dir)
-        except Exception:
-            return None  # unreadable sidecar — don't touch it
-    if existing is not None:
-        # Adopt an external re-tag: the files now carry a different consistent
-        # MBID than the sidecar records (the TAGGING-state mismatch). Files win —
-        # re-point the sidecar, keeping store_url / item_id (same purchase), and
-        # clear the now-stale candidate + expected-track-count. Scoped to a
-        # sidecar that HAS an MBID, so a surrendered album (no MBID, but files
-        # still carry the old one) is NOT re-promoted.
-        file_mbid = _consistent_file_mbid(files)
-        if existing.mb_release_id and file_mbid and file_mbid != existing.mb_release_id:
-            adopted = replace(
-                existing,
-                mb_release_id=file_mbid,
-                mb_match_candidate=None,
-                tagged_at=datetime.now(UTC),
-            )
-            sidecar_mod.write(album_dir, adopted)
-            return adopted
-        return None  # sidecar present + consistent (or files untagged) → leave it
-
-    mbid, _comment = _read_album_id_and_comment(files)
-    now = datetime.now(UTC)
-
-    if not mbid:
-        # No MBID atom — try to recover the Bandcamp store URL from the comment
-        # so the album can advance NEW → NEEDS_MBID instead of stalling in NEW.
-        return _reconcile_untagged(album_dir, recover_url, now)
-
-    # Derive the store_url EMBEDDED-FIRST (the ©cmt's precise /album/ URL — the
-    # actual purchase URL), falling back to an MB url-rel only when there's no
-    # precise embedded URL. The MB-first path made one rate-limited MB call PER
-    # album (~16 min to reconcile a 960-album library after a nuke); the embedded
-    # URL needs no network and is a better match key (it's what the user bought).
-    bandcamp_url = store_url_for_tagging(album_dir, mbid, fetch_urls=fetch_urls)
-    sc = Sidecar(
-        store_url=bandcamp_url,
-        mb_release_id=mbid,
-        added_at=now,
-        tagged_at=now,
-    )
-    sidecar_mod.write(album_dir, sc)
-    return sc
-
-
-def _reconcile_untagged(
-    album_dir: Path, recover_url: Callable[[Path], str | None], now: datetime
-) -> Sidecar | None:
-    """Adopt an untagged album using a store URL or consistent barcode evidence.
-
-    Returns a Needs MBID sidecar (possibly with a barcode suggestion), or None
-    when neither source supplies identity. Discovery failures propagate.
-    """
-    try:
-        recovered = recover_url(album_dir)
-    except Exception as e:
-        log.warning("URL recovery failed for %s: %s", album_dir, e)
-        return None
-    if not recovered:
-        files = album_files.audio_files(album_dir)
-        fields = [formats.read_scan_fields(f) for f in files]
-        evidence = barcodes.evidence(fields)
-        if evidence is None:
-            return None
-        results, total = mb_search.search_barcode(evidence)
-        # Adoption creates an ordinary Needs MBID album even when discovery is
-        # ambiguous/empty. It is not a negative search cache: explicit lookup
-        # always searches again. Existing sidecars bypass initial adoption.
-        sc = Sidecar(added_at=now)
-        album = scanner.build_album(album_dir, files, scanner.AlbumIO(None, fields, None))
-        release = mb_search.barcode_suggestion(
-            evidence, results, total, origin=provenance.origin(album), track_count=len(files)
-        )
-        if release is not None:
-            sc = replace(
-                sc,
-                mb_match_candidate=replace(
-                    match.assess_match(album_dir, release), found_by=FoundBy.BARCODE
-                ),
-            )
-        if sidecar_mod.has_sidecar(album_dir):
-            return None  # a user action adopted the album while the lookup ran
-        sidecar_mod.write(album_dir, sc)
-        return sc
-    sc = Sidecar(
-        store_url=recovered,
-        mb_release_id=None,  # untagged — lands in NEEDS_MBID, not NEEDS_SYNC
-        added_at=now,
-    )
-    sidecar_mod.write(album_dir, sc)
-    return sc
-
-
-def reconcile_pending(
-    album_dirs: list[Path],
-    *,
-    fetch_urls: Callable[[str], list[str]],
-    recover_url: Callable[[Path], str | None] = url_recovery.recover_store_url,
-) -> dict[str, int]:
-    """Reconcile a batch of album dirs. Returns a stats summary."""
-    stats = {"reconciled_bandcamp": 0, "reconciled_manual": 0, "skipped": 0, "errors": 0}
-    for d in album_dirs:
-        try:
-            sc = reconcile_album(d, fetch_urls=fetch_urls, recover_url=recover_url)
-        except Exception as e:
-            log.warning("reconcile failed for %s: %s", d, e)
-            stats["errors"] += 1
-            continue
-        if sc is None:
-            stats["skipped"] += 1
-        elif sc.store_url:
-            stats["reconciled_bandcamp"] += 1
-        else:
-            stats["reconciled_manual"] += 1
-    return stats
 
 
 def _consistent_file_mbid(files: list[Path]) -> str | None:
@@ -423,7 +283,7 @@ RETAG_MARGIN = timedelta(seconds=5)
 def looks_externally_retagged(album: Album) -> bool:
     """True when this album's files were written after Harmonist last tagged it.
 
-    Harmonist asks users to re-tag in Picard, and `reconcile_album` already
+    Harmonist asks users to re-tag in Picard, and `reconcile_album_async` already
     adopts one — but only when the RELEASE changes, which is the rarer case. A
     re-tag that keeps the release and corrects everything else (disc numbers,
     titles, totals) left the album deriving COMPLETE, reconcile never looking at
@@ -446,7 +306,7 @@ def looks_externally_retagged(album: Album) -> bool:
 def adopt_external_retag(album_dir: Path, written_at: datetime) -> bool:
     """Bring `tagged_at` up to date with the tags actually on disk. True if written.
 
-    The same move the release-changed branch of `reconcile_album` makes, and for
+    The same move the release-changed branch of `reconcile_album_async` makes, and for
     the same reason: the files won, so the sidecar follows them. Only `tagged_at`
     moves — the album's identity, its store link and every decision recorded
     about it are untouched, because a re-tag changed none of those.

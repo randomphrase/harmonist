@@ -1,8 +1,9 @@
 """Bounded application-owned jobs, with cooperative album boundaries.
 
-Stopping prevents admissions, not completion. A worker already inside an album
-keeps its action context through recording and publication; the next album is
-never accepted after stop. Synchronous calls retain their worker until return.
+Stopping prevents admissions, not completion. An accepted album operation keeps
+its action context through recording and publication; the next album is never
+accepted after stop. Synchronous steps retain their worker until return.
+See docs/async.md for the ownership and execution-boundary contracts.
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ import logging
 import threading
 from collections.abc import Awaitable, Callable, Coroutine, Iterable, Iterator
 from concurrent.futures import CancelledError as FutureCancelledError
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future
 from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
@@ -80,26 +81,30 @@ def reserve(album: Album) -> album_writes.Reservation | None:
 
 class Jobs:
     def __init__(self, *, workers: int = 4) -> None:
-        self._pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="harmonist-job")
         self.writes = album_writes.Owner()
-        # Only admitted album mutations use this pool. Its capacity matches
-        # admission, so an active write never queues behind unrelated reads.
+        # Coroutines orchestrate work; these pools perform only blocking steps.
+        # Music-filesystem reads use io. Admitted mutations use write_io, whose
+        # capacity matches admission so writes cannot queue behind those reads.
+        # Configuration and process-local diagnostics have separate local_io
+        # capacity, keeping Settings and health checks independent of a slow NAS.
+        self.io = async_workers.Workers(workers, "background-files")
         self.write_io = async_workers.Workers(self.writes.capacity, "album-write")
+        self.local_io = async_workers.Workers(2, "local-files")
         self.musicbrainz: mb_client.Client | None = None
         self.cover_archive: Archive | None = None
+        # Workers can start passes or stop admissions. Guard their shared
+        # admission records briefly; never hold this thread lock across I/O.
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._active: set[str] = set()
-        self._again: dict[str, Callable[[], object]] = {}
+        # A marker exists before an off-loop submission reaches the loop, so
+        # shutdown also drains accepted passes whose task has not started yet.
         self._running: set[Future[None]] = set()
         self._shutdown = Shutdown("background jobs")
-        self.io = async_workers.Workers(workers, "background-files")
-        # Local status/configuration work must not queue behind NAS reads.
-        self.local_io = async_workers.Workers(2, "local-files")
         self.store = job_store.JobStore()
         self._loop: asyncio.AbstractEventLoop | None = None
-        self._async_names: set[str] = set()
         self._async_again: dict[str, Callable[[], Coroutine[Any, Any, object]]] = {}
+        # Task collections below belong to the loop alone.
         self._tasks: set[asyncio.Task[Any]] = set()
         self._reads: set[asyncio.Task[Any]] = set()
 
@@ -151,6 +156,8 @@ class Jobs:
     ) -> bool:
         """Admit on any thread, run and own the pass on the application loop.
 
+        One named pass runs at a time; repeat coalesces requests into one
+        follow-up using the latest callback. Passes start without request IDs.
         The completion is registered before scheduling, so shutdown also drains
         work that has not started yet. Passes always enter their cleanup scopes;
         stopping cancels owned reads, not the pass or an accepted file write.
@@ -159,7 +166,7 @@ class Jobs:
             if self._stop.is_set() or self._loop is None:
                 return False
             if name in self._active:
-                if repeat and name in self._async_names:
+                if repeat:
                     self._async_again[name] = fn
                     return True
                 return False
@@ -167,7 +174,6 @@ class Jobs:
                 return False
             future: Future[None] = Future()
             self._active.add(name)
-            self._async_names.add(name)
             self._running.add(future)
             try:
                 self._loop.call_soon_threadsafe(
@@ -175,7 +181,6 @@ class Jobs:
                 )
             except BaseException:
                 self._active.remove(name)
-                self._async_names.remove(name)
                 self._running.remove(future)
                 raise
         future.add_done_callback(self._finished)
@@ -217,7 +222,6 @@ class Jobs:
                     again = self._async_again.pop(name, None)
                     if again is None or self._stop.is_set():
                         self._active.remove(name)
-                        self._async_names.remove(name)
                         released = True
                         return
                     fn = again
@@ -225,11 +229,10 @@ class Jobs:
             if not released:
                 with self._lock:
                     self._active.remove(name)
-                    self._async_names.remove(name)
                     self._async_again.pop(name, None)
 
     async def read[T](self, fn: Callable[[], Coroutine[Any, Any, T]]) -> T:
-        """Own a cancellable provider read, separately from pass completion."""
+        """Own a cancellable read or wait, separately from pass completion."""
         if album_writes.executing():
             # The reservation owns this read through its accepted completion.
             # Shutdown cancels obsolete reads, never evidence owed by a write.
@@ -330,57 +333,6 @@ class Jobs:
         for task in self._reads:
             task.cancel()
 
-    def start(
-        self,
-        name: str,
-        fn: Callable[[], object],
-        *,
-        repeat: bool = False,
-    ) -> bool:
-        """Admit at most one running and one coalesced repeat per job name.
-
-        Callers that aggregate changed albums retain them by key; the repeat
-        merely wakes their drain. Independent passes start without request IDs.
-        """
-        with self._lock:
-            if self._stop.is_set():
-                return False
-            if name in self._active:
-                if name in self._async_names:
-                    return False
-                if repeat:
-                    self._again[name] = fn
-                return repeat
-            if len(self._active) >= 24:
-                return False
-            context = self._context()
-            self._active.add(name)
-            try:
-                future = self._pool.submit(context.run, self._run, name, fn)
-            except BaseException:
-                self._active.remove(name)
-                raise
-            self._running.add(future)
-        future.add_done_callback(self._finished)
-        return True
-
-    def start_write(self, folders: Iterable[Path], fn: Callable[[], object]) -> str | None:
-        """Reserve and submit as one handoff; no queued state survives refusal."""
-        try:
-            reservation = self.writes.reserve(folders)
-        except album_writes.Busy as error:
-            return str(error)
-        accepted = False
-        try:
-            accepted = self.start_async(
-                f"album-write:{id(reservation)}", lambda: reservation.run_async(fn, self.write_io)
-            )
-            return None if accepted else "Harmonist is stopping or its job queue is full"
-        finally:
-            # Includes loop scheduling raising, before a task owns it.
-            if not accepted:
-                reservation.release()
-
     async def start_write_async(
         self, folders: Iterable[Path], fn: Callable[[], Awaitable[object]]
     ) -> str | None:
@@ -400,43 +352,19 @@ class Jobs:
             if not accepted:
                 reservation.release()
 
-    def _run(self, name: str, fn: Callable[[], object]) -> None:
-        while True:
-            try:
-                fn()
-            except Stopped:
-                pass  # Shutdown cancelled an obsolete passive read, not a failed write.
-            except Exception:
-                # Application job boundary: a defect must be visible, and must
-                # not strand admission or silently retire subsequent passes.
-                log.exception("background %s failed", name)
-            except BaseException:
-                # Release admission on process-level interruption as well;
-                # unlike an ordinary job failure, it still propagates.
-                with self._lock:
-                    self._active.remove(name)
-                raise
-            with self._lock:
-                again = self._again.pop(name, None)
-                if again is None or self._stop.is_set():
-                    self._active.remove(name)
-                    return
-                fn = again
-
     def _finished(self, future: Future[None]) -> None:
         with self._lock:
             self._running.discard(future)
         # Normal job errors are reported at the boundary above. Retrieve any
         # BaseException too, so the future never becomes an unobserved failure.
         if not future.cancelled() and (error := future.exception()) is not None:
-            log.error("background worker terminated", exc_info=error)
+            log.error("background job terminated", exc_info=error)
 
     def stop(self) -> None:
         with self._lock:
             if self._stop.is_set():
                 return
             self._stop.set()
-            self._again.clear()
             self._async_again.clear()
             self.writes.stop()
             if self._loop is not None and not self._loop.is_closed():
@@ -459,7 +387,6 @@ class Jobs:
         # request went away. Storage must outlive every worker using its bridge.
         await self.io.close()
         await self.store.close()
-        self._pool.shutdown(wait=False)
 
     async def drain(self) -> None:
         """Finish accepted jobs/writes while retaining their shared resources.

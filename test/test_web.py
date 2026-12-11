@@ -5311,30 +5311,26 @@ def test_media_leaves_a_tie_it_cannot_settle(client, cfg, monkeypatch, formats, 
     assert sc.read(d).mb_release_id is None
 
 
-def test_reconcile_with_nothing_to_do_is_silent_in_the_feed(cfg, caplog):
+def test_reconcile_with_nothing_to_do_is_silent_in_the_feed(cfg):
     """#101: reconcile runs on startup and after every sync, and used to report a
     no-op with three entries — making "nothing happened" the feed's most frequent
-    content. It stays in the server log so it's still greppable."""
-    import logging
-
+    content."""
     from harmonist import activity
-    from harmonist.web.reconcile_runner import reconcile_pending_orphans
+    from test.async_reconcile import reconcile_pending_orphans
 
     cfg.paths.music_dir.mkdir(parents=True, exist_ok=True)
     activity.clear()
 
-    with caplog.at_level(logging.INFO):
-        reconcile_pending_orphans(cfg.paths.music_dir, fetch_urls=lambda m: [], albums=[])
+    reconcile_pending_orphans(cfg.paths.music_dir, fetch_urls=lambda m: [], albums=[])
 
     assert activity.recent(10) == []
-    assert any("nothing to reconcile" in r.message for r in caplog.records)
 
 
 def test_reconcile_with_work_announces_once(cfg):
     """One start line naming the count, then the summary — not a separate
     "started" and "N to check"."""
     from harmonist import activity
-    from harmonist.web.reconcile_runner import reconcile_pending_orphans
+    from test.async_reconcile import reconcile_pending_orphans
 
     _make_album(cfg, "NeedsReconcile", mbid="rel-nr")
     activity.clear()
@@ -5352,7 +5348,7 @@ def test_reconcile_entries_link_to_their_album(cfg):
     """#75: reconcile's 'New -> ...' entries carry the album too, with the same
     'Artist — Title' column the rest of the feed uses."""
     from harmonist import activity
-    from harmonist.web.reconcile_runner import reconcile_pending_orphans
+    from test.async_reconcile import reconcile_pending_orphans
 
     d = _make_album(cfg, "Reconciled", mbid="rel-rec")
     activity.clear()
@@ -6834,7 +6830,8 @@ def test_update_check_status_says_what_holds_the_next_batch(
         assert release.wait(5)
 
     if condition == "running":
-        assert state.scan_runner.jobs.start("update-check", held)
+        jobs = state.scan_runner.jobs
+        assert jobs.start_async("update-check", lambda: jobs.io.run(held))
     status = gardener.SweepStatus(
         matched=10, due=0, next_pass=None, backing_off=condition == "backing_off"
     )
@@ -9604,7 +9601,7 @@ def test_reconcile_gives_each_album_its_own_action(cfg):
     """Per album, not per run: reconcile writes a sidecar and an activity entry
     for each, so each must be separately revertible."""
     from harmonist import activity
-    from harmonist.web.reconcile_runner import reconcile_pending_orphans
+    from test.async_reconcile import reconcile_pending_orphans
 
     _make_album(cfg, "OrphanOne", mbid="rel-one")
     _make_album(cfg, "OrphanTwo", mbid="rel-two")

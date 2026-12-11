@@ -1,16 +1,18 @@
-"""Tests for reconcile.reconcile_album."""
+"""Policy tests for reconcile.reconcile_album_async and its owned pass."""
 
 from __future__ import annotations
 
 import shutil
 from pathlib import Path
 
+import pytest
 from mutagen.mp4 import MP4
 
+from harmonist import mb_lookup, scanner
 from harmonist import sidecar as sc
 from harmonist.models import BandcampInfo, Sidecar
-from harmonist.reconcile import reconcile_album, reconcile_pending
 from harmonist.tagger import ATOM_COMMENT, ATOM_MB_ALBUM_ID
+from test.async_reconcile import reconcile_album, reconcile_pending_orphans
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 SINE_M4A = FIXTURES_DIR / "sine.m4a"
@@ -158,15 +160,15 @@ def test_reconcile_records_artist_root_url_no_mbid(tmp_path):
     assert result.tagged_at is None
 
 
-def test_recovery_failure_leaves_orphan(tmp_path):
-    """A recover_url that raises is swallowed; the album stays an Orphan."""
+def test_recovery_failure_propagates_without_adopting(tmp_path):
+    """An unexpected recovery error reaches the caller without a sidecar write."""
     album_dir = _make_album(tmp_path, comment="Visit https://myartist.bandcamp.com")
 
     def boom(_path):
-        raise RuntimeError("scrape failed")
+        raise RuntimeError("recovery failed")
 
-    result = reconcile_album(album_dir, fetch_urls=_no_urls, recover_url=boom)
-    assert result is None
+    with pytest.raises(RuntimeError, match="recovery failed"):
+        reconcile_album(album_dir, fetch_urls=_no_urls, recover_url=boom)
     assert not sc.has_sidecar(album_dir)
 
 
@@ -263,11 +265,11 @@ def test_records_artist_root_url_when_mb_has_no_url_relationships(tmp_path):
 
 
 def test_records_artist_root_url_when_mb_lookup_fails(tmp_path):
-    """MB lookup throws → fall back to the embedded artist-root URL, never abort."""
+    """An expected MB failure retains the embedded artist-root URL."""
     album_dir = _make_album(tmp_path, mbid="rel-aaa", comment="https://x.bandcamp.com")
 
     def explode(_mbid):
-        raise RuntimeError("MB down")
+        raise mb_lookup.MBError("MB down")
 
     result = reconcile_album(album_dir, fetch_urls=explode)
     assert result.store_url == "https://x.bandcamp.com"
@@ -299,7 +301,7 @@ def test_case_insensitive_bandcamp_match(tmp_path):
 
 
 def test_reconcile_pending_classifies_each_album(tmp_path):
-    a = _make_album(tmp_path / "a", mbid="rel-1", comment="https://artist.bandcamp.com")
+    _make_album(tmp_path / "a", mbid="rel-1", comment="https://artist.bandcamp.com")
     b = tmp_path / "b" / "Artist" / "Album"
     b.mkdir(parents=True)
     shutil.copy(SINE_M4A, b / "01.m4a")
@@ -311,18 +313,17 @@ def test_reconcile_pending_classifies_each_album(tmp_path):
     shutil.copy(SINE_M4A, c / "01.m4a")  # untagged
 
     fetch = _bandcamp_urls("https://artist.bandcamp.com/album/y")
-    stats = reconcile_pending([a, b, c], fetch_urls=fetch)
-    assert stats == {
-        "reconciled_bandcamp": 1,
-        "reconciled_manual": 1,
-        "skipped": 1,
-        "errors": 0,
-    }
+    stats = reconcile_pending_orphans(tmp_path, fetch_urls=fetch)
+    assert stats["reconciled_bandcamp"] == 1
+    assert stats["reconciled_manual"] == 1
+    assert stats["skipped"] == 1
+    assert stats["errors"] == 0
 
 
 def test_reconcile_pending_counts_errors(tmp_path):
-    """A dir that makes reconcile_album raise (here: it doesn't exist, so
-    iterdir fails) is counted as an error, not a crash."""
-    missing = tmp_path / "does-not-exist"
-    stats = reconcile_pending([missing], fetch_urls=_no_urls)
+    """An album disappearing after the scan is counted as an error, not a crash."""
+    missing = _make_album(tmp_path, mbid="rel-1")
+    snapshot = scanner.scan(tmp_path)
+    shutil.rmtree(missing)
+    stats = reconcile_pending_orphans(tmp_path, fetch_urls=_no_urls, albums=snapshot)
     assert stats["errors"] == 1

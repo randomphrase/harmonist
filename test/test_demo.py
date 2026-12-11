@@ -392,7 +392,7 @@ def test_demo_reset_waits_for_the_owned_update_check(demo_client):
         entered.set()
         assert release.wait(5)
 
-    assert jobs.start("update-check", held)
+    assert jobs.start_async("update-check", lambda: jobs.io.run(held))
     try:
         assert entered.wait(5)
         response = demo_client.post("/demo/reset")

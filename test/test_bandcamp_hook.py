@@ -843,7 +843,8 @@ def test_shutdown_finishes_purchase_and_preserves_checkpoint_for_the_next(tmp_pa
         s._save_collection_checkpoint()
 
     async def run():
-        assert jobs.start("sync", sync)
+        jobs.attach_loop()
+        assert jobs.start_async("sync", lambda: jobs.io.run(sync))
         await asyncio.wait_for(jobs.wait_idle(), 5)
         await jobs.close()
 

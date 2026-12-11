@@ -1,5 +1,7 @@
 # Development with a devcontainer and Emacs
 
+For application execution conventions, see [Async execution and ownership](async.md).
+
 The workspace provides Python 3.15, uv, Node 26 with npm, Git, Make, zsh, and Oh My Zsh.
 It is defined by `.devcontainer/devcontainer.json`, so the
 [Dev Container CLI](https://github.com/devcontainers/cli) and VS Code build and

@@ -23,10 +23,8 @@ from harmonist.config import (
 )
 from harmonist.tagger import ATOM_COMMENT, ATOM_MB_ALBUM_ID
 from harmonist.web.main import create_app
-from harmonist.web.reconcile_runner import (
-    ReconcileRunner,
-    reconcile_pending_orphans,
-)
+from harmonist.web.reconcile_runner import ReconcileRunner
+from test.async_reconcile import reconcile_pending_orphans
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 SINE_M4A = FIXTURES_DIR / "sine.m4a"
@@ -178,7 +176,6 @@ def test_reconcile_pending_skips_exempt_paths(tmp_path):
     stats = reconcile_pending_orphans(
         music,
         fetch_urls=lambda mbid: ["https://x.bandcamp.com/album/y"],
-        rate_limit_seconds=0,
         exempt_paths={exempt_orphan},
     )
     # Exempt one untouched, normal one reconciled
@@ -203,14 +200,13 @@ def test_reconcile_pending_walks_only_orphans(tmp_path):
     stats = reconcile_pending_orphans(
         music,
         fetch_urls=lambda mbid: ["https://x.bandcamp.com/album/y"] if mbid == "rel-1" else [],
-        rate_limit_seconds=0,  # fast tests
         status_updater=lambda **kw: seen.append(kw),
     )
     # The orphan-with-MBID got a sidecar with bandcamp store_url
     loaded = sc.read(orphan_with_mbid)
     assert loaded is not None
     assert loaded.store_url == "https://x.bandcamp.com/album/y"
-    # The orphan without MBID had no sidecar written (reconcile_album returns None)
+    # Without an MBID or purchase evidence, reconciliation writes no sidecar.
     assert not sc.has_sidecar(orphan_without_mbid)
     # Held wasn't touched
     assert sc.read(held).store_url is None
@@ -236,7 +232,6 @@ def test_reconcile_records_transitions_to_activity(tmp_path):
     reconcile_pending_orphans(
         music,
         fetch_urls=lambda mbid: ["https://x.bandcamp.com/album/y"] if mbid == "rel-bc" else [],
-        rate_limit_seconds=0,
     )
     msgs = [e.message for e in activity.recent(20)]
     assert any("Reconcile started" in m for m in msgs)
@@ -260,9 +255,7 @@ def test_reconcile_reuses_snapshot_without_rescanning(tmp_path, monkeypatch):
         raise AssertionError("reconcile must not re-scan when given a snapshot")
 
     monkeypatch.setattr(scanner, "scan", _boom)
-    stats = reconcile_pending_orphans(
-        music, fetch_urls=lambda m: [], albums=snapshot, rate_limit_seconds=0
-    )
+    stats = reconcile_pending_orphans(music, fetch_urls=lambda m: [], albums=snapshot)
     assert stats["reconciled_manual"] == 1  # reconciled from the snapshot, no scan
 
 
@@ -288,7 +281,6 @@ def test_reconcile_reports_live_inbox_library_counts(tmp_path):
     reconcile_pending_orphans(
         music,
         fetch_urls=lambda mbid: ["https://x.bandcamp.com/album/y"] if mbid == "rel-bc" else [],
-        rate_limit_seconds=0,
         status_updater=lambda **kw: seen.append(kw),
     )
     final: dict[str, int] = {}

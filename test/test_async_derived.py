@@ -16,6 +16,7 @@ import pytest
 
 from harmonist import activity_store, album_writes, artwork_updates, background, derived, scanner
 from test import test_web
+from test.helpers import start_file_write
 from test.test_artwork_routing import MBID, _album
 from test.test_async_shutdown import checkpoint
 
@@ -185,7 +186,7 @@ def test_accepted_writer_can_load_cold_provenance_after_stop(tmp_path, monkeypat
             # A request that could not read provenance must not lend that
             # degraded answer to the accepted write it schedules.
             with derived.using({}):
-                assert jobs.start_write([tmp_path / "Album"], write) is None
+                assert await start_file_write(jobs, [tmp_path / "Album"], write) is None
                 await asyncio.wait_for(entered.wait(), 5)
                 jobs.stop()
                 closing = asyncio.create_task(jobs.close())

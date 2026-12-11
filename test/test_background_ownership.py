@@ -24,7 +24,7 @@ from test.test_gardener import _release, _store, _tagged
 from test.test_web import cfg  # noqa: F401 (fixture)
 
 
-def test_lifespan_keeps_musicbrainz_alive_until_accepted_sync_job_finishes(cfg, monkeypatch):  # noqa: F811
+def test_lifespan_keeps_musicbrainz_alive_until_accepted_worker_finishes(cfg, monkeypatch):  # noqa: F811
     cfg.paths.music_dir.mkdir(parents=True)
     cfg.paths.config_dir.mkdir(parents=True)
     app = web_main.create_app(cfg)
@@ -56,8 +56,11 @@ def test_lifespan_keeps_musicbrainz_alive_until_accepted_sync_job_finishes(cfg, 
         lifespan = app.router.lifespan_context(app)
         await lifespan.__aenter__()
         sdk = app.state.musicbrainz._sdk
-        assert runner.jobs.start(
-            "accepted", lambda: finished.append(mb_lookup.fetch_release("old")["id"])
+        assert runner.jobs.start_async(
+            "accepted",
+            lambda: runner.jobs.io.run(
+                lambda: finished.append(mb_lookup.fetch_release("old")["id"])
+            ),
         )
         await asyncio.wait_for(entered.wait(), 5)
         closing = asyncio.create_task(lifespan.__aexit__(None, None, None))
@@ -106,7 +109,7 @@ def test_a_failed_watcher_does_not_prevent_shutdown_draining_jobs(cfg, monkeypat
         await lifespan.__aenter__()
         await asyncio.wait_for(runner._task, 5)
         monkeypatch.setattr(runner.jobs, "wait_idle", drain)
-        assert runner.jobs.start("accepted-write", accepted)
+        assert runner.jobs.start_async("accepted-write", lambda: runner.jobs.io.run(accepted))
         await asyncio.wait_for(entered.wait(), 5)
         try:
             result = await asyncio.gather(
@@ -125,6 +128,7 @@ def test_a_failed_watcher_does_not_prevent_shutdown_draining_jobs(cfg, monkeypat
 def test_shutdown_drains_an_accepted_album_and_refuses_the_next(monkeypatch):
     async def run():
         jobs = background.Jobs(workers=1)
+        jobs.attach_loop()
         loop = asyncio.get_running_loop()
         entered, draining = asyncio.Event(), asyncio.Event()
         release = threading.Event()
@@ -137,19 +141,22 @@ def test_shutdown_drains_an_accepted_album_and_refuses_the_next(monkeypatch):
 
         monkeypatch.setattr(jobs, "wait_idle", wait)
 
-        def pass_():
-            for album in background.items(["accepted", "queued"]):
-                loop.call_soon_threadsafe(entered.set)
-                assert release.wait(5)
-                completed.append(album)
+        def write(album):
+            loop.call_soon_threadsafe(entered.set)
+            assert release.wait(5)
+            completed.append(album)
 
-        assert jobs.start("apply", pass_)
+        async def pass_():
+            for album in background.items(["accepted", "queued"]):
+                await jobs.io.run(partial(write, album))
+
+        assert jobs.start_async("apply", pass_)
         await asyncio.wait_for(entered.wait(), 5)
         closing = asyncio.create_task(jobs.close())
         try:
             await asyncio.wait_for(draining.wait(), 5)
             assert not closing.done()
-            assert not jobs.start("another", lambda: completed.append("unwanted"))
+            assert not jobs.start_async("another", pass_)
         finally:
             release.set()
             await asyncio.wait_for(closing, 5)
@@ -158,46 +165,19 @@ def test_shutdown_drains_an_accepted_album_and_refuses_the_next(monkeypatch):
     asyncio.run(run())
 
 
-def test_repeated_requests_coalesce_without_allocating_more_workers():
-    async def run():
-        jobs = background.Jobs(workers=1)
-        loop = asyncio.get_running_loop()
-        entered = asyncio.Event()
-        release = threading.Event()
-        completed: list[str | int] = []
-
-        def first():
-            loop.call_soon_threadsafe(entered.set)
-            assert release.wait(5)
-            completed.append("first")
-
-        assert jobs.start("recheck", first)
-        await asyncio.wait_for(entered.wait(), 5)
-        try:
-            for i in range(20):
-                assert jobs.start("recheck", partial(completed.append, i), repeat=True)
-            assert not jobs.start("recheck", lambda: completed.append("duplicate"))
-        finally:
-            release.set()
-            await asyncio.wait_for(jobs.wait_idle(), 5)
-            await jobs.close()
-        assert completed == ["first", 19]
-
-    asyncio.run(run())
-
-
 def test_independent_jobs_keep_separate_per_album_action_scopes():
     async def run():
         jobs = background.Jobs(workers=1)
+        jobs.attach_loop()
         actions = []
 
-        def pass_():
+        async def pass_():
             for _ in background.items(range(2)):
                 with activity_store.action() as action:
                     actions.append(action)
 
         with activity_store.action() as request:
-            assert jobs.start("apply", pass_)
+            assert jobs.start_async("apply", pass_)
         await asyncio.wait_for(jobs.wait_idle(), 5)
         await jobs.close()
         assert len(set(actions)) == 2
@@ -270,7 +250,7 @@ def test_lifespan_drains_tag_history_audit_and_inventory(cfg, monkeypatch, cance
             await asyncio.wait_for(stopping.wait(), 5)
             await asyncio.wait_for(draining.wait(), 5)
             assert not closing.done(), "shutdown abandoned the accepted history write"
-            assert not runner.jobs.start("late-write", lambda: None)
+            assert not runner.jobs.start_async("late-write", runner.jobs.wait_idle)
             if cancel_waiter:
                 closing.cancel()
                 with pytest.raises(asyncio.CancelledError):
