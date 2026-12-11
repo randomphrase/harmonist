@@ -6,6 +6,8 @@ versions follow [semantic versioning](https://semver.org).
 
 ## [Unreleased]
 
+## [1.36.1] - 2026-12-11
+
 ### Fixed
 
 - **Going back to 1.35.0 after upgrading keeps your history**, which 1.36.0 made
