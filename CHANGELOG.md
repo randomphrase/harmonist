@@ -6,78 +6,65 @@ versions follow [semantic versioning](https://semver.org).
 
 ## [Unreleased]
 
+## [1.36.0] - 2026-12-11
+
 ### Added
 
-- **Identifying an artist fills in their picture**, from fanart.tv or Commons,
-  where the folder has none; a fanart.tv key in Settings is optional (#1020, #1038).
+- **Identifying an artist fills in their picture** from fanart.tv or Wikimedia
+  Commons, where the folder has none; your own fanart.tv key is optional, in
+  Settings (#1020, #1038).
 - **An artist's page shows what MusicBrainz now says that its NFO doesn't**,
-  ranked like an album's update, with **Apply updates**; the Artists page can
-  filter by it. An artist page last read over an hour ago reads MusicBrainz
-  again once it's open, as an album page does (#1054).
-- **The background update check covers identified artist NFOs too**, a few
-  with the albums every ten minutes, and a newly found artist update is added
-  to Activity Log, as an album's is, whether the check, the artist's page or
-  its ↻ found it (#1072).
-- **An artist update includes a biography**: one from Wikipedia for an NFO
-  without one, or, once MusicBrainz links the artist to another Wikidata item,
-  that item's article in place of the biography Harmonist wrote, which is
-  never applied without you (#1074).
-- **Artist updates wait in the Inbox** at the levels it takes for tag updates,
-  where they can be ticked and applied together, and **Ignore until MusicBrainz
-  changes** on an artist's page takes one out of the Inbox and the Artists
-  page's filter (#1078).
+  with **Apply updates** (#1054).
+- **The background update check covers identified artists too** (#1072).
+- **Artist updates wait in the Inbox**, at the levels set for tag updates, and
+  can be ignored as an album's can (#1078).
+- **An artist update can fill in a missing biography from Wikipedia**, or
+  replace Harmonist's own when MusicBrainz links a different one (#1074).
 
 ### Changed
 
-- Interactive searches, reconciliation and album updates leave file workers available while waiting for remote services or stored history; Reconcile from tags now finishes in the background (#1166, #1167, #1168).
-- Background reporting and scan discovery leave file-worker capacity available while history storage is busy (#1151).
-- Library scans and unrelated album writes stay responsive while artwork checks or downloads wait on the Cover Art Archive (#1148).
-- **Every difference from MusicBrainz has an arrow**: a changed value's line
-  ends in one turning down to MusicBrainz's value below it, and a value a
-  re-tag would remove points at an empty outline, as in "Demo Records → ▭",
-  instead of saying "removed" (#1124).
-- Pages asking for the same cached release or artwork listing share an outstanding provider request (#1116).
-- Existing “Ignore until MusicBrainz changes” bookmarks may lapse on the first MusicBrainz refresh after upgrading, making ignored tag updates reappear once (#26). An ignored artist update made before its artist's first refresh after upgrading may likewise reappear once (#1078).
-- Release images use a committed Python dependency lockfile, including a pinned native async MusicBrainz client (#26).
-- Checking one album for tag updates no longer waits for another album's assessment to finish (#1050).
-- Album-page Apply, artwork changes and Undo finish in the background with progress, while unrelated albums remain writable during bulk updates (#1051).
-- **Confirming a review closes it straight away**: the album is written in the background, its card covered until it is done, with progress and the result in the status bar and Activity (#1053).
-- Background jobs finish accepted album writes, history and library refreshes during graceful shutdown (#1048).
-- Artist Identify and Refresh give lookups 30 seconds, preserve completed optional results, and finish accepted writes and their history during graceful shutdown (#1040).
-- **A track's work has a column in the track list** when the other tags leave
-  one free, and is otherwise listed with its credits (#1035).
-- **A track's credits have a column of their own** in the track list rather
-  than lines under the track, headed by the tag when the album has only one
-  kind, such as Composer (#1101).
-- **A value your files don't have is shown after an empty outline**, as in
-  "▭ → Demo Records", and the track list shows an added or removed tag on the
-  track's own row, as its credits are, keeping the line under a track for
-  changed values (#1103).
-- **An album page's Apply updates writes the update it showed**, without asking
-  MusicBrainz again; if the release has changed since, nothing is written and
-  the page shows the new update (#1060).
+- **Harmonist's internals have moved to asyncio**, so pages stay responsive
+  while it waits on MusicBrainz, the Cover Art Archive, its database or a slow
+  disk, and a graceful shutdown finishes writes already under way (#1091).
+- **A review closes as soon as it's confirmed, and the album is written in the
+  background**, as **Apply updates**, artwork changes, Undo and **Reconcile from
+  tags** now are, with progress in the status bar (#1051, #1053, #1167).
+- **Apply updates on an album's page writes the update it showed**, without
+  asking MusicBrainz again (#1060).
+- **Every difference from MusicBrainz has an arrow**, with an empty outline for
+  a missing value: "▭ → Demo Records" is added, "Demo Records → ▭" removed
+  (#1103, #1124).
+- **A track's work and credits have columns of their own** in the track list,
+  rather than lines under the track (#1035, #1101).
+- **An update you've ignored may reappear once** after upgrading (#26).
 
 ### Fixed
 
-- Old artist links follow the current identity when identification or Undo finishes while the page is opening (#1162).
-- Old album links distinguish an unavailable history store or multiple local copies from an album missing from the library (#1142).
-- Album History and Undo report unavailable change details instead of treating a failed database read as no recorded changes (#1140).
-- Activity refreshes again after a temporary database read failure or a demo database reset (#1138).
-- “Ignore until MusicBrainz changes” now reports database failures and restores the checkbox instead of claiming the change was saved (#1130).
-- Slow history storage no longer stalls unrelated requests during background scans or error reporting, and saving Bandcamp cookies stays responsive (#1113).
-- Settings reports unavailable update-check status when its history cannot be read, and retries automatically (#1109).
-- The track list marks a tag that a re-tag would remove from a track, which it showed as if it matched (#1103).
-- A MusicBrainz value that wraps takes its hexagon onto the next line with its last word, rather than leaving the hexagon on a line of its own (#1120).
-- The track list keeps a track's MusicBrainz line directly under the title it restates when a cell beside the title runs to more lines (#1120).
-- Automatic and bulk album Apply stop without writing when ignored updates cannot be read, and report the failure in Activity (#1104).
-- Background artwork checks no longer announce updates judged against albums or settings that changed during the check (#1089).
-- Album pages no longer unexpectedly reload or report an external change after their own artwork preference changes (#1069).
-- An album page whose track list shows nothing wrong now says what its Structural update is, instead of an Ignore box with nothing above it (#1057).
-- A disc of both audio and video, with its videos ripped, is no longer flagged as a Structural update (#1056).
-- An action that gets no answer, such as a reverse proxy timing out on a long confirm, now says so in the status bar instead of showing nothing (#1052).
-- Tag-update assessments overtaken by a scan, setting or MusicBrainz change are rechecked from cache without replacing newer library readings (#1048).
-- The Library and Artists pages no longer flicker while Harmonist checks for tag updates after a start: a background refresh updates only what changed instead of redrawing every cover, and the Library search box keeps its focus (#1081).
-- Background scan discoveries keep their own Activity and audit grouping instead of appearing beneath the action that triggered the scan (#1044).
+- **Automatic and bulk Apply stop when the updates you've ignored can't be
+  read**, rather than writing them (#1104).
+- **A failure to read or save Harmonist's history is reported**, in Settings, an
+  album's History and Undo, old album links and **Ignore until MusicBrainz
+  changes**, rather than shown as an empty or successful result (#1109, #1130,
+  #1140, #1142).
+- **Activity refreshes again after a temporary database failure** (#1138).
+- **An old link to a release you now have several copies of says so**, rather
+  than that the album is missing (#1142).
+- **An action that gets no answer says so in the status bar**, such as when a
+  reverse proxy times out (#1052).
+- **The Library and Artists pages no longer flicker** while Harmonist checks for
+  updates after a start (#1081).
+- **A disc of both audio and video, with its videos ripped, is no longer flagged
+  as a Structural update** (#1056).
+- **An album page says what its Structural update is** when its track list shows
+  nothing wrong (#1057).
+- **The track list marks a tag that a re-tag would remove**, which it showed as a
+  match (#1103).
+- **A wrapped value in the track list keeps its hexagon and its MusicBrainz line
+  beside it** (#1120).
+- **Changing an album's artwork preference no longer reloads its page** or
+  reports an outside change (#1069).
+- **Albums found by a background scan have their own Activity entries**, rather
+  than appearing under the action that started the scan (#1044).
 
 ## [1.35.0] - 2026-11-24
 
