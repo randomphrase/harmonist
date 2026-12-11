@@ -167,6 +167,7 @@ def test_flagship_new_to_done_via_reconcile_and_confirm(demo_client, tmp_path):
     # Reconcile: writes a sidecar derived from MBID tag + ©cmt
     r = demo_client.post(f"/reconcile/{new_album.id}")
     assert r.status_code == 200, r.text
+    finish_writes(demo_client.app)
 
     after_reconcile = _album_by_title(music_dir, "A Most Excellent Journey")
     # Reconcile writes a sidecar with store_url + mb_release_id set (from
