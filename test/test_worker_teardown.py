@@ -54,3 +54,51 @@ def test_background_request(running_worker):
 """)
     result = pytester.runpytest_subprocess("-q")
     result.assert_outcomes(passed=1)
+
+
+def test_jobs_that_never_drain_fail_their_test_instead_of_hanging(pytester):
+    """Six CI runs stalled here, one of them to GitHub's six-hour limit.
+
+    A test let its event loop close under a running database call. aiosqlite's
+    thread dies reporting to a closed loop, so closing that connection later
+    waits for an answer nobody will send, and absorbs its cancellation too.
+    """
+    hook = conftest.pytest_runtest_teardown
+    pytester.makeconftest(
+        "import asyncio\nimport threading\nimport time\nimport pytest\n"
+        "from concurrent.futures import Future, wait\n"
+        "from datetime import timedelta\n"
+        "_job_owners = []\n_DRAIN_LIMIT = timedelta(milliseconds=200)\n"
+        "@pytest.fixture\ndef owners():\n    return _job_owners\n" + inspect.getsource(hook)
+    )
+    pytester.makepyfile("""
+import asyncio
+import pytest
+
+released = []
+
+class Stranded:
+    def stop(self):
+        pass
+
+    async def close(self):
+        while True:
+            try:
+                await asyncio.get_running_loop().create_future()
+            except asyncio.CancelledError:
+                pass
+
+@pytest.fixture
+def resource():
+    yield
+    released.append(True)
+
+def test_strands_its_jobs(owners, resource):
+    owners.append(Stranded())
+
+def test_next_on_the_same_worker():
+    assert released == [True], "the stuck drain kept fixtures from being released"
+""")
+    result = pytester.runpytest_subprocess("-q", timeout=40)
+    result.assert_outcomes(passed=2, errors=1)
+    result.stdout.fnmatch_lines(["*Background jobs did not drain*"])

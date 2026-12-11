@@ -23,6 +23,9 @@ def _album(root: Path, name: str) -> Path:
 
 
 async def _await_scan(runner: ScanRunner) -> None:
+    """Await the scan itself, not the first row or album it publishes: more
+    database work follows those, and a loop closed under it strands the runner's
+    storage (see `pytest_runtest_teardown`)."""
     task = runner._task
     assert task is not None
     await asyncio.wait_for(task, timeout=5)
@@ -432,7 +435,7 @@ def test_a_discovered_album_reaches_its_own_history_page(tmp_path):
 
     async def go() -> None:
         runner.attach_loop()
-        await _wait(lambda: len(_discovery_rows()) == 1)
+        await _await_scan(runner)
 
     asyncio.run(go())
 
@@ -457,7 +460,7 @@ def test_the_discovery_entry_carries_its_albums_as_what_changed(tmp_path):
 
     async def go() -> None:
         runner.attach_loop()
-        await _wait(lambda: len(_discovery_rows()) == 2)
+        await _await_scan(runner)
 
     asyncio.run(go())
 
@@ -589,7 +592,7 @@ def test_a_lone_discovered_album_is_named_in_the_feed(tmp_path):
 
     async def go() -> None:
         runner.attach_loop()
-        await _wait(lambda: len(_discovery_rows()) == 1)
+        await _await_scan(runner)
 
     asyncio.run(go())
 

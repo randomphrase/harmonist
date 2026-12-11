@@ -6,8 +6,9 @@ import asyncio
 import shutil
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, wait
 from contextlib import ExitStack
+from datetime import timedelta
 from functools import partial
 from pathlib import Path
 
@@ -27,6 +28,9 @@ from harmonist import (
 from harmonist.background import Jobs
 
 _job_owners: list[Jobs] = []
+# Long enough for a loaded CI runner to finish accepted work; a drain takes
+# milliseconds when nothing is wrong.
+_DRAIN_LIMIT = timedelta(seconds=15)
 
 
 @pytest.fixture(autouse=True)
@@ -343,20 +347,36 @@ def pytest_runtest_teardown(item, nextitem):
     be recording history when the next test replaces SQLite. A fixture cannot
     guarantee this ordering against every module's fixtures; the outer teardown
     hook can. Re-snapshot because a worker can start another worker as it ends.
-    """
 
-    async def drain():
+    A test must let accepted work finish before its event loop closes. Work cut
+    off by that can leave an owner nothing can drain, so the wait is bounded by
+    abandoning the drain: asyncio.run and an executor's exit both wait for tasks
+    that ignore cancellation, and stalled CI for hours.
+    """
+    drained: Future[None] | None = None
+    if _job_owners:
         owners = list(_job_owners)
         _job_owners.clear()
-        for owner in owners:
-            owner.stop()
-        await asyncio.wait_for(asyncio.gather(*(owner.close() for owner in owners)), 10)
+        drained = Future()
 
-    if _job_owners:
+        async def drain():
+            for owner in owners:
+                owner.stop()
+            await asyncio.gather(*(owner.close() for owner in owners))
+
+        def run():
+            try:
+                asyncio.run(drain())
+            except BaseException as error:
+                drained.set_exception(error)
+            else:
+                drained.set_result(None)
+
         # Playwright's sync API keeps a loop running on this thread. Drain on
         # a separate thread so the same teardown also works for browser tests.
-        with ThreadPoolExecutor(max_workers=1) as executor:
-            executor.submit(asyncio.run, drain()).result(timeout=15)
+        threading.Thread(target=run, name="drain-jobs", daemon=True).start()
+        wait([drained], timeout=_DRAIN_LIMIT.total_seconds())
+    stranded = drained is not None and not drained.done()
     # These are one-shot workers. Scan executor threads are long-lived and
     # must not be joined here merely because their name starts with harmonist.
     worker_names = {
@@ -381,6 +401,13 @@ def pytest_runtest_teardown(item, nextitem):
     # Always let pytest release fixtures, including when a stuck worker is
     # reported. A timeout must fail the test rather than silently leak work.
     result = yield
+    if stranded:
+        pytest.fail(
+            f"Background jobs did not drain within {_DRAIN_LIMIT.total_seconds():g}s. "
+            "Did the test's event loop close while they were still working?"
+        )
+    if drained is not None:
+        drained.result()
     if pending:
         pytest.fail("Background workers did not stop: " + ", ".join(t.name for t in pending))
     return result

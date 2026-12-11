@@ -58,6 +58,9 @@ jobs:
   # Lint + type-check + tests, mirroring `make check`, across supported Pythons.
   check:
     runs-on: ubuntu-latest
+    # Normally 3-5 minutes. A stalled suite otherwise holds the runner for
+    # GitHub's six hours; ending the job keeps its log, stack dump included.
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
