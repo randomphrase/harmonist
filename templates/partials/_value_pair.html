@@ -102,13 +102,13 @@
    composers — beside rows that each said "▭ → value". After the value, like
    the hexagon, so neither line gains a prefix; and on it with nothing
    between, not even a newline, so it goes down with the last word (see
-   `.tag-pair__turn`).
+   `_turn`, which every other file's line over MusicBrainz's draws too).
 
    An id row lands here too, and this is the layout it wants (#298): the old name
    over the new one, or a raw MBID over a name when MusicBrainz has moved the
    entity out from under it. #}
 <span class="tag-pair">
-    <span>{% with runs = runs, value = value, entity = entity, credit = credit %}{% include 'partials/_field_value.html' %}{% endwith %}<span class="tag-pair__turn" role="img" aria-label="becomes"></span></span>
+    <span>{% with runs = runs, value = value, entity = entity, credit = credit %}{% include 'partials/_field_value.html' %}{% endwith %}{% include 'partials/_turn.html' %}</span>
     {% with value = mb, runs = mb_runs, entity = entity, credit = credit, why = why %}
     {% include 'partials/_mb_value.html' %}
     {% endwith %}

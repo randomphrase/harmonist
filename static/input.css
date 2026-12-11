@@ -708,6 +708,12 @@ button.library-update-option:focus-visible { background: var(--color-surface); c
    Artist info's own biography does. Only inside the value: a break before it
    would push it below the text it replaces. */
 .artist-update__prose .tag-fields__mb { white-space: pre-line; }
+/* The first lines of a biography an update replaces, and the turn down to
+   the text that replaces it (#1124): beside the clamp, at the foot of its
+   last line, since in it the turn would be clipped with the rest of the
+   text. Both are a line high at the foot, so the turn sits where it would
+   after the last word shown. */
+.artist-update__replaced { display: flex; align-items: flex-end; }
 /* And on an Inbox card's whole update (#1078), drawn through History's rows. */
 .artist-update__whole .tag-changes__after { white-space: pre-line; }
 /* A long biography shows its first lines until Show all (#1025). The toggle is

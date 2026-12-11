@@ -123,11 +123,14 @@
 
                        The cells must stay whitespace-free: an empty slot is
                        styled by `:not(:empty)`, and a stray newline inside the
-                       span would give it a "·" separating nothing. #}
+                       span would give it a "·" separating nothing.
+
+                       A slot that changed ends in the turn down to its
+                       counterpart (#1124), as a track's cell does. #}
                     {% set h = group.heading %}
                     <span class="disc-head">
                         {%- for s in h.slots -%}
-                        <span class="disc-head__cell{{ ' disc-head__meta' if s.meta }}">{{ s.disk or '' }}</span>
+                        <span class="disc-head__cell{{ ' disc-head__meta' if s.meta }}">{{ s.disk or '' }}{% if s.disk and s.mb %}{% include 'partials/_turn.html' %}{% endif %}</span>
                         {%- endfor -%}
                         {%- if h.differs -%}
                         {%- for s in h.slots -%}
@@ -348,8 +351,14 @@
                         An advisory difference passes NO runs (#550). Marking
                         "3:12" against "3:00" character by character emphasises
                         two digits, which says a length is a typo — when what it
-                        actually says is that this is a different master. -#}
-                    {%- with runs = none if f.advisory else f.disk_runs, value = f.disk, entity = f.entity, credit = f.credit %}{% include 'partials/_field_value.html' %}{% endwith -%}
+                        actually says is that this is a different master.
+
+                        A value the MusicBrainz line restates ends in the turn
+                        down to it (#1124), as a stacked pair's first line does:
+                        the two readings of one change, a row apart. Inside the
+                        title's span, so it hides with the title when filenames
+                        are shown. -#}
+                    {%- with runs = none if f.advisory else f.disk_runs, value = f.disk, entity = f.entity, credit = f.credit %}{% include 'partials/_field_value.html' %}{% endwith %}{% if t.on_mb_line(f) %}{% include 'partials/_turn.html' %}{% endif -%}
                     {%- endif -%}
                     {%- if col.label == 'Title' and t.file_name -%}
                     </span><span class="track-filename" title="{{ t.file_name }}">{{ t.file_name }}</span>

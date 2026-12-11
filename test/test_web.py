@@ -7859,7 +7859,7 @@ def test_a_disc_subtitle_change_is_drawn_on_the_disc_heading(client, cfg, monkey
     # The heading is a comparison: what the files say, then what MusicBrainz
     # says, in the slot that changed.
     assert '<span class="disc-head">' in body
-    assert '<span class="disc-head__cell">Disc 2</span>' in body
+    assert '<span class="disc-head__cell">Disc 2<span class="tag-pair__turn"' in body
     assert re.search(
         r'<span class="disc-head__cell disc-head__mb">\s*<span class="tag-fields__mb">Disc 2 — Live Angle',
         body,
@@ -8034,6 +8034,45 @@ def test_a_changed_credit_ends_the_files_line_in_a_turn_to_musicbrainzs(client):
     assert files_line.get_text() == "Close up Over", "no space for a line to break at"
     assert "tag-fields__mb" in mb_line.get_attribute_list("class")
     assert "Ken Downie" in mb_line.get_text()
+
+
+def test_a_changed_cell_ends_in_a_turn_to_the_musicbrainz_line_under_it(client):
+    """#1124, reopened. Philip Glass's *Orange Mountain Music Sampler*: every
+    title differs, the file's on the track's row and MusicBrainz's on the line
+    under it, with nothing between them, while a changed credit beside it ended
+    its file's line in the turn. A cell the line restates ends in the same
+    turn, inside the title so it hides with it when filenames are shown, and an
+    identifier's inside its cell so it hides with the column (#319). An
+    addition, told whole in its cell, has its own arrow; the line has none."""
+    from harmonist.compare import tracklist
+    from test.test_compare import _file, _mb_track
+
+    tl = tracklist(
+        [
+            _file(1, "Candyman: Music Box", isrcs=["USAAA0000001"]),
+            _file(2, "Help Me"),
+        ],
+        [
+            _mb_track(1, "Music Box (from Candyman)", isrcs=["USAAA0000002"]),
+            _mb_track(2, "Help Me", isrcs=["USAAA0000003"]),
+        ],
+    )
+    labels = [c.label for c in tl.columns]
+    changed, added = _track_table(client, tl).select("tbody.track-diff__track")
+    row, line = changed.find_all("tr", recursive=False)
+    cells = dict(zip(labels, row.find_all("td", recursive=False), strict=True))
+
+    title = cells["Title"].select_one(".track-title")
+    turn = title.select_one(".tag-pair__turn")
+    assert turn is not None, "the file's title says where it goes"
+    assert title.find_all(recursive=False)[-1] is turn, "after the value, as the hexagon is"
+    assert turn["aria-label"] == "becomes"
+    assert title.get_text() == "Candyman: Music Box", "no space for a line to break at"
+    assert cells["ISRC"].select_one(".tag-pair__turn"), "an identifier's own"
+    assert not line.select(".tag-pair__turn"), "the line is what it points at"
+    (only,) = added.find_all("tr", recursive=False)
+    assert not only.select(".tag-pair__turn"), "an addition says it with its own arrow"
+    assert only.select_one(".tag-added .tag-fields__arrow")
 
 
 def test_a_credits_column_of_one_tag_names_it_once_in_the_heading(client):
@@ -8325,6 +8364,39 @@ def test_every_changed_slot_of_a_disc_heading_carries_its_own_hexagon(client):
     heading = BeautifulSoup(html, "html.parser").select("th.track-diff__disc-head")[1]
 
     assert _marked(heading.select(".disc-head__mb")) == [("Disc 2 — Live Angle", 1), ("CD", 1)]
+
+
+def test_a_changed_slot_of_a_disc_heading_ends_in_a_turn_to_musicbrainzs(client):
+    """#1124, reopened, on the disc heading: its MusicBrainz line lines up
+    under the slots that changed as a track's does under its cells, and a
+    changed slot ends in the turn a changed cell does. A slot that agrees has
+    nothing under it to point at."""
+    from bs4 import BeautifulSoup
+
+    from harmonist.compare import Medium
+    from test.test_compare import _two_discs
+
+    tl = _two_discs(
+        files={2: {"media": "Digital Media"}},
+        media=[Medium(1, None, "CD"), Medium(2, "Live Angle", "CD")],
+        mb={2: {"disc_subtitle": "Live Angle"}},
+    )
+    html = client.app.state.templates.env.get_template("partials/_track_list.html").render(
+        tracklist=tl, mb_names={}, mb_credits={}, album={"id": "a1"}
+    )
+    heading = BeautifulSoup(html, "html.parser").select("th.track-diff__disc-head")[1]
+    slots = heading.select(".disc-head__cell:not(.disc-head__mb)")
+
+    def turned(slot: Any) -> bool:
+        turn = slot.select_one(".tag-pair__turn")
+        return turn is not None and slot.find_all(recursive=False)[-1] is turn
+
+    assert [(s.get_text(), turned(s)) for s in slots] == [
+        ("Disc 2", True),
+        ("Digital Media", True),
+        ("1 track", False),
+    ]
+    assert not heading.select(".disc-head__mb .tag-pair__turn")
 
 
 def test_forget_sits_at_the_far_end_of_the_actions_row(client, cfg):

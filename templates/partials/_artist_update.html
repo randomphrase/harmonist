@@ -57,8 +57,12 @@
         {% if change.is_filled %}
         <dd class="artist-update__prose">
             <span class="tag-pair">
-                {% if change.replacement %}<span class="line-clamp-3">{{ biography_text(change.before) }}</span>
-                {% else %}{% with absent = "Not in the NFO" %}{% include 'partials/_absent_value.html' %}{% endwith %}{% endif %}
+                {# The first line ends in the turn down to the text below it,
+                   as a changed tag's does (#1124). A replaced text's is
+                   beside its clamp, not in it, or it would go with the lines
+                   the clamp hides (`.artist-update__replaced`). #}
+                {% if change.replacement %}<span class="artist-update__replaced"><span class="line-clamp-3">{{ biography_text(change.before) }}</span>{% include 'partials/_turn.html' %}</span>
+                {% else %}<span>{% with absent = "Not in the NFO" %}{% include 'partials/_absent_value.html' %}{% endwith %}{% include 'partials/_turn.html' %}</span>{% endif %}
                 {% with value = biography_text(change.after), runs = none, entity = none, credit = false,
                         why = "Wikipedia's article for the Wikidata item MusicBrainz now links" if change.replacement
                               else "Wikipedia's article, through MusicBrainz's link" %}

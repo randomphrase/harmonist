@@ -10,7 +10,7 @@ from html import escape
 from unittest.mock import ANY, AsyncMock
 
 import pytest
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, Tag
 
 from harmonist import activity_store, artist_nfo, nfo_history, wikimedia
 from harmonist.activity_store import Source
@@ -176,6 +176,30 @@ def test_a_visit_s_read_looks_it_up_and_the_page_offers_it(linked):
     assert path.read_text() == AGREES
 
 
+def files_line(page) -> tuple[Tag, Tag | None]:
+    """The first line of the update's biography pair, and the turn that ends it."""
+    shown = finding(page)
+    assert shown is not None
+    first = shown.select_one(".artist-update__prose .tag-pair").find_all(recursive=False)[0]
+    last = first.find_all(recursive=False)[-1:]
+    turned = last and "tag-pair__turn" in last[0].get_attribute_list("class")
+    return first, last[0] if turned else None
+
+
+def test_a_new_biography_s_placeholder_turns_down_to_it(linked):
+    """#1124, reopened. An update stacks the file's biography over the text
+    Apply would write, as a changed tag stacks its two readings, so its first
+    line ends in the same turn down to the second. A file with none has the
+    placeholder an added value has, and the turn after it."""
+    client, *_ = linked
+    read_behind_the_page(client)
+
+    first, turn = files_line(client.get(f"/artist/{CAROL}"))
+    assert turn is not None, "the placeholder's line says where it goes"
+    assert first.select_one(".tag-absent"), "the file has none"
+    assert turn["aria-label"] == "becomes"
+
+
 def test_apply_writes_the_kept_text_asking_wikipedia_nothing(linked):
     """And records the item it was found through, which a later read judges a
     replacement by."""
@@ -239,6 +263,14 @@ def test_harmonist_s_biography_is_replaced_once_musicbrainz_links_another_item(l
     # The text Apply would write is shown whole, so the mark after it, which
     # says whose it is without relying on colour, is never clamped away.
     assert mark.find_parent(class_="line-clamp-3") is None
+    # The text it replaces shows its first lines, and ends in the turn down to
+    # the new one (#1124), beside the clamp rather than clipped by it.
+    first, turn = files_line(page)
+    assert turn is not None, "the replaced text's line says where it goes"
+    assert turn.find_parent(class_="line-clamp-3") is None
+    assert first.select_one(".line-clamp-3").get_text(" ", strip=True) == (
+        artist_nfo.biography_text(HTML)
+    )
     # Nothing is written until a person applies it.
     assert written(HTML) in path.read_text()
 
