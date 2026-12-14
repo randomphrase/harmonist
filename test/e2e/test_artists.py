@@ -233,6 +233,80 @@ def test_artist_nfo_sections_and_disclosures_survive_background_refresh(
     page.context.close()
 
 
+@pytest.mark.parametrize("engine", ["chromium", "webkit"])
+def test_background_refreshes_keep_what_they_did_not_change_on_the_artist_page(
+    browser_factory, artists_server, htmx_complete, engine
+):
+    """An artist's page refreshes on the same signal as the Library, so the tag
+    check refreshed it at every status poll too, and a rebuilt page flickered for
+    as long as the check ran (#1183). More than one refresh, since the container
+    redraws itself: each has to leave it asking once for the next."""
+    page = browser_factory(engine).new_page()
+    page.goto(artists_server + f"/artist/{ALICE}")
+    # The read behind the page draws Artist info again; let it finish first.
+    pw.expect(page.locator("#artist-check")).to_have_count(0)
+    images = page.locator("#artist-detail img")
+    # The artist's picture, and the cover of each of the two albums.
+    pw.expect(images).to_have_count(3)
+    page.evaluate(
+        """() => {
+            window.imagesBefore = [...document.querySelectorAll('#artist-detail img')];
+            window.signals = window.refreshes = 0;
+            document.body.addEventListener('tasks-changed', () => window.signals++);
+            document.addEventListener('htmx:beforeRequest', e => {
+                if (e.detail.target.id === 'artist-detail') window.refreshes++;
+            });
+        }"""
+    )
+    for _ in range(3):
+        # The control: the server's render has replaced what was on screen.
+        page.evaluate("document.getElementById('artist-detail').dataset.stale = '1'")
+        with htmx_complete(page, "artist-detail"):
+            page.evaluate("document.body.dispatchEvent(new Event('tasks-changed'))")
+        pw.expect(page.locator("#artist-detail[data-stale]")).to_have_count(0)
+    assert page.evaluate(
+        """() => {
+            const now = [...document.querySelectorAll('#artist-detail img')];
+            return now.length === window.imagesBefore.length
+                && now.every((img, i) => img === window.imagesBefore[i]);
+        }"""
+    ), "the refresh rebuilt the page's images"
+    assert page.evaluate("window.refreshes === window.signals"), "a signal was asked after twice"
+    page.context.close()
+
+
+@pytest.mark.parametrize("engine", ["chromium", "webkit"])
+@pytest.mark.parametrize(
+    ("path", "target", "root"),
+    [
+        (f"/artist/{ALICE}", "artist-detail", "artist-detail"),
+        ("/?tab=library&q=alice", "library-rows", "library-page"),
+    ],
+)
+def test_a_missing_cover_stays_hidden_through_a_background_refresh(
+    browser_factory, artists_server, htmx_complete, engine, path, target, root
+):
+    """A cover that can't be loaded hides itself when the load fails. A refresh
+    that morphs keeps the image, so nothing loads or fails again, and a morph
+    that dropped the hiding left an empty frame in its place (#1183)."""
+    page = browser_factory(engine).new_page()
+    page.goto(artists_server + path)
+    covers = page.locator('#library-grid img[src^="/cover/"]')
+    pw.expect(covers).to_have_count(2)
+    for cover in covers.all():
+        cover.scroll_into_view_if_needed()  # they load lazily
+        pw.expect(cover).to_have_css("visibility", "hidden")
+    page.evaluate("id => { document.getElementById(id).dataset.stale = '1'; }", root)
+    with htmx_complete(page, target):
+        page.evaluate("document.body.dispatchEvent(new Event('tasks-changed'))")
+    pw.expect(page.locator(f"#{root}[data-stale]")).to_have_count(0)
+    assert covers.evaluate_all("els => els.map(e => getComputedStyle(e).visibility)") == [
+        "hidden",
+        "hidden",
+    ]
+    page.context.close()
+
+
 @pytest.mark.parametrize("engine,width", [("chromium", 1280), ("webkit", 390)])
 def test_library_cards_link_artists_independently_after_paging(
     browser_factory, artists_server, htmx_ready, engine, width

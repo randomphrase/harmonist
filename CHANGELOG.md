@@ -17,6 +17,13 @@ versions follow [semantic versioning](https://semver.org).
 - **An artist's MusicBrainz link always has their name**, where it could show
   the MusicBrainz ID (#1181).
 
+### Fixed
+
+- **An artist's page no longer flickers while Harmonist checks for tag
+  updates** (#1183).
+- **An album without a cover no longer gains an empty frame** when the Library
+  refreshes (#1183).
+
 ## [1.36.1] - 2026-12-11
 
 ### Fixed

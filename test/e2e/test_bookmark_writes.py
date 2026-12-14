@@ -47,9 +47,8 @@ def test_ignore_failure_restores_checkbox_and_retry_saves(
             headers={"HX-Request": "true"},
         )
         assert response.ok
-        artist_detail = (
-            page.locator("#artist-detail").element_handle() if kind == "artist" else None
-        )
+        if kind == "artist":
+            page.locator("#artist-detail").evaluate("e => e.dataset.beforeRefresh = 'yes'")
         with page.expect_response(lambda r: r.url.endswith("/ignore-update")) as outcome:
             htmx_ready(box).click()
         assert outcome.value.status == (503 if failed else 200)
@@ -59,11 +58,12 @@ def test_ignore_failure_restores_checkbox_and_retry_saves(
         pw.expect(page.locator("#harmonist-status")).to_contain_text(
             "Ignore not changed" if failed else "Ignored" if checked else "Listing updates again"
         )
-        if artist_detail is not None and not failed:
+        if kind == "artist" and not failed:
             # Success refreshes the artist page as well as its checkbox. Wait
-            # for that response to replace the old page before the next click;
-            # an OOB checkbox alone doesn't mean the page refresh has finished.
-            page.wait_for_function("old => !old.isConnected", arg=artist_detail)
+            # for that response to be drawn, which drops a mark the server never
+            # sent, before the next click; an OOB checkbox alone doesn't mean
+            # the page refresh has finished.
+            pw.expect(page.locator("#artist-detail[data-before-refresh]")).to_have_count(0)
     page.reload()
     pw.expect(box).to_be_visible()
     pw.expect(box).not_to_be_checked()

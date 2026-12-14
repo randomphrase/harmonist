@@ -6,10 +6,14 @@
 {# `hx-disinherit`: these attributes are this container's own refresh. A
    request from inside it, an NFO's search or Identify (#981), would otherwise
    inherit the `hx-select` and pick `#artist-detail` out of its answer, finding
-   nothing. #}
+   nothing.
+
+   The refresh morphs, as the Library's does and for its reason (#1081): while
+   the tag check runs it comes at every status poll, and a plain swap redrew
+   every cover each time, so the page flickered until the check ended (#1183). #}
 <div id="artist-detail" class="space-y-5"
      hx-get="{{ artist_refresh_url }}" hx-trigger="tasks-changed from:body"
-     hx-select="#artist-detail" hx-target="this" hx-swap="outerHTML" hx-sync="this:replace"
+     hx-select="#artist-detail" hx-target="this" hx-swap="morph:outerHTML" hx-sync="this:replace"
      hx-disinherit="*">
     <a href="{{ artist_back_url }}" class="inline-block text-2xs text-muted hover:text-accent uppercase tracking-widest font-bold">← Back to artists</a>
 

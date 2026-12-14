@@ -141,6 +141,18 @@
                 if (selection) focused.setSelectionRange(...selection);
             });
         });
+
+        // An image that can't be loaded hides itself with an inline style when
+        // the load fails. A morph keeps the image but drops a style the server
+        // didn't send, and the same address isn't loaded again to hide it
+        // again, so an album without a cover gained an empty frame (#1183).
+        // Carry the hiding over, unless the image now has another address.
+        Idiomorph.defaults.callbacks.beforeNodeMorphed = function (shown, incoming) {
+            if (shown.tagName === 'IMG' && shown.style.visibility === 'hidden'
+                    && shown.getAttribute('src') === incoming.getAttribute('src')) {
+                incoming.style.visibility = 'hidden';
+            }
+        };
     </script>
 
 </body>
