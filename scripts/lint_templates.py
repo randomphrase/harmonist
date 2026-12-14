@@ -23,6 +23,12 @@
    without an answer (#1052), which would otherwise say so on every tick while
    Harmonist restarts. A poll without it renders and works perfectly.
 
+   So does **an element that refreshes on the page's own signals (`from:body`)**,
+   which a background pass raises at every status poll while it runs: the artist
+   page dimmed and came back each time (#1183). Not one that is `hidden` and only
+   sends the request for something else, as the Library's does: there is nothing
+   of it to dim.
+
 Mechanical rules, so they live here (Makefile `check`) rather than in the
 review-gate skill — see AGENTS.md "Working conventions".
 
@@ -55,6 +61,12 @@ POLL_TRIGGER = re.compile(r"""\bhx-trigger\s*=\s*(["'])(?:(?!\1).)*?\bevery\s"""
 POLL_CLASS = re.compile(
     r"""\bclass\s*=\s*(["'])(?:(?!\1).)*?(?<![\w-])hx-poll(?![\w-])(?:(?!\1).)*\1""", re.DOTALL
 )
+SIGNAL_TRIGGER = re.compile(
+    r"""\bhx-trigger\s*=\s*(["'])(?:(?!\1).)*?\bfrom:body\b""", re.DOTALL
+)
+# The bare attribute: `hidden` is also a class, and an input's type.
+ATTR_VALUE = re.compile(r"""(["'])(?:(?!\1).)*\1""", re.DOTALL)
+HIDDEN = re.compile(r"\shidden(?=[\s/>])")
 
 
 def _onclick_failures(rel: str, text: str) -> list[str]:
@@ -85,9 +97,13 @@ def _poll_failures(rel: str, text: str) -> list[str]:
     out = []
     for match in OPEN_TAG.finditer(text):
         tag = match.group(0)
-        if POLL_TRIGGER.search(tag) and not POLL_CLASS.search(tag):
-            line = text.count("\n", 0, match.start()) + 1
+        if POLL_CLASS.search(tag):
+            continue
+        line = text.count("\n", 0, match.start()) + 1
+        if POLL_TRIGGER.search(tag):
             out.append(f"{rel}:{line}: element polls without the hx-poll class")
+        elif SIGNAL_TRIGGER.search(tag) and not HIDDEN.search(ATTR_VALUE.sub('""', tag)):
+            out.append(f"{rel}:{line}: element refreshes itself without the hx-poll class")
     return out
 
 
@@ -104,8 +120,9 @@ def main() -> int:
         print("(onclick must not share an element with hx-* — it runs before htmx's")
         print(" delegated handler, see #40; library_query() must name every parameter")
         print(" of the Library view, since Jinja silently drops a missing one, see #180;")
-        print(" a polling element carries hx-poll, so neither the in-progress dimming")
-        print(" nor a failed-request report fires for it, see #118 and #1052)\n")
+        print(" an element that polls, or refreshes itself on the page's signals, carries")
+        print(" hx-poll, so neither the in-progress dimming nor a failed-request report")
+        print(" fires for it, see #118, #1052 and #1183)\n")
         print("\n".join(failures))
         return 1
     return 0

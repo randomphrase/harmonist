@@ -301,7 +301,9 @@
    `.hx-poll` opts out. This rule is for work the USER started and is waiting on;
    a background poll is neither, and dimming what it polls means the panel spends
    its life greyed out with a progress cursor for something nobody asked for
-   (#118). Put .hx-poll on any container whose hx-trigger is `every …`. */
+   (#118). Put .hx-poll on any container whose hx-trigger is `every …`, and on one
+   that refreshes itself on the page's own signals (`tasks-changed from:body`),
+   which a background pass raises as often as a poll (#1183). */
 button[disabled],
 .htmx-request:not(.hx-poll) {
   opacity: 0.55;

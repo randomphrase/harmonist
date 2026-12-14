@@ -276,6 +276,41 @@ def test_background_refreshes_keep_what_they_did_not_change_on_the_artist_page(
 
 
 @pytest.mark.parametrize("engine", ["chromium", "webkit"])
+def test_the_artist_page_looks_the_same_while_a_background_refresh_is_in_flight(
+    browser_factory, artists_server, engine
+):
+    """A request in flight dims the element that sent it, for work the user is
+    waiting on (#118). The artist page sends its own background refresh, so the
+    whole page dimmed and came back at every status poll while the tag check
+    ran, though the refresh itself changed nothing (#1183). The refresh is held,
+    so what's measured is the page during it, not before or after."""
+    look = """() => [...document.querySelectorAll('main, main *')].map(e => {
+        const s = getComputedStyle(e);
+        return [e.tagName, e.id, s.display, s.visibility, s.opacity, s.cursor].join(' ');
+    })"""
+    page = browser_factory(engine).new_page()
+    page.goto(artists_server + f"/artist/{ALICE}")
+    # The read behind the page draws Artist info again; let it finish first.
+    pw.expect(page.locator("#artist-check")).to_have_count(0)
+    for cover in page.locator('#library-grid img[src^="/cover/"]').all():
+        cover.scroll_into_view_if_needed()  # they load lazily, and hide when missing
+        pw.expect(cover).to_have_css("visibility", "hidden")
+    before = page.evaluate(look)
+    held: list = []
+    page.route(re.compile(f"/artist/{ALICE}\\?"), lambda route: held.append(route))
+    with page.expect_request(re.compile(f"/artist/{ALICE}\\?")):
+        page.evaluate("document.body.dispatchEvent(new Event('tasks-changed'))")
+    # The control: htmx has marked the page as the one asking.
+    detail = page.locator("#artist-detail.htmx-request")
+    pw.expect(detail).to_have_count(1)
+    assert page.evaluate(look) == before
+    for route in held:
+        route.continue_()
+    pw.expect(detail).to_have_count(0)
+    page.context.close()
+
+
+@pytest.mark.parametrize("engine", ["chromium", "webkit"])
 @pytest.mark.parametrize(
     ("path", "target", "root"),
     [
