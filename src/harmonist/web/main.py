@@ -4062,6 +4062,9 @@ async def _current_artist_news(
     Reading biography provenance can yield to a scan or an accepted write.
     Retry just that local judgement if publication overtakes it; never ask
     either provider again. An obsolete MB read never claims news (#1082).
+
+    Nothing is news about a file still waiting to be filled in (#1186): the
+    next pass writes it, and that's what Activity says.
     """
 
     while True:
@@ -4071,6 +4074,13 @@ async def _current_artist_news(
         if not read.matches(after) or not work.store.current(read):
             return None
         assert after is not None
+        try:
+            if await _new_nfos(work, inventory, runner.music_dir, {}, io=work.io, mbid=mbid):
+                return None
+        except activity_store.StoreUnavailableError:
+            # Logged by the store. Whether it waits can't be told, so this
+            # under-reports, as without a baseline.
+            return None
         accepted, news = runner.accept_artist_judgement(
             mbid, profiles, partial(work.judgements.news, profiles, before, after, credits=credits)
         )
@@ -4280,9 +4290,15 @@ async def _validated_artist_update(
 
 
 def _write_artist_update(
-    root: Path, profile: artist_nfo.Profile, data: bytes, update: artist_updates.Update
+    root: Path,
+    profile: artist_nfo.Profile,
+    data: bytes,
+    update: artist_updates.Update,
+    *,
+    filling: bool = False,
 ) -> nfo_history.Written | None:
     """Write the validated update under file serialization, checking its bytes.
+    `filling` as for `nfo_history.write`.
 
     A biography is written from the text its lookup kept, credited to the
     article and the item it came through, asking Wikipedia nothing (#1074).
@@ -4296,6 +4312,7 @@ def _write_artist_update(
             expected=data,
             wanted=update.wanted,
             credits=update.credits,
+            filling=filling,
         )
     except OSError as exc:
         raise _UpdateRefused(
@@ -4386,30 +4403,37 @@ def _artist_selection_writer(
     """How an Inbox selection's async pass writes one artist
     update (#1078): through the artist runtime, as the artist page's Apply
     does, never an album folder reservation, which would hold every album
-    beneath the artist's folder. Each write is an action of its own, as the
-    design has each album's be, so its audit lines and History entry are its
-    own rather than the selection's.
+    beneath the artist's folder."""
+
+    async def write(chosen: auto_apply.ChosenArtist) -> bool | str | None:
+        return await _pass_write(
+            work,
+            chosen.profile.path,
+            lambda: _chosen_artist_complete(work, root, runner, chosen),
+        )
+
+    return write
+
+
+async def _pass_write[T](
+    work: artist_work.ArtistWork, path: Path, complete: Callable[[], Awaitable[T]]
+) -> T:
+    """One write of an async pass to an artist's NFO, through the artist
+    runtime. Each is an action of its own, as the design has each album's be,
+    so its audit lines and History entry are its own rather than the pass's.
 
     Shutdown stops the runtime before the job owner, which refuses the write
     or cancels its wait: `background.Stopped`, which ends the pass. A write
     the runtime has accepted is finished by it."""
-
-    async def write(chosen: auto_apply.ChosenArtist) -> bool | str | None:
-        path = chosen.profile.path
-        with activity_store.outside_action(), activity_store.action():
-            try:
-                return await work.write_async(
-                    path,
-                    lambda: _chosen_artist_complete(work, root, runner, chosen),
-                )
-            except artist_work.Stopping as exc:
-                raise background.Stopped from exc
-            except asyncio.CancelledError:
-                if work.stopping:
-                    raise background.Stopped from None
-                raise
-
-    return write
+    with activity_store.outside_action(), activity_store.action():
+        try:
+            return await work.write_async(path, complete)
+        except artist_work.Stopping as exc:
+            raise background.Stopped from exc
+        except asyncio.CancelledError:
+            if work.stopping:
+                raise background.Stopped from None
+            raise
 
 
 async def _artist_due(
@@ -4443,8 +4467,8 @@ async def _shared_artist_read(
     """Read the artist `mbid` from MusicBrainz through the shared read (#1051):
     the read behind an artist page, and the background update check's (#1072).
     Readers asking at once share one request, whoever started it, and none
-    cancels it by going away. It writes nothing: filling an NFO in is ↻'s,
-    and an update Apply's. It looks a biography up where a file wants one
+    cancels it by going away. It writes nothing: filling an NFO in is ↻'s or,
+    for a new one, the background pass's (#1186), and an update Apply's. It looks a biography up where a file wants one
     and Wikipedia hasn't answered for the item and languages yet, with
     `asking` (#1074), so a visit's read, which moves the artist to the back
     of the check's queue, looks up as the check would.
@@ -4488,42 +4512,240 @@ async def _shared_artist_read(
     return found[0] if found else None
 
 
-async def _artist_check(
-    work: artist_work.ArtistWork, runner: ScanRunner, asking: artist_fill.Asking
-) -> gardener.Artists:
-    """The identified artists the background update check may ask about, and
-    how its async pass reads one (#1072): through the shared read on the
+async def _pass_read(
+    work: artist_work.ArtistWork,
+    runner: ScanRunner,
+    asking: artist_fill.Asking,
+    mbid: str,
+    *,
+    due: Callable[[], Awaitable[bool]] | None = None,
+    announce: bool = False,
+) -> artist_updates.News | None:
+    """One read of an async pass (#1072): through the shared read on the
     artist runtime's loop, so it and a page visit share one request. The read
     judges the current files carrying the ID, looks a biography up with
-    `asking` where one is wanted (#1074), and
-    what's new comes back for the check's digest.
+    `asking` where one is wanted (#1074), and what's new comes back for the
+    pass's digest, unless `announce` has it recorded at once.
 
-    Shutdown stops the runtime before the check's owner, which refuses the read
+    Shutdown stops the runtime before the pass's owner, which refuses the read
     or cancels it part-way: `background.Stopped`, which ends the pass.
     """
+    try:
+        return await _shared_artist_read(
+            work, mbid, runner, due=due, announce=announce, asking=asking
+        )
+    except artist_work.Stopping as exc:
+        raise background.Stopped from exc
+    except asyncio.CancelledError:
+        if work.stopping:
+            raise background.Stopped from None
+        raise
 
-    async def read(mbid: str) -> artist_updates.News | None:
-        try:
-            return await _shared_artist_read(
-                work,
-                mbid,
-                runner,
-                due=None,
-                announce=False,
-                asking=asking,
-            )
-        except artist_work.Stopping as exc:
-            raise background.Stopped from exc
-        except asyncio.CancelledError:
-            if work.stopping:
-                raise background.Stopped from None
-            raise
 
+async def _artist_check(
+    work: artist_work.ArtistWork,
+    runner: ScanRunner,
+    asking: artist_fill.Asking,
+    new: Iterable[gardener.NewNfo] = (),
+) -> gardener.Artists:
+    """The identified artists the background update check may ask about, and
+    how its async pass reads one. Not one of `new` MusicBrainz hasn't answered
+    about yet: those are asked about ahead of the queue (#1186), and counting
+    them in it too would enlarge its share of the rest."""
     inventory = await runner.nfo_inventory_async(runner.jobs.io)
+    ahead = {waiting.mbid for waiting in new if gardener.unread(waiting)}
     return gardener.Artists(
-        frozenset(profile.mbid for profile in inventory.profiles if profile.mbid is not None),
-        read,
+        frozenset(
+            profile.mbid
+            for profile in inventory.profiles
+            if profile.mbid is not None and profile.mbid not in ahead
+        ),
+        partial(_pass_read, work, runner, asking),
     )
+
+
+async def _new_nfos(
+    work: artist_work.ArtistWork,
+    inventory: artist_nfo.Inventory,
+    root: Path,
+    ignored: Mapping[str, activity_store.IgnoredArtistUpdate],
+    *,
+    io: Workers,
+    mbid: str | None = None,
+) -> list[gardener.NewNfo]:
+    """The NFOs Harmonist created with no more than a name and an ID that are
+    still to be filled in (#1186), or the artist `mbid`'s alone. Worked out from
+    the files and History each time, so nothing is stored to say what's waiting.
+
+    Not one whose update the user has ignored since it was created (`ignored`,
+    by MBID): creating it agreed to the filling in, and that took it back. Nor
+    one whose artist has another file, a conflict to settle first, nor one that
+    couldn't be written. History is asked only about files that hold so little,
+    so a library with none of them costs no query to list.
+
+    Raises `StoreUnavailableError` when History or the answers can't be read:
+    nothing can then be said to be waiting, nor not to be."""
+    groups = inventory.by_key.values() if mbid is None else [inventory.by_key.get(mbid, ())]
+    bare = {
+        _relative_path(profiles[0].path, root): profiles[0]
+        for profiles in groups
+        if len(profiles) == 1
+        and nfo_history.bare(profiles[0])
+        and profiles[0].path not in work.unfillable
+    }
+    if not bare:
+        return []
+    created: list[tuple[artist_nfo.Profile, str, datetime]] = []
+    for file, (written, at) in (await work.store.newest_nfo_writes(bare)).items():
+        profile = bare[file]
+        if profile.mbid is None or not nfo_history.unfilled(profile, written):
+            continue
+        bookmark = ignored.get(profile.mbid)
+        if bookmark is None or bookmark.ignored_at < at:
+            created.append((profile, profile.mbid, at))
+    if not created:
+        return []
+    stored = await work.store.cached_artists(artist for _profile, artist, _at in created)
+
+    def judge() -> list[gardener.NewNfo]:
+        found = []
+        for profile, artist, at in created:
+            answer = stored.get(artist)
+            found.append(
+                gardener.NewNfo(
+                    path=profile.path,
+                    mbid=artist,
+                    label=profile.name or profile.path.parent.name,
+                    created_at=at,
+                    read_at=answer.fetched_at if answer is not None else None,
+                    # A file this bare holds no biography to credit.
+                    ready=artist_updates.for_profile(profile, answer, credited=lambda _text: None)
+                    is not None,
+                )
+            )
+        return found
+
+    return await io.run(judge)
+
+
+async def _waiting_new_nfos(
+    work: artist_work.ArtistWork, runner: ScanRunner
+) -> list[gardener.NewNfo]:
+    """`_new_nfos` for a pass: none where the store can't say, since nothing
+    may be written on a guess. The store has logged it, and the next tick looks
+    again."""
+    try:
+        return await _new_nfos(
+            work,
+            await runner.nfo_inventory_async(work.io),
+            runner.music_dir,
+            await runner.jobs.store.ignored_artist_updates(),
+            io=work.io,
+        )
+    except activity_store.StoreUnavailableError:
+        return []
+
+
+async def _read_for_new_nfo(
+    work: artist_work.ArtistWork,
+    runner: ScanRunner,
+    asking: artist_fill.Asking,
+    new: gardener.NewNfo,
+) -> artist_updates.News | None:
+    """Read a new NFO's artist for `gardener.fill_new_nfos` (#1186), unless a
+    page has since the pass began: the last of several hundred is reached
+    minutes later. An update it brings is news only where the file stopped
+    being a new one meanwhile, so it's announced at once, as a page's read
+    does, rather than kept for a digest that may not follow."""
+
+    async def due() -> bool:
+        try:
+            stored = await work.store.cached_artist(new.mbid)
+        except activity_store.StoreUnavailableError:
+            return True  # logged by the store; asking again is the cheaper mistake
+        return stored is None or stored.fetched_at < new.created_at
+
+    return await _pass_read(work, runner, asking, new.mbid, due=due, announce=True)
+
+
+async def _fill_new_nfo(
+    work: artist_work.ArtistWork, runner: ScanRunner, new: gardener.NewNfo
+) -> bool:
+    """Write what the stored answer adds to one new NFO (#1186), once the
+    artist runtime has admitted the write, and say whether it did.
+
+    What made it one to write is worked out again here, where nothing else
+    Harmonist does can move it: that the file is still exactly as created,
+    that the user hasn't ignored its update since, and what the answer adds.
+    Where any has changed there's nothing to say: it's an ordinary file now, or
+    has gone. A file that can't be written is said once (`unfillable`)."""
+    path, root = new.path, runner.music_dir
+
+    def read(digest: str) -> bytes | None:
+        """The file, if it's still the one the inventory judged."""
+        try:
+            data = path.read_bytes()
+        except FileNotFoundError:
+            data = None
+        except OSError as exc:
+            raise _UpdateRefused(
+                "Not filled in", f"couldn't read the file: {exc.strerror}", Level.ERROR
+            ) from exc
+        if data is None or images.digest(data) != digest:
+            runner.refresh_nfo(path)
+            return None
+        return data
+
+    def write(profile: artist_nfo.Profile, data: bytes, update: artist_updates.Update) -> bool:
+        written = _write_artist_update(root, profile, data, update, filling=True)
+        if written is None:
+            return False
+        details, level = _updated_details(root, path, update, written)
+        _record_artist_written(runner, written, path, "Filled in", details, level)
+        return True
+
+    async def fill() -> bool:
+        inventory = await runner.nfo_inventory_async(work.write_io)
+        ignored = await runner.jobs.store.ignored_artist_updates()
+        waiting = await _new_nfos(work, inventory, root, ignored, io=work.write_io, mbid=new.mbid)
+        if not any(current.path == path and current.ready for current in waiting):
+            return False
+        (profile,) = inventory.by_key[new.mbid]
+        data = await work.write_io.run(partial(read, profile.digest))
+        if data is None:
+            return False
+        update = await _judged_now(work, profile, data, io=work.write_io)
+        if update is None:
+            return False
+        return await work.write_io.run(
+            lambda: _serialized_artist(path, lambda: write(profile, data, update))
+        )
+
+    async def complete() -> bool:
+        try:
+            return await fill()
+        except activity_store.StoreUnavailableError:
+            return False  # logged by the store, and the next pass looks again
+        except _UpdateRefused as refused:
+            if isinstance(refused.__cause__, nfo_writer.NfoChangedError):
+                return False
+            reason, level = refused.details, refused.level
+        except Exception:
+            # The runtime reports it, and the job it ends. Left to be tried
+            # again, it would end every pass at the same file.
+            work.unfillable.add(path)
+            raise
+        work.unfillable.add(path)
+        await activity.record_async(
+            work.store.events,
+            f"Not filled in — {reason}",
+            level,
+            artist_id=new.mbid,
+            artist_label=new.label,
+        )
+        return False
+
+    return await _pass_write(work, path, complete)
 
 
 async def _check_artist(request: Request, artist_key: str) -> str | None:
@@ -4800,6 +5022,7 @@ async def _artist_listing(request: Request, ignored: ArtistBookmarks) -> ArtistL
         try:
             stored = await work.store.cached_artists(p.mbid for p in inventory.profiles if p.mbid)
             credits = await _artist_credits(work, inventory.profiles, stored)
+            new = await _new_nfos(work, inventory, runner.music_dir, ignored, io=work.io)
         except activity_store.StoreUnavailableError:
             # The store logged the failure. No updates would be an unchecked claim.
             return ArtistListing(inventory, None, frozenset(), None)
@@ -4808,8 +5031,16 @@ async def _artist_listing(request: Request, ignored: ArtistBookmarks) -> ArtistL
             def credited(key: str, value: str) -> nfo_history.Credit | None:
                 return credits.get((key, value))
 
-            levels = artist_updates.by_artist(inventory.profiles, stored, credited=credited)
-            cards = artist_updates.waiting(inventory, stored, ignored, credited=credited)
+            # A new NFO's is about to be written without asking (#1186), so
+            # there's nothing to review in it.
+            filling = {waiting.path for waiting in new}
+            reviewed = [p for p in inventory.profiles if p.path not in filling]
+            levels = artist_updates.by_artist(reviewed, stored, credited=credited)
+            cards = [
+                card
+                for card in artist_updates.waiting(inventory, stored, ignored, credited=credited)
+                if card.profile.path not in filling
+            ]
             return ArtistListing(
                 inventory,
                 levels,
@@ -4950,24 +5181,44 @@ def _update_check_if_idle(
     reconcile_runner: ReconcileRunner,
     scan_runner: ScanRunner,
 ) -> str | None:
-    """One gardener pass (#270), unless something with a better claim is running.
+    """The ten-minute tick: one gardener pass (#270), unless something with a
+    better claim is running. Returns as `_start_filling_in` does; the tick
+    discards it, since the log line beside each guard is its channel, and the
+    Settings page states the same conditions through `_update_check_waiting`.
 
-    Returns `None` when a pass was started, and otherwise the reason it wasn't.
-    The tick discards it — the log line beside each guard is its channel — and
-    the Settings page states the same conditions through `_update_check_waiting`.
+    The level decides only whether the pass goes on to the check. `off` means
+    Harmonist hasn't been given the budget to go and look for itself, which
+    isn't what filling in an NFO the user asked for is (#1186).
 
     `app` rather than the level itself, because the level moves at runtime
     (#312): `app.state.cfg` is re-read on every tick, so saving the setting
     takes effect on the next one instead of at the next restart. The runners are
-    the same three objects for the life of the process, so they are passed.
+    the same three objects for the life of the process, so they are passed."""
+    return _start_filling_in(
+        app,
+        sync_runner,
+        reconcile_runner,
+        scan_runner,
+        check=app.state.cfg.gardener.level != "off",
+    )
 
-    Four guards, in the order they are checked. The **level** comes first and is
-    not about timing at all: `off` means Harmonist has not been given the budget
-    to go and look, so there is nothing to weigh.
 
-    The other three share one reason: the MusicBrainz rate limit is a single
+def _start_filling_in(
+    app: FastAPI,
+    sync_runner: SyncRunner,
+    reconcile_runner: ReconcileRunner,
+    scan_runner: ScanRunner,
+    *,
+    check: bool,
+) -> str | None:
+    """Start filling in the NFOs waiting for it (#1186), and go on to the
+    routine update check where `check` says so. The two are one pass, so they
+    never ask MusicBrainz at once. Returns `None` when a pass was started, and
+    otherwise the reason it wasn't.
+
+    Its guards share one reason: the MusicBrainz rate limit is a single
     shared queue, and anything the user set in motion is waiting on it. A sync or
-    a reconcile pass is spending it already, and the check is in no hurry — its
+    a reconcile pass is spending it already, and the pass is in no hurry — its
     albums have been unasked-about for a week and ten more minutes change
     nothing.
     It skips the tick rather than deferring it, like the periodic rescan does,
@@ -4981,7 +5232,8 @@ def _update_check_if_idle(
     workers for file/SQLite work. Shutdown stops reads and drains completion.
     """
     cfg: config_mod.Config = app.state.cfg
-    if cfg.gardener.level == "off":
+    work: artist_work.ArtistWork | None = getattr(app.state, "artist_work", None)
+    if work is None and not check:
         log.debug("Skipping update check: background update checks are off")
         return "background update checks are off"
     if sync_runner.is_running or reconcile_runner.is_running:
@@ -4999,14 +5251,29 @@ def _update_check_if_idle(
         log.debug("Skipping update check: the library has not been scanned yet")
         return "the library hasn't finished scanning yet"
     if scan_runner.jobs.running("update-check"):
-        log.warning("Skipping update check: the previous pass is still running")
+        # INFO, so out of the Activity feed: filling in as many new NFOs as fit
+        # in a pass can outlast the tick it started in, and nothing is wrong.
+        log.info("Skipping update check: the previous pass is still running")
         return "a check is already running"
 
     async def _run() -> None:
         # Identified artists share the pass's queue and runtime. The job owner
         # reports unexpected failures through its off-loop Activity boundary.
-        work: artist_work.ArtistWork | None = getattr(app.state, "artist_work", None)
-        checked = await _artist_check(work, scan_runner, _asking(cfg)) if work is not None else None
+        asking = _asking(cfg)
+        new: list[gardener.NewNfo] = []
+        if work is not None:
+            new = await _waiting_new_nfos(work, scan_runner)
+            await gardener.fill_new_nfos(
+                gardener.new_nfos_due(new),
+                jobs=scan_runner.jobs,
+                read=partial(_read_for_new_nfo, work, scan_runner, asking),
+                write=partial(_fill_new_nfo, work, scan_runner),
+            )
+        # The check follows even where MusicBrainz stopped answering, or one
+        # artist it always fails on would hold the check up for good.
+        if not check or background.stopping():
+            return
+        checked = await _artist_check(work, scan_runner, asking, new) if work is not None else None
         await gardener.sweep(scan_runner.albums(), jobs=scan_runner.jobs, artists=checked)
 
     if not scan_runner.jobs.start_async("update-check", _run):

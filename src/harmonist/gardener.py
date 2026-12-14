@@ -1023,7 +1023,10 @@ _GIVE_UP_AFTER = 5
 #: so an outage would be met with a fresh slice of requests every tick, forever,
 #: which is the opposite of what #349 is for. Held here, five failures end the
 #: tick they land in and every tick after it ends on its first failure — one
-#: request and one line per ten minutes — until something succeeds.
+#: request and one line per ten minutes — until something succeeds. Filling in
+#: new NFOs (#1186) shares the count but ends only itself, so that costs a second
+#: request while any are waiting: the check going on regardless is what stops an
+#: artist MusicBrainz always fails on from holding it up.
 #:
 #: In memory, like `_asked`: a restart re-learns it at the cost of one slice.
 _consecutive_failures = 0
@@ -1051,6 +1054,17 @@ _NEVER = datetime.min.replace(tzinfo=UTC)
 #: nothing else. One entry per distinct release id asked about, so it is bounded
 #: by the size of the library — the same order as the album list itself.
 _asked: dict[str, datetime] = {}
+
+#: When MusicBrainz last failed on an artist whose new NFO waits to be filled in
+#: (#1186), until it answers. Not in `_asked`, which would leave one for a week,
+#: or with the check off for good: the user asked for these, so each is tried
+#: again at the next tick, behind the rest (`new_nfos_due`). In memory for the
+#: same reason as `_asked`.
+_unanswered: dict[str, datetime] = {}
+
+#: What the log calls each half of a pass.
+_CHECKING: Final = "update check"
+_FILLING_IN: Final = "filling in artist NFOs"
 
 #: When the scheduler will next start a pass, as it last said (#623). Set from
 #: `periodic.run_periodically`'s `on_schedule`; None until the timer is running,
@@ -1159,8 +1173,147 @@ def _slice_size(due_count: int, *, tick: timedelta, window: timedelta) -> int:
     here is the version that has a reason attached.
     """
     share = math.ceil(due_count * (tick / window))
-    fits = int(tick.total_seconds() * _TICK_FETCH_BUDGET / _SECONDS_PER_FETCH)
-    return max(0, min(share, fits))
+    return max(0, min(share, _fits(tick)))
+
+
+def _fits(tick: timedelta) -> int:
+    """How many requests one pass may make and still fit inside its tick."""
+    return int(tick.total_seconds() * _TICK_FETCH_BUDGET / _SECONDS_PER_FETCH)
+
+
+@dataclass(frozen=True)
+class NewNfo:
+    """An artist's NFO that Harmonist created with no more than a name and an
+    ID, and that still holds exactly that (#1186): it waits to be filled in
+    from MusicBrainz, which creating it agreed to."""
+
+    path: Path
+    mbid: str
+    label: str
+    #: When Harmonist created it, and when MusicBrainz last answered about its
+    #: artist, or None if it never has.
+    created_at: datetime
+    read_at: datetime | None
+    #: Whether the stored answer has something to add to it.
+    ready: bool
+
+
+def unread(new: NewNfo) -> bool:
+    """Whether MusicBrainz has yet to answer about this artist since the file
+    was created. Once it has, the artist belongs to the ordinary queue, however
+    little it said: one it has no record of, or nothing to add about, would
+    otherwise be asked about on every pass."""
+    last = _last_look(new.mbid, {new.mbid: new.read_at} if new.read_at else {})
+    return last is None or last < new.created_at
+
+
+def new_nfos_due(waiting: Sequence[NewNfo], *, tick: timedelta = SWEEP_TICK) -> list[NewNfo]:
+    """The new NFOs a pass starts with, in order.
+
+    First the ones already read, which only need writing, then the ones to ask
+    about, oldest first. They aren't part of the day-long share the rest of the
+    queue is spread over, since someone asked for these, so what fits in the
+    tick is the only limit.
+
+    Any MusicBrainz failed on last time go to the end. Once a pass is backing
+    off, one failure ends the filling in, so an artist it always fails on would
+    otherwise keep every other one from being asked about."""
+    ready = [new for new in waiting if new.ready and not unread(new)]
+    asking = sorted(
+        (new for new in waiting if unread(new)),
+        key=lambda new: (_unanswered.get(new.mbid, _NEVER), new.created_at, new.path),
+    )
+    return [*ready, *asking[: _fits(tick)]]
+
+
+async def fill_new_nfos(
+    todo: Sequence[NewNfo],
+    *,
+    jobs: background.Jobs,
+    read: Callable[[NewNfo], Awaitable[artist_updates.News | None]],
+    write: Callable[[NewNfo], Awaitable[bool]],
+) -> None:
+    """Fill in each of `todo` from MusicBrainz (#1186), until it has failed too
+    often in a row or Harmonist is stopping.
+
+    `read` is the check's (`Artists.read`, and raises as it does), and isn't
+    called for one already read. `write` writes what the stored answer adds, if
+    the file is still as it was created, and says whether it did. It's a step
+    of its own, so a read whose write never came is finished by a later pass
+    without asking again.
+
+    In the status bar, unlike the rest of the check: someone asked for these."""
+    if not todo:
+        return
+    filled = 0
+    with progress.job("Filling in artist NFOs", total=len(todo)) as job:
+        for new in background.items(job.items(todo, lambda new: new.label)):
+            try:
+                if unread(new):
+                    answer = await _ask_about_artist(
+                        new.mbid, partial(read, new), jobs, doing=_FILLING_IN
+                    )
+                    if answer.failed:
+                        _unanswered[new.mbid] = datetime.now(UTC)
+                        if answer.gave_up:
+                            break
+                        continue
+                    _unanswered.pop(new.mbid, None)
+                    _asked[new.mbid] = datetime.now(UTC)
+                filled += await write(new)
+            except background.Stopped:
+                break
+        if filled:
+            job.closing = (
+                "1 artist NFO filled in" if filled == 1 else f"{filled} artist NFOs filled in"
+            )
+    log.info("%s: %d of %d filled in", _FILLING_IN, filled, len(todo))
+
+
+@dataclass(frozen=True)
+class _ArtistAnswer:
+    """What asking MusicBrainz about one artist came to."""
+
+    news: artist_updates.News | None = None
+    gone: bool = False
+    failed: bool = False
+    #: MusicBrainz has failed often enough in a row to end the pass.
+    gave_up: bool = False
+
+
+async def _ask_about_artist(
+    mbid: str,
+    read: Callable[[], Awaitable[artist_updates.News | None]],
+    jobs: background.Jobs,
+    *,
+    doing: str,
+) -> _ArtistAnswer:
+    """Ask MusicBrainz about one artist through `read` (`Artists.read`), and
+    count the outcome towards giving up. `doing` is what the log calls the
+    pass. Raises `background.Stopped` as `read` does."""
+    global _consecutive_failures
+    try:
+        news = await read()
+    except background.Stopped:
+        # Shutdown closes the artist runtime before draining this pass, so the
+        # read was refused or cancelled part-way. Nothing was learnt and
+        # nothing failed; the rest wait for the next start.
+        log.debug("%s: stopped at artist %s; Harmonist is stopping", doing, mbid)
+        raise
+    except mb_lookup.ArtistNotFoundError:
+        # An answer, as a deleted release is, at INFO for the same reason.
+        log.info("%s: MusicBrainz has no artist %s", doing, mbid)
+        _consecutive_failures = 0
+        return _ArtistAnswer(gone=True)
+    except mb_lookup.MBError, TimeoutError:
+        # Out of the Activity feed, as a release's failed fetch is.
+        log.warning(
+            "%s: could not read artist %s", doing, mbid, exc_info=True, extra={"_diagnostic": True}
+        )
+        gave_up = await activity.log_async(jobs.store.events, partial(_failed, doing))
+        return _ArtistAnswer(failed=True, gave_up=gave_up)
+    _answered()
+    return _ArtistAnswer(news)
 
 
 @dataclass(frozen=True)
@@ -1290,35 +1443,18 @@ async def sweep(
             _asked[mbid] = datetime.now(UTC)
             artists_asked += 1
             try:
-                news = await artists.read(mbid)
-            except background.Stopped:
-                # Shutdown closes the artist runtime before draining this pass,
-                # so the read was refused or cancelled part-way. Nothing was
-                # learnt and nothing failed; the rest wait for the next start.
-                log.debug("update check: stopped at artist %s; Harmonist is stopping", mbid)
-                break
-            except mb_lookup.ArtistNotFoundError:
-                # An answer, as a deleted release is, at INFO for the same reason.
-                log.info("update check: MusicBrainz has no artist %s", mbid)
-                gone += 1
-                _consecutive_failures = 0
-                continue
-            except mb_lookup.MBError, TimeoutError:
-                failed += 1
-                # Out of the Activity feed, as a release's failed fetch is.
-                log.warning(
-                    "update check: could not read artist %s",
-                    mbid,
-                    exc_info=True,
-                    extra={"_diagnostic": True},
+                answer = await _ask_about_artist(
+                    mbid, partial(artists.read, mbid), jobs, doing=_CHECKING
                 )
-                if await activity.log_async(jobs.store.events, _failed):
-                    gave_up = True
-                    break
-                continue
-            _answered()
-            if news is not None:
-                artist_news.append(news)
+            except background.Stopped:
+                break
+            gone += answer.gone
+            failed += answer.failed
+            if answer.gave_up:
+                gave_up = True
+                break
+            if answer.news is not None:
+                artist_news.append(answer.news)
             continue
         group = list(item.albums)
         # Read the baseline BEFORE the fetch: `fetch_release` replaces the row
@@ -1354,7 +1490,7 @@ async def sweep(
                 exc_info=True,
                 extra={"_diagnostic": True},
             )
-            if await activity.log_async(jobs.store.events, _failed):
+            if await activity.log_async(jobs.store.events, partial(_failed, _CHECKING)):
                 gave_up = True
                 break
             continue
@@ -1434,10 +1570,11 @@ async def sweep(
     return result
 
 
-def _failed() -> bool:
+def _failed(doing: str) -> bool:
     """Count one MusicBrainz failure towards giving up, and say whether the
     pass gives up now. Releases and artists share the run: either failing is
-    MusicBrainz not answering."""
+    MusicBrainz not answering. `doing` is what to say gave up: new NFOs are
+    filled in with the update check off, so it may not be that."""
     global _consecutive_failures
     _consecutive_failures += 1
     if _consecutive_failures < _GIVE_UP_AFTER:
@@ -1450,15 +1587,12 @@ def _failed() -> bool:
     # per episode" rule `run_periodically` follows.
     if _consecutive_failures == _GIVE_UP_AFTER:
         log.warning(
-            "update check: giving up after %d MusicBrainz failures in a row; "
-            "backing off until one succeeds",
+            "%s: giving up after %d MusicBrainz failures in a row; backing off until one succeeds",
+            doing,
             _consecutive_failures,
         )
     else:
-        log.debug(
-            "update check: still backing off after %d failures in a row",
-            _consecutive_failures,
-        )
+        log.debug("%s: still backing off after %d failures in a row", doing, _consecutive_failures)
     return True
 
 
@@ -1613,9 +1747,9 @@ def _record_updates(
         if a.update_significance is not None
         and _recorded(owned.Significance(a.update_significance), routing)
     ]
-    # The Activity level alone: nothing writes an artist's update unattended
+    # The Activity level alone: no apply threshold reaches an artist's update
     # yet (#1034's fourth piece), so none is about to be written and recorded
-    # by its write.
+    # by its write. What fills in a new NFO never gets here (#1186).
     artists = [n for n in artist_news if records(n.significance, routing.activity_from)]
     if len(albums) + len(artists) > NAMED_UPDATES_MAX:
         # No pointer to where they wait: some may be in the Inbox and some in
@@ -1855,8 +1989,9 @@ def artists_for_review(
     for a threshold to place.
 
     The review threshold alone, without the apply range taken out as
-    `for_review` takes it out: nothing writes an artist's update unattended
-    yet (#1034's fourth piece), so none is about to be applied. Activity's gate
+    `for_review` takes it out: no apply threshold reaches an artist's update
+    yet (#1034's fourth piece), so none is about to be applied. What fills in
+    a new NFO isn't among `waiting` (#1186). Activity's gate
     makes the same exception (`_record_updates`). Until then a merge waits
     here too, since nothing else would bring it to anyone: it's never
     announced, having no level."""

@@ -209,6 +209,11 @@ class ScanRunner:
         quickly."""
         self._on_rebuilt = callback
 
+    @property
+    def music_dir(self) -> Path:
+        """The library root this scans, which History names files relative to."""
+        return self._music_dir
+
     def is_engaged(self) -> bool:
         """True once the background runner is driving scans (lifespan ran).
         When False, callers should scan synchronously themselves."""

@@ -24,7 +24,7 @@ from threading import Lock
 from typing import Literal
 from xml.etree import ElementTree as ET
 
-from . import id_registry, nfo_writer
+from . import id_registry, images, nfo_writer
 from .artists import mbid
 from .models import Album
 
@@ -146,6 +146,9 @@ class Profile:
     #: (#1054). None where the writer couldn't write the file: an element it
     #: decides is repeated, or holds others.
     held: tuple[tuple[str, str | None], ...] | None = None
+    #: The digest of the file's bytes, which says whether it's still the one
+    #: Harmonist created (#1186) without reading it again.
+    digest: str = ""
 
     @property
     def key(self) -> str:
@@ -355,6 +358,7 @@ def _read(path: Path, modified_ns: int, size: int, _ctime_ns: int, _inode: int) 
         modified_ns,
         genres=values("genre"),
         held=_held(data),
+        digest=images.digest(data),
     )
 
 

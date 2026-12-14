@@ -264,6 +264,15 @@ removal is recorded under the page it was created from. It has no Undo of its
 own, as there's nothing to put fields back into, and **Create NFO** is on the
 page again.
 
+**Filling in a new NFO is undone with its creation** (#1186). They're two
+writes, and History shows both, but Harmonist alone has made the file, and
+undoing only the second would leave one waiting to be filled in again
+([staying current](staying-current.md#filling-in-a-new-artist-nfo)). So the
+second write records the digest of the file it left, as the creation did, and
+undoing it removes the file. The creation's own digest no longer matches by
+then, so its entry offers nothing, and the Undo is always on the last thing
+Harmonist wrote.
+
 As for albums, a request names a History entry and never a file: the file and
 the values are worked out from the stored record, and only from an entry in
 that artist page's own History.

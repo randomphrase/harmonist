@@ -128,6 +128,43 @@ class ArtistStore:
                 "could not read this artist's history"
             ) from exc
 
+    async def newest_nfo_writes(
+        self, files: Iterable[str]
+    ) -> dict[str, tuple[activity_store.NfoChanges, datetime]]:
+        """The newest write recorded for each of `files`, relative to the
+        library root, and when it was made."""
+        wanted = sorted(set(files))
+        if not wanted:
+            return {}
+
+        async def read(
+            conn: aiosqlite.Connection,
+        ) -> dict[str, tuple[activity_store.NfoChanges, datetime]]:
+            found: dict[str, tuple[activity_store.NfoChanges, datetime]] = {}
+            for start in range(0, len(wanted), 500):
+                chunk = wanted[start : start + 500]
+                async with conn.execute(
+                    "SELECT id, ts FROM events WHERE id IN (SELECT MAX(event_id) FROM nfo_changes "
+                    f"WHERE file IN ({', '.join('?' * len(chunk))}) GROUP BY file)",
+                    chunk,
+                ) as cursor:
+                    made = {int(id_): ts for id_, ts in await cursor.fetchall()}
+                if not made:
+                    continue
+                async with conn.execute(
+                    activity_store.nfo_changes_query(list(made)), list(made)
+                ) as cursor:
+                    detail = activity_store.nfo_changes_from_rows(await cursor.fetchall())
+                for event_id, record in detail.items():
+                    found[record.file] = record, datetime.fromisoformat(made[event_id])
+            return found
+
+        try:
+            return await self._db.run(read, write=False)
+        except sqlite3.Error as exc:
+            log.exception("artist_store newest_nfo_writes failed", extra=_LOG_ONLY)
+            raise activity_store.StoreUnavailableError("could not read the NFO writes") from exc
+
     async def successors(self, key: str, *, max_hops: int = 20) -> list[str]:
         """Follow recorded NFO moves; selection of a live page stays with routing."""
 

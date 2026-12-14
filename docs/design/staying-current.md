@@ -135,7 +135,9 @@ upgrade started without anyone deciding to.
 
 **It only reports.** Finding updates and writing them are separate jobs, so the
 check itself can't damage the library whatever it finds. Writing is the apply
-pass's (below), and only for the levels the user has trusted.
+pass's (below), and only for the levels the user has trusted. Filling in a new
+artist NFO is the one thing written alongside the check, and it's an answer to
+the user's own request rather than a finding (below).
 
 **The application owns background work until it finishes.** Stopping a timer
 does not stop a worker it already started. Shutdown therefore stops admissions
@@ -212,6 +214,55 @@ If that evidence changes while biography provenance is being read, the local
 judgement is retried from cache. It spends no further provider requests and
 does not walk the library again. A superseded provider read cannot claim news
 or replace a later claim (#1082).
+
+### Filling in a new artist NFO
+
+An NFO Harmonist created can hold no more than a name and an ID. The background
+pass then reads its artist and writes what MusicBrainz and Wikipedia add
+(#1186).
+
+**Creating the file agreed to this.** Otherwise each one would come straight
+back as an update to approve. So it's written whatever the apply threshold, and
+isn't listed or announced as an update meanwhile. The agreement covers the file
+exactly as Harmonist created it and nothing else. One that anything has touched,
+by as little as a newline, goes by the thresholds, as does one created with more
+in it, and one already filled in. Ignoring the update once the file exists takes
+the agreement back, for good: when MusicBrainz changes, the update is offered
+rather than written.
+
+**First, and whether or not the check is on.** The check is off by default to
+spare MusicBrainz load nobody asked for, and spreads its queue over a day for
+the same reason. These requests are asked for, and bounded by the files the user
+created rather than by the library, so they're made ahead of the queue and don't
+come out of its share. What fits in one pass is the only limit. With the check
+off, nothing else is asked about.
+
+**What's waiting is worked out, never stored.** History keeps the digest of a
+file Harmonist created, so the file and History together say it still is one,
+and the date of the stored answer says whether its artist has been read since.
+A flag would be a second account of the same facts, left wrong by any edit made
+while Harmonist wasn't running. Reading and writing are separate steps, so an
+answer is written whichever read brought it, and being stopped between the two
+costs no second request. An artist MusicBrainz says little about has still been
+read, and goes back to the ordinary queue instead of being asked about at every
+pass. Where History can't be read, nothing is written, and no list of updates is
+claimed to be complete.
+
+**One artist can't hold up the rest.** A MusicBrainz failure is tried again at
+the next pass, unlike in the queue, because someone is waiting, but behind the
+others. Five in a row end the filling in, as they end the check, and the check
+goes on regardless: an artist MusicBrainz always fails on would otherwise stop
+it for good. During an outage that costs one more request each pass. A file that
+can't be written is said once and then waits as an ordinary update, as an album
+the apply pass couldn't write does.
+
+**Never a picture**, since fanart.tv's terms rule out fetching them in bulk, and
+one from Commons would stay where fanart.tv has a better one
+([external services](external-services.md#fanarttv-and-wikimedia-commons)). The
+↻ on the artist's page adds it.
+
+The status bar shows this, though not the routine check, which nobody is waiting
+for.
 
 ### Applying without asking
 

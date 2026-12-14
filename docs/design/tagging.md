@@ -617,6 +617,10 @@ content is written, so a file that appeared meanwhile is never replaced, and
 being cut off between the two leaves an empty NFO, already a file waiting to be
 identified.
 
+Where one holds no more than a name and an ID, the background pass fills it in
+without asking again, as long as nothing has touched it
+([staying current](staying-current.md#filling-in-a-new-artist-nfo)).
+
 **What MusicBrainz says later is an update** (#1034, #1054), worked out as an
 album's is ([staying current](staying-current.md#what-decides-update-available)):
 a dry run of writing the stored answer's mapped fields into the file, with the

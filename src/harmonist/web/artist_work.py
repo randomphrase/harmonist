@@ -39,6 +39,11 @@ class ArtistWork:
         # Which answer each identified file was last judged against for news,
         # used on this loop only (#1072).
         self.judgements = artist_updates.Judgements()
+        # New NFOs that couldn't be filled in (#1186), used on this loop only.
+        # Each is said once and then waits as an ordinary update, whose Apply
+        # says why again: trying at every tick would repeat it all day. In
+        # memory, so a restart tries again, as for an album's failed update.
+        self.unfillable: set[Path] = set()
         self.http = httpx.AsyncClient(timeout=httpx.Timeout(10.0), follow_redirects=True)
         self.io = Workers(4, "artist-files")
         self.store = ArtistStore()

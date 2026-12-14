@@ -486,6 +486,8 @@ _MIGRATIONS: tuple[tuple[str, ...], ...] = (
     # fields alone can't say that, since a media server may have added its own
     # beside them. NULL for a write into a file that was already there, for an
     # Undo's, and for every write by an older build, none of which creates one.
+    # Filling in a file Harmonist had only just created records the digest it
+    # left too (#1186): the whole file is still Harmonist's.
     #
     # An older build given a row with it offers the Undo it knows, which empties
     # the fields and leaves the file, so it can still use the database.
@@ -1072,8 +1074,9 @@ class NfoChanges:
     #: The picture the write put beside the file or took away (#1020), as the
     #: 15->16 migration describes it, or None.
     picture: dict[str, Any] | None = None
-    #: The digest of the file the write created (#1181), or None for a write
-    #: into one already there.
+    #: The digest of the file the write created (#1181), or that it left by
+    #: filling in one Harmonist had only just created (#1186): either way the
+    #: whole file is Harmonist's. None for a write into any other.
     created: str | None = None
 
 

@@ -13,7 +13,11 @@ field still holding what was written, and leaves one replaced since alone.
 `create` makes an NFO where there was none (#1181), recorded as a write whose
 fields were all empty before, with the digest of the file it made. Undoing that
 one removes the file, and only while it is still that file: changed since, it
-holds something Harmonist didn't put there.
+holds something Harmonist didn't put there. A file created with no more than a
+name and an ID is filled in later (`unfilled`, #1186), and that write is
+recorded with the digest of the whole file too. So there's one Undo for the
+file at any time, on the newer of the two, and it removes the file: undoing the
+filling in alone would leave a file waiting to be filled in again.
 
 A write is recorded under the page key the file has afterwards, its artist ID
 or the hash of its path, with the key it had before beside it, so the History
@@ -30,7 +34,7 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from . import activity_store, artist_nfo, artists, audit, id_registry, images, nfo_writer
 from .activity_store import Source, StoredEvent
@@ -222,7 +226,8 @@ class HistoryWrite:
     changes: tuple[Change, ...]
     undoable: bool
     picture: PictureChange | None = None
-    #: The write made the file (#1181), so its Undo removes it.
+    #: The write made the file (#1181), or filled in one only just created
+    #: (#1186), so its Undo removes it.
     created: bool = False
 
 
@@ -246,6 +251,7 @@ def write(
     credits: Mapping[str, Credit] | None = None,
     picture: NewPicture | None = None,
     remove_picture: tuple[Path, str] | None = None,
+    filling: bool = False,
 ) -> Written | None:
     with serialized(path):
         return _write(
@@ -256,6 +262,7 @@ def write(
             credits=credits,
             picture=picture,
             remove_picture=remove_picture,
+            filling=filling,
         )
 
 
@@ -268,9 +275,14 @@ def _write(
     credits: Mapping[str, Credit] | None,
     picture: NewPicture | None,
     remove_picture: tuple[Path, str] | None,
+    filling: bool,
 ) -> Written | None:
     """Write `wanted` into the NFO at `path`, which holds `expected`, and record
     each field it changed, with where `credits` says any of them came from.
+
+    `filling` is for a file `unfilled` said Harmonist has only created (#1186):
+    the two writes make one file, so this one is recorded with its digest as
+    the creation was, and its Undo removes the file.
 
     `picture` goes beside the file as an addition (#1020): only while its
     folder still has no picture, looked at again just before, so one that has
@@ -330,6 +342,8 @@ def _write(
         credits=credits,
         placed=placed,
         error=error,
+        whole="filled" if filling else None,
+        made=images.digest(after) if filling else None,
     )
 
 
@@ -368,8 +382,39 @@ def create(
             credits=credits,
             placed=placed,
             error=error,
-            created=images.digest(data),
+            whole="created",
+            made=images.digest(data),
         )
+
+
+def bare(profile: artist_nfo.Profile) -> bool:
+    """Whether an identified file holds no more than a name and an ID, of what
+    Harmonist writes. Only such a file can be `unfilled`, and few are, so
+    History need only be read for those."""
+    if profile.mbid is None or profile.held is None:
+        return False
+    return not any(
+        value for field, value in profile.held if field not in {"name", "musicbrainzartistid"}
+    )
+
+
+def unfilled(profile: artist_nfo.Profile, last: activity_store.NfoChanges) -> bool:
+    """Whether a `bare` file waits to be filled in (#1186): Harmonist created
+    it, and it's still exactly what was created. `last` is the newest write
+    recorded for it.
+
+    Newest, so a file already filled in doesn't count, even where that left no
+    more than a name and an ID, nor one put back as it was by undoing a later
+    write: the user has had a say in it since. Filling one in is recorded with
+    a digest too, and is told apart by the ID, which was there before it. A
+    picture means the artist's page created it, and fetched all there was."""
+    made = last.changes.get("musicbrainzartistid")
+    return (
+        last.created == profile.digest
+        and made is not None
+        and made[0] is None
+        and last.picture is None
+    )
 
 
 def remove(plan: UndoPlan, *, root: Path) -> Written:
@@ -406,7 +451,7 @@ def remove(plan: UndoPlan, *, root: Path) -> Written:
             credits=None,
             placed=placed,
             error=error,
-            removed=True,
+            whole="removed",
         )
 
 
@@ -421,20 +466,22 @@ def _record(
     credits: Mapping[str, Credit] | None,
     placed: dict[str, Any] | None,
     error: str | None,
-    created: str | None = None,
-    removed: bool = False,
+    whole: Literal["created", "filled", "removed"] | None = None,
+    made: str | None = None,
 ) -> Written:
     """Record what has just been done to the NFO at `path` and its picture,
-    and say it. `created` is the digest of a file this made, and `removed`
-    says the file itself has gone (#1181), not only its fields."""
-    whole: dict[str, Any] = {"created": True} if created else {"removed": True} if removed else {}
+    and say it. `whole` is what was done to the file itself rather than to its
+    fields: created or removed (#1181), or filled in once created (#1186).
+    `made` is the digest of a file Harmonist alone has made, by either of the
+    first and last."""
     pictured = (
         {"picture": placed["file"], "digest": placed["digest"], "added": placed["added"]}
         if placed
         else {}
     )
+    done: dict[str, Any] = {whole: True} if whole else {}
     event = audit.record(
-        WRITE_EVENT, artist_id=key, file=path, fields=",".join(changes), **whole, **pictured
+        WRITE_EVENT, artist_id=key, file=path, fields=",".join(changes), **done, **pictured
     )
     recorded = False
     if event is not None:
@@ -450,7 +497,7 @@ def _record(
                 if field in changes
             },
             picture=placed,
-            created=created,
+            created=made,
         )
     return Written(
         key,
@@ -526,16 +573,22 @@ def undo_plan(record: activity_store.NfoChanges, *, root: Path) -> UndoPlan:
         raise UndoUnavailableError(f"{record.file} isn't there any more") from exc
     except OSError as exc:
         raise UndoUnavailableError(f"Could not read {record.file}: {exc.strerror}") from exc
-    if record.created is not None and images.digest(data) != record.created:
-        raise UndoUnavailableError(f"{record.file} has changed since it was created")
-    now = nfo_writer.values(data, record.changes)
     revert: dict[str, str | None] = {}
     kept: list[str] = []
-    for field, (before, after) in record.changes.items():
-        if now[field] == after:
-            revert[field] = before
-        elif now[field] != before:
-            kept.append(field)
+    if record.created is not None:
+        if images.digest(data) != record.created:
+            raise UndoUnavailableError(f"{record.file} has changed since it was created")
+        # The whole file goes, with what its creation wrote as well where this
+        # write filled it in (#1186).
+        held = nfo_writer.values(data, dict.fromkeys(nfo_writer.ELEMENTS))
+        revert = {field: None for field, value in held.items() if value is not None}
+    else:
+        now = nfo_writer.values(data, record.changes)
+        for field, (before, after) in record.changes.items():
+            if now[field] == after:
+                revert[field] = before
+            elif now[field] != before:
+                kept.append(field)
     picture = _picture_to_remove(record.picture, path.parent, kept)
     return UndoPlan(
         path,
