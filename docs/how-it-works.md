@@ -137,6 +137,16 @@ Jellyfin `folder.jpg` or `poster.jpg` instead, so their users can copy the file
 to one of those names. A [personal fanart.tv key](configuration.md#artists)
 gets newer pictures.
 
+An artist without an NFO has **Create NFO** on their page, which writes a new
+`artist.nfo` holding what Identify would. It goes in the folder named exactly as
+the artist is, above an album that credits them; an album's own folder doesn't
+count, so a self-titled album needs an artist folder around it. Harmonist
+doesn't create or rename folders, so with no such folder the button is disabled
+and its tooltip says why. The Artists page's **Can create NFO** filter lists the
+artists with one. An empty `artist.nfo` placed by hand in any other folder can
+be identified instead, as above. Undoing a creation removes the file, unless
+something has changed it since.
+
 The ↻ beside **MB checked** reads the artist from MusicBrainz again and fills in
 a biography or picture that is missing, so one linked on MusicBrainz since
 arrives without identifying the artist again. A page whose artist was last read

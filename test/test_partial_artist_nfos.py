@@ -77,14 +77,20 @@ def test_partial_facets_withhold_absence_and_total_claims(partial_library, view)
     }
     choices = {f["key"]: {o["value"]: o["count"] for o in f["choices"]} for f in data["facets"]}
     assert choices == {
-        "nfo": {"with": 2, "missing": None, "conflict": None, "unidentified": 1},
+        "nfo": {
+            "with": 2,
+            "missing": None,
+            "creatable": None,
+            "conflict": None,
+            "unidentified": 1,
+        },
         "artwork": {"with": 1, "missing": None},
         "albums": {"with": 2, "none": 1},
         "updates": {"any": 0, "identity": 0, "enrichment": 0, "cosmetic": 0},
     }
     soup = BeautifulSoup(response.text, "html.parser")
     unavailable = soup.select('#artists-nfo-menu [aria-disabled="true"]')
-    assert len(unavailable) == 2
+    assert len(unavailable) == 3
     assert all("Unavailable" in option.get_text() for option in unavailable)
     assert "≥ 2" in soup.select_one("#artists-nfo-menu").get_text()
     # Albums are read from tags, so only the NFO-only count is a lower bound.

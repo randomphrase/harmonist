@@ -615,6 +615,8 @@ returns to **Needs MBID** with that release as a suggestion.
 - **No Undo NFO changes** on an artist's History entry means the file has gone,
   every field that write changed has changed again or is back already, or the
   file [can't be written](#an-artist-nfo-cant-be-filled-in) as it stands.
+- **No Undo NFO creation** means the file has gone, or anything in it has
+  changed since Harmonist created it. Delete the file by hand if it isn't wanted.
 
 ### Remove Harmonist completely
 

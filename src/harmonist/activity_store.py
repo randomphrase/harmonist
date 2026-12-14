@@ -480,6 +480,16 @@ _MIGRATIONS: tuple[tuple[str, ...], ...] = (
             ignored_at     TEXT NOT NULL
         )""",
     ),
+    # 17 -> 18: the NFO a write created (#1181), as the digest of the file it
+    # wrote. Undo of such a write removes the file, where any other Undo edits
+    # it, and only while it is still byte for byte what Harmonist wrote: the
+    # fields alone can't say that, since a media server may have added its own
+    # beside them. NULL for a write into a file that was already there, for an
+    # Undo's, and for every write by an older build, none of which creates one.
+    #
+    # An older build given a row with it offers the Undo it knows, which empties
+    # the fields and leaves the file, so it can still use the database.
+    ("ALTER TABLE nfo_changes ADD COLUMN created TEXT",),
 )
 
 SCHEMA_VERSION = len(_MIGRATIONS)  # the version this build expects/creates
@@ -1062,11 +1072,14 @@ class NfoChanges:
     #: The picture the write put beside the file or took away (#1020), as the
     #: 15->16 migration describes it, or None.
     picture: dict[str, Any] | None = None
+    #: The digest of the file the write created (#1181), or None for a write
+    #: into one already there.
+    created: str | None = None
 
 
 NFO_CHANGE_INSERT = (
-    "INSERT INTO nfo_changes (event_id, file, key_before, changes, sources, picture) "
-    "VALUES (?, ?, ?, ?, ?, ?)"
+    "INSERT INTO nfo_changes (event_id, file, key_before, changes, sources, picture, created) "
+    "VALUES (?, ?, ?, ?, ?, ?, ?)"
 )
 
 
@@ -1080,9 +1093,18 @@ class NfoChangeWrite:
     changes: str
     sources: str | None
     picture: str | None
+    created: str | None = None
 
     def values(self) -> tuple[int | str | None, ...]:
-        return (self.event_id, self.file, self.key_before, self.changes, self.sources, self.picture)
+        return (
+            self.event_id,
+            self.file,
+            self.key_before,
+            self.changes,
+            self.sources,
+            self.picture,
+            self.created,
+        )
 
 
 def record_nfo_changes(
@@ -1093,10 +1115,12 @@ def record_nfo_changes(
     changes: Mapping[str, Sequence[str | None]],
     sources: Mapping[str, Mapping[str, str]] | None = None,
     picture: Mapping[str, Any] | None = None,
+    created: str | None = None,
 ) -> bool:
     """Attach one NFO write's per-field before/after to its `nfo.write` audit
-    row `event_id` (#981), with where any field came from (#1018), and the
-    picture it put beside the file or took away (#1020).
+    row `event_id` (#981), with where any field came from (#1018), the
+    picture it put beside the file or took away (#1020), and the digest of a
+    file it created (#1181).
 
     The file has already changed. Return whether its Undo detail was saved,
     so the write can report a partial outcome instead of claiming success.
@@ -1120,6 +1144,7 @@ def record_nfo_changes(
         if sources
         else None,
         json.dumps(dict(picture), ensure_ascii=False, sort_keys=True) if picture else None,
+        created,
     )
     from . import background
 
@@ -1139,7 +1164,7 @@ def record_nfo_changes(
 def nfo_changes_query(event_ids: Sequence[int]) -> str:
     placeholders = ",".join("?" * len(event_ids))
     return (
-        "SELECT event_id, file, key_before, changes, sources, picture "
+        "SELECT event_id, file, key_before, changes, sources, picture, created "
         f"FROM nfo_changes WHERE event_id IN ({placeholders})"
     )
 
@@ -1170,7 +1195,7 @@ def nfo_changes_for(event_ids: Sequence[int]) -> dict[int, NfoChanges]:
 def nfo_changes_from_rows(rows: Iterable[Sequence[Any]]) -> dict[int, NfoChanges]:
     """One representation for synchronous history and async provenance reads."""
     out: dict[int, NfoChanges] = {}
-    for event_id, file, key_before, payload, sourced, pictured in rows:
+    for event_id, file, key_before, payload, sourced, pictured, created in rows:
         try:
             parsed = json.loads(payload)
         except TypeError, ValueError:
@@ -1187,6 +1212,7 @@ def nfo_changes_from_rows(rows: Iterable[Sequence[Any]]) -> dict[int, NfoChanges
                 changes={str(k): list(v) for k, v in parsed.items() if isinstance(v, list)},
                 sources=_nfo_sources(event_id, sourced),
                 picture=_nfo_picture(event_id, pictured),
+                created=str(created) if created else None,
             )
     return out
 

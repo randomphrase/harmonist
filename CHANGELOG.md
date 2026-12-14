@@ -6,6 +6,17 @@ versions follow [semantic versioning](https://semver.org).
 
 ## [Unreleased]
 
+### Added
+
+- **Create an artist's NFO from their page**, where their albums are in a folder
+  with their name; the **Can create NFO** filter on the Artists page finds them
+  (#1181).
+
+### Changed
+
+- **An artist's MusicBrainz link always has their name**, where it could show
+  the MusicBrainz ID (#1181).
+
 ## [1.36.1] - 2026-12-11
 
 ### Fixed

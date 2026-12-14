@@ -10,6 +10,11 @@ A write can also put a picture beside the file (#1020), recorded by its name
 and digest. Undo removes it while it is still that file, as it puts back a
 field still holding what was written, and leaves one replaced since alone.
 
+`create` makes an NFO where there was none (#1181), recorded as a write whose
+fields were all empty before, with the digest of the file it made. Undoing that
+one removes the file, and only while it is still that file: changed since, it
+holds something Harmonist didn't put there.
+
 A write is recorded under the page key the file has afterwards, its artist ID
 or the hash of its path, with the key it had before beside it, so the History
 of both pages shows it (see the 12->13 migration in `activity_store`).
@@ -202,6 +207,10 @@ class UndoPlan:
     #: The picture the write put there, while it is still that file, to
     #: remove, and its digest, which the removal checks again.
     picture: tuple[Path, str] | None = None
+    #: The page the write created the file from (#1181), which undoing it goes
+    #: back to: the whole file is removed, by `remove`. None for a write into
+    #: a file that was already there.
+    created_from: str | None = None
 
 
 @dataclass(frozen=True)
@@ -213,6 +222,8 @@ class HistoryWrite:
     changes: tuple[Change, ...]
     undoable: bool
     picture: PictureChange | None = None
+    #: The write made the file (#1181), so its Undo removes it.
+    created: bool = False
 
 
 def page_key(path: Path, data: bytes) -> str:
@@ -309,21 +320,128 @@ def _write(
             raise PictureWriteError(error) from exc
     if not changes and placed is None:
         return None
-    key = page_key(path, after)
+    return _record(
+        path,
+        root=root,
+        key=page_key(path, after),
+        key_before=before,
+        name=label(path, after),
+        changes=changes,
+        credits=credits,
+        placed=placed,
+        error=error,
+    )
+
+
+def create(
+    path: Path,
+    *,
+    root: Path,
+    key: str,
+    wanted: Mapping[str, str | None],
+    credits: Mapping[str, Credit] | None = None,
+    picture: NewPicture | None = None,
+) -> Written:
+    """Create the NFO at `path` from the artist page `key`, holding `wanted`,
+    with `picture` beside it as `write` puts one, and record it (#1181).
+
+    Raises `nfo_writer.NfoExistsError` when one has appeared since the page
+    offered this, and `nfo_writer.NfoWriteError` when it can't be written; then
+    nothing is recorded, the picture included."""
+    with serialized(path):
+        data = nfo_writer.create(path, wanted)
+        placed: dict[str, Any] | None = None
+        error: str | None = None
+        if picture is not None:
+            try:
+                placed = _place(path.parent, picture)
+            except OSError as exc:
+                log.exception("could not write %s", path.parent / picture.name)
+                error = f"couldn't write {picture.name}: {exc.strerror or exc}"
+        return _record(
+            path,
+            root=root,
+            key=page_key(path, data),
+            key_before=key,
+            name=label(path, data),
+            changes=nfo_writer.plan(b"", wanted),
+            credits=credits,
+            placed=placed,
+            error=error,
+            created=images.digest(data),
+        )
+
+
+def remove(plan: UndoPlan, *, root: Path) -> Written:
+    """Undo a creation (#1181): remove the file `plan` was worked out from, and
+    the picture that came with it, and record it under the page it was created
+    from. The file is read again just before, and one changed since stands:
+    raises `nfo_writer.NfoChangedError`, and nothing is removed."""
+    assert plan.created_from is not None
+    path = plan.path
+    with serialized(path):
+        nfo_writer.check_expected(path, plan.expected)
+        left = page_key(path, plan.expected)
+        name = label(path, plan.expected)
+        changes = nfo_writer.plan(plan.expected, plan.revert)
+        try:
+            path.unlink()
+        except OSError as exc:
+            raise nfo_writer.NfoWriteError(f"Could not remove {path}: {exc.strerror}") from exc
+        placed: dict[str, Any] | None = None
+        error: str | None = None
+        if plan.picture is not None:
+            try:
+                placed = _remove(path.parent, *plan.picture)
+            except OSError as exc:
+                log.exception("could not remove %s", plan.picture[0])
+                error = f"couldn't remove {plan.picture[0].name}: {exc.strerror or exc}"
+        return _record(
+            path,
+            root=root,
+            key=plan.created_from,
+            key_before=left,
+            name=name,
+            changes=changes,
+            credits=None,
+            placed=placed,
+            error=error,
+            removed=True,
+        )
+
+
+def _record(
+    path: Path,
+    *,
+    root: Path,
+    key: str,
+    key_before: str,
+    name: str,
+    changes: dict[str, tuple[str | None, str | None]],
+    credits: Mapping[str, Credit] | None,
+    placed: dict[str, Any] | None,
+    error: str | None,
+    created: str | None = None,
+    removed: bool = False,
+) -> Written:
+    """Record what has just been done to the NFO at `path` and its picture,
+    and say it. `created` is the digest of a file this made, and `removed`
+    says the file itself has gone (#1181), not only its fields."""
+    whole: dict[str, Any] = {"created": True} if created else {"removed": True} if removed else {}
     pictured = (
         {"picture": placed["file"], "digest": placed["digest"], "added": placed["added"]}
         if placed
         else {}
     )
     event = audit.record(
-        WRITE_EVENT, artist_id=key, file=path, fields=",".join(changes), **pictured
+        WRITE_EVENT, artist_id=key, file=path, fields=",".join(changes), **whole, **pictured
     )
     recorded = False
     if event is not None:
         recorded = activity_store.record_nfo_changes(
             event,
             file=_relative(path, root),
-            key_before=before,
+            key_before=key_before,
             changes=changes,
             sources={
                 field: {"url": credit.url, "revision": credit.revision}
@@ -332,10 +450,11 @@ def _write(
                 if field in changes
             },
             picture=placed,
+            created=created,
         )
     return Written(
         key,
-        label(path, after),
+        name,
         changes,
         picture=placed["file"] if placed else None,
         picture_error=error,
@@ -407,6 +526,8 @@ def undo_plan(record: activity_store.NfoChanges, *, root: Path) -> UndoPlan:
         raise UndoUnavailableError(f"{record.file} isn't there any more") from exc
     except OSError as exc:
         raise UndoUnavailableError(f"Could not read {record.file}: {exc.strerror}") from exc
+    if record.created is not None and images.digest(data) != record.created:
+        raise UndoUnavailableError(f"{record.file} has changed since it was created")
     now = nfo_writer.values(data, record.changes)
     revert: dict[str, str | None] = {}
     kept: list[str] = []
@@ -416,7 +537,14 @@ def undo_plan(record: activity_store.NfoChanges, *, root: Path) -> UndoPlan:
         elif now[field] != before:
             kept.append(field)
     picture = _picture_to_remove(record.picture, path.parent, kept)
-    return UndoPlan(path, data, revert, tuple(kept), picture)
+    return UndoPlan(
+        path,
+        data,
+        revert,
+        tuple(kept),
+        picture,
+        created_from=record.key_before if record.created is not None else None,
+    )
 
 
 def _picture_to_remove(
@@ -479,6 +607,7 @@ def history_writes(
                 if record.picture
                 else None
             ),
+            created=record.created is not None,
         )
     return writes
 

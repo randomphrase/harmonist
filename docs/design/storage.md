@@ -205,7 +205,7 @@ recursively attempting to store their own error.
 - **NFO changes**: the same for every write into an artist NFO, with the artist
   page each write moved the file away from, the article and Wikidata item a
   biography it filled in came from, and the picture it put beside the file, by
-  name and digest, with its source (see
+  name and digest, with its source, and the digest of a file it created (see
   [history](history.md#what-an-artist-nfo-write-records)).
 - **Album aliases**: old ID to new ID, recorded when an album is re-identified
   (see [the model](model.md#identity)).

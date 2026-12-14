@@ -250,7 +250,8 @@ def test_the_panel_holds_identity_and_artist_info_holds_what_the_nfo_says(artist
     soup = BeautifulSoup(response.text, "html.parser")
     panel = soup.select_one("#artist-identity")
     assert _fields(panel) == {
-        "MB artist": f"{ALICE} ↗",
+        # Nothing from MusicBrainz is stored, so it has the artist's own name.
+        "MB artist": "Alice ↗",
         "Path": "ArtistInfo/Different directory name/artist.nfo",
         # Identified with no picture, and not read since pictures were looked
         # up, so nothing says why (#1020).
@@ -320,7 +321,9 @@ def test_artist_identity_without_a_unique_nfo_name_keeps_tag_identity(artist_cli
     panel = soup.select_one("#artist-identity")
     assert panel.h1.get_text(" ", strip=True) == "Alice"
     link = panel.select_one(f'a[href="https://musicbrainz.org/artist/{ALICE}"]')
-    assert link.get_text(" ", strip=True) == f"{ALICE} ↗"
+    assert link is not None
+    assert link.get_text(" ", strip=True) == "Alice ↗"
+    assert link["title"] == "View this artist on MusicBrainz"
     if profile_state == "conflict":
         paths = panel.select_one('[aria-label="Conflicting NFO files"]')
         assert {li.span.get_text(strip=True) for li in paths.select("li")} == {
@@ -334,9 +337,49 @@ def test_artist_identity_without_a_unique_nfo_name_keeps_tag_identity(artist_cli
     else:
         # Nothing to read the artist's details from: one file, or none, has to
         # be chosen first. What the tags hold is on each album's own page.
-        assert list(_fields(panel)) == ["MB artist"]
+        # Without one, the panel has where to create it (#1181).
+        absent = ["NFO"] if profile_state == "absent" else []
+        assert list(_fields(panel)) == ["MB artist", *absent]
         assert panel.select_one(".album-identity__dates") is None
         assert soup.select_one("#artist-info") is None
+    network.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("release", "answer", "named"),
+    [
+        (None, None, "Alice ↗"),
+        ("Alice B.", None, "Alice B. (from a release) ↗"),
+        (None, "Alice C.", "Alice C. (from the artist) ↗"),
+        # The artist's own answer is the one the page reads again.
+        ("Alice B.", "Alice C.", "Alice C. (from the artist) ↗"),
+    ],
+)
+def test_the_musicbrainz_link_has_the_artists_name_and_never_the_id(
+    artist_client, release, answer, named
+):
+    """MusicBrainz's name from whatever has been stored, beside the NFO's in
+    the heading so that the two differing shows, and the library's name for
+    the artist where nothing has."""
+    client, _cfg, network = artist_client
+    if release:
+        credited = {"id": ALICE, "name": release, "disambiguation": "from a release"}
+        activity_store.store_release(
+            SOLO,
+            mb_cache._key(mb_lookup.RELEASE_INCLUDES),
+            {"id": SOLO, "artist-credit": [{"name": "A.", "artist": credited}]},
+        )
+    if answer:
+        activity_store.store_artist(
+            ALICE, {"id": ALICE, "name": answer, "disambiguation": "from the artist"}
+        )
+    soup = BeautifulSoup(client.get(f"/artist/{ALICE}").text, "html.parser")
+    panel = soup.select_one("#artist-identity")
+    assert panel.h1.get_text(" ", strip=True) == "Alice"
+    link = panel.select_one(f'a[href="https://musicbrainz.org/artist/{ALICE}"]')
+    assert link is not None
+    assert link.get_text(" ", strip=True) == named
+    assert link["title"] == "View this artist on MusicBrainz"
     network.assert_not_called()
 
 

@@ -1,5 +1,6 @@
 {% extends 'base.html' %}
 {% from 'macros.html' import release_name %}
+{% from 'partials/_reread_icons.html' import reread_spinner %}
 {% block title %}{{ artist.name }} — Harmonist{% endblock %}
 {% block content %}
 {# `hx-disinherit`: these attributes are this container's own refresh. A
@@ -52,18 +53,42 @@
                 <div class="min-w-0 flex-1">
                 <dl class="album-identity__fields">
                 {% if artist.mbid %}
-                {# Named as MusicBrainz names the artist, from a stored release of
-                   one of their albums, so a heading that has drifted from it
-                   shows (#1001). Their ID where no stored release names them,
-                   as an album's MB release row shows a release not yet read. #}
+                {# Named as MusicBrainz names the artist, from its stored answer or
+                   a stored release of one of their albums, so a heading that has
+                   drifted from it shows (#1001). With neither, it has the
+                   heading's own name: never an ID, which says nothing to read. #}
                 <dt>MB artist</dt>
                 <dd><a href="https://musicbrainz.org/artist/{{ artist.mbid }}" target="_blank" rel="noopener noreferrer"
-                       title="View this artist on MusicBrainz · {{ artist.mbid }}"
-                       class="font-semibold text-mb-purple hover:underline break-words">{{ release_name(artist_musicbrainz.name, artist_musicbrainz.disambiguation) if artist_musicbrainz else artist.mbid }} <span class="text-xs" aria-hidden="true">↗</span></a>
+                       title="View this artist on MusicBrainz"
+                       class="font-semibold text-mb-purple hover:underline break-words">{{ release_name(artist_musicbrainz.name, artist_musicbrainz.disambiguation) }} <span class="text-xs" aria-hidden="true">↗</span></a>
                     {% if nfo.profile and nfo.profile.mbid %}{{ find_button(nfo_files[0][0]) }}{% endif %}</dd>
                 {% endif %}
                 {% if nfo.profile %}
                 <dt>Path</dt><dd class="break-words"><span title="{{ nfo.profile.path }}">{{ rel_path(nfo.profile.path, cfg.paths.music_dir) }}</span></dd>
+                {% endif %}
+                {# Where the path will be, an artist without an NFO has the button
+                   that creates one (#1181), in the folder named after them. With
+                   no such folder it's disabled, and its tooltip says why. #}
+                {% if nfo_place %}
+                <dt>NFO</dt>
+                <dd class="flex items-center gap-2">
+                    <button type="button" id="artist-create-nfo"
+                            {% if nfo_place.folder %}
+                            hx-post="/artist/{{ artist.key }}/create-nfo"
+                            hx-swap="none" hx-disabled-elt="this" hx-indicator="#artist-creating-nfo"
+                            title="Create {{ rel_path(nfo_place.folder, cfg.paths.music_dir) }}/artist.nfo from MusicBrainz"
+                            {% else %}
+                            disabled title="{{ nfo_place.why_not }}"
+                            {% endif %}
+                            class="px-2 py-1 bg-mb-purple/15 {% if nfo_place.folder %}hover:bg-mb-purple/25{% else %}opacity-40 cursor-not-allowed{% endif %} text-mb-purple border border-mb-purple/30 rounded text-xs font-bold uppercase tracking-widest transition whitespace-nowrap">Create NFO</button>
+                    {% if nfo_place.folder %}
+                    <span id="artist-creating-nfo" class="mb-refreshing w-4 h-4 items-center justify-center text-muted"
+                          role="status" title="Reading this artist from MusicBrainz…">
+                        {{ reread_spinner() }}
+                        <span class="sr-only">Reading this artist from MusicBrainz…</span>
+                    </span>
+                    {% endif %}
+                </dd>
                 {% endif %}
                 {# Where the picture would be, an identified artist without one
                    says why, as the Biography row does (#1020): a picture in the
@@ -261,8 +286,8 @@
 
     {# What Harmonist wrote into this artist's NFOs (#981), laid out as an
        album's History. A write's field changes hang off its Activity entry,
-       with its Undo on the headline. Nothing can be recorded for an artist
-       without an NFO, so that page has no History to show. #}
+       with its Undo on the headline. An artist without an NFO has none to
+       show, unless one was created for them and removed again (#1181). #}
     {% if history or history_unavailable or nfo_files %}
     {% from 'partials/_history.html' import history_section %}
     {% call(e) history_section(history, history_unavailable, "this artist's",
@@ -274,10 +299,16 @@
         <button hx-post="/artist/{{ artist.key }}/undo"
                 hx-vals='{"event_id": "{{ write.event_id }}"}'
                 hx-swap="none" hx-disabled-elt="this"
+                {% if write.created %}
+                hx-confirm="Remove {{ write.file }}{% if write.picture %}, and the picture that came with it{% endif %}?"
+                title="Remove the NFO this created"
+                aria-label="Undo creating this NFO"
+                {% else %}
                 hx-confirm="Put back the NFO fields this write changed? Fields changed since are left alone, and the undo is itself recorded, so it can be undone in turn."
-                class="tag-changes__undo tag-changes__undo--tags"
                 title="Restore the values this artist NFO held before this write"
-                aria-label="Undo this write's NFO changes">Undo NFO changes</button>
+                aria-label="Undo this write's NFO changes"
+                {% endif %}
+                class="tag-changes__undo tag-changes__undo--tags">{{ "Undo NFO creation" if write.created else "Undo NFO changes" }}</button>
         {% endif %}
     </div>
     {% if write %}

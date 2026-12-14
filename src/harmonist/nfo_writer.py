@@ -21,6 +21,7 @@ from __future__ import annotations
 import bisect
 import codecs
 import itertools
+import logging
 import os
 import re
 import stat
@@ -31,6 +32,8 @@ from typing import Any
 from xml.etree import ElementTree as ET
 from xml.parsers import expat
 from xml.sax.saxutils import escape
+
+log = logging.getLogger(__name__)
 
 #: Every element a write may change, in the order Kodi writes them
 #: (`xbmc/music/Artist.cpp`). A new element goes after the nearest one before
@@ -98,6 +101,10 @@ class NfoWriteError(Exception):
 
 class NfoChangedError(NfoWriteError):
     """The file isn't what the change was worked out from any more."""
+
+
+class NfoExistsError(NfoWriteError):
+    """The folder an NFO was to be created in has one already."""
 
 
 def mapped(artist: Mapping[str, Any]) -> dict[str, str | None]:
@@ -223,6 +230,47 @@ def write(path: Path, *, expected: bytes, wanted: Mapping[str, str | None]) -> b
         _replace(path, expected)
         raise NfoWriteError(f"{path} read back differently after writing; the original is back")
     return result
+
+
+def create(path: Path, wanted: Mapping[str, str | None]) -> bytes:
+    """Create the NFO at `path` holding `wanted`, and return what it holds
+    (#1181). Raises `NfoExistsError` when its folder has an artist.nfo, in any
+    spelling: on a case-sensitive disk `Artist.NFO` is another file, and would
+    be a second NFO in one folder.
+
+    The name is claimed first with an empty file, which only one writer can
+    create, and the content then replaces it whole. So nothing that appeared
+    meanwhile is overwritten, and a reader, or a crash between the two, finds
+    an empty NFO, which is one waiting to be identified, never half of one. A
+    failure takes the empty claim away again, and nothing else: a file with
+    anything in it by then is another program's."""
+    data = apply(b"", wanted)
+    try:
+        with os.scandir(path.parent) as entries:
+            found = next((e.name for e in entries if e.name.lower() == path.name.lower()), None)
+        if found is not None:
+            raise NfoExistsError(f"{path.parent / found} is there already")
+        path.open("xb").close()
+    except FileExistsError as exc:
+        raise NfoExistsError(f"{path} is there already") from exc
+    except OSError as exc:
+        raise NfoWriteError(f"Could not create {path}: {exc.strerror}") from exc
+    try:
+        _replace(path, data)
+    except NfoWriteError:
+        try:
+            if path.stat().st_size == 0:
+                path.unlink()
+        except FileNotFoundError:
+            pass  # Already gone, which is all this wanted.
+        except OSError:
+            # The failure being raised is what the user is told. What's left is
+            # a file of ours they'd have to be told about too, so it's logged.
+            log.exception("could not remove %s after failing to create it", path)
+        raise
+    if _read(path) != data:
+        raise NfoWriteError(f"{path} read back differently after it was created")
+    return data
 
 
 @dataclass(frozen=True)

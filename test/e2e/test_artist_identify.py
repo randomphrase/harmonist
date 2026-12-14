@@ -46,6 +46,47 @@ def test_an_empty_nfo_is_found_identified_and_undone(browser_factory, reset_publ
     page.context.close()
 
 
+def test_an_nfo_is_created_from_the_artists_page_and_undone(
+    browser_factory, reset_public_demo_server
+):
+    """Found by the filter, created in the folder named after the artist, and
+    removed again (#1181). The rung pytest can't reach: that the button and the
+    Undo post at all from inside the page's refresh container, that the page
+    shows the request is running, and that it's drawn again after each."""
+    base = reset_public_demo_server
+    page = browser_factory("chromium").new_page(viewport={"width": 1280, "height": 900})
+    held: list = []
+    page.route("**/create-nfo", lambda route: held.append(route))
+    page.goto(f"{base}/artists")
+    page.get_by_role("button", name="NFO filters", exact=True).click()
+    page.get_by_role("link", name=re.compile("Can create NFO")).click()
+    rows = page.get_by_role("list", name="Artists", exact=True)
+    pw.expect(rows.get_by_text("Mouse Rat", exact=True)).to_have_count(0)
+    rows.get_by_role("link").filter(has_text="Stillwater").first.click()
+
+    button = page.get_by_role("button", name="Create NFO")
+    pw.expect(button).to_have_attribute("title", "Create Stillwater/artist.nfo from MusicBrainz")
+    reading = page.locator("#artist-creating-nfo")
+    pw.expect(reading).to_be_hidden()
+    with page.expect_request("**/create-nfo"):
+        button.click()
+    pw.expect(reading).to_be_visible()
+    pw.expect(button).to_be_disabled()
+    held[0].continue_()
+
+    panel = page.locator("#artist-identity")
+    pw.expect(panel).to_contain_text("Stillwater/artist.nfo")
+    pw.expect(button).to_have_count(0)
+    history = page.locator(".album-history")
+    pw.expect(history).to_contain_text("Created NFO")
+
+    page.once("dialog", lambda prompt: prompt.accept())
+    history.get_by_role("button", name="Undo creating this NFO").click()
+    pw.expect(history).to_contain_text("Removed NFO")
+    pw.expect(button).to_be_enabled()
+    page.context.close()
+
+
 def test_an_update_read_behind_the_page_is_applied_from_it(
     browser_factory, reset_public_demo_server
 ):

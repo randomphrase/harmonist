@@ -252,6 +252,18 @@ loses nothing that was there before. A picture replaced since is left alone and
 named, as a field changed since is. Undoing that Undo puts its fields back but
 not the picture, since nothing kept a copy; reading the artist again fills it in.
 
+**Undoing a creation removes the file, and only while it is untouched** (#1181).
+Putting back the fields would empty it and leave it behind, as a Not identified
+NFO nobody asked for. But deleting is the one undo that could lose something
+Harmonist didn't write, and here fields aren't enough to tell: a media server
+can have added its own beside ours, which all still hold what was written. So
+the write records the digest of the file it made, and one that differs at all
+since is left whole, with no Undo offered; every field in it can still be
+corrected by identifying it again. The artist's page outlives the file, so the
+removal is recorded under the page it was created from. It has no Undo of its
+own, as there's nothing to put fields back into, and **Create NFO** is on the
+page again.
+
 As for albums, a request names a History entry and never a file: the file and
 the values are worked out from the stored record, and only from an entry in
 that artist page's own History.

@@ -54,6 +54,20 @@ artists of one name can be told apart (#982). That comes from a release already
 stored for one of the albums, whatever its age, because drawing the Inbox asks
 MusicBrainz nothing; without one, the tags' credit names the artist.
 
+**Where a new NFO goes is the one question a folder's name does answer**
+(#1181). It isn't asked who the artist is: the page that creates the file says
+that, by the MBID its albums credit. It is asked only where that artist's things
+are kept, and it answers only when it can't be mistaken: one folder, named
+exactly as the artist is, above an album that credits them. The name alone
+isn't enough, since two artists can share one, nor is holding the albums,
+since a label's or a decade's folder does too. An album's own folder is left
+out, because a self-titled album's has the artist's name and players would read
+the file as the album's. Case counts, and only the way an accent is encoded
+doesn't, since macOS and SMB change that by themselves. Anywhere short of that
+there is no place, and the page says why rather than offering the nearest
+folder. Nothing is stored: the place is worked out from the scan when it is
+shown, and again when the file is written.
+
 Two NFOs with the same MBID are conflicting evidence. Choosing one silently
 would hide that disagreement, so the artist's page shows both. The conflict
 belongs to that one artist, not to the whole list. Likewise, a file whose
@@ -90,7 +104,10 @@ the page agrees with the file. An NFO that has fallen behind MusicBrainz is
 brought into step by updating the file, as an album's tags are by their
 update, not by a page quietly preferring MusicBrainz: that would leave the
 file wrong and hide that it is. The link to MusicBrainz names the artist as
-MusicBrainz does, so a disagreement stays in view.
+MusicBrainz does, so a disagreement stays in view. That name comes from what is
+already stored: MusicBrainz's answer about the artist, or a release crediting
+them. With neither, the link has the canonical name rather than the ID, which
+nobody can read, and no request is made only to name it.
 
 Without an NFO, the tags name the artist. The MusicBrainz name was the
 alternative, but browsing asks MusicBrainz nothing, so it would mean reading a

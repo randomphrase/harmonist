@@ -4617,6 +4617,57 @@ async def _gather_artist(
     return profile, data, observation, filled
 
 
+def _new_nfo_place(request: Request, artist_key: str) -> tuple[Path, str, bool]:
+    """Where Create writes the NFO of the artist on this page (#1181), the ID
+    they are credited with, and whether the folder lacks a picture. Worked out
+    again from the scan: the request names the artist and never a folder.
+    Raises `_NoArtist` with the reason when there's no place for one."""
+    inventory = _nfo_inventory(request)
+    index = _artist_index(request, inventory)
+    artist = index.get(artists.page_key(artist_key) or "")
+    if artist is None or artist.mbid is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "artist not found in the library")
+    root = request.app.state.cfg.paths.music_dir
+    place = artists.nfo_places(list(index.values()), inventory, root).get(artist.key)
+    if place is None:
+        raise _NoArtist("This artist has an NFO already")
+    if place.folder is None:
+        raise _NoArtist(place.why_not)
+    return (
+        place.folder / "artist.nfo",
+        artist.mbid,
+        artist_nfo.picture_in(place.folder) is None,
+    )
+
+
+async def _gather_new_nfo(
+    request: Request, work: artist_work.ArtistWork, artist_key: str
+) -> tuple[Path, ArtistRead, artist_fill.Filled]:
+    """Where Create writes, and what: the lookups Identify makes for an empty
+    file, by the same deadline (#1181)."""
+    deadline = asyncio.get_running_loop().time() + artist_work.LOOKUP_SECONDS
+    async with asyncio.timeout_at(deadline):
+        path, mbid, lacks_picture = await work.io.run(lambda: _new_nfo_place(request, artist_key))
+    observation: ArtistRead | None = None
+
+    async def read() -> Mapping[str, Any]:
+        nonlocal observation
+        observation = await _fetch_artist_async(mbid, work, deadline=deadline)
+        return observation.payload
+
+    _answer, filled = await artist_fill.fill(
+        mbid,
+        read,
+        lacks_biography=True,
+        lacks_picture=lacks_picture,
+        asking=_asking(request.app.state.cfg),
+        client=work.http,
+        deadline=deadline,
+    )
+    assert observation is not None
+    return path, observation, filled
+
+
 def _serialized_artist[T](path: Path, complete: Callable[[], T]) -> T:
     with nfo_history.serialized(path):
         return complete()
@@ -4767,6 +4818,7 @@ def _artists_view(
     q: str | None,
     *,
     listing: ArtistListing,
+    root: Path,
     stored: artists.StoredRelease,
     nfo: str | None = None,
     artwork: str | None = None,
@@ -4789,6 +4841,7 @@ def _artists_view(
         ignored_updates=listing.ignored,
         new=new,
         view=view,
+        root=root,
     )
 
 
@@ -6788,6 +6841,7 @@ def _register_routes(app: FastAPI) -> None:
             artist_page,
             artist_q,
             listing=artist_listing,
+            root=request.app.state.cfg.paths.music_dir,
             stored=partial(_page_release, request),
             nfo=nfo,
             artwork=artwork,
@@ -7050,13 +7104,22 @@ def _register_routes(app: FastAPI) -> None:
                 album_artists=_album_artists(listed),
                 artist=artist,
                 # The link to MusicBrainz names the artist as MusicBrainz does,
-                # so a canonical name that has drifted from it shows (#1001).
+                # so a canonical name that has drifted from it shows (#1001). It
+                # has the canonical name until MusicBrainz's is known.
                 artist_musicbrainz=artists.musicbrainz_name(
-                    artist, partial(_page_release, request)
-                ),
+                    artist,
+                    partial(_page_release, request),
+                    checked.payload if checked is not None else None,
+                )
+                or artist,
                 artist_badges=artists.badges(artist),
                 nfo=result,
                 nfo_files=files,
+                # Where Create would put this artist's NFO, or why nowhere
+                # (#1181). None for one who has an NFO, or whom no album credits.
+                nfo_place=artists.nfo_places(
+                    list(listed.values()), inventory, request.app.state.cfg.paths.music_dir
+                ).get(artist.key),
                 # The file being found, where an identified file's edit button
                 # leads, and where Cancel goes back to.
                 artist_finding=finding,
@@ -7315,6 +7378,97 @@ def _register_routes(app: FastAPI) -> None:
             "Identified" if "musicbrainzartistid" in written.changes else "Filled in",
             _filled_details(_relative_path(profile.path, root), written, failures),
             level=level,
+        )
+
+    @app.post("/artist/{artist_key}/create-nfo", response_class=HTMLResponse)
+    async def artist_create_nfo(request: Request, artist_key: str) -> Response:
+        """Create the NFO of an artist who has none, in the folder named after
+        them (#1181), holding what Identify would write into an empty one.
+
+        The page says who the artist is and the scan says where, so the request
+        carries neither. Nothing is written where the button wouldn't be
+        offered now, or where an NFO has appeared since."""
+        request.state.skip_rescan = True
+        async with _artist_runtime(request) as work:
+
+            def problem(reason: str, *, redraw: bool = False) -> Response:
+                # Recording nothing, this only renders: it needs no worker, and
+                # there may be none left when Harmonist is stopping.
+                return _flash_response(
+                    "Couldn't create the NFO",
+                    reason,
+                    level=Level.WARNING,
+                    tasks_changed=redraw,
+                    record_activity=False,
+                )
+
+            try:
+                path, answer, filled = await work.lookup(
+                    lambda: _gather_new_nfo(request, work, artist_key)
+                )
+                return await work.write(
+                    path,
+                    lambda: _serialized_artist(
+                        path,
+                        lambda: _create_complete(request, artist_key, path, answer.payload, filled),
+                    ),
+                    prepare=lambda: filled.keep(answer, work.store),
+                )
+            except _NoArtist as exc:
+                return problem(str(exc), redraw=True)
+            except TimeoutError:
+                return problem("MusicBrainz didn't answer within 30 seconds")
+            except artist_work.Stopping:
+                return problem("Harmonist is stopping")
+            except OSError as exc:
+                return problem(f"couldn't read the folder: {exc.strerror}")
+
+    def _create_complete(
+        request: Request,
+        artist_key: str,
+        path: Path,
+        answer: Mapping[str, Any],
+        filled: artist_fill.Filled,
+    ) -> Response:
+        """Write and record the new file, as `_identify_complete` fills in one
+        that's there. A biography or picture that can't be fetched is said, and
+        doesn't stop the rest."""
+        root = request.app.state.cfg.paths.music_dir
+        key = artists.page_key(artist_key) or ""
+        try:
+            written = nfo_history.create(
+                path,
+                root=root,
+                key=key,
+                wanted=nfo_writer.mapped(answer) | filled.wanted,
+                credits=filled.credits,
+                picture=filled.picture,
+            )
+        except nfo_writer.NfoExistsError:
+            # The page offered this from a scan that hadn't seen the file.
+            request.app.state.scan_runner.refresh_nfo(path)
+            return _flash_response(
+                "Couldn't create the NFO",
+                f"{_relative_path(path, root)} is there already",
+                level=Level.WARNING,
+                record_activity=False,
+            )
+        except nfo_writer.NfoWriteError as exc:
+            return _flash_response(
+                "Couldn't create the NFO",
+                str(exc),
+                level=Level.ERROR,
+                tasks_changed=False,
+                artist=(key, str(answer.get("name") or path.parent.name)),
+            )
+        failures = _filled_failures(filled, written)
+        return _artist_written(
+            request,
+            written,
+            path,
+            "Created NFO",
+            _filled_details(_relative_path(path, root), written, failures),
+            level=Level.WARNING if failures else Level.INFO,
         )
 
     @app.post("/artist/{artist_key}/refresh", response_class=HTMLResponse)
@@ -7757,12 +7911,16 @@ def _register_routes(app: FastAPI) -> None:
                     # A no-op writes no History line, as for tags (#86).
                     record_activity=False,
                 )
-            written = nfo_history.write(
-                plan.path,
-                root=root,
-                expected=plan.expected,
-                wanted=plan.revert,
-                remove_picture=plan.picture,
+            written = (
+                nfo_history.remove(plan, root=root)
+                if plan.created_from is not None
+                else nfo_history.write(
+                    plan.path,
+                    root=root,
+                    expected=plan.expected,
+                    wanted=plan.revert,
+                    remove_picture=plan.picture,
+                )
             )
         except (nfo_history.UndoUnavailableError, nfo_writer.NfoWriteError) as exc:
             return _flash_response(
@@ -7785,11 +7943,15 @@ def _register_routes(app: FastAPI) -> None:
             details.append(written.picture_error)
         if written.history_error:
             details.append(written.history_error)
+        if plan.created_from is not None:
+            verb = "Removed NFO"
+        else:
+            verb = "NFO fields put back" if written.changes else f"Removed {written.picture}"
         return _artist_written(
             request,
             written,
             plan.path,
-            "NFO fields put back" if written.changes else f"Removed {written.picture}",
+            verb,
             "; ".join(details),
             level=Level.WARNING if written.picture_error or written.history_error else Level.INFO,
         )

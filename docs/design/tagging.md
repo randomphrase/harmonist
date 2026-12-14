@@ -607,6 +607,16 @@ has nothing, while History lists each field once it's written, with an Undo for
 the wrong click. With no review behind it, the write uses what MusicBrainz says
 at that moment.
 
+**A created NFO holds what identifying an empty one would write** (#1181), so
+how a file came to be there makes no difference to what's in it. Harmonist
+creates one only when asked, one artist at a time, and only in a folder that is
+already the artist's (see
+[the model](model.md#artist-identity-belongs-to-the-credits)): making folders would
+be deciding the library's layout. The file's name is claimed empty before its
+content is written, so a file that appeared meanwhile is never replaced, and
+being cut off between the two leaves an empty NFO, already a file waiting to be
+identified.
+
 **What MusicBrainz says later is an update** (#1034, #1054), worked out as an
 album's is ([staying current](staying-current.md#what-decides-update-available)):
 a dry run of writing the stored answer's mapped fields into the file, with the

@@ -345,6 +345,117 @@ def folder_hints(
     return {p.path: _hints(beneath.get(p.path.parent, ()), stored) for p in profiles}
 
 
+# A folder holding one disc of an album, so the folder above it is the album's.
+_DISC_FOLDER = re.compile(r"(?:cd|dis[ck]|dvd|medium)[\W_]*\d+(?!\d)", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class NfoPlace:
+    """The folder an artist's NFO would be created in (#1181), or why there is
+    none, as the tooltip of the button that can't be pressed."""
+
+    folder: Path | None = None
+    why_not: str = ""
+
+
+def nfo_places(index: Sequence[Artist], inventory: Inventory, root: Path) -> dict[str, NfoPlace]:
+    """Where each credited artist without an NFO could have one created, by
+    key: the one folder named exactly as the artist is, above an album that
+    credits them, and with no artist.nfo yet.
+
+    A name alone is no evidence of whose a folder is, hence the album, and the
+    folder of a self-titled album has the artist's name too, hence "above".
+    Worked out from the scan whenever it's shown and never stored, so it
+    follows the folders. `index` is every artist listed, since another of the
+    same name with an album there makes the name say nothing.
+
+    Every page about artists works this out for the whole library, so folders
+    are compared as the names that make up their paths below the root: with
+    `Path` arithmetic, a large library took several times as long."""
+    blocked = _album_folders(inventory, root)
+    taken = {_below(path.parent, root) for path in inventory.paths}
+    albums = {
+        a.key: [parts for album in a.albums for f in album.folders if (parts := _below(f, root))]
+        for a in index
+        if a.albums
+    }
+    above: dict[str, set[tuple[str, ...]]] = {}
+    sharing: dict[str, list[str]] = {}
+    for artist in index:
+        if artist.albums:
+            name = unicodedata.normalize("NFC", artist.name)
+            above[artist.key] = _folders_named(name, albums[artist.key], blocked)
+            sharing.setdefault(name, []).append(artist.key)
+
+    def place(artist: Artist) -> NfoPlace:
+        name = unicodedata.normalize("NFC", artist.name)
+        folders = above[artist.key]
+        inside = any(
+            unicodedata.normalize("NFC", part) == name
+            for parts in albums[artist.key]
+            for part in parts
+        )
+        if not inventory.identities_complete:
+            return NfoPlace(why_not="An NFO or folder couldn't be read, and may be this artist's")
+        if "/" in name or name in {".", ".."}:
+            return NfoPlace(why_not=f"“{name}” can't be a folder's name")
+        if not folders and inside:
+            return NfoPlace(why_not=f"The folder “{name}” is an album's, not the artist's")
+        if not folders:
+            return NfoPlace(why_not=f"None of this artist's albums is in a folder named “{name}”")
+        if len(folders) > 1:
+            return NfoPlace(
+                why_not=f"This artist's albums are in {len(folders)} folders named “{name}”"
+            )
+        folder = next(iter(folders))
+        if folder in taken:
+            return NfoPlace(
+                why_not=f"The folder “{name}” has an NFO that isn't identified as this artist"
+            )
+        if any(folder in above[key] for key in sharing[name] if key != artist.key):
+            return NfoPlace(
+                why_not=f"The folder “{name}” has albums by another artist of that name"
+            )
+        return NfoPlace(root.joinpath(*folder))
+
+    return {a.key: place(a) for a in index if a.albums and not inventory.by_key.get(a.key)}
+
+
+def _below(folder: Path, root: Path) -> tuple[str, ...]:
+    """The names leading from `root` down to `folder`: none for the root
+    itself, or for a folder outside it."""
+    parts, top = folder.parts, root.parts
+    return parts[len(top) :] if parts[: len(top)] == top else ()
+
+
+def _album_folders(inventory: Inventory, root: Path) -> set[tuple[str, ...]]:
+    """Every folder that is an album's, Library or Inbox: those holding audio,
+    and those holding its discs' folders. The top of the library isn't one,
+    whatever is loose in it."""
+    # The walk resolves these, while album and NFO paths are as configured.
+    resolved = root.resolve()
+    folders = {_below(d, resolved) for d in inventory.album_dirs} - {()}
+    folders |= {parts[:-1] for parts in folders if _DISC_FOLDER.match(parts[-1])}
+    return folders - {()}
+
+
+def _folders_named(
+    name: str, albums: Sequence[tuple[str, ...]], blocked: set[tuple[str, ...]]
+) -> set[tuple[str, ...]]:
+    """The folders called `name` above any of the `albums` folders, leaving out
+    an album's own and any inside one."""
+    found: set[tuple[str, ...]] = set()
+    for parts in albums:
+        # From the top down, stopping at the first that is an album's.
+        for depth in range(1, len(parts)):
+            folder = parts[:depth]
+            if folder in blocked:
+                break
+            if unicodedata.normalize("NFC", folder[-1]) == name:
+                found.add(folder)
+    return found
+
+
 def unidentified(
     inventory: Inventory, albums: Sequence[Album], root: Path, stored: StoredRelease
 ) -> list[Unidentified]:
@@ -418,12 +529,19 @@ def _comment(artist: Artist, stored: StoredRelease | None, inventory: Inventory 
     return found.disambiguation if found else ""
 
 
-def musicbrainz_name(artist: Artist, stored: StoredRelease) -> Hint | None:
-    """The artist as MusicBrainz names them, with its disambiguation, from the
-    first stored release of their albums that credits them: never from the
-    network. None for an artist with no such release."""
+def musicbrainz_name(
+    artist: Artist, stored: StoredRelease, answer: Mapping[str, Any] | None = None
+) -> Hint | None:
+    """The artist as MusicBrainz names them, with its disambiguation: from
+    `answer`, what it last said about the artist themselves, else the first
+    stored release of their albums that credits them, and never from the
+    network. None for an artist with neither."""
     if artist.mbid is None:
         return None
+    if answer and answer.get("name"):
+        # Kept under the ID asked about too, so a merged artist has the name of
+        # the one they became, which is where their link leads.
+        return Hint(artist.mbid, str(answer["name"]), 0, str(answer.get("disambiguation") or ""))
     for album in artist.albums:
         release = album.sidecar.mb_release_id if album.sidecar else None
         if release and (found := _musicbrainz_artist(stored(release), artist.mbid)):
@@ -538,8 +656,10 @@ def page_vars(
     new: bool = False,
     now: datetime | None = None,
     view: str = "list",
+    root: Path | None = None,
 ) -> dict[str, object]:
-    """The Artists page. `update_levels` holds each artist with an update and
+    """The Artists page. `root` is the library's top folder, which **Can create
+    NFO** works out its places under (#1181). `update_levels` holds each artist with an update and
     how far it reaches (`artist_updates.by_artist`, #1054), or None when the
     stored answers couldn't be read, which leaves that filter unavailable
     rather than empty. `ignored_updates` are the artists among them whose
@@ -559,7 +679,12 @@ def page_vars(
             )
             for a in all_artists
         ]
-    nfo = nfo if nfo in {"with", "missing", "conflict", "unidentified"} else None
+    nfo = nfo if nfo in {"with", "missing", "creatable", "conflict", "unidentified"} else None
+    creatable = (
+        {k for k, place in nfo_places(all_artists, inventory, root).items() if place.folder}
+        if inventory is not None and root is not None
+        else set()
+    )
     artwork = artwork if artwork in {"with", "missing"} else None
     album_filter = album_filter if album_filter in {"with", "none"} else None
     leveled = {} if update_levels is None else update_levels
@@ -581,7 +706,7 @@ def page_vars(
     complete_artwork = complete_inventory and inventory is not None and not inventory.image_errors
     # Preserve positive observations. An unavailable filter must not yield a
     # misleading empty result, including when it arrived via a bookmarked URL.
-    if nfo in {"missing", "conflict"} and not complete_inventory:
+    if nfo in {"missing", "creatable", "conflict"} and not complete_inventory:
         nfo = None
     if artwork == "missing" and not complete_artwork:
         artwork = None
@@ -604,6 +729,7 @@ def page_vars(
                 not nf
                 or (nf == "with" and bool(a.nfo_paths))
                 or (nf == "missing" and not a.nfo_paths)
+                or (nf == "creatable" and a.key in creatable)
                 or (nf == "conflict" and len(a.nfo_paths) > 1)
                 or (nf == "unidentified" and a.mbid is None)
             )
@@ -636,7 +762,11 @@ def page_vars(
 
     def unavailable(key: str, value: str) -> bool:
         return (
-            (key == "nfo" and value in {"missing", "conflict"} and not complete_inventory)
+            (
+                key == "nfo"
+                and value in {"missing", "creatable", "conflict"}
+                and not complete_inventory
+            )
             or (key == "artwork" and value == "missing" and not complete_artwork)
             or (key == "updates" and update_levels is None)
         )
@@ -679,6 +809,7 @@ def page_vars(
                 (
                     ("with", "With NFO"),
                     ("missing", "Without NFO"),
+                    ("creatable", "Can create NFO"),
                     ("conflict", "Conflicting NFOs"),
                     ("unidentified", NOT_IDENTIFIED),
                 ),
