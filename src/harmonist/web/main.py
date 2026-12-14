@@ -4184,6 +4184,17 @@ def _file_updates(
     }
 
 
+def _artist_about(
+    profile: artist_nfo.Profile | None, updates: Mapping[str, artist_updates.Update]
+) -> tuple[artist_updates.Row, ...]:
+    """Artist info's rows about who the artist is, each with the change its
+    update would make (#1185). Where two files share the ID neither supplies
+    the artist, so a page with a profile has one file, and at most one update."""
+    if profile is None:
+        return ()
+    return artist_updates.about(profile, next(iter(updates.values()), None))
+
+
 def _update_inputs(
     request: Request, artist_key: str, file: str
 ) -> tuple[artist_nfo.Profile, bytes]:
@@ -7147,7 +7158,8 @@ def _register_routes(app: FastAPI) -> None:
                 artist_check_url=f"{location(grid['page'])}&check=1" if due else None,
                 artist_check_failed=check_failed,
                 nfo_updates=updates,
-                # Ignore until MusicBrainz changes, beneath the updates (#1078).
+                artist_about=_artist_about(result.profile, updates),
+                # Ignore until MusicBrainz changes, beneath the update (#1078).
                 artist_ignore=_artist_ignore(
                     result.profile, checked, updates.values(), ignored_artists
                 ),

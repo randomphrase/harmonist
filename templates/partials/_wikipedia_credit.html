@@ -5,5 +5,8 @@
    row's value (#1025), set like the rows above it so the rows stay evenly
    spaced, or the small print under a History row.
 
-   Expects `credit` (nfo_history.Credit). #}
+   Nothing before the link, not even a newline: after an arrow, the space it
+   leaves would set the credit apart from the values above it (#1185).
+
+   Expects `credit` (nfo_history.Credit). -#}
 <a href="{{ credit.url }}" target="_blank" rel="noopener" title="Revision {{ credit.revision }}" class="text-accent hover:underline">From Wikipedia <span aria-hidden="true">↗</span></a>

@@ -185,6 +185,24 @@ class Update:
         )
 
 
+@dataclass(frozen=True)
+class Row:
+    """One of Artist info's rows about who the artist is: what the file says,
+    and the change an update would make to it, if any."""
+
+    label: str
+    value: str
+    change: Change | None = None
+
+
+def about(profile: Profile, update: Update | None) -> tuple[Row, ...]:
+    """Who the file says the artist is, with each difference `update` holds on
+    its own field's row (#1185), as an album's are on its tags'. The
+    biography's row is the page's to draw, with the text under it."""
+    changes = {c.label: c for c in update.changes if not c.is_filled} if update else {}
+    return tuple(Row(label, value, changes.get(label)) for label, value in profile.about(changes))
+
+
 def _long(text: str) -> bool:
     """Whether a biography may run past an Inbox card's three lead lines."""
     return len(text) > 100 or "\n" in text

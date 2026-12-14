@@ -1,35 +1,24 @@
 {% from 'macros.html' import severity_chip, release_name %}
-{# What MusicBrainz's stored answer says that one NFO doesn't (#1054), as an
+{# That MusicBrainz's stored answer says something an NFO doesn't (#1054), as an
    album's update finding is drawn (`_album_update.html`): how many fields
-   differ, how far that reaches, and **Apply updates**; then each element the
-   write would change, through the partials the album's tag differences use
-   (`_value_pair.html`, `_mb_value.html`), so a difference looks the same on
-   both pages.
+   differ, how far that reaches, and **Apply updates**. Each difference is on
+   its field's own row in Artist info (#1185).
 
    A merge is said in the legend rather than as a finding of its own, since
-   it's written with the rest and never waits for review (#268). Its ID row
-   names the artist MusicBrainz now serves, as an album's ID rows do.
+   it's written with the rest and never waits for review (#268).
 
-   A biography is Wikipedia's text, reached through MusicBrainz's link
-   (#1074), with the article credited under it. The text Apply would write is
-   shown whole, with its paragraphs: it's what the user agrees to, and the
-   hexagon after it, which says whose it is without relying on colour, would
-   be clipped by a clamp. A replacement stacks the first lines of Harmonist's
-   text over it, enough to recognise what goes; a new one stacks the
-   placeholder an added value has (#1103).
-
-   The form carries the update's token, so Apply writes what is shown here or
+   The form carries the update's token, so Apply writes what the page shows or
    nothing. `#artist-detail` disinherits, hence the full set of attributes.
 
    Expects `artist`, `update` and `file_key`. #}
-<div class="artist-update space-y-2">
+<div class="artist-update">
     <div class="album-finding">
         <span class="album-update__key">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="var(--color-mb-orange)" aria-hidden="true">
                 <path d="M12 2L21 7L21 17L12 22L3 17L3 7Z"/>
             </svg>
         </span>
-        <h3 class="album-update__legend">
+        <h2 class="album-update__legend">
             {{ update.changes | length }} of {{ update.compared }} fields differ
             {% if update.merged_to %}
             <span class="block text-xs font-normal text-muted">
@@ -39,7 +28,7 @@
                    class="font-semibold text-mb-purple hover:underline">{{ release_name(update.name, update.disambiguation) }} <span aria-hidden="true">↗</span></a>
             </span>
             {% endif %}
-        </h3>
+        </h2>
         {% if update.significance %}{{ severity_chip(update.significance) }}{% endif %}
         <form hx-post="/artist/{{ artist.key }}/update" hx-swap="none" hx-disabled-elt="find button"
               class="album-finding__act-form">
@@ -49,39 +38,4 @@
                     title="Write what MusicBrainz says into this NFO">Apply updates</button>
         </form>
     </div>
-    {# Artist info's own grid, so each value starts where the rows below it
-       do; the pair's own classes carry its look. #}
-    <dl class="album-identity__fields artist-info__fields">
-        {% for change in update.changes %}
-        <dt>{{ change.label }}</dt>
-        {% if change.is_filled %}
-        <dd class="artist-update__prose">
-            <span class="tag-pair">
-                {# The first line ends in the turn down to the text below it,
-                   as a changed tag's does (#1124). A replaced text's is
-                   beside its clamp, not in it, or it would go with the lines
-                   the clamp hides (`.artist-update__replaced`). #}
-                {% if change.replacement %}<span class="artist-update__replaced"><span class="line-clamp-3">{{ biography_text(change.before) }}</span>{% include 'partials/_turn.html' %}</span>
-                {% else %}<span>{% with absent = "Not in the NFO" %}{% include 'partials/_absent_value.html' %}{% endwith %}{% include 'partials/_turn.html' %}</span>{% endif %}
-                {% with value = biography_text(change.after), runs = none, entity = none, credit = false,
-                        why = "Wikipedia's article for the Wikidata item MusicBrainz now links" if change.replacement
-                              else "Wikipedia's article, through MusicBrainz's link" %}
-                {% include 'partials/_mb_value.html' %}
-                {% endwith %}
-            </span>
-            {% if change.credit %}<p class="mt-1 text-xs">{% with credit = change.credit %}{% include 'partials/_wikipedia_credit.html' %}{% endwith %}</p>{% endif %}
-        </dd>
-        {% else %}
-        <dd>
-            {% with mb_names = {update.merged_to: update.name} if update.merged_to else {},
-                    entity = 'artist' if change.field == 'musicbrainzartistid' else none,
-                    kind = 'id' if change.field == 'musicbrainzartistid' else 'scalar',
-                    runs = none, mb_runs = none, credit = false %}
-            {% with value = change.before, mb = change.after, why = "MusicBrainz's value",
-                    absent = "Not in the NFO" %}{% include 'partials/_value_pair.html' %}{% endwith %}
-            {% endwith %}
-        </dd>
-        {% endif %}
-        {% endfor %}
-    </dl>
 </div>

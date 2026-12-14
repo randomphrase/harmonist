@@ -153,7 +153,7 @@ arrives without identifying the artist again. A page whose artist was last read
 longer ago than the [MusicBrainz cache time](configuration.md#musicbrainz) reads
 it again by itself once it's open, as an album page does, filling nothing in.
 Anything else MusicBrainz now says
-that the file doesn't is shown under it as an update: each field that would
+that the file doesn't is shown on the page as an update: each field that would
 change, ranked on the same scale as an album's
 ([keeping tags up to date](#keeping-tags-up-to-date)), with **Apply updates**
 to write it. A name or type changing is **Identity**, the same name spelled

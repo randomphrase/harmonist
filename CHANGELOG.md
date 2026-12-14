@@ -16,6 +16,9 @@ versions follow [semantic versioning](https://semver.org).
 
 - **An artist's MusicBrainz link always has their name**, where it could show
   the MusicBrainz ID (#1181).
+- **An artist's update is laid out as an album's is**, in its own section, with
+  each field listed once and a long biography cut short until **Show all**
+  (#1185).
 
 ### Fixed
 

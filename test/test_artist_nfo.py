@@ -21,7 +21,7 @@ def test_profile_groups_who_the_artist_is_apart_from_what_they_sound_like(tmp_pa
     )
     profile = artist_nfo.read(path)
     assert profile.disambiguation == "the singer"
-    assert profile.about == (
+    assert profile.about() == (
         ("Sort name", "Cooper, Alice"),
         ("Disambiguation", "the singer"),
         ("Type", "Person"),
@@ -66,7 +66,7 @@ def test_profile_groups_who_the_artist_is_apart_from_what_they_sound_like(tmp_pa
 def test_each_pair_of_dates_shares_a_row_and_years_active_adds_to_them(tmp_path, elements, dates):
     path = tmp_path / "artist.nfo"
     path.write_text(f"<artist>{elements}</artist>")
-    assert artist_nfo.read(path).about == dates
+    assert artist_nfo.read(path).about() == dates
 
 
 @pytest.mark.parametrize("filename", ["artist.jpg", "artist.png"])

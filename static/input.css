@@ -704,23 +704,20 @@ button.library-update-option:focus-visible { background: var(--color-surface); c
 /* An artist's info is the same list with longer labels: "Disambiguation"
    doesn't fit the panel's column (#938). */
 .artist-info__fields { grid-template-columns: 7.5rem minmax(0, 1fr); }
-/* A biography an artist update would write keeps its paragraphs (#1074), as
-   Artist info's own biography does. Only inside the value: a break before it
-   would push it below the text it replaces. */
-.artist-update__prose .tag-fields__mb { white-space: pre-line; }
-/* The first lines of a biography an update replaces, and the turn down to
-   the text that replaces it (#1124): beside the clamp, at the foot of its
-   last line, since in it the turn would be clipped with the rest of the
-   text. Both are a line high at the foot, so the turn sits where it would
-   after the last word shown. */
-.artist-update__replaced { display: flex; align-items: flex-end; }
-/* And on an Inbox card's whole update (#1078), drawn through History's rows. */
+/* A biography an update replaces, and the turn down to the text that replaces
+   it (#1124): beside the text, at the foot of its last line, since in it the
+   turn would be clipped with the lines a clamp hides. Both are a line high at
+   the foot, so the turn sits where it would after the last word shown. */
+.artist-bio__replaced { display: flex; align-items: flex-end; }
+/* A biography on an Inbox card's whole update (#1078), drawn through History's
+   rows, keeps its paragraphs, as Artist info's does. */
 .artist-update__whole .tag-changes__after { white-space: pre-line; }
-/* A long biography shows its first lines until Show all (#1025). The toggle is
-   a <details> holding only its summary, right after the text, so it keeps its
-   state through the page's redraws (`hmt-group`) with no script; the text is
-   clamped only while the toggle beside it is closed. */
-.artist-bio__text:has(+ .artist-bio__more:not([open])) {
+/* A long biography shows its first lines until Show all (#1025), and so does
+   one an update would write, with any it replaces (#1185). The toggle is a
+   <details> holding only its summary, after the text, so it keeps its state
+   through the page's redraws (`hmt-group`) with no script; the text is
+   clamped only while the toggle under it is closed. */
+.artist-bio:has(> .artist-bio__more:not([open])) .artist-bio__text {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;

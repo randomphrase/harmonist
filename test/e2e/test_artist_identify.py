@@ -93,24 +93,71 @@ def test_an_update_read_behind_the_page_is_applied_from_it(
     """An identified artist never read is read behind its page, which then
     shows what MusicBrainz says that the file doesn't, and Apply writes it
     (#1054). The rung pytest can't reach: that the read fires on its own and
-    draws the section again, and that Apply posts at all from inside the
-    page's refresh container, whose own attributes aren't inherited."""
+    draws both sections again, the update's (#1185) and Artist info, and that
+    Apply posts at all from inside the page's refresh container, whose own
+    attributes aren't inherited."""
     base = reset_public_demo_server
     barry = demo.MB_RELEASES["demo-rel-barryjive"]["artist-credit"][0]["artist"]["id"]
     page = browser_factory("chromium").new_page(viewport={"width": 1280, "height": 900})
-    page.goto(f"{base}/artist/{barry}")
+    held: list = []
+    page.route(re.compile(r"[?&]check=1"), lambda route: held.append(route))
+    with page.expect_request(re.compile(r"[?&]check=1")):
+        page.goto(f"{base}/artist/{barry}")
     info = page.locator("#artist-info")
-    update = info.locator(".artist-update")
+    update = page.locator("#artist-findings")
+    kind = info.locator("dt", has_text="Type").locator("+ dd")
+    # Nothing is known to differ yet, so there's no empty box saying so.
+    pw.expect(info).to_be_visible()
+    pw.expect(update).to_be_hidden()
 
+    held[0].continue_()
     pw.expect(update).to_contain_text("4 of 8 fields differ")
     pw.expect(info.locator("#artist-checked")).to_contain_text("just now")
     pw.expect(page.locator("#artist-check")).to_have_count(0)
     pw.expect(update.locator(".sev")).to_contain_text("Identity")
+    pw.expect(kind.locator(".tag-absent")).to_be_visible()
+    pw.expect(kind).to_contain_text("Group")
 
     update.get_by_role("button", name="Apply updates").click()
     pw.expect(page.locator(".album-history")).to_contain_text("Updated")
-    pw.expect(update).to_have_count(0)
-    pw.expect(info).to_contain_text("Group")
+    pw.expect(update).to_be_hidden()
+    pw.expect(kind).to_have_text("Group")
+    page.context.close()
+
+
+@pytest.mark.parametrize("engine,width", [("chromium", 1280), ("webkit", 390)])
+def test_a_new_biography_is_cut_short_until_show_all(
+    browser_factory, reset_public_demo_server, engine, width
+):
+    """A long biography an update would write shows its first lines, as the
+    file's own does (#1185). The rung pytest can't reach: that the stylesheet
+    cuts it short, and leaves the hexagon beside it to be seen, and that what
+    each row adds starts where the others do."""
+    base = reset_public_demo_server
+    satellites = demo._demo_mbid("art", "demo-unplayed-satellites")
+    page = browser_factory(engine).new_page(viewport={"width": width, "height": 900})
+    page.goto(f"{base}/artist/{satellites}")
+    pw.expect(page.locator("#artist-findings")).to_contain_text("fields differ")
+    info = page.locator("#artist-info")
+    pw.expect(info.locator("dt", has_text="Biography")).to_have_count(1)
+    text = info.locator(".artist-bio__text")
+    pw.expect(text).to_have_count(1)
+    pw.expect(info.locator("#artist-biography .mb-mark")).to_be_in_viewport()
+    starts = info.locator("dd .tag-fields__mb").evaluate_all(
+        """values => values.map(value => {
+            const text = document.createRange();
+            text.selectNodeContents(value.querySelector('a') || value);
+            return Math.round(text.getClientRects()[0].left);
+        })"""
+    )
+    assert len(starts) == 3 and len(set(starts)) == 1, starts
+
+    cut = "e => e.scrollHeight - e.clientHeight"
+    assert text.evaluate(cut) > 0
+    info.get_by_text("Show all", exact=True).click()
+    pw.expect(info.get_by_text("Show less", exact=True)).to_be_visible()
+    assert text.evaluate(cut) == 0
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     page.context.close()
 
 

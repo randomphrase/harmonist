@@ -149,29 +149,30 @@
     {% endwith %}
     {% endif %}
 
-    {# Everything else the NFO says about the artist, as the file gives it:
-       who they are on the left, what they sound like on the right, and the
-       biography at the foot. The rows are the file's; where MusicBrainz now
-       says something else, the update above them says what (#1054).
+    {% with profile = nfo.profile, update = nfo_updates.get(nfo_files[0][0]) if nfo.profile else none %}
+    {# What the artist could be asked to do about itself, in a section of its
+       own above the rows it's about, as an album's is (#1185): how many fields
+       differ, with Apply, then Ignore until MusicBrainz changes (#1078). Both
+       are always drawn for an identified NFO, hidden while they're empty
+       (`.album-findings`): the read behind the page and the response to
+       ticking Ignore each need somewhere to swap. #}
+    {% if profile and profile.mbid %}
+    <section id="artist-findings" class="album-findings">
+        {% if update %}{% with file_key = nfo_files[0][0] %}{% include 'partials/_artist_update.html' %}{% endwith %}{% endif %}
+        {% with oob = false %}{% include 'partials/_artist_update_ignore.html' %}{% endwith %}
+    </section>
+    {% endif %}
+
+    {# Everything else the NFO says about the artist: who they are on the left,
+       what they sound like on the right, and the biography at the foot
+       (`_artist_biography.html`). Each field has one row, and one where
+       MusicBrainz says something else shows the difference there (#1185), as
+       an album's tags do.
 
        An identified NFO's section always shows, headed by when MusicBrainz
        was last read and the ↻ that reads it again, as an album's comparison
-       is (#1022).
-
-       The Biography row reads like the rows above (#1025): what's said about
-       the biography sits beside its label, either where the text came from
-       (Wikipedia, while it is still the text Harmonist took from there, #1018)
-       or why there is none, from what the last read found. The one reason the
-       user can put right, a missing Wikidata link, comes with the way to MB.
-       The text follows across the full width. A long one shows its first
-       lines until Show all: a <details> holding only its summary, after the
-       text, which the stylesheet clamps while it's closed. Its id and
-       `hmt-group` keep it open through the page's own redraws. Whether a
-       biography is long is judged from its length, set high enough that the
-       button always has more to show, and text is clamped only where the
-       button is, so a short one is never cut off. #}
-    {% with profile = nfo.profile %}
-    {% if profile and (profile.about or profile.genres or profile.sound or profile.biography or profile.mbid) %}
+       is (#1022). #}
+    {% if profile and (artist_about or profile.genres or profile.sound or profile.biography or profile.mbid) %}
     <section id="artist-info" aria-labelledby="artist-info-heading" class="border border-line rounded-lg p-4 space-y-3">
         <div class="flex items-center justify-between gap-3">
             <h2 id="artist-info-heading" class="text-sm font-bold text-ink uppercase tracking-widest">Artist info</h2>
@@ -179,44 +180,50 @@
         </div>
         {# The read behind a page drawn from an answer that's missing or past
            the TTL (#1054), as an album's comparison has (#387). It draws this
-           section again from what it reads, and Apply is held until then,
-           since the update shown may not be the one that answers. Only this
-           section: it's all a MusicBrainz answer changes, and a finder opened
-           meanwhile mustn't be swapped away. The element leads its own
-           `hx-disabled-elt`, so the list always matches something. #}
+           section and the update above it again from what it reads, and Apply
+           is held until then, since the update shown may not be the one that
+           answers. Only those two: they're all a MusicBrainz answer changes,
+           and a finder opened meanwhile mustn't be swapped away. The element
+           leads its own `hx-disabled-elt`, so the list always matches
+           something. #}
         {% if artist_check_url %}
         <div id="artist-check" hx-get="{{ artist_check_url }}" hx-trigger="load"
              hx-target="#artist-info" hx-select="#artist-info" hx-swap="outerHTML"
+             hx-select-oob="#artist-findings"
              hx-indicator="#artist-refreshing"
-             hx-disabled-elt="#artist-check, #artist-info .artist-update button"></div>
+             hx-disabled-elt="#artist-check, #artist-findings button"></div>
         {% endif %}
         {% if artist_check_failed %}
         <p id="artist-check-failed" class="text-2xs text-amber-700">
             Couldn't read MusicBrainz again just now ({{ artist_check_failed }}){% if artist_checked %} — this is the answer from {{ ago(artist_checked.fetched_at) }}{% endif %}.
         </p>
         {% endif %}
-        {# What MusicBrainz now says that the file doesn't (#1054), under the
-           date it was read, as an album's update sits beside its MB checked.
-           Each file is written on its own, so each has its own. #}
-        {% for file_key, file_profile in nfo_files if nfo_updates.get(file_key) %}
-        {% if nfo_files | length > 1 %}
-        <p class="text-xs text-muted break-words" title="{{ file_profile.path }}">{{ rel_path(file_profile.path, cfg.paths.music_dir) }}</p>
-        {% endif %}
-        {% with update = nfo_updates[file_key] %}{% include 'partials/_artist_update.html' %}{% endwith %}
-        {% endfor %}
-        {# Ignore until MusicBrainz changes, for every file carrying the ID
-           (#1078). Always drawn, empty when not offered, so the response to
-           ticking it has somewhere to swap. #}
-        {% if profile.mbid %}{% with oob = false %}{% include 'partials/_artist_update_ignore.html' %}{% endwith %}{% endif %}
         {# One rhythm for every row: the gap above Biography is the rows' own
            row gap (.5rem), not the section's, which set it apart (#1025). #}
         <div class="space-y-2">
-        {% if profile.about or profile.genres or profile.sound %}
+        {% if artist_about or profile.genres or profile.sound %}
         <div class="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-2 items-start">
-            {% if profile.about %}
+            {% if artist_about %}
             <dl class="album-identity__fields artist-info__fields">
-                {% for label, value in profile.about %}
-                <dt>{{ label }}</dt><dd class="break-words">{{ value }}</dd>
+                {% for row in artist_about %}
+                <dt>{{ row.label }}</dt>
+                {% if row.change %}
+                {# Through the partial an album's tag differences use, so a
+                   difference looks the same on both pages. A merged ID names
+                   the artist MusicBrainz now serves, as an album's ID rows do. #}
+                {% set is_id = row.change.field == 'musicbrainzartistid' %}
+                <dd class="break-words">
+                    {% with mb_names = {update.merged_to: update.name} if update.merged_to else {},
+                            value = row.change.before, mb = row.change.after,
+                            entity = 'artist' if is_id else none, kind = 'id' if is_id else 'scalar',
+                            runs = none, mb_runs = none, credit = false,
+                            why = "MusicBrainz's value", absent = "Not in the NFO" %}
+                    {% include 'partials/_value_pair.html' %}
+                    {% endwith %}
+                </dd>
+                {% else %}
+                <dd class="break-words">{{ row.value }}</dd>
+                {% endif %}
                 {% endfor %}
             </dl>
             {% endif %}
@@ -233,39 +240,7 @@
         </div>
         {% endif %}
         {% if profile.biography or profile.mbid %}
-        <div id="artist-biography">
-            <dl class="album-identity__fields artist-info__fields">
-                <dt>Biography</dt>
-                <dd class="flex flex-wrap items-center gap-x-3 gap-y-2">
-                    {%- if profile.biography -%}
-                    {% if biography_credit %}{% with credit = biography_credit %}{% include 'partials/_wikipedia_credit.html' %}{% endwith %}{% endif %}
-                    {%- else -%}
-                    <span class="artist-info__note text-muted italic">{{ biography_note or "None" }}</span>
-                    {% if biography_unlinked %}
-                    {# The album page's MusicBrainz edit button ("Edit store link on
-                       MusicBrainz"), at the row's right edge. The label is short
-                       beside the note, which says which link; the accessible name
-                       and tooltip say it in full. #}
-                    <a href="https://musicbrainz.org/artist/{{ profile.mbid }}/edit" target="_blank" rel="noopener"
-                       title="Open this artist's edit page on MusicBrainz, where a Wikidata link can be added"
-                       aria-label="Add a Wikidata link on MusicBrainz"
-                       class="ml-auto px-3 py-1.5 bg-mb-purple/15 hover:bg-mb-purple/25 text-mb-purple border border-mb-purple/30 rounded text-xs font-bold uppercase tracking-widest transition">Add link on MB ↗</a>
-                    {% endif %}
-                    {%- endif -%}
-                </dd>
-            </dl>
-            {% if profile.biography %}
-            {% set bio = biography_text(profile.biography) %}
-            <p class="artist-bio__text mt-2 text-sm text-ink whitespace-pre-line break-words">{{ bio }}</p>
-            {# Long: more than three lines even across a wide screen, so Show all
-               always has something to show. #}
-            {% if bio | length > 600 or bio.count('\n') >= 3 %}
-            <details id="artist-biography-more" class="hmt-group artist-bio__more">
-                <summary class="mt-1 text-xs font-semibold text-accent hover:underline"><span class="artist-bio__show">Show all</span><span class="artist-bio__hide">Show less</span></summary>
-            </details>
-            {% endif %}
-            {% endif %}
-        </div>
+        {% with change = (update.changes | selectattr('is_filled') | first) if update else none %}{% include 'partials/_artist_biography.html' %}{% endwith %}
         {% endif %}
         </div>
     </section>

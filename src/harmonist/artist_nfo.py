@@ -14,7 +14,7 @@ import html
 import logging
 import os
 import re
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field, replace
 from functools import cached_property, lru_cache
 from html.parser import HTMLParser
@@ -163,22 +163,35 @@ class Profile:
     # is, then what they sound like, which `genres` leads. Grouped here, beside
     # the reading of the fields, so no caller picks them out by their labels.
 
-    @property
-    def about(self) -> tuple[tuple[str, str], ...]:
+    def about(self, changing: Collection[str] = ()) -> tuple[tuple[str, str], ...]:
         """Who the file says the artist is. Each pair of dates shares a row,
         and the years active are listed only where they say more than those
-        dates do: a second spell, or an end the file gives no date for."""
+        dates do: a second spell, or an end the file gives no date for.
+
+        Each field labelled in `changing` has a row of its own, so an update
+        has somewhere to show its difference (#1185): one the file lacks, with
+        no value; the name and the ID, which the page otherwise shows
+        elsewhere; and both of a pair of dates, where either is changing."""
         said = dict(self.facts)
         spans = [_span(said, begin, end, both) for begin, end, both in _SPANS]
         rows = [
+            *(
+                (label, value)
+                for label, value in (("Name", self.name), ("MusicBrainz ID", self.mbid or ""))
+                if label in changing
+            ),
             ("Sort name", self.sort_name),
             *((label, said.get(label, "")) for label in ("Disambiguation", "Type", "Gender")),
-            *spans,
         ]
+        for span, (begin, end, _both) in zip(spans, _SPANS, strict=True):
+            if begin in changing or end in changing:
+                rows += [(label, said.get(label, "")) for label in (begin, end)]
+            else:
+                rows.append(span)
         active = said.get("Years active", "")
         if _period(active) not in {_period(value) for _label, value in spans}:
             rows.append(("Years active", active))
-        return tuple((label, value) for label, value in rows if value)
+        return tuple((label, value) for label, value in rows if value or label in changing)
 
     @property
     def sound(self) -> tuple[tuple[str, str], ...]:

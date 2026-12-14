@@ -1,0 +1,80 @@
+{# Artist info's Biography row, and the text under it.
+
+   The row reads like the rows above (#1025): what's said about the biography
+   sits beside its label, either where the text came from (Wikipedia, while it
+   is still the text Harmonist took from there, #1018) or why there is none,
+   from what the last read found. The one reason the user can put right, a
+   missing Wikidata link, comes with the way to MB. The text follows across the
+   full width.
+
+   Where an update would add or replace the biography (#1074), the row shows
+   that in place, as any row does (#1185): what the file has, an arrow, and
+   where the new text comes from. The hexagon is there rather than after the
+   text, since it says whose text it is without relying on colour, and a long
+   text is cut short. A replacement's text stands under the text it replaces,
+   which ends in the turn down to it (#1124), beside the text so it isn't cut
+   short with it.
+
+   A long biography shows its first lines until Show all: a <details> holding
+   only its summary, after the text, which the stylesheet clamps while it's
+   closed. Its id and `hmt-group` keep it open through the page's own redraws.
+   Whether one is long is judged from its length, set high enough that the
+   button always has more to show (more than three lines even across a wide
+   screen), and text is clamped only where the button is, so a short one is
+   never cut off. One button opens both texts of a replacement.
+
+   Expects `profile`, `change` (the update's biography, an
+   artist_updates.Change, or none), `biography_credit`, `biography_note` and
+   `biography_unlinked`. #}
+<div id="artist-biography">
+    <dl class="album-identity__fields artist-info__fields">
+        <dt>Biography</dt>
+        <dd class="flex flex-wrap items-center gap-x-3 gap-y-2">
+            {%- if change -%}
+            <span>
+                {%- if not change.replacement %}{% with absent = "Not in the NFO" %}{% include 'partials/_absent_value.html' %}{% endwith %}
+                {%- elif biography_credit %}{% with credit = biography_credit %}{% include 'partials/_wikipedia_credit.html' %}{% endwith %}
+                {%- endif -%}
+                <span class="tag-fields__arrow" aria-label="becomes">→</span>
+                {%- with why = "Wikipedia's article for the Wikidata item MusicBrainz now links" if change.replacement
+                               else "Wikipedia's article, through MusicBrainz's link" -%}
+                <span class="tag-fields__mb">{% if change.credit %}{% with credit = change.credit %}{% include 'partials/_wikipedia_credit.html' %}{% endwith %}{% endif %}{% include 'partials/_mb_mark.html' %}</span>
+                {%- endwith -%}
+            </span>
+            {%- elif profile.biography -%}
+            {% if biography_credit %}{% with credit = biography_credit %}{% include 'partials/_wikipedia_credit.html' %}{% endwith %}{% endif %}
+            {%- else -%}
+            <span class="artist-info__note text-muted italic">{{ biography_note or "None" }}</span>
+            {% if biography_unlinked %}
+            {# The album page's MusicBrainz edit button ("Edit store link on
+               MusicBrainz"), at the row's right edge. The label is short
+               beside the note, which says which link; the accessible name
+               and tooltip say it in full. #}
+            <a href="https://musicbrainz.org/artist/{{ profile.mbid }}/edit" target="_blank" rel="noopener"
+               title="Open this artist's edit page on MusicBrainz, where a Wikidata link can be added"
+               aria-label="Add a Wikidata link on MusicBrainz"
+               class="ml-auto px-3 py-1.5 bg-mb-purple/15 hover:bg-mb-purple/25 text-mb-purple border border-mb-purple/30 rounded text-xs font-bold uppercase tracking-widest transition">Add link on MB ↗</a>
+            {% endif %}
+            {%- endif -%}
+        </dd>
+    </dl>
+    {% set held = biography_text(profile.biography) if profile.biography else '' %}
+    {% set found = biography_text(change.after) if change else '' %}
+    {% if held or found %}
+    <div class="artist-bio text-sm">
+        {% if held and found %}
+        <div class="artist-bio__replaced mt-2"><p class="artist-bio__text text-ink whitespace-pre-line break-words">{{ held }}</p>{% include 'partials/_turn.html' %}</div>
+        {% elif held %}
+        <p class="artist-bio__text mt-2 text-ink whitespace-pre-line break-words">{{ held }}</p>
+        {% endif %}
+        {% if found %}
+        <p class="artist-bio__text tag-fields__mb mt-2 whitespace-pre-line break-words">{{ found }}</p>
+        {% endif %}
+        {% if held | length > 600 or held.count('\n') >= 3 or found | length > 600 or found.count('\n') >= 3 %}
+        <details id="artist-biography-more" class="hmt-group artist-bio__more">
+            <summary class="mt-1 text-xs font-semibold text-accent hover:underline"><span class="artist-bio__show">Show all</span><span class="artist-bio__hide">Show less</span></summary>
+        </details>
+        {% endif %}
+    </div>
+    {% endif %}
+</div>

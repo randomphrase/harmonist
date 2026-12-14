@@ -155,6 +155,53 @@ def test_every_element_a_write_may_change_has_a_level():
     assert set(nfo_writer.ELEMENTS) - {ID} == set(artist_updates.LEVELS)
 
 
+def profile_of(tmp_path, text: str) -> artist_nfo.Profile:
+    path = tmp_path / "artist.nfo"
+    path.write_text(text)
+    return artist_nfo.read(path)
+
+
+@pytest.mark.parametrize("given", ["nothing", "everything"])
+def test_every_change_has_one_row_in_artist_info(tmp_path, given):
+    """Artist info is where a difference is drawn (#1185), so a change without
+    a row would be counted, and written, and never shown. All of them at once,
+    over a file that holds none of the fields and one that holds them all. The
+    biography's row is drawn on its own."""
+    fields = [field for field in nfo_writer.ELEMENTS if field not in nfo_writer.FILLED]
+    values = {field: CAROL if field == ID else f"old {field}" for field in fields}
+    held_values = values if given == "everything" else {}
+    body = "".join(f"<{field}>{value}</{field}>" for field, value in held_values.items())
+    changes = tuple(
+        artist_updates.Change(field, held_values.get(field), f"new {field}", None)
+        for field in fields
+    )
+    update = artist_updates.Update(changes, len(changes), None, "", "")
+
+    rows = artist_updates.about(profile_of(tmp_path, f"<artist>{body}</artist>"), update)
+
+    assert sorted(row.change.field for row in rows if row.change) == sorted(fields)
+    assert all(row.change and row.label == row.change.label for row in rows)
+
+
+def test_a_pair_of_dates_is_one_row_until_either_is_changing(tmp_path):
+    profile = profile_of(
+        tmp_path, AGREES.replace("</artist>", "<disbanded>2004</disbanded></artist>")
+    )
+
+    def dates(payload):
+        update = judge(CAROL, dict(profile.held or ()), stored(payload), credited=uncredited)
+        return [
+            (row.label, row.value, row.change.after if row.change else None)
+            for row in artist_updates.about(profile, update)
+            if row.label in {"Active", "Formed", "Disbanded"}
+        ]
+
+    ended = {**CAROL_MB, "life-span": {"begin": "1999", "end": "2004"}}
+    assert dates({**ended, "name": "Caroline"}) == [("Active", "1999 – 2004", None)]
+    corrected = {**CAROL_MB, "life-span": {"begin": "1999", "end": "2005"}}
+    assert dates(corrected) == [("Formed", "1999", None), ("Disbanded", "2004", "2005")]
+
+
 def test_the_update_is_the_write_s_own_plan():
     """The page shows what Apply would write, through the writer's comparison."""
     text = AGREES.replace("<type>Group</type>", "<type>Person</type><gender>X</gender>")

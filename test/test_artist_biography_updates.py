@@ -5,6 +5,7 @@ update, and written by Apply without asking Wikipedia again."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import timedelta
 from html import escape
 from unittest.mock import ANY, AsyncMock
@@ -34,7 +35,15 @@ from test.test_artist_update_check import (
     answering,
     check_pass,
 )
-from test.test_artist_update_page import AGREES, apply, carol, check, finding, stale
+from test.test_artist_update_page import (
+    AGREES,
+    apply,
+    carol,
+    check,
+    finding,
+    info_rows,
+    stale,
+)
 from test.test_artist_web import ALICE, artist_client
 
 __all__ = ["_forget_what_was_asked", "artist_client", "carol", "identify"]
@@ -168,36 +177,48 @@ def test_a_visit_s_read_looks_it_up_and_the_page_offers_it(linked):
     page = client.get(f"/artist/{CAROL}")
     update = page.context["nfo_updates"][file_key]
     assert [(c.field, c.before, c.after) for c in update.changes] == [("biography", None, HTML)]
-    shown = finding(page)
-    assert shown is not None
-    assert shown.select_one(f'a[href="{BIOGRAPHY.url}"]') is not None
+    assert finding(page) is not None
+    # One Biography row, which says what it would become in place of why the
+    # file has none (#1185).
+    assert [value for label, value in info_rows(page) if label == "Biography"] == [
+        "→ From Wikipedia ↗"
+    ]
+    row = biography(page)
+    absent = row.select_one("dd .tag-absent")
+    assert absent is not None and absent["aria-label"] == "Not in the NFO"
+    assert row.select_one(f'dd .tag-fields__mb a[href="{BIOGRAPHY.url}"]') is not None
+    (text,) = row.select(".artist-bio__text")
+    assert text.get_text() == artist_nfo.biography_text(HTML)
+    assert "tag-fields__mb" in text.get_attribute_list("class")
     listed = client.get("/artists?updates=any").context["artists_view"]
     assert listed["update_levels"] == {CAROL: Significance.ENRICHMENT}
     assert path.read_text() == AGREES
 
 
-def files_line(page) -> tuple[Tag, Tag | None]:
-    """The first line of the update's biography pair, and the turn that ends it."""
-    shown = finding(page)
-    assert shown is not None
-    first = shown.select_one(".artist-update__prose .tag-pair").find_all(recursive=False)[0]
-    last = first.find_all(recursive=False)[-1:]
-    turned = last and "tag-pair__turn" in last[0].get_attribute_list("class")
-    return first, last[0] if turned else None
+def biography(page) -> Tag:
+    """Artist info's Biography row, and the text under it."""
+    row = BeautifulSoup(page.text, "html.parser").select_one("#artist-info #artist-biography")
+    assert row is not None
+    return row
 
 
-def test_a_new_biography_s_placeholder_turns_down_to_it(linked):
-    """#1124, reopened. An update stacks the file's biography over the text
-    Apply would write, as a changed tag stacks its two readings, so its first
-    line ends in the same turn down to the second. A file with none has the
-    placeholder an added value has, and the turn after it."""
-    client, *_ = linked
+@pytest.mark.parametrize("paragraphs", [1, 8])
+def test_a_long_new_biography_shows_its_first_lines_until_show_all(linked, paragraphs):
+    """As the file's own does (#1025, #1185). The hexagon says whose text it is
+    without relying on colour, so it's on the row, where cutting the text short
+    can't take it away."""
+    client, _path, _file_key, _lookup, found = linked
+    text = "\n".join(["Carol are a band from Pawnee."] * paragraphs)
+    found.return_value = replace(BIOGRAPHY, text=text)
+
     read_behind_the_page(client)
 
-    first, turn = files_line(client.get(f"/artist/{CAROL}"))
-    assert turn is not None, "the placeholder's line says where it goes"
-    assert first.select_one(".tag-absent"), "the file has none"
-    assert turn["aria-label"] == "becomes"
+    row = biography(client.get(f"/artist/{CAROL}"))
+    toggle = row.select_one(".artist-bio > details.artist-bio__more:not([open])")
+    assert (toggle is not None) is (paragraphs > 1)
+    (mark,) = row.select(".mb-mark")
+    assert mark.find_parent("dd") is not None
+    assert mark.find_parent(class_="artist-bio__text") is None
 
 
 def test_apply_writes_the_kept_text_asking_wikipedia_nothing(linked):
@@ -256,21 +277,19 @@ def test_harmonist_s_biography_is_replaced_once_musicbrainz_links_another_item(l
     update = page.context["nfo_updates"][file_key]
     (change,) = update.changes
     assert (change.before, change.after, change.replacement) == (HTML, SAINT_HTML, True)
-    shown = finding(page)
-    assert shown is not None and shown.select_one(f'a[href="{SAINT.url}"]') is not None
-    mark = shown.select_one(".tag-fields__mb .mb-mark")
+    # Each text's credit leads to its own article, on the one row (#1185).
+    assert finding(page) is not None
+    row = biography(page)
+    assert [a["href"] for a in row.select("dd a")] == [BIOGRAPHY.url, SAINT.url]
+    mark = row.select_one("dd .tag-fields__mb .mb-mark")
     assert mark is not None and "now links" in mark["aria-label"]
-    # The text Apply would write is shown whole, so the mark after it, which
-    # says whose it is without relying on colour, is never clamped away.
-    assert mark.find_parent(class_="line-clamp-3") is None
-    # The text it replaces shows its first lines, and ends in the turn down to
-    # the new one (#1124), beside the clamp rather than clipped by it.
-    first, turn = files_line(page)
-    assert turn is not None, "the replaced text's line says where it goes"
-    assert turn.find_parent(class_="line-clamp-3") is None
-    assert first.select_one(".line-clamp-3").get_text(" ", strip=True) == (
-        artist_nfo.biography_text(HTML)
-    )
+    # The text it replaces stands over the new one, and ends in the turn down
+    # to it (#1124), beside the text rather than cut short with it.
+    old, new = row.select(".artist-bio__text")
+    assert old.get_text() == artist_nfo.biography_text(HTML)
+    assert new.get_text() == SAINT.text
+    turn = old.find_next_sibling()
+    assert turn is not None and turn["aria-label"] == "becomes"
     # Nothing is written until a person applies it.
     assert written(HTML) in path.read_text()
 

@@ -170,7 +170,8 @@ ARTIST_DETAILS: dict[str, dict[str, Any]] = {
 
 #: What the demo's Wikipedia says about the Wikidata items its MusicBrainz
 #: links artists to (#1018): identifying Wyld Stallion's empty NFO fills in a
-#: biography, and so does identifying The Unplayed Satellites again.
+#: biography, and so does identifying The Unplayed Satellites again. Theirs is
+#: long enough that their page's update shows only its first lines (#1185).
 WIKIPEDIA: dict[str, tuple[str, str]] = {
     "Q900000001": (
         "Wyld_Stallion",
@@ -182,7 +183,19 @@ WIKIPEDIA: dict[str, tuple[str, str]] = {
     ),
     "Q900000002": (
         "The_Unplayed_Satellites",
-        "The Unplayed Satellites are a band known chiefly for the albums they have yet to release.",
+        (
+            "The Unplayed Satellites are a band known chiefly for the albums they have yet to "
+            "release. Founded by two former planetarium ushers, they have announced nine records "
+            "and finished none, citing in turn a lost microphone, a disputed running order and "
+            "the wrong kind of moon.\n"
+            "Their reputation rests on a single rehearsal, heard through a wall by a visiting "
+            "promoter, who booked them on the spot for a festival that was then cancelled. "
+            "Bootlegs of the wall are traded among collectors.\n"
+            "A debut album has been described as nearly ready since the band formed. Reviews of "
+            "its sleeve, the one part to have been completed, were favourable.\n"
+            "The band continue to tour their forthcoming material, which they ask audiences not "
+            "to hum on the way home."
+        ),
     ),
 }
 

@@ -38,7 +38,17 @@ def carol(identify):
 
 
 def finding(page):
-    return BeautifulSoup(page.text, "html.parser").select_one("#artist-info .artist-update")
+    """The update's section: how far it reaches, and Apply (#1185)."""
+    return BeautifulSoup(page.text, "html.parser").select_one("#artist-findings .artist-update")
+
+
+def info_rows(page):
+    """Artist info's rows in order, as a list: a field listed twice shows."""
+    info = BeautifulSoup(page.text, "html.parser").select_one("#artist-info")
+    return [
+        (dt.get_text(" ", strip=True), dt.find_next_sibling("dd").get_text(" ", strip=True))
+        for dt in info.select(".album-identity__fields dt")
+    ]
 
 
 def apply(client, file_key, token):
@@ -81,7 +91,7 @@ def test_a_stale_answer_is_drawn_then_read_again_behind_the_page(carol):
     lookup.assert_not_called()
     behind = check(page)
     assert behind["hx-trigger"] == "load"
-    assert "#artist-info .artist-update button" in behind["hx-disabled-elt"]
+    assert "#artist-findings button" in behind["hx-disabled-elt"]
     url = behind["hx-get"]
     assert url.startswith(f"/artist/{CAROL}?") and "check=1" in url
     # One request, and the page it draws is judged from that answer.
@@ -159,15 +169,22 @@ def test_the_page_shows_what_the_stored_answer_says_that_the_file_doesn_t(carol)
     shown = finding(page)
     assert "2 of 8 fields differ" in shown.get_text(" ", strip=True)
     assert "Identity" in shown.select_one(".sev").get_text()
-    rows = {
-        dt.get_text(strip=True): dd.get_text(" ", strip=True)
-        for dt, dd in zip(shown.select("dl dt"), shown.select("dl dd"), strict=True)
-    }
+    # Each field has one row, and one that differs shows it there (#1185). The
+    # name has a row only while it differs: the heading is where it's shown.
     # The disambiguation is new: drawn against a placeholder for the NFO's
     # missing value, as an album's added tag is (#1103).
-    assert rows == {"Name": "Carol → Caroline", "Disambiguation": "→ UK"}
-    absent = shown.select_one("dl .tag-absent")
-    assert absent["aria-label"] == "Not in the NFO"
+    assert info_rows(page) == [
+        ("Name", "Carol → Caroline"),
+        ("Sort name", "Carol, The"),
+        ("Disambiguation", "→ UK"),
+        ("Type", "Group"),
+        ("Formed", "1999"),
+        ("Style", "Kept"),
+        ("Biography", "MusicBrainz links no Wikidata item Add link on MB ↗"),
+    ]
+    info = BeautifulSoup(page.text, "html.parser").select_one("#artist-info")
+    absent = info.select_one("dl .tag-absent") if info else None
+    assert absent is not None and absent["aria-label"] == "Not in the NFO"
     assert absent.find_parent("dd").find_previous_sibling("dt").get_text() == "Disambiguation"
     form = shown.select_one("form[hx-post]")
     assert form["hx-post"] == f"/artist/{CAROL}/update"
@@ -246,6 +263,8 @@ def test_a_merge_is_written_with_the_rest_and_moves_the_page(carol):
     legend = finding(page).select_one(".album-update__legend")
     assert "MusicBrainz merged this artist into" in legend.get_text(" ", strip=True)
     assert legend.select_one(f'a[href="https://musicbrainz.org/artist/{DAVE}"]') is not None
+    labels = [label for label, _value in info_rows(page)]
+    assert labels[:2] == ["Name", "MusicBrainz ID"]
     response = apply(client, file_key, update.token)
     assert response.headers["HX-Redirect"] == f"/artist/{DAVE}"
     status = json.loads(response.headers["HX-Trigger"])["harmonist-status"]
