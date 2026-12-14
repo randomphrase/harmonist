@@ -65,6 +65,9 @@ def album(root, directory, number=1, names=("Low",), ids=(CAROL,), **kwargs):
         (["Low/Things We Lost", "Various/Split"], "Low"),
         # The album's discs are in folders of their own.
         (["Low/Low/CD1"], "Low"),
+        # Case doesn't count, except to choose between two.
+        (["LOW/Things We Lost"], "LOW"),
+        (["CDs/low/Things We Lost", "Downloads/Low/Secret Name"], "Downloads/Low"),
     ],
 )
 def test_the_place_is_the_folder_with_the_artists_name(tmp_path, directories, folder):
@@ -80,9 +83,13 @@ def test_the_place_is_the_folder_with_the_artists_name(tmp_path, directories, fo
         # The only folder of that name is the album's own.
         (["Low"], "The folder “Low” is an album's, not the artist's"),
         (["Low/CD1", "Low/CD2"], "The folder “Low” is an album's, not the artist's"),
-        (["low/Things We Lost"], "None of this artist's albums is in a folder named “Low”"),
+        (["LOW"], "The folder “LOW” is an album's, not the artist's"),
         (
             ["CDs/Low/Things We Lost", "Downloads/Low/Secret Name"],
+            "This artist's albums are in 2 folders named “Low”",
+        ),
+        (
+            ["CDs/low/Things We Lost", "Downloads/LOW/Secret Name"],
             "This artist's albums are in 2 folders named “Low”",
         ),
     ],
@@ -99,14 +106,23 @@ def test_a_folder_of_the_artists_name_without_their_albums_is_not_theirs(tmp_pat
     assert places(tmp_path)[CAROL].folder is None
 
 
-def test_an_accent_stored_as_two_characters_is_the_same_name(tmp_path):
+@pytest.mark.parametrize("spelled", ["Sigur Rós", "SIGUR RÓS"])
+def test_an_accent_stored_as_two_characters_is_the_same_name(tmp_path, spelled):
     """macOS and SMB can give a folder's name decomposed."""
-    name = "Sigur Rós"
-    folder = unicodedata.normalize("NFD", name)
-    album(tmp_path, f"{folder}/Takk", names=[name])
+    folder = unicodedata.normalize("NFD", spelled)
+    album(tmp_path, f"{folder}/Takk", names=["Sigur Rós"])
     place = places(tmp_path)[CAROL]
     assert place.folder is not None
-    assert unicodedata.normalize("NFC", place.folder.name) == name
+    assert unicodedata.normalize("NFC", place.folder.name) == spelled
+
+
+def test_another_spelling_is_not_the_same_name(tmp_path):
+    """Ignoring case isn't ignoring spelling: Navidrome's plugin wouldn't find
+    a file there either."""
+    album(tmp_path, "Strassenjungs/Dauerlutscher", names=["Straßenjungs"])
+    assert places(tmp_path)[CAROL].why_not == (
+        "None of this artist's albums is in a folder named “Straßenjungs”"
+    )
 
 
 def test_a_name_that_cannot_be_a_folders_says_so(tmp_path):
@@ -114,9 +130,10 @@ def test_a_name_that_cannot_be_a_folders_says_so(tmp_path):
     assert places(tmp_path)[CAROL].why_not == "“AC/DC” can't be a folder's name"
 
 
-def test_two_artists_of_one_name_in_one_folder_have_no_place(tmp_path):
+@pytest.mark.parametrize("other", ["Air", "AIR"])
+def test_two_artists_of_one_name_in_one_folder_have_no_place(tmp_path, other):
     album(tmp_path, "Air/Moon Safari", 1, ["Air"], [CAROL])
-    album(tmp_path, "Air/Air Song", 2, ["Air"], [DAVE])
+    album(tmp_path, "Air/Air Song", 2, [other], [DAVE])
     found = places(tmp_path)
     assert found[CAROL] == found[DAVE]
     assert found[CAROL].why_not == "The folder “Air” has albums by another artist of that name"
@@ -130,13 +147,14 @@ def test_two_artists_of_one_name_in_folders_of_their_own_each_have_a_place(tmp_p
     assert found[DAVE].folder == tmp_path / "Jazz/Air"
 
 
+@pytest.mark.parametrize("folder", ["Low", "LOW"])
 @pytest.mark.parametrize("name", ["artist.nfo", "Artist.NFO"])
-def test_a_folder_with_an_nfo_is_taken(tmp_path, name):
+def test_a_folder_with_an_nfo_is_taken(tmp_path, folder, name):
     """An empty one waits to be identified, which is how this artist gets it."""
-    album(tmp_path, "Low/Things We Lost")
-    (tmp_path / "Low" / name).write_bytes(b"")
+    album(tmp_path, f"{folder}/Things We Lost")
+    (tmp_path / folder / name).write_bytes(b"")
     assert places(tmp_path)[CAROL].why_not == (
-        "The folder “Low” has an NFO that isn't identified as this artist"
+        f"The folder “{folder}” has an NFO that isn't identified as this artist"
     )
 
 
@@ -423,6 +441,15 @@ def test_creating_twice_writes_once(carol):
     lookup.assert_called_once()
     writes = [e for e in activity_store.artist_history(CAROL) if e.message.startswith("nfo.write")]
     assert len(writes) == 1
+
+
+def test_create_writes_into_the_folder_as_it_is_capitalised(carol):
+    client, folder, _lookup = carol
+    folder = folder.rename(folder.with_name("CAROL"))
+    assert client.get(f"/artist/{CAROL}").context["nfo_place"].folder == folder
+    assert flash(create(client))["details"] == "CAROL/artist.nfo; added artist.jpg"
+    assert [p.name for p in folder.parent.iterdir() if p.name.lower() == "carol"] == ["CAROL"]
+    assert artist_nfo.read(folder / "artist.nfo").name == "Carol"
 
 
 def test_create_is_refused_where_it_would_not_be_offered(carol):

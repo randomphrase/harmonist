@@ -57,16 +57,21 @@ MusicBrainz nothing; without one, the tags' credit names the artist.
 **Where a new NFO goes is the one question a folder's name does answer**
 (#1181). It isn't asked who the artist is: the page that creates the file says
 that, by the MBID its albums credit. It is asked only where that artist's things
-are kept, and it answers only when it can't be mistaken: one folder, named
-exactly as the artist is, above an album that credits them. The name alone
+are kept, and it answers only when it can't be mistaken: one folder, named as
+the artist is, above an album that credits them. The name alone
 isn't enough, since two artists can share one, nor is holding the albums,
 since a label's or a decade's folder does too. An album's own folder is left
 out, because a self-titled album's has the artist's name and players would read
-the file as the album's. Case counts, and only the way an accent is encoded
-doesn't, since macOS and SMB change that by themselves. Anywhere short of that
-there is no place, and the page says why rather than offering the nearest
-folder. Nothing is stored: the place is worked out from the scan when it is
-shown, and again when the file is written.
+the file as the album's. Case doesn't count, since a folder is often capitalised
+differently from MusicBrainz ("Boards Of Canada"), but a folder with exactly the
+name is taken over one without. Navidrome's
+[artist NFO plugin](https://github.com/metalheim/navidrome-plugin-artist-nfo-metadata)
+looks in that order, and it is the reader that finds a file by its folder's
+name. Nor does the way an accent is encoded count, since macOS and SMB change
+that by themselves. Another spelling does. Anywhere short of that there is no
+place, and the page says why rather than offering the nearest folder. Nothing is
+stored: the place is worked out from the scan when it is shown, and again when
+the file is written.
 
 Two NFOs with the same MBID are conflicting evidence. Choosing one silently
 would hide that disagreement, so the artist's page shows both. The conflict

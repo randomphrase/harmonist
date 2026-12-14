@@ -360,8 +360,8 @@ class NfoPlace:
 
 def nfo_places(index: Sequence[Artist], inventory: Inventory, root: Path) -> dict[str, NfoPlace]:
     """Where each credited artist without an NFO could have one created, by
-    key: the one folder named exactly as the artist is, above an album that
-    credits them, and with no artist.nfo yet.
+    key: the one folder named as the artist is, whatever its case, above an
+    album that credits them, and with no artist.nfo yet.
 
     A name alone is no evidence of whose a folder is, hence the album, and the
     folder of a self-titled album has the artist's name too, hence "above".
@@ -383,25 +383,23 @@ def nfo_places(index: Sequence[Artist], inventory: Inventory, root: Path) -> dic
     sharing: dict[str, list[str]] = {}
     for artist in index:
         if artist.albums:
-            name = unicodedata.normalize("NFC", artist.name)
-            above[artist.key] = _folders_named(name, albums[artist.key], blocked)
-            sharing.setdefault(name, []).append(artist.key)
+            above[artist.key] = _folders_named(artist.name, albums[artist.key], blocked)
+            sharing.setdefault(_caseless(artist.name), []).append(artist.key)
 
     def place(artist: Artist) -> NfoPlace:
         name = unicodedata.normalize("NFC", artist.name)
         folders = above[artist.key]
-        inside = any(
-            unicodedata.normalize("NFC", part) == name
-            for parts in albums[artist.key]
-            for part in parts
-        )
         if not inventory.identities_complete:
             return NfoPlace(why_not="An NFO or folder couldn't be read, and may be this artist's")
         if "/" in name or name in {".", ".."}:
             return NfoPlace(why_not=f"“{name}” can't be a folder's name")
-        if not folders and inside:
-            return NfoPlace(why_not=f"The folder “{name}” is an album's, not the artist's")
         if not folders:
+            wanted = _caseless(name)
+            own = (p for parts in albums[artist.key] for p in parts if _caseless(p) == wanted)
+            if album_folder := next(own, None):
+                return NfoPlace(
+                    why_not=f"The folder “{album_folder}” is an album's, not the artist's"
+                )
             return NfoPlace(why_not=f"None of this artist's albums is in a folder named “{name}”")
         if len(folders) > 1:
             return NfoPlace(
@@ -410,11 +408,11 @@ def nfo_places(index: Sequence[Artist], inventory: Inventory, root: Path) -> dic
         folder = next(iter(folders))
         if folder in taken:
             return NfoPlace(
-                why_not=f"The folder “{name}” has an NFO that isn't identified as this artist"
+                why_not=f"The folder “{folder[-1]}” has an NFO that isn't identified as this artist"
             )
-        if any(folder in above[key] for key in sharing[name] if key != artist.key):
+        if any(folder in above[key] for key in sharing[_caseless(name)] if key != artist.key):
             return NfoPlace(
-                why_not=f"The folder “{name}” has albums by another artist of that name"
+                why_not=f"The folder “{folder[-1]}” has albums by another artist of that name"
             )
         return NfoPlace(root.joinpath(*folder))
 
@@ -443,7 +441,10 @@ def _folders_named(
     name: str, albums: Sequence[tuple[str, ...]], blocked: set[tuple[str, ...]]
 ) -> set[tuple[str, ...]]:
     """The folders called `name` above any of the `albums` folders, leaving out
-    an album's own and any inside one."""
+    an album's own and any inside one. Case doesn't count, but a folder with
+    exactly the name is taken over one without: Navidrome's artist NFO plugin
+    looks in that order, and is who reads a folder by its name."""
+    wanted = _caseless(name)
     found: set[tuple[str, ...]] = set()
     for parts in albums:
         # From the top down, stopping at the first that is an album's.
@@ -451,9 +452,17 @@ def _folders_named(
             folder = parts[:depth]
             if folder in blocked:
                 break
-            if unicodedata.normalize("NFC", folder[-1]) == name:
+            if _caseless(folder[-1]) == wanted:
                 found.add(folder)
-    return found
+    exact = unicodedata.normalize("NFC", name)
+    return {f for f in found if unicodedata.normalize("NFC", f[-1]) == exact} or found
+
+
+def _caseless(name: str) -> str:
+    """A name without its case, or the way its accents are encoded. Lowered
+    rather than case-folded, which would also take "ss" for "ß": that is
+    another spelling, and the plugin doesn't take it either."""
+    return unicodedata.normalize("NFC", name).lower()
 
 
 def unidentified(
