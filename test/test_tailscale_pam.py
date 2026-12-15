@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from fastapi.staticfiles import StaticFiles
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
@@ -239,17 +240,20 @@ def _revalidate(client, signer, url):
     return tag
 
 
-@pytest.mark.parametrize(
-    "url",
-    [
-        "/static/harmonist.css?v=123",
-        "/static/artwork-viewer.js",
-        "/static/vendor/inter/files/inter-latin-wght-normal.woff2",
-    ],
-)
+@pytest.mark.parametrize("url", ["/static/harmonist.css?v=123", "/static/artwork-viewer.js"])
 def test_static_assets_revalidate_through_pam(pam, url):
     client, signer, _ = pam
     _revalidate(client, signer, url)
+
+
+def test_font_revalidates_through_pam(pam, tmp_path):
+    # The Python jobs run without the npm-built fonts in static/vendor.
+    client, signer, _ = pam
+    fonts = tmp_path / "fonts"
+    fonts.mkdir()
+    (fonts / "sample.woff2").write_bytes(b"sample font")
+    client.app.mount("/fonts", StaticFiles(directory=fonts))
+    _revalidate(client, signer, "/fonts/sample.woff2")
 
 
 @pytest.fixture
