@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import signal
+import tomllib
 
 import pytest
 from fastapi.testclient import TestClient
@@ -13,6 +15,48 @@ from harmonist.web.main import create_app
 
 pytestmark = pytest.mark.skipif(os.environ.get("RUN_E2E") != "1", reason="e2e disabled")
 playwright_sync = pytest.importorskip("playwright.sync_api")
+
+
+@pytest.mark.parametrize("fail", [False, True], ids=["saved", "write-failed"])
+def test_setup_finishes_on_the_first_browser_visit(browser_factory, tmp_path, monkeypatch, fail):
+    signer = Signer()
+    serve_keys(monkeypatch, signer)
+    stops: list[int] = []
+    monkeypatch.setattr(signal, "raise_signal", stops.append)
+    cfg = Config(
+        paths=PathsConfig(music_dir=tmp_path / "music", config_dir=tmp_path / "cfg"),
+        demo_mode=True,
+        server=ServerConfig(allowed_hosts=[HOST]),
+        auth=AuthConfig(mode="tailscale_pam_setup"),
+    )
+    origin = f"https://{HOST}"
+    path = cfg.paths.config_dir / "harmonist.toml"
+    page = browser_factory().new_page(viewport={"width": 375, "height": 700})
+    with TestClient(create_app(cfg), base_url=origin, headers={"HX-Request": "true"}) as backend:
+        backend.headers.pop("hx-request")
+        if fail:
+            # Simulate a mount that can't accept the file.
+            path.mkdir(parents=True, exist_ok=True)
+
+        def forward(route):
+            req = route.request
+            headers = dict(req.headers) | signer.sign(req.url, req.method)
+            response = backend.request(req.method, req.url, headers=headers)
+            route.fulfill(
+                status=response.status_code, headers=dict(response.headers), body=response.content
+            )
+
+        page.route(f"{origin}/**", forward)
+        page.goto(f"{origin}/")
+        result = page.get_by_role("status")
+        playwright_sync.expect(result).to_contain_text("could not" if fail else "saved")
+        assert stops == [signal.SIGTERM]
+        assert SUBJECT not in page.content() and EMAIL not in page.content()
+        if fail:
+            assert path.is_dir()
+        else:
+            assert tomllib.loads(path.read_text())["auth"]["pam_owner_subject"] == SUBJECT
+        page.context.close()
 
 
 @pytest.mark.parametrize("verify", [False, True], ids=["proxy-only", "verified"])

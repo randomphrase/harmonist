@@ -41,6 +41,19 @@ service. A changed subject therefore needs a new explicit choice. A name or
 email can change or be reassigned and is suitable only for display. Even a
 trusted proxy's ordinary identity headers cannot substitute for this proof.
 
+Only PAM knows the owner's subject before the first visit. An explicit
+setup mode lets the administrator delegate that initial choice to a PAM
+grant limited to one person. Ordinary authentication with a missing subject
+must still fail closed. A health check or link preview cannot make the
+choice, so the write needs its own signed, same-origin browser request.
+The subject comes from that request alone, never its unsigned body.
+
+Keeping the library offline until a restart separates setup from normal
+access. The mode and subject belong in one atomic file change so a failed
+write cannot leave authentication half configured. A saved owner takes
+precedence over a lingering setup request because a NAS can restart the
+container with exactly the same environment.
+
 The [upstream verifier](https://github.com/tailscale-dev/pam-recipes/blob/main/02-http-identity-headers/whoami/main.go)
 binds the method, decoded path, raw query and selected headers. It leaves
 session expiry outside the signature and sets no replay policy. PAM owns

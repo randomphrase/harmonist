@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Tailscale PAM setup · Harmonist</title>
+    <style>
+        body { margin: 12vh auto; padding: 0 1.5rem; max-width: 32rem; font: 1rem/1.5 system-ui, sans-serif; color: #1a1a1a; }
+        h1 { font-size: 1.35rem; }
+    </style>
+</head>
+<body>
+    <main>
+        <strong>🎧 Harmonist</strong>
+        <h1>Tailscale PAM setup</h1>
+        <p role="status">Saving the library owner…</p>
+        <noscript>Setup requires JavaScript. Enable it and reload this page.</noscript>
+    </main>
+    <script>
+        // A navigation or prefetch alone must never write settings.
+        const result = document.querySelector('[role="status"]');
+        fetch('/', {method: 'POST', headers: {'HX-Request': 'true'}, redirect: 'error'})
+            .then(response => {
+                result.textContent = response.status === 204
+                    ? 'Library owner saved. Reopen this page after Harmonist restarts.'
+                    : 'Harmonist could not save the library owner. Check the PAM and configuration settings.';
+            })
+            .catch(() => {
+                result.textContent = 'Connection lost. Reopen this page to check whether setup finished.';
+            });
+    </script>
+</body>
+</html>

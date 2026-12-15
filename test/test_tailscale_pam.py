@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import signal
+import threading
 import time
+import tomllib
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 
 import httpx
@@ -17,6 +21,7 @@ from test.pam_signer import EMAIL, HOST, SUBJECT, Signer, serve_keys
 from test.test_security import _full_cfg
 
 AUTH = {"mode": "tailscale_pam", "pam_owner_subject": SUBJECT}
+SETUP = {"mode": "tailscale_pam_setup"}
 URL = "/about?tag=a%20b&tag=a+b&case=%2f"
 
 
@@ -27,6 +32,157 @@ def pam(tmp_path, monkeypatch):
     cfg = _full_cfg(tmp_path, auth=AUTH, server={"allowed_hosts": [HOST]})
     client = TestClient(create_app(cfg), base_url=f"https://{HOST}", headers={"HX-Request": "true"})
     return client, signer, requests
+
+
+@pytest.fixture
+def setup(tmp_path, monkeypatch):
+    signer = Signer()
+    serve_keys(monkeypatch, signer)
+    stops: list[int] = []
+    monkeypatch.setattr(signal, "raise_signal", stops.append)
+    monkeypatch.setenv("HARMONIST_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("HARMONIST_MUSIC_DIR", str(tmp_path / "music"))
+    monkeypatch.setenv("HARMONIST_ALLOWED_HOSTS", HOST)
+    monkeypatch.setenv("HARMONIST_AUTH_MODE", "tailscale_pam_setup")
+
+    def start():
+        return TestClient(create_app(), base_url=f"https://{HOST}", headers={"HX-Request": "true"})
+
+    return start, signer, tmp_path / "harmonist.toml", stops
+
+
+def test_setup_writes_once_and_the_next_start_requires_that_owner(setup, monkeypatch):
+    start, signer, path, stops = setup
+    before = "# My settings\n[bandcamp]\nmax_downloads_per_sync = 2  # slow link\n"
+    path.write_text(before)
+    with start() as client:
+        assert client.get("/healthz", headers={"host": "127.0.0.1:8000"}).json() == {"status": "ok"}
+        page = client.get("/", headers=signer.sign("/"))
+        assert page.status_code == 200
+        assert page.headers["cache-control"] == "private, no-store"
+        assert SUBJECT not in page.text and EMAIL not in page.text
+        for target in ["/settings", "/status", "/docs", "/openapi.json", "/static/harmonist.css"]:
+            assert client.get(target, headers=signer.sign(target)).status_code == 404
+        assert client.post("/sync", headers=signer.sign("/sync", "POST")).status_code == 404
+        assert not stops and path.read_text() == before
+        assert not (path.parent / "music").exists()
+        # No part of the body or query gets to choose the owner.
+        signed = signer.sign("/", "POST")
+        response = client.post("/", headers=signed, data={"pam_owner_subject": "pretender"})
+        assert response.status_code == 204
+        assert response.content == b""
+        content = path.read_text()
+        assert before in content
+        assert tomllib.loads(content)["auth"] == AUTH
+        again = signer.sign("/", "POST", **{"x-auth-subject": "other"})
+        assert client.post("/", headers=again).status_code == 409
+        assert path.read_text() == content
+        assert stops == [signal.SIGTERM]
+
+    # A NAS may immediately restart the very same container, with the same env.
+    assert config.load().auth.mode == "tailscale_pam"
+    restarted = start()
+    assert restarted.get("/about", headers=signer.sign("/about")).status_code == 200
+    wrong = signer.sign("/", **{"x-auth-subject": "other"})
+    assert restarted.get("/", headers=wrong).text == "Library owner required"
+    assert path.read_text() == content
+    monkeypatch.delenv("HARMONIST_AUTH_MODE")
+    assert config.load().auth.pam_owner_subject == SUBJECT
+
+
+def test_setup_requires_a_fresh_signed_person_for_this_service(setup):
+    start, signer, path, stops = setup
+    client = start()
+
+    def signed(**changes):
+        return signer.sign("/", "POST", **changes)
+
+    for headers, status in [
+        ({"x-auth-email": EMAIL, "x-auth-subject": SUBJECT}, 401),
+        (Signer().sign("/", "POST"), 401),
+        (signed() | {"x-auth-subject": "forged"}, 401),
+        (signed(**{"x-auth-isserviceaccount": "true"}), 401),
+        (signed(**{"x-auth-timestamp": str(int(time.time()) - 120)}), 401),
+        (signed(**{"x-auth-subject": "two,values"}), 401),
+        (signed(host="localhost"), 403),
+        (signed(host="other.example.org"), 400),
+        (signed() | {"origin": "https://other.example.org"}, 403),
+        (signed() | {"hx-request": "false"}, 403),
+    ]:
+        denied = client.post("/", headers=headers)
+        assert denied.status_code == status
+        assert SUBJECT not in denied.text and EMAIL not in denied.text
+    assert client.get("/").status_code == 401
+    assert not path.exists() and not stops
+    assert client.post("/", headers=signed()).status_code == 204
+    assert tomllib.loads(path.read_text())["auth"] == AUTH
+
+
+def test_setup_key_outage_does_not_claim_or_stop(setup, monkeypatch):
+    start, signer, path, stops = setup
+
+    async def outage(self, request):
+        raise httpx.ConnectTimeout("offline")
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", outage)
+    denied = start().post("/", headers=signer.sign("/", "POST"))
+    assert denied.status_code == 503
+    assert not path.exists() and not stops
+
+
+def test_setup_never_replaces_an_owner_added_while_waiting(setup):
+    start, signer, path, stops = setup
+    client = start()
+    existing = '[auth]\nmode = "tailscale_pam"\npam_owner_subject = "existing"\n'
+    path.write_text(existing)
+    assert client.post("/", headers=signer.sign("/", "POST")).status_code == 409
+    assert path.read_text() == existing
+    assert stops == [signal.SIGTERM]
+
+
+def test_only_one_browser_can_claim_setup_while_the_write_is_in_progress(setup, monkeypatch):
+    start, signer, path, stops = setup
+    entered, resume = threading.Event(), threading.Event()
+    save = config.save_pam_owner
+
+    def held(directory, subject):
+        entered.set()
+        assert resume.wait(5)
+        save(directory, subject)
+
+    monkeypatch.setattr(config, "save_pam_owner", held)
+    with start() as client, ThreadPoolExecutor(1) as pool:
+        first = pool.submit(client.post, "/", headers=signer.sign("/", "POST"))
+        try:
+            assert entered.wait(5)
+            second = signer.sign("/", "POST", **{"x-auth-subject": "someone-else"})
+            assert client.post("/", headers=second).status_code == 409
+            assert not stops
+        finally:
+            resume.set()
+        assert first.result(timeout=5).status_code == 204
+    assert tomllib.loads(path.read_text())["auth"] == AUTH
+    assert stops == [signal.SIGTERM]
+
+
+def test_setup_write_failure_is_reported_without_truncating_settings(setup, monkeypatch):
+    start, signer, path, stops = setup
+    before = '[auth]\nmode = "tailscale_pam_setup"  # initial setup\n'
+    path.write_text(before)
+    monkeypatch.delenv("HARMONIST_AUTH_MODE")
+    client = start()
+
+    def refuse(source, target):
+        assert path.read_text() == before
+        raise PermissionError("private path")
+
+    monkeypatch.setattr("harmonist.config.os.replace", refuse)
+    failed = client.post("/", headers=signer.sign("/", "POST"))
+    assert failed.status_code == 500
+    assert "private path" not in failed.text and SUBJECT not in failed.text
+    assert path.read_text() == before
+    assert not list(path.parent.glob("*.tmp"))
+    assert stops == [signal.SIGTERM]
 
 
 def test_only_verified_owner_reaches_pages_and_assets(pam):
@@ -173,6 +329,12 @@ def test_pam_env_and_file(tmp_path, monkeypatch):
         (AUTH, ["*"]),
         (AUTH, ["*.example.org"]),
         (AUTH, [HOST, "other.example.org"]),
+        (SETUP, ["*"]),
+        (SETUP, [HOST, "localhost"]),
+        (SETUP | {"pam_owner_subject": SUBJECT}, [HOST]),
+        (SETUP | {"enabled": True}, [HOST]),
+        (SETUP | {"username": "user"}, [HOST]),
+        (SETUP | {"password_hash": "hash"}, [HOST]),
     ],
 )
 def test_bad_pam_config_refuses_startup(tmp_path, auth, hosts):

@@ -103,6 +103,13 @@ that isn't in the list. Add the hostname you use (without the port) to
 
 ### Tailscale PAM refuses access
 
+If setup cannot save the owner, check that Harmonist can create files
+in the config folder and replace `harmonist.toml`. In Docker, mount the
+whole folder at `/config`. After a save attempt Harmonist stops. Start it
+if your NAS hasn't already, then open the service's home page again.
+If setup keeps returning after a successful save, check that the same
+config folder persists across restarts.
+
 Open the service's HTTPS URL again to renew an expired login. If the page
 loads but saving fails with an Origin or Referer mismatch, set the PAM
 service's Host header to the browser hostname. Check that the same name is

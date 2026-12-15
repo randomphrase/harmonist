@@ -20,6 +20,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from starlette.requests import Request
 
+from harmonist.config import valid_pam_subject
 from harmonist.web.security import (
     InvalidEvidence,
     Principal,
@@ -181,7 +182,7 @@ class Verifier:
         if (
             not kid
             or not host
-            or not subject.strip()
+            or not valid_pam_subject(subject)
             or not email
             or not request_id.strip()
             or len(request_id) > 256

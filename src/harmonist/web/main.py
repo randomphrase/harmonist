@@ -139,7 +139,7 @@ from harmonist.models import (
 )
 from harmonist.tagger import PicardCompatibleTagger, Tagger, tagsets_for
 from harmonist.transforms import NO_CHOICES, TaggingChoices, TagTransform
-from harmonist.web import artist_work, dir_watcher, periodic, tailscale_pam
+from harmonist.web import artist_work, dir_watcher, pam_setup, periodic, tailscale_pam
 from harmonist.web.reconcile_runner import (
     ReconcileRunner,
     reconcile_pending_orphans_async,
@@ -737,11 +737,7 @@ def create_app(
     """
     if cfg is None:
         cfg = config_mod.load()
-    if tagger is None:
-        tagger = PicardCompatibleTagger()
-
     _configure_logging(cfg)
-    mb_lookup.configure(cfg.musicbrainz.user_agent)
     # Durable activity + audit store (issue #33) — point it at the config dir before
     # anything records, so nothing is lost and the feed survives restarts. Demo mode
     # stays in memory: it shares the REAL config dir (only the music dir is
@@ -751,6 +747,18 @@ def create_app(
         activity_store.init_memory()
     else:
         activity_store.init(cfg.paths.config_dir / "activity.db")
+    project_root = Path(__file__).resolve().parent.parent.parent.parent
+    if cfg.auth.mode == "tailscale_pam_setup":
+        # No library routes, startup scan, sync or background work during enrollment.
+        setup = pam_setup.create_app(
+            cfg.paths.config_dir, _pam_host(cfg), project_root / "templates"
+        )
+        _install_security_middleware(setup, cfg)
+        return setup
+
+    if tagger is None:
+        tagger = PicardCompatibleTagger()
+    mb_lookup.configure(cfg.musicbrainz.user_agent)
     # How long a fetched MusicBrainz release may be re-served (#127). After the
     # store is initialised, since that is where the rows live.
     mb_cache.configure(timedelta(seconds=cfg.musicbrainz.cache_ttl_seconds))
@@ -1050,7 +1058,6 @@ def create_app(
     scan_runner.set_on_first_complete(_on_first_scan)
     scan_runner.set_on_rebuilt(lambda albums: _start_rebuilt_recheck(scan_runner, albums))
 
-    project_root = Path(__file__).resolve().parent.parent.parent.parent
     templates_dir = project_root / "templates"
     static_dir = project_root / "static"
     templates = Jinja2Templates(directory=str(templates_dir))
@@ -1402,6 +1409,15 @@ class _CountInFlight:
             await self.app(scope, receive, send)
 
 
+def _pam_host(cfg: config_mod.Config) -> str:
+    hosts = cfg.server.allowed_hosts
+    if len(hosts) != 1 or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.-]*", hosts[0]):
+        raise RuntimeError(
+            "Tailscale PAM requires one exact service hostname in server.allowed_hosts"
+        )
+    return hosts[0]
+
+
 def _install_security_middleware(app: FastAPI, cfg: config_mod.Config) -> None:
     """Install the security stack from inside out.
 
@@ -1413,16 +1429,11 @@ def _install_security_middleware(app: FastAPI, cfg: config_mod.Config) -> None:
     untrusted hosts). Hence: auth → CSRF → trusted-host, in that order.
     """
     if cfg.auth.mode == "tailscale_pam":
-        hosts = cfg.server.allowed_hosts
-        if len(hosts) != 1 or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.-]*", hosts[0]):
-            raise RuntimeError(
-                "Tailscale PAM requires one exact service hostname in server.allowed_hosts"
-            )
         subject = cfg.auth.pam_owner_subject
         assert subject is not None  # Required by AuthConfig in this mode.
         app.add_middleware(
             OwnerAuthMiddleware,
-            owner=Principal(tailscale_pam.PROVIDER, hosts[0], subject),
+            owner=Principal(tailscale_pam.PROVIDER, _pam_host(cfg), subject),
             verify=tailscale_pam.Verifier().verify,
         )
     elif cfg.auth.enabled or cfg.auth.mode == "basic":

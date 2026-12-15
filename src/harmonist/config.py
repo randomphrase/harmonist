@@ -103,9 +103,14 @@ class ServerConfig(BaseModel):
     allowed_hosts: list[str] = Field(default_factory=lambda: ["*"])
 
 
+def valid_pam_subject(subject: str) -> bool:
+    """A signed subject must also be usable verbatim as the configured owner."""
+    return re.fullmatch(r"[\x21-\x7e]{1,256}", subject) is not None and "," not in subject
+
+
 class AuthConfig(BaseModel, extra="forbid"):
     # An absent mode retains the original enabled switch for existing installs.
-    mode: Literal["none", "basic", "tailscale_pam"] | None = None
+    mode: Literal["none", "basic", "tailscale_pam", "tailscale_pam_setup"] | None = None
     pam_owner_subject: str | None = None
     # Optional HTTP Basic auth — off by default. Defense in depth for users
     # who don't run a reverse proxy with auth in front. The canonical
@@ -119,14 +124,12 @@ class AuthConfig(BaseModel, extra="forbid"):
     def _check_mode(self) -> Self:
         if self.enabled and self.mode not in (None, "basic"):
             raise ValueError("auth.enabled turns on Basic auth and conflicts with auth.mode")
+        if self.mode in ("tailscale_pam", "tailscale_pam_setup") and (
+            self.username or self.password_hash
+        ):
+            raise ValueError("Remove Basic auth credentials before enabling Tailscale PAM")
         if self.mode == "tailscale_pam":
-            if self.username or self.password_hash:
-                raise ValueError("Remove Basic auth credentials before enabling Tailscale PAM")
-            if (
-                not self.pam_owner_subject
-                or not re.fullmatch(r"[\x21-\x7e]{1,256}", self.pam_owner_subject)
-                or "," in self.pam_owner_subject
-            ):
+            if not self.pam_owner_subject or not valid_pam_subject(self.pam_owner_subject):
                 raise ValueError("auth.pam_owner_subject must be one non-empty PAM subject")
         elif self.pam_owner_subject is not None:
             raise ValueError("auth.pam_owner_subject requires auth.mode = 'tailscale_pam'")
@@ -505,7 +508,15 @@ def _apply_env_overrides(data: dict[str, Any]) -> dict[str, Any]:
     if v := env.get("HARMONIST_AUTH_ENABLED"):
         auth["enabled"] = v.strip() not in ("", "0", "false", "False", "no")
     if "HARMONIST_AUTH_MODE" in env:
-        auth["mode"] = env["HARMONIST_AUTH_MODE"].strip()
+        mode = env["HARMONIST_AUTH_MODE"].strip()
+        # A NAS may restart the same container immediately after enrollment.
+        # A completed setup in the mounted file wins over a lingering setup request.
+        if not (
+            mode == "tailscale_pam_setup"
+            and auth.get("mode") == "tailscale_pam"
+            and "pam_owner_subject" in auth
+        ):
+            auth["mode"] = mode
     if "HARMONIST_AUTH_PAM_OWNER_SUBJECT" in env:
         auth["pam_owner_subject"] = env["HARMONIST_AUTH_PAM_OWNER_SUBJECT"]
     if v := env.get("HARMONIST_AUTH_USERNAME"):
@@ -654,10 +665,17 @@ def write_settings(config_dir: Path, updates: dict[str, object]) -> None:
     Uses tomlkit so existing comments / formatting / unmanaged keys (incl.
     demo_mode and [paths]) survive the round-trip.
     """
+    path = config_dir / "harmonist.toml"
+    contents = path.read_text(encoding="utf-8") if path.exists() else ""
+    updated = _updated_settings(contents, updates)
+    config_dir.mkdir(parents=True, exist_ok=True)
+    path.write_text(updated, encoding="utf-8")
+
+
+def _updated_settings(contents: str, updates: dict[str, object]) -> str:
     import tomlkit
 
-    path = config_dir / "harmonist.toml"
-    doc = tomlkit.parse(path.read_text(encoding="utf-8")) if path.exists() else tomlkit.document()
+    doc = tomlkit.parse(contents)
     for dotted, value in updates.items():
         if "." in dotted:
             table_name, key = dotted.split(".", 1)
@@ -668,5 +686,35 @@ def write_settings(config_dir: Path, updates: dict[str, object]) -> None:
             table[key] = value
         else:
             doc[dotted] = value
+    return tomlkit.dumps(doc)
+
+
+def save_pam_owner(config_dir: Path, subject: str) -> None:
+    """Publish both auth settings together, never a partial config or a new owner
+    over one supplied while the setup page was open."""
+    path = config_dir / "harmonist.toml"
     config_dir.mkdir(parents=True, exist_ok=True)
-    path.write_text(tomlkit.dumps(doc), encoding="utf-8")
+    if path.is_symlink():
+        raise ValueError("PAM setup needs a regular configuration file")
+    contents = path.read_text(encoding="utf-8") if path.exists() else ""
+    auth = tomllib.loads(contents).get("auth", {})
+    if (
+        not isinstance(auth, dict)
+        or "pam_owner_subject" in auth
+        or auth.get("mode") in ("basic", "tailscale_pam")
+    ):
+        raise FileExistsError("Authentication already configured")
+    updated = _updated_settings(
+        contents, {"auth.mode": "tailscale_pam", "auth.pam_owner_subject": subject}
+    )
+    AuthConfig.model_validate(tomllib.loads(updated)["auth"])
+    # A failed write must not truncate the existing settings. The temporary
+    # file is private and on the same volume as the final configuration.
+    with tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=config_dir, suffix=".tmp", delete_on_close=False
+    ) as tmp:
+        tmp.write(updated)
+        tmp.flush()
+        os.fsync(tmp.fileno())
+        tmp.close()
+        os.replace(tmp.name, path)
