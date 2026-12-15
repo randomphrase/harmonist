@@ -30,82 +30,77 @@ is needed for Harmonist. There are two ways to use it.
   who reaches the backend has full control, including anyone who bypasses PAM.
 - **Verified owner** also checks each request in Harmonist. Only the configured
   person's signed requests for this service get through. There's no second
-  password. The name in the header comes from the verified request, with the
-  verified email as a fallback.
+  password. The verified name (or email if there's no name) appears in the
+  page footer and under **Settings → Authentication**.
 
 ### Setting up the service
 
-1. On a dedicated machine with the connector, publish Docker's port as
-   `127.0.0.1:8000:8000` and use `http://127.0.0.1:8000` as the upstream.
-   Other local processes can also reach loopback. For separate containers, a
-   private Docker network shared only by the connector and Harmonist needs no
-   published port. Across machines, use HTTPS with certificate verification
-   and restrict the backend firewall to the connector. Keep this isolation
-   in both modes. The signature doesn't cover the request body.
-2. Create an HTTP (Web App) service using that connector. Restrict the PAM
-   HTTP grant to the owner and this service. Check for broader grants that
-   also apply.
-3. Set the connector's **Host header** explicitly to the hostname in the
-   browser's HTTPS URL, for example `music-example.border0.io`. Use the same
-   name in `harmonist.toml`, without a scheme, path or port. The upstream
-   address can be different. The signed host and the browser's Origin or
-   Referer need to agree. Leave the path, query and identity headers intact.
+Create an **HTTP (Web App)** service in Tailscale or edit an existing one.
+Select the connector that can reach Harmonist.
+
+- **Upstream Hostname or IP**, **Port** and **Scheme** tell the connector
+  how to reach Harmonist privately. If the service already works, keep
+  these values. On a private Docker bridge, for example, a service named
+  `harmonist` uses `harmonist`, `8000` and `HTTP` with no published port.
+- **Host header** must match the hostname in the [PAM browser URL](https://tailscale.com/docs/privileged-access-management/how-to/access-http-service#verify-identity-headers).
+  For `https://music-example.border0.io/`, enter `music-example.border0.io`.
+  Leave out the scheme, port and path. The service's `ts.net` **Full domain**
+  is a different name.
+
+Limit the PAM HTTP grant to your account and this service. Check for broader
+grants too. Keep the backend reachable only by the connector, even with
+verification enabled. PAM signs the identity and request target but leaves
+the body unsigned. Across hosts, use HTTPS with certificate verification
+and restrict the backend port to the connector.
+
+For proxy-only access, set [allowed_hosts](#limiting-the-hostnames-it-answers-to)
+to the browser hostname and restart Harmonist. For verified access, continue
+below.
+
+### Verifying the owner
+
+**The first person to complete setup becomes the library owner.** Only your
+account should have access. The library stays offline until setup finishes.
+
+1. **Stop Harmonist.** Find `harmonist.toml` in the [config folder](configuration.md#paths).
+   In Docker, use the host folder mounted at `/config`. The whole folder
+   must be writable and persist across restarts. Use one worker.
+2. **Edit the file.** Keep your other settings. Use these exact lowercase
+   sections, updating each in place if it already exists. Replace
+   `music-example.border0.io` with your **Host header**.
 
    ```toml
    [server]
    allowed_hosts = ["music-example.border0.io"]
-   ```
 
-4. Check that another client can't reach the private backend. For proxy-only
-   access, restart Harmonist with the default authentication settings.
-   For verified access, continue below before starting Harmonist.
-
-### Verifying the owner
-
-**The first person to complete setup becomes the library owner.** Check
-that only your account has PAM access to this service, including through
-group grants. The library stays offline during setup.
-
-1. Keep the existing PAM upstream and the single hostname configured above.
-   Use one Harmonist worker and a persistent, writable config folder
-   (`/config` in Docker). Remove Basic credentials and `enabled = true`.
-2. In `harmonist.toml`, set the following mode and leave `pam_owner_subject`
-   unset. Start Harmonist.
-
-   ```toml
    [auth]
    mode = "tailscale_pam_setup"
    ```
 
-3. Open the service's HTTPS home page in a browser and sign in. Once
-   Harmonist verifies the request, it **changes `mode` to `"tailscale_pam"`**
-   and saves your signed `X-Auth-Subject` as `pam_owner_subject` in the same
-   update to `harmonist.toml`. The browser reports the result and Harmonist
-   stops. If the save fails, the original file stays intact.
-4. After a successful save, start Harmonist if the NAS hasn't restarted it
-   automatically, then reload the page. **No further configuration changes
-   are needed.** Harmonist now checks every library request against the
-   saved owner.
+   Omit `pam_owner_subject` entirely. Harmonist discovers it for you.
+   Setup cannot replace an existing owner. Remove Basic credentials and
+   `enabled = true`. Check for [environment overrides](configuration.md#auth).
+3. **Start Harmonist.** At the default log level, look for
+   `Tailscale PAM setup is waiting for the library owner` followed by
+   `Application startup complete.` To check readiness without enrolling,
+   open `https://music-example.border0.io/healthz` with your hostname
+   and wait for `{"status":"ok"}`.
+4. **Open the PAM home page** (e.g. `https://music-example.border0.io/`)
+   in a browser with JavaScript enabled. Sign in if prompted. Wait for
+   **Library owner saved. Reopen this page after Harmonist restarts.**
+   The log says `Saved Tailscale PAM owner in harmonist.toml`. Harmonist
+   saves `pam_owner_subject` and changes `mode` to `"tailscale_pam"` in
+   one update, then stops.
+5. **Wait for the restart.** Start Harmonist once if it stays stopped.
+   Look for `Tailscale PAM owner verification enabled` and a new
+   `Application startup complete.` Reload the home page. Your name or
+   email under **Settings → Authentication** confirms verification.
 
-If you manage the container through a NAS interface, you can use these
-environment variables instead of editing the file. Substitute your service
-hostname.
+For a [502 during startup](troubleshooting.md#502-bad-gateway-during-startup)
+or a [failed sign-in](troubleshooting.md#tailscale-pam-refuses-access),
+see troubleshooting.
 
-```dotenv
-HARMONIST_ALLOWED_HOSTS=music-example.border0.io
-HARMONIST_AUTH_MODE=tailscale_pam_setup
-```
-
-Setup writes the same two settings to `harmonist.toml`. The container's
-environment stays unchanged. As long as the saved file is present, the
-setup request has no effect on subsequent starts. If the config folder
-is lost, the setup request becomes active again.
-
-An existing owner cannot be replaced through setup. If you already have
-the owner's verified `X-Auth-Subject` for this service, you can set
-`auth.mode = "tailscale_pam"` and `auth.pam_owner_subject` directly.
-A direct request to `/` on the private upstream should return 401.
-Only `GET /healthz` remains open and returns `{"status":"ok"}`.
+### After setup
 
 PAM controls session lifetime. After expiry, opening the service again lets
 you sign in and retry. Harmonist keeps no login session. It requires a clock

@@ -9,13 +9,14 @@ versions follow [semantic versioning](https://semver.org).
 ### Added
 
 - **Tailscale PAM setup** can save the library owner on first sign-in without a separate service (#1193).
-- **Tailscale PAM can sign you in** as the verified library owner and show your name in the header (#1067).
+- **Tailscale PAM can sign you in** as the verified library owner and show your name in the footer and Settings (#1067, #1193).
 - **Create an artist's NFO from their page**, where their albums are in a folder
   with their name; the **Can create NFO** filter on the Artists page finds them
   (#1181).
 
 ### Changed
 
+- **Docker queues early connections** while Harmonist starts and reports configuration errors in the container log (#1193).
 - **An artist's MusicBrainz link always has their name**, where it could show
   the MusicBrainz ID (#1181).
 - **An artist's update is laid out as an album's is**, in its own section, with

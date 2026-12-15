@@ -396,6 +396,16 @@
         </section>
     </form>
 
+    {% if request.state.verified_owner %}
+    <section aria-labelledby="authentication-heading" class="border border-line rounded-lg">
+        <h2 id="authentication-heading" class="rounded-t-lg px-4 py-2.5 bg-line/50 border-b border-line text-sm font-bold text-ink uppercase tracking-widest">Authentication</h2>
+        <dl class="grid grid-cols-1 sm:grid-cols-3 gap-4 p-4 text-sm">
+            <div><dt class="text-xs text-muted mb-1">Provider</dt><dd>Tailscale PAM</dd></div>
+            <div class="sm:col-span-2"><dt class="text-xs text-muted mb-1">Verified owner</dt><dd class="wrap-anywhere"><bdi>{{ request.state.verified_owner }}</bdi></dd></div>
+        </dl>
+    </section>
+    {% endif %}
+
     <details class="p-4">
         <summary class="text-sm font-semibold text-muted hover:text-ink cursor-pointer">Maintenance</summary>
         <div class="flex flex-wrap items-center justify-between gap-3 pt-4">

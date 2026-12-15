@@ -6,7 +6,9 @@ Harmonist from a config file or environment variables.
 
 Harmonist reads `harmonist.toml` from its config folder (`/config` in Docker,
 otherwise `~/.config/harmonist/`) when it starts. Environment variables override
-the file with one exception for [PAM setup mode](#auth). Every setting is optional.
+the file with one exception for [PAM setup mode](#auth). Section names and
+keys are case-sensitive. For example, `[Auth]` is ignored. A syntax error
+in the file stops startup before environment overrides apply.
 
 ## `[paths]`
 
@@ -121,14 +123,28 @@ Needs a restart.
 | `username` | `HARMONIST_AUTH_USERNAME` | | |
 | `password_hash` | `HARMONIST_AUTH_PASSWORD_HASH` | | See [security](security.md#built-in-password) to generate it. |
 
-Both PAM modes refuse Basic credentials. Only `tailscale_pam` accepts an
-owner subject. Authentication settings are checked for unknown keys.
+Both PAM modes require one exact hostname in `[server]`, for example
+`allowed_hosts = ["music-example.border0.io"]`. Both refuse Basic
+credentials. Only `tailscale_pam` accepts an owner subject. Unknown keys
+in `[auth]` stop startup.
 
 With an owner-only grant, [one-time setup](security.md#verifying-the-owner)
-starts with `mode = "tailscale_pam_setup"` and no subject. On first verified
-sign-in, Harmonist writes `pam_owner_subject` and changes `mode` to
-`"tailscale_pam"` in `harmonist.toml` before stopping. The next start uses
-the saved owner even if `HARMONIST_AUTH_MODE=tailscale_pam_setup` is still set.
+starts with `mode = "tailscale_pam_setup"` and no subject. The same setup
+can be requested through the environment.
+
+```dotenv
+HARMONIST_ALLOWED_HOSTS=music-example.border0.io
+HARMONIST_AUTH_MODE=tailscale_pam_setup
+```
+
+Both methods need a writable config folder. On first verified sign-in,
+Harmonist writes `pam_owner_subject` and changes `mode` to `"tailscale_pam"`
+in `harmonist.toml` before stopping. The saved owner takes precedence over
+`HARMONIST_AUTH_MODE=tailscale_pam_setup`. Losing the config file with that
+variable still set puts Harmonist back into setup mode.
+
+If the owner's verified `X-Auth-Subject` for this service is already known,
+`mode = "tailscale_pam"` and `pam_owner_subject` can be set directly.
 
 Needs a restart.
 

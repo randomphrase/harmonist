@@ -9,6 +9,7 @@ what to do. For the ideas behind the answers, see
   [artwork cache migration](#startup-fails-with-artwork-cache-migration) ·
   [download format](#startup-fails-with-bandcampdownload_format) ·
   [invalid host header](#the-browser-shows-invalid-host-header) ·
+  [502 Bad Gateway](#502-bad-gateway-during-startup) ·
   [Tailscale PAM](#tailscale-pam-refuses-access) ·
   [changes not showing](#changes-to-my-files-dont-show-up) ·
   [going back a version](#i-want-to-go-back-to-an-older-version)
@@ -101,7 +102,41 @@ that isn't in the list. Add the hostname you use (without the port) to
 `allowed_hosts`, or `HARMONIST_ALLOWED_HOSTS`, and restart. See
 [security](security.md#limiting-the-hostnames-it-answers-to).
 
+### 502 Bad Gateway during startup
+
+Check the **latest** startup in the container log. An earlier error may
+still be visible after a successful restart.
+
+- **Stopped.** Start Harmonist. The connector can be online while the
+  application is stopped.
+- **Starting or restarting.** Wait for `Application startup complete.`
+  Then reload the page. The Docker image queues connections while Harmonist
+  loads, but a request before the container begins listening or between
+  restarts can still get a 502.
+- **Repeated configuration errors.** Stop the container. For
+  `Unclosed array`, check the reported file, line and column. Compare
+  the quotes and brackets with the [complete example](security.md#verifying-the-owner).
+  For `Tailscale PAM requires one exact service hostname`, check that
+  `[server]` contains exactly one hostname and no wildcard, port or scheme.
+  Check `HARMONIST_ALLOWED_HOSTS` too. Save the corrected file and start again.
+- **Running.** Open `/healthz` on the same HTTPS hostname in your browser.
+  A 200 from `127.0.0.1` in the container log only proves the internal
+  health check worked. If the browser still gets a 502, check the
+  connector log and the [upstream address, port and scheme](security.md#setting-up-the-service).
+  In a separate container on a bridge, `127.0.0.1` points back to the
+  connector itself.
+
 ### Tailscale PAM refuses access
+
+If the library opens without a setup page, check **Settings → Authentication**.
+If it's missing, check the config folder mounted at `/config`, the exact
+lowercase names `[server]` and `[auth]`, and any container environment
+overrides. A section named `[Auth]` is ignored.
+
+After **Library owner saved**, one shutdown is expected. Look for
+`Tailscale PAM owner verification enabled` on the next start. If a downloaded
+file still says `tailscale_pam_setup`, check the newest copy. Browsers often
+keep earlier downloads. Avoid uploading an old copy over the saved owner.
 
 If setup cannot save the owner, check that Harmonist can create files
 in the config folder and replace `harmonist.toml`. In Docker, mount the
@@ -121,9 +156,9 @@ after 30 seconds. For “Library owner required”, check the signed subject and
 service name against the [verified owner setup](security.md#verifying-the-owner).
 Matching email addresses alone don't grant access.
 
-For “Identity verification unavailable”, check the Harmonist log and outbound
-HTTPS access to `signing.border0.io`. Verification resumes automatically when
-keys are available again.
+For “PAM verification unavailable.” or “Identity verification unavailable”,
+check the Harmonist log and outbound HTTPS access to `signing.border0.io`.
+Verification resumes automatically when keys are available again.
 
 ### Changes to my files don't show up
 

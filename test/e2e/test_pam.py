@@ -99,14 +99,26 @@ def test_pam_browser(browser_factory, tmp_path, monkeypatch, verify):
             )
 
         page.route(f"{origin}/**", forward)
-        page.goto(f"{origin}/settings")
-        owner = page.locator("header #verified-owner")
+        page.goto(f"{origin}/about")
+        owner = page.locator("footer #verified-owner")
         expect = playwright_sync.expect
         if verify:
             expect(owner).to_have_text(name)
             expect(owner).to_be_visible()
+            expect(page.locator("header")).not_to_contain_text(name)
         else:
             expect(owner).to_have_count(0)
+
+        page.get_by_role("banner").get_by_role("link", name="Settings", exact=True).click()
+        account = page.get_by_role("region", name="Authentication")
+        expect(owner).to_have_count(0)
+        if verify:
+            expect(account).to_contain_text("Tailscale PAM")
+            expect(account).to_contain_text(name)
+            expect(account.locator("input, select, button, textarea")).to_have_count(0)
+            assert SUBJECT not in page.content()
+        else:
+            expect(account).to_have_count(0)
         cover = page.get_by_label("Create cover.jpg in album folders")
         cover.select_option("if_missing")
         save = page.get_by_role("button", name="Save settings", exact=True)
@@ -127,12 +139,17 @@ def test_pam_browser(browser_factory, tmp_path, monkeypatch, verify):
         page.reload()
         expect(cover).to_have_value("if_missing")
         if verify:
-            expect(owner).to_have_text(EMAIL)
-            expect(owner).to_be_visible()
+            expect(account).to_contain_text(EMAIL)
+            expect(page.locator("header")).not_to_contain_text(EMAIL)
         active = False
         cover.select_option("never")
         assert submit() == 401
         active = True
         page.reload()
         expect(cover).to_have_value("if_missing")
+        if verify:
+            page.goto(f"{origin}/about")
+            expect(owner).to_have_text(EMAIL)
+            expect(owner).to_be_visible()
+            expect(page.locator("header")).not_to_contain_text(EMAIL)
         page.context.close()

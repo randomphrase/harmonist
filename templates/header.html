@@ -12,10 +12,6 @@
             <span class="text-lg font-extrabold text-ink tracking-tight">Harmonist</span>
         </a>
 
-        {% if request.state.verified_owner %}
-        <bdi id="verified-owner" class="text-sm text-muted max-w-full wrap-anywhere">{{ request.state.verified_owner }}</bdi>
-        {% endif %}
-
         <nav class="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm">
             <a href="/about" class="font-semibold text-muted hover:text-ink transition">About</a>
             <a href="/settings" id="settings-link" class="font-semibold text-muted hover:text-ink transition">Settings</a>

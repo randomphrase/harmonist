@@ -754,6 +754,7 @@ def create_app(
             cfg.paths.config_dir, _pam_host(cfg), project_root / "templates"
         )
         _install_security_middleware(setup, cfg)
+        log.info("Tailscale PAM setup is waiting for the library owner")
         return setup
 
     if tagger is None:
@@ -1413,7 +1414,9 @@ def _pam_host(cfg: config_mod.Config) -> str:
     hosts = cfg.server.allowed_hosts
     if len(hosts) != 1 or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.-]*", hosts[0]):
         raise RuntimeError(
-            "Tailscale PAM requires one exact service hostname in server.allowed_hosts"
+            "Tailscale PAM requires one exact service hostname in server.allowed_hosts. "
+            'Use allowed_hosts = ["music-example.border0.io"] with your PAM hostname '
+            "in [server]. Check HARMONIST_ALLOWED_HOSTS for an override."
         )
     return hosts[0]
 
@@ -1436,6 +1439,7 @@ def _install_security_middleware(app: FastAPI, cfg: config_mod.Config) -> None:
             owner=Principal(tailscale_pam.PROVIDER, _pam_host(cfg), subject),
             verify=tailscale_pam.Verifier().verify,
         )
+        log.info("Tailscale PAM owner verification enabled")
     elif cfg.auth.enabled or cfg.auth.mode == "basic":
         if not cfg.auth.username or not cfg.auth.password_hash:
             log.error(

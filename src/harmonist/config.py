@@ -475,7 +475,12 @@ def _load_toml(config_dir: Path) -> dict[str, Any]:
     if not toml_path.exists():
         return {}
     with open(toml_path, "rb") as f:
-        return tomllib.load(f)
+        try:
+            return tomllib.load(f)
+        except tomllib.TOMLDecodeError as exc:
+            raise ValueError(
+                f"{toml_path}: {exc.msg} (line {exc.lineno}, column {exc.colno})"
+            ) from None
 
 
 def _apply_env_overrides(data: dict[str, Any]) -> dict[str, Any]:

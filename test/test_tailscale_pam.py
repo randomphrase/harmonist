@@ -327,6 +327,17 @@ def test_pam_env_and_file(tmp_path, monkeypatch):
         config.load()
 
 
+def test_invalid_toml_reports_file_and_location_without_secrets(tmp_path, monkeypatch):
+    monkeypatch.setenv("HARMONIST_CONFIG_DIR", str(tmp_path))
+    path = tmp_path / "harmonist.toml"
+    path.write_text('[server]\nallowed_hosts = ["private" "host"]\n')
+    with pytest.raises(ValueError) as error:
+        config.load()
+    message = str(error.value)
+    assert str(path) in message and "line 2, column" in message and "Unclosed array" in message
+    assert "private" not in message.removeprefix(str(path))
+
+
 @pytest.mark.parametrize(
     ("auth", "hosts"),
     [

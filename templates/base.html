@@ -25,6 +25,12 @@
         {% block content %} {% endblock %}
     </main>
 
+    {% if request.state.verified_owner and request.url.path != '/settings' %}
+    <footer class="container mx-auto max-w-7xl px-4 py-3 text-xs text-muted text-center wrap-anywhere">
+        Signed in as <bdi id="verified-owner">{{ request.state.verified_owner }}</bdi>
+    </footer>
+    {% endif %}
+
     {# Mount point for modal dialogs (Bandcamp setup, album detail). HTMX swaps a
        fragment rendering a native <dialog> in here; we open it after the swap and
        clear the mount only once it has closed. Closing via dialog.close() (not an

@@ -22,6 +22,10 @@ and NAS boxes) and `linux/arm64` (including Raspberry Pi with a 64-bit OS).
 Docker selects the matching image automatically; no `--platform` option is
 needed. A 32-bit ARM OS is not supported by the published images.
 
+For [Tailscale PAM](security.md#setting-up-the-service), choose how the
+connector reaches Harmonist before publishing a port. The example below
+publishes port 8000 on the host's network interfaces.
+
 Save this as `docker-compose.yml`, change the two host paths, the `user:` line
 and `TZ`, and run `docker compose up -d`:
 
