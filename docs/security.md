@@ -15,14 +15,16 @@ safe to expose directly to the internet**.
 ## Behind a reverse proxy
 
 The recommended way to reach Harmonist from other machines is through a reverse
-proxy with its own hostname, HTTPS, and a login. Caddy, nginx, Traefik,
-Authelia, Authentik and Tailscale Serve all work, so whichever one is already
-running is usually the easiest choice.
+proxy with its own hostname, HTTPS, and a login. Caddy, nginx, Traefik and
+Tailscale Serve are all options. If you already use Authelia or Authentik,
+they can handle sign-in at the proxy. Native OpenID Connect (OIDC) support
+in Harmonist is still a proposal.
 
 ## Tailscale PAM
 
 With a [PAM HTTP service](https://tailscale.com/docs/privileged-access-management/how-to/access-http-service),
-the browser signs in to Tailscale over HTTPS. There are two ways to use it.
+the browser signs in to Tailscale over HTTPS. No separate identity provider
+is needed for Harmonist. There are two ways to use it.
 
 - **Proxy only** leaves Harmonist's authentication off (the default). Everyone
   who reaches the backend has full control, including anyone who bypasses PAM.
