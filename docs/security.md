@@ -66,34 +66,40 @@ is needed for Harmonist. There are two ways to use it.
 that only your account has PAM access to this service, including through
 group grants. The library stays offline during setup.
 
-1. Keep the existing PAM upstream and set its Host header as above. Use one
-   Harmonist worker and a persistent, writable config folder (`/config` in
-   Docker). Remove Basic credentials and `enabled = true`. Leave the owner
-   subject unset.
-2. Set these environment variables in the container settings, substituting
-   your service hostname, and start Harmonist.
-
-   ```dotenv
-   HARMONIST_ALLOWED_HOSTS=music-example.border0.io
-   HARMONIST_AUTH_MODE=tailscale_pam_setup
-   ```
-
-   Alternatively, keep `[server]` as above and use this in `harmonist.toml`.
+1. Keep the existing PAM upstream and the single hostname configured above.
+   Use one Harmonist worker and a persistent, writable config folder
+   (`/config` in Docker). Remove Basic credentials and `enabled = true`.
+2. In `harmonist.toml`, set the following mode and leave `pam_owner_subject`
+   unset. Start Harmonist.
 
    ```toml
    [auth]
    mode = "tailscale_pam_setup"
    ```
 
-3. Open the service's HTTPS home page in a browser and sign in. Harmonist
-   verifies the signed request, saves `auth.mode = "tailscale_pam"` and your
-   signed subject as `auth.pam_owner_subject` in `harmonist.toml`, reports
-   the result and stops. No copying or log access is needed.
-4. Start the container if the NAS hasn't restarted it automatically, then
-   reload the page. The saved owner takes precedence over the setup mode
-   environment variable. Changing that variable to `tailscale_pam` after
-   setup also makes startup fail if the config folder is ever lost.
-   Keep the exact hostname configured.
+3. Open the service's HTTPS home page in a browser and sign in. Once
+   Harmonist verifies the request, it **changes `mode` to `"tailscale_pam"`**
+   and saves your signed `X-Auth-Subject` as `pam_owner_subject` in the same
+   update to `harmonist.toml`. The browser reports the result and Harmonist
+   stops. If the save fails, the original file stays intact.
+4. After a successful save, start Harmonist if the NAS hasn't restarted it
+   automatically, then reload the page. **No further configuration changes
+   are needed.** Harmonist now checks every library request against the
+   saved owner.
+
+If you manage the container through a NAS interface, you can use these
+environment variables instead of editing the file. Substitute your service
+hostname.
+
+```dotenv
+HARMONIST_ALLOWED_HOSTS=music-example.border0.io
+HARMONIST_AUTH_MODE=tailscale_pam_setup
+```
+
+Setup writes the same two settings to `harmonist.toml`. The container's
+environment stays unchanged. As long as the saved file is present, the
+setup request has no effect on subsequent starts. If the config folder
+is lost, the setup request becomes active again.
 
 An existing owner cannot be replaced through setup. If you already have
 the owner's verified `X-Auth-Subject` for this service, you can set

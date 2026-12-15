@@ -6,7 +6,7 @@ Harmonist from a config file or environment variables.
 
 Harmonist reads `harmonist.toml` from its config folder (`/config` in Docker,
 otherwise `~/.config/harmonist/`) when it starts. Environment variables override
-the file except for a completed [PAM setup](#auth). Every setting is optional.
+the file with one exception for [PAM setup mode](#auth). Every setting is optional.
 
 ## `[paths]`
 
@@ -116,7 +116,7 @@ Needs a restart.
 | Key | Env | Default | |
 |---|---|---|---|
 | `mode` | `HARMONIST_AUTH_MODE` | unset | `"none"`, `"basic"`, `"tailscale_pam"` or `"tailscale_pam_setup"`. When unset, `enabled` selects Basic auth or no authentication. |
-| `pam_owner_subject` | `HARMONIST_AUTH_PAM_OWNER_SUBJECT` | unset | Required only for [verified Tailscale PAM](security.md#verifying-the-owner). The owner's signed subject for the single exact hostname in `server.allowed_hosts`. |
+| `pam_owner_subject` | `HARMONIST_AUTH_PAM_OWNER_SUBJECT` | unset | The owner's signed subject for the single exact hostname in `server.allowed_hosts`. Setup fills this in automatically. Required in `tailscale_pam` mode. |
 | `enabled` | `HARMONIST_AUTH_ENABLED` | `false` | Turns on the built-in password. Conflicts with an explicit mode other than `"basic"` when true. |
 | `username` | `HARMONIST_AUTH_USERNAME` | | |
 | `password_hash` | `HARMONIST_AUTH_PASSWORD_HASH` | | See [security](security.md#built-in-password) to generate it. |
@@ -125,9 +125,10 @@ Both PAM modes refuse Basic credentials. Only `tailscale_pam` accepts an
 owner subject. Authentication settings are checked for unknown keys.
 
 With an owner-only grant, [one-time setup](security.md#verifying-the-owner)
-saves the first verified visitor as the owner and stops Harmonist.
-`HARMONIST_AUTH_MODE=tailscale_pam_setup` has no effect once the file
-contains `mode = "tailscale_pam"` and an owner subject.
+starts with `mode = "tailscale_pam_setup"` and no subject. On first verified
+sign-in, Harmonist writes `pam_owner_subject` and changes `mode` to
+`"tailscale_pam"` in `harmonist.toml` before stopping. The next start uses
+the saved owner even if `HARMONIST_AUTH_MODE=tailscale_pam_setup` is still set.
 
 Needs a restart.
 

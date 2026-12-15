@@ -51,9 +51,17 @@ def setup(tmp_path, monkeypatch):
     return start, signer, tmp_path / "harmonist.toml", stops
 
 
-def test_setup_writes_once_and_the_next_start_requires_that_owner(setup, monkeypatch):
+@pytest.mark.parametrize("source", ["toml", "environment"])
+def test_setup_writes_once_and_the_next_start_requires_that_owner(setup, monkeypatch, source):
     start, signer, path, stops = setup
-    before = "# My settings\n[bandcamp]\nmax_downloads_per_sync = 2  # slow link\n"
+    keep = "# My settings\n[bandcamp]\nmax_downloads_per_sync = 2  # slow link\n"
+    if source == "toml":
+        monkeypatch.delenv("HARMONIST_AUTH_MODE")
+        monkeypatch.delenv("HARMONIST_ALLOWED_HOSTS")
+        keep += f'\n[server]\nallowed_hosts = ["{HOST}"]\n'
+        before = keep + '\n[auth]\nmode = "tailscale_pam_setup"\n'
+    else:
+        before = keep
     path.write_text(before)
     with start() as client:
         assert client.get("/healthz", headers={"host": "127.0.0.1:8000"}).json() == {"status": "ok"}
@@ -72,22 +80,23 @@ def test_setup_writes_once_and_the_next_start_requires_that_owner(setup, monkeyp
         assert response.status_code == 204
         assert response.content == b""
         content = path.read_text()
-        assert before in content
+        assert keep in content
         assert tomllib.loads(content)["auth"] == AUTH
         again = signer.sign("/", "POST", **{"x-auth-subject": "other"})
         assert client.post("/", headers=again).status_code == 409
         assert path.read_text() == content
         assert stops == [signal.SIGTERM]
 
-    # A NAS may immediately restart the very same container, with the same env.
+    # Restart with the file as written and no changes to the environment.
     assert config.load().auth.mode == "tailscale_pam"
     restarted = start()
     assert restarted.get("/about", headers=signer.sign("/about")).status_code == 200
     wrong = signer.sign("/", **{"x-auth-subject": "other"})
     assert restarted.get("/", headers=wrong).text == "Library owner required"
     assert path.read_text() == content
-    monkeypatch.delenv("HARMONIST_AUTH_MODE")
-    assert config.load().auth.pam_owner_subject == SUBJECT
+    if source == "environment":
+        monkeypatch.delenv("HARMONIST_AUTH_MODE")
+        assert config.load().auth.pam_owner_subject == SUBJECT
 
 
 def test_setup_requires_a_fresh_signed_person_for_this_service(setup):
