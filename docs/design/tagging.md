@@ -681,6 +681,6 @@ with other elements inside one, has no single value to replace. Keeping one, or
 flattening it, would be choosing for the user, so the file is refused and the
 review says why.
 
-Only a file that already exists is filled in. An empty `artist.nfo` is how a
-user asks for an artist to be filled in, so nobody gets an NFO for every artist
-in their library; creating files is a later step of #813.
+Only a file that exists is filled in, and Harmonist creates one only when asked
+(above): an empty `artist.nfo` or **Create NFO** is how a user asks for an
+artist to be filled in, so nobody gets an NFO for every artist in their library.
