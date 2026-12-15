@@ -8,13 +8,14 @@ import time
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-from harmonist import config
+from harmonist import config, cover_art, images
 from harmonist.web.main import create_app
 from harmonist.web.security import hash_password
 from test.pam_signer import EMAIL, HOST, SUBJECT, Signer, serve_keys
@@ -219,6 +220,112 @@ def test_only_verified_owner_reaches_pages_and_assets(pam):
     another["x-auth-username"] = "unsigned"
     assert EMAIL in client.get(URL, headers=another).text
     assert len(requests) == 1
+
+
+def _revalidate(client, signer, url):
+    first = client.get(url, headers=signer.sign(url))
+    assert first.status_code == 200 and first.content
+    tag = first.headers["etag"]
+    conditional = {"If-None-Match": tag}
+    again = client.get(url, headers=signer.sign(url) | conditional)
+    assert again.status_code == 304 and again.content == b""
+    assert again.headers["etag"] == tag
+    for response in (first, again):
+        assert response.headers["cache-control"] == "private, no-cache"
+
+    assert client.get(url, headers=conditional).status_code == 401
+    other = signer.sign(url, **{"x-auth-subject": "somebody-else"})
+    assert client.get(url, headers=other | conditional).status_code == 403
+    return tag
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "/static/harmonist.css?v=123",
+        "/static/artwork-viewer.js",
+        "/static/vendor/inter/files/inter-latin-wght-normal.woff2",
+    ],
+)
+def test_static_assets_revalidate_through_pam(pam, url):
+    client, signer, _ = pam
+    _revalidate(client, signer, url)
+
+
+@pytest.fixture
+def pam_library(pam, loop_jobs):
+    client, signer, _ = pam
+    loop_jobs(client.app.state.scan_runner.jobs, client=client)
+    return client, signer, client.app.state.cfg
+
+
+def test_pages_api_and_asset_errors_stay_private_and_uncached(pam_library):
+    client, signer, _ = pam_library
+    for url, status in [("/about", 200), ("/status", 200), ("/static/unknown.css", 404)]:
+        response = client.get(url, headers=signer.sign(url))
+        assert response.status_code == status
+        assert response.headers["cache-control"] == "private, no-store"
+
+
+def test_pam_revalidates_covers_and_serves_replacements(pam_library):
+    from test.test_web import _id_for, _make_album
+
+    client, signer, cfg = pam_library
+    folder = _make_album(cfg, "Covers")
+    cover = folder / "cover.jpg"
+    cover.write_bytes(b"first cover")
+    url = f"/cover/{_id_for(cfg, folder)}"
+    tag = _revalidate(client, signer, url)
+    cover.write_bytes(b"replacement cover")
+    changed = client.get(url, headers=signer.sign(url) | {"If-None-Match": tag})
+    assert changed.status_code == 200 and changed.content == cover.read_bytes()
+    assert changed.headers["etag"] != tag
+
+
+def test_pam_revalidates_artist_images(pam_library):
+    from test.test_artist_web import ALICE, RELEASE, make_album
+
+    client, signer, cfg = pam_library
+    folder = make_album(cfg.paths.music_dir, "Solo", RELEASE, ["Alice"], [ALICE])
+    (folder / "artist.nfo").write_text(
+        f"<artist><musicbrainzartistid>{ALICE}</musicbrainzartistid></artist>"
+    )
+    (folder / "artist.png").write_bytes(b"artist")
+    _revalidate(client, signer, f"/artist/{ALICE}/image")
+
+
+def test_pam_revalidates_only_artwork_the_album_carries(pam_library):
+    from test.test_web import _album_with_art, _id_for, _png
+
+    client, signer, cfg = pam_library
+    picture = _png(1)
+    folder = _album_with_art(cfg, "Artwork", covers=[None], folder=picture)
+    url = f"/artwork/image/{_id_for(cfg, folder)}/{images.digest(picture)}"
+    tag = _revalidate(client, signer, url)
+    (folder / "cover.jpg").write_bytes(_png(2))
+    gone = client.get(url, headers=signer.sign(url) | {"If-None-Match": tag})
+    assert gone.status_code == 404
+    assert gone.headers["cache-control"] == "private, no-store"
+
+
+def test_pam_revalidates_listed_candidates_before_loading_the_bytes(pam_library):
+    from test.test_web import _id_for, _listed, _release_backed_album_with_art
+
+    client, signer, cfg = pam_library
+    folder = _release_backed_album_with_art(cfg, "Picker", "rel-this", covers=[None])
+    _listed("rel-this", ("5", "https://coverartarchive.org/release/rel-this/5.png", True))
+    archive = client.app.state.cover_archive = AsyncMock()
+    archive.candidate_image.return_value = cover_art.Front(data=b"original", mime="image/png")
+    archive.candidate_thumbnail.return_value = cover_art.Front(data=b"thumb", mime="image/png")
+    url = f"/artwork/candidate/{_id_for(cfg, folder)}/5"
+    thumbnail = _revalidate(client, signer, url)
+    original = _revalidate(client, signer, url + "/original")
+    assert thumbnail != original
+    archive.candidate_thumbnail.assert_awaited_once()
+    archive.candidate_image.assert_awaited_once()
+    _listed("rel-this")
+    gone = client.get(url, headers=signer.sign(url) | {"If-None-Match": thumbnail})
+    assert gone.status_code == 404
 
 
 def test_canonical_target_and_signed_headers(pam):

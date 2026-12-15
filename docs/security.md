@@ -33,6 +33,11 @@ is needed for Harmonist. There are two ways to use it.
   password. The verified name (or email if there's no name) appears in the
   page footer and under **Settings → Server**.
 
+With owner verification, the browser can keep a private copy of artwork,
+fonts, stylesheets and scripts. It checks with Harmonist through PAM before
+reusing a file. A `304 Not Modified` in the access log means the browser
+can reuse its copy without downloading the file again.
+
 ### Setting up the service
 
 Create an **HTTP (Web App)** service in Tailscale or edit an existing one.

@@ -42,6 +42,7 @@ from urllib.parse import urlsplit
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse, Response
+from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp
 
 # Methods that mutate state. GETs / HEADs / OPTIONS are read-only and
@@ -217,7 +218,20 @@ class OwnerAuthMiddleware(BaseHTTPMiddleware):
             return PlainTextResponse("Library owner required", status_code=403)
         request.state.verified_owner = identity.label
         response = await call_next(request)
-        response.headers["Cache-Control"] = "private, no-store"
+        # A browser may keep asset bytes, but even an immutable image must
+        # come back through the owner check before reuse. A 304 carries the
+        # validator and cache policy of the asset, without its Content-Type.
+        asset = (
+            request.method in {"GET", "HEAD"}
+            and response.status_code in {200, 206, 304}
+            and "etag" in response.headers
+            and (
+                isinstance(request.scope.get("endpoint"), StaticFiles)
+                or response.headers.get("content-type", "").startswith("image/")
+                or response.status_code == 304
+            )
+        )
+        response.headers["Cache-Control"] = "private, no-cache" if asset else "private, no-store"
         return response
 
 

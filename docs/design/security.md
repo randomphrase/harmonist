@@ -64,6 +64,12 @@ signed request IDs for that window also prevents reuse within the running
 process. A full replay cache must refuse new requests while all entries are
 live. Eviction would make an earlier request reusable.
 
+A PAM grant can expire while the browser still has a copy of an image.
+The browser may keep artwork and static files privately, but it must
+revalidate them through PAM before reuse. Even an immutable URL identifies
+only the content and says nothing about current access. A successful check
+can save the transfer of the file. Pages and API responses stay uncached.
+
 Keys come only from the published signing endpoint. Bounding their lifetime
 limits exposure to retired keys, including during outages. A shared refresh
 interval permits rotation without letting arbitrary key IDs drive unbounded

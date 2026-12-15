@@ -3454,21 +3454,25 @@ def _embedded_cover(album_path: Path) -> tuple[bytes, str] | None:
 _REVALIDATE = {"Cache-Control": "no-cache"}
 
 
-def _not_modified(request: Request, etag: str) -> Response | None:
+def _not_modified(
+    request: Request, etag: str, *, cache: Mapping[str, str] = _REVALIDATE
+) -> Response | None:
     """A 304 when the browser already holds the image `etag` names, else None."""
-    held = {tag.strip() for tag in request.headers.get("if-none-match", "").split(",")}
-    if etag not in held:
+    held = {
+        tag.strip().removeprefix("W/")
+        for tag in request.headers.get("if-none-match", "").split(",")
+    }
+    if etag.removeprefix("W/") not in held:
         return None
-    return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers={"ETag": etag, **_REVALIDATE})
+    return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers={"ETag": etag, **cache})
 
 
 #: A sha256, as the artwork image route requires it to be spelled. Anything else
 #: never reaches a file read.
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 
-#: Content-addressed URLs never serve different bytes, so the browser may keep
-#: them for as long as it likes — which is what makes a box set's dozen covers
-#: one request each rather than one per view.
+#: Content-addressed images and archive uploads can be reused across views.
+#: Owner authentication overrides this policy and requires revalidation.
 _IMMUTABLE = {"Cache-Control": "public, max-age=31536000, immutable"}
 
 
@@ -11900,6 +11904,11 @@ def _register_routes(app: FastAPI) -> None:
         listed = _listed_candidate(mbid, image_id, reads=reads)
         if listed is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "no such image")
+        # Validate the listing first. The archive upload identifies the image
+        # without reading the bytes, even when the server's cache is empty.
+        etag = f'W/"caa-thumb-{listed.image_id}"'
+        if cached := _not_modified(request, etag, cache=_IMMUTABLE):
+            return cached
         try:
             thumb = await request.app.state.cover_archive.candidate_thumbnail(listed)
         except cover_art.CoverArtError as e:
@@ -11909,7 +11918,9 @@ def _register_routes(app: FastAPI) -> None:
                 "could not fetch archive thumbnail %s", image_id, exc_info=True, extra=_LOG_ONLY
             )
             raise HTTPException(status.HTTP_502_BAD_GATEWAY, "thumbnail unavailable") from e
-        return Response(content=thumb.data, media_type=thumb.mime, headers=_IMMUTABLE)
+        return Response(
+            content=thumb.data, media_type=thumb.mime, headers={"ETag": etag, **_IMMUTABLE}
+        )
 
     @app.get("/artwork/candidate/{album_id}/{image_id}/original")
     async def artwork_candidate_original(
@@ -11930,6 +11941,9 @@ def _register_routes(app: FastAPI) -> None:
         listed = _listed_candidate(mbid, image_id, reads=reads)
         if listed is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "no such image")
+        etag = f'W/"caa-original-{listed.image_id}"'
+        if cached := _not_modified(request, etag, cache=_IMMUTABLE):
+            return cached
         try:
             original = await jobs.io.run(partial(caa_listings.in_hand, mbid, listed, reads=reads))
             if original is None:
@@ -11940,7 +11954,9 @@ def _register_routes(app: FastAPI) -> None:
                 "could not fetch archive image %s", image_id, exc_info=True, extra=_LOG_ONLY
             )
             raise HTTPException(status.HTTP_502_BAD_GATEWAY, "image unavailable") from e
-        return Response(content=original.data, media_type=original.mime, headers=_IMMUTABLE)
+        return Response(
+            content=original.data, media_type=original.mime, headers={"ETag": etag, **_IMMUTABLE}
+        )
 
     @app.get("/artwork/candidate/{album_id}/{image_id}/facts", response_class=HTMLResponse)
     async def artwork_candidate_facts(
@@ -12029,15 +12045,22 @@ def _register_routes(app: FastAPI) -> None:
     def _artwork_image_response(
         request: Request, album: Album, mbid: str | None, digest: str, reads: caa_cache.Reads
     ) -> Response:
+        def serve(data: bytes, media_type: str) -> Response:
+            # Only revalidate once this album has supplied the requested digest.
+            etag = f'"{digest}"'
+            return _not_modified(request, etag, cache=_IMMUTABLE) or Response(
+                content=data, media_type=media_type, headers={"ETag": etag, **_IMMUTABLE}
+            )
+
         if album.cover_path is not None and album.cover_path.exists():
             data = album.cover_path.read_bytes()
             if images.digest(data) == digest:
                 media = "image/png" if album.cover_path.suffix.lower() == ".png" else "image/jpeg"
-                return Response(content=data, media_type=media, headers=_IMMUTABLE)
+                return serve(data, media)
         for path in album_files.for_paths(album.folders):
             art = formats.read_cover(path)
             if art is not None and images.digest(art[0]) == digest:
-                return Response(content=art[0], media_type=art[1], headers=_IMMUTABLE)
+                return serve(*art)
         # …and the Cover Art Archive's candidate, which is not in the album at
         # all (#276). Served from Harmonist rather than linked to the archive:
         # the page talks to one host, so opening an album cannot tell the
@@ -12050,13 +12073,13 @@ def _register_routes(app: FastAPI) -> None:
             else None
         )
         if cached is not None and images.digest(cached.data) == digest:
-            return Response(content=cached.data, media_type=cached.mime, headers=_IMMUTABLE)
+            return serve(cached.data, cached.mime)
         # A picker selection is cached by upload ID, separately from the default
         # front. Resolve only originals in this release's known listings (#742).
         for listed in caa_listings.listings(mbid, reads=reads):
             original = cover_art.cached_candidate_image(listed.listing.image_id)
             if original is not None and images.digest(original.data) == digest:
-                return Response(content=original.data, media_type=original.mime, headers=_IMMUTABLE)
+                return serve(original.data, original.mime)
         raise HTTPException(status.HTTP_404_NOT_FOUND, "no such image")
 
     @app.get("/cover/{album_id}")
