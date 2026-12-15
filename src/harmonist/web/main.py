@@ -139,14 +139,19 @@ from harmonist.models import (
 )
 from harmonist.tagger import PicardCompatibleTagger, Tagger, tagsets_for
 from harmonist.transforms import NO_CHOICES, TaggingChoices, TagTransform
-from harmonist.web import artist_work, dir_watcher, periodic
+from harmonist.web import artist_work, dir_watcher, periodic, tailscale_pam
 from harmonist.web.reconcile_runner import (
     ReconcileRunner,
     reconcile_pending_orphans_async,
     wrote_anything,
 )
 from harmonist.web.scan_runner import ScanRunner
-from harmonist.web.security import BasicAuthMiddleware, CSRFMiddleware
+from harmonist.web.security import (
+    BasicAuthMiddleware,
+    CSRFMiddleware,
+    OwnerAuthMiddleware,
+    Principal,
+)
 from harmonist.web.sync_runner import AlreadyRunningError, SyncRunner
 
 _MB_URL_RE = re.compile(r"/release/([a-f0-9-]{36})", re.IGNORECASE)
@@ -1407,14 +1412,29 @@ def _install_security_middleware(app: FastAPI, cfg: config_mod.Config) -> None:
     so a failed auth challenge doesn't expose internal headers to
     untrusted hosts). Hence: auth → CSRF → trusted-host, in that order.
     """
-    if cfg.auth.enabled:
+    if cfg.auth.mode == "tailscale_pam":
+        hosts = cfg.server.allowed_hosts
+        if len(hosts) != 1 or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.-]*", hosts[0]):
+            raise RuntimeError(
+                "Tailscale PAM requires one exact service hostname in server.allowed_hosts"
+            )
+        subject = cfg.auth.pam_owner_subject
+        assert subject is not None  # Required by AuthConfig in this mode.
+        app.add_middleware(
+            OwnerAuthMiddleware,
+            owner=Principal(tailscale_pam.PROVIDER, hosts[0], subject),
+            verify=tailscale_pam.Verifier().verify,
+        )
+    elif cfg.auth.enabled or cfg.auth.mode == "basic":
         if not cfg.auth.username or not cfg.auth.password_hash:
             log.error(
-                "auth.enabled=true but auth.username/password_hash is empty; "
+                "Basic auth selected but auth.username/password_hash is empty; "
                 "REFUSING TO START with broken auth. Run "
                 "`python -m harmonist.web.security` to generate a password hash."
             )
-            raise RuntimeError("auth.enabled requires username and password_hash")
+            raise RuntimeError(
+                "Basic auth (auth.enabled or auth.mode) requires username and password_hash"
+            )
         app.add_middleware(
             BasicAuthMiddleware,
             username=cfg.auth.username,

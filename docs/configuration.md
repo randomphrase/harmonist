@@ -115,9 +115,14 @@ Needs a restart.
 
 | Key | Env | Default | |
 |---|---|---|---|
-| `enabled` | `HARMONIST_AUTH_ENABLED` | `false` | Turns on the built-in password. |
+| `mode` | `HARMONIST_AUTH_MODE` | unset | `"none"`, `"basic"` or `"tailscale_pam"`. When unset, `enabled` selects Basic auth or no authentication. |
+| `pam_owner_subject` | `HARMONIST_AUTH_PAM_OWNER_SUBJECT` | unset | Required only for [verified Tailscale PAM](security.md#verifying-the-owner). The owner's signed subject for the single exact hostname in `server.allowed_hosts`. |
+| `enabled` | `HARMONIST_AUTH_ENABLED` | `false` | Turns on the built-in password. Conflicts with an explicit mode other than `"basic"` when true. |
 | `username` | `HARMONIST_AUTH_USERNAME` | | |
 | `password_hash` | `HARMONIST_AUTH_PASSWORD_HASH` | | See [security](security.md#built-in-password) to generate it. |
+
+PAM mode refuses Basic credentials. A PAM subject in any other mode also
+prevents startup. Authentication settings are checked for unknown keys.
 
 Needs a restart.
 

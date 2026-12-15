@@ -10,7 +10,7 @@ requires-python = ">=3.14"
 # reading an image's dimensions still needs no library (images.py).
 # musicbrainzpy is a full revision pin: releases and CI use the same source,
 # without depending on an unpublished PyPI distribution or a moving branch.
-dependencies = ["aiosqlite~=0.22.1", "mutagen", "bandcampsync~=0.9.0", "fastapi", "jinja2", "httpx", "musicbrainzpy @ git+https://github.com/zas/musicbrainzpy.git@8f20832012e3c9c47254fcd639a16c85b5d1259e", "pillow", "pydantic", "python-multipart", "tomlkit", "uvicorn[standard]", "watchfiles"]
+dependencies = ["aiosqlite~=0.22.1", "mutagen", "bandcampsync~=0.9.0", "cryptography", "fastapi", "jinja2", "httpx", "musicbrainzpy @ git+https://github.com/zas/musicbrainzpy.git@8f20832012e3c9c47254fcd639a16c85b5d1259e", "pillow", "pydantic", "python-multipart", "tomlkit", "uvicorn[standard]", "watchfiles"]
 
 [project.optional-dependencies]
 # ruff + mypy are pinned exactly: an unpinned formatter/linter drifts between

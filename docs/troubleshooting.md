@@ -9,6 +9,7 @@ what to do. For the ideas behind the answers, see
   [artwork cache migration](#startup-fails-with-artwork-cache-migration) ·
   [download format](#startup-fails-with-bandcampdownload_format) ·
   [invalid host header](#the-browser-shows-invalid-host-header) ·
+  [Tailscale PAM](#tailscale-pam-refuses-access) ·
   [changes not showing](#changes-to-my-files-dont-show-up) ·
   [going back a version](#i-want-to-go-back-to-an-older-version)
 - **Matching:** [stuck in the Inbox](#an-album-is-stuck-in-new-or-needs-mbid) ·
@@ -99,6 +100,23 @@ You've restricted `allowed_hosts` and are visiting Harmonist under a name
 that isn't in the list. Add the hostname you use (without the port) to
 `allowed_hosts`, or `HARMONIST_ALLOWED_HOSTS`, and restart. See
 [security](security.md#limiting-the-hostnames-it-answers-to).
+
+### Tailscale PAM refuses access
+
+Open the service's HTTPS URL again to renew an expired login. If the page
+loads but saving fails with an Origin or Referer mismatch, set the PAM
+service's Host header to the browser hostname. Check that the same name is
+in `server.allowed_hosts`.
+
+For a 401 from Harmonist, check the server clock and whether another proxy
+rewrites the signed host, path, query or headers. After a key rotation, retry
+after 30 seconds. For “Library owner required”, check the signed subject and
+service name against the [verified owner setup](security.md#verifying-the-owner).
+Matching email addresses alone don't grant access.
+
+For “Identity verification unavailable”, check the Harmonist log and outbound
+HTTPS access to `signing.border0.io`. Verification resumes automatically when
+keys are available again.
 
 ### Changes to my files don't show up
 

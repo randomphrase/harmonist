@@ -1,4 +1,4 @@
-"""Web-layer security: CSRF + Basic auth middlewares, password hashing.
+"""Web-layer security: CSRF, owner authorization, Basic auth and password hashing.
 
 Threat model in two lines: Harmonist holds Bandcamp cookies (a real
 credential) and exposes destructive endpoints (Sync, tag, Forget, erase
@@ -18,6 +18,8 @@ proxy)". This module provides in-app defense in depth for that pattern,
   ``Origin``/``Referer`` host check is the belt to that suspenders.
 - ``BasicAuthMiddleware`` is an opt-in knob for users who don't put a
   proxy in front. Off by default.
+- ``OwnerAuthMiddleware`` admits a verified proxy identity only for the
+  configured owner. The provider is responsible for verifying the evidence.
 
 Hostname allow-listing (DNS rebinding protection) is handled by
 ``starlette.middleware.trustedhost.TrustedHostMiddleware`` directly, wired
@@ -34,11 +36,12 @@ import hashlib
 import hmac
 import secrets
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
-from starlette.responses import PlainTextResponse, Response
+from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.types import ASGIApp
 
 # Methods that mutate state. GETs / HEADs / OPTIONS are read-only and
@@ -161,12 +164,70 @@ def _host_of(url: str) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Verified owner
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Principal:
+    provider: str
+    issuer: str
+    subject: str
+
+
+@dataclass(frozen=True)
+class VerifiedIdentity:
+    principal: Principal
+    label: str
+
+
+class InvalidEvidence(Exception):
+    """The request cannot establish an authenticated identity."""
+
+
+class VerificationUnavailable(Exception):
+    """The provider could not complete verification. Access stays closed."""
+
+
+class OwnerAuthMiddleware(BaseHTTPMiddleware):
+    def __init__(
+        self,
+        app: ASGIApp,
+        *,
+        owner: Principal,
+        verify: Callable[[Request], Awaitable[VerifiedIdentity]],
+    ) -> None:
+        super().__init__(app)
+        self._owner = owner
+        self._verify = verify
+
+    async def dispatch(
+        self, request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
+        if request.method == "GET" and request.scope["path"] in _AUTH_EXEMPT_PATHS:
+            # The legacy health route also reports filesystem paths and sync state.
+            return JSONResponse({"status": "ok"})
+        try:
+            identity = await self._verify(request)
+        except InvalidEvidence:
+            return PlainTextResponse("Authentication required", status_code=401)
+        except VerificationUnavailable:
+            return PlainTextResponse("Identity verification unavailable", status_code=503)
+        if identity.principal != self._owner:
+            return PlainTextResponse("Library owner required", status_code=403)
+        request.state.verified_owner = identity.label
+        response = await call_next(request)
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
+
+
+# ---------------------------------------------------------------------------
 # Basic auth middleware
 # ---------------------------------------------------------------------------
 
 
 class BasicAuthMiddleware(BaseHTTPMiddleware):
-    """HTTP Basic auth, single user. Off unless ``cfg.auth.enabled``.
+    """HTTP Basic auth, single user.
 
     ``/healthz`` is exempt so Docker's container HEALTHCHECK keeps
     working without baked-in credentials. The healthcheck reveals only

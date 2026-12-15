@@ -8,6 +8,7 @@ versions follow [semantic versioning](https://semver.org).
 
 ### Added
 
+- **Tailscale PAM can sign you in** as the verified library owner and show your name in the header (#1067).
 - **Create an artist's NFO from their page**, where their albums are in a folder
   with their name; the **Can create NFO** filter on the Artists page finds them
   (#1181).

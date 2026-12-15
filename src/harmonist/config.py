@@ -8,9 +8,9 @@ import re
 import tempfile
 import tomllib
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Self
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from .artwork import FolderCoverPolicy, Operation
 from .formats.owned import Significance
@@ -103,7 +103,10 @@ class ServerConfig(BaseModel):
     allowed_hosts: list[str] = Field(default_factory=lambda: ["*"])
 
 
-class AuthConfig(BaseModel):
+class AuthConfig(BaseModel, extra="forbid"):
+    # An absent mode retains the original enabled switch for existing installs.
+    mode: Literal["none", "basic", "tailscale_pam"] | None = None
+    pam_owner_subject: str | None = None
     # Optional HTTP Basic auth — off by default. Defense in depth for users
     # who don't run a reverse proxy with auth in front. The canonical
     # deployment is "reverse proxy handles auth"; this knob exists for
@@ -111,6 +114,23 @@ class AuthConfig(BaseModel):
     enabled: bool = False
     username: str = ""
     password_hash: str = ""  # pbkdf2_sha256$<iter>$<salt_b64>$<hash_b64>
+
+    @model_validator(mode="after")
+    def _check_mode(self) -> Self:
+        if self.enabled and self.mode not in (None, "basic"):
+            raise ValueError("auth.enabled turns on Basic auth and conflicts with auth.mode")
+        if self.mode == "tailscale_pam":
+            if self.username or self.password_hash:
+                raise ValueError("Remove Basic auth credentials before enabling Tailscale PAM")
+            if (
+                not self.pam_owner_subject
+                or not re.fullmatch(r"[\x21-\x7e]{1,256}", self.pam_owner_subject)
+                or "," in self.pam_owner_subject
+            ):
+                raise ValueError("auth.pam_owner_subject must be one non-empty PAM subject")
+        elif self.pam_owner_subject is not None:
+            raise ValueError("auth.pam_owner_subject requires auth.mode = 'tailscale_pam'")
+        return self
 
 
 class CoverArtConfig(BaseModel):
@@ -484,6 +504,10 @@ def _apply_env_overrides(data: dict[str, Any]) -> dict[str, Any]:
         server["allowed_hosts"] = [h.strip() for h in v.split(",") if h.strip()]
     if v := env.get("HARMONIST_AUTH_ENABLED"):
         auth["enabled"] = v.strip() not in ("", "0", "false", "False", "no")
+    if "HARMONIST_AUTH_MODE" in env:
+        auth["mode"] = env["HARMONIST_AUTH_MODE"].strip()
+    if "HARMONIST_AUTH_PAM_OWNER_SUBJECT" in env:
+        auth["pam_owner_subject"] = env["HARMONIST_AUTH_PAM_OWNER_SUBJECT"]
     if v := env.get("HARMONIST_AUTH_USERNAME"):
         auth["username"] = v
     if v := env.get("HARMONIST_AUTH_PASSWORD_HASH"):
