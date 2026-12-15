@@ -322,6 +322,10 @@ def test_create_app_basic_auth_when_enabled(tmp_path):
     # With credentials → 200.
     r = client.get("/", auth=("alice", "hunter2"))
     assert r.status_code == 200
+    settings = client.get("/settings", auth=("alice", "hunter2"))
+    assert "Authentication mode" in settings.text and ">basic</dd>" in settings.text
+    assert "PAM owner subject" not in settings.text
+    assert cfg.auth.password_hash not in settings.text
     # /healthz exempt.
     r = client.get("/healthz")
     assert r.status_code == 200

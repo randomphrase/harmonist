@@ -128,8 +128,9 @@ still be visible after a successful restart.
 
 ### Tailscale PAM refuses access
 
-If the library opens without a setup page, check **Settings → Authentication**.
-If it's missing, check the config folder mounted at `/config`, the exact
+If the library opens without a setup page, check **Settings → Server →
+Authentication mode**. If it says `tailscale_pam`, setup is complete.
+If it says `none`, check the config folder mounted at `/config`, the exact
 lowercase names `[server]` and `[auth]`, and any container environment
 overrides. A section named `[Auth]` is ignored.
 

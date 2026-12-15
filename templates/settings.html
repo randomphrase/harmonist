@@ -363,7 +363,15 @@
                 <div><dt class="text-xs text-muted mb-1">Config directory</dt><dd class="font-mono text-ink break-all" title="{{ cfg.paths.config_dir }}">{{ display_path(cfg.paths.config_dir) }}</dd></div>
                 <div><dt class="text-xs text-muted mb-1">Server</dt><dd class="font-mono text-ink break-all">{{ cfg.server.host }}:{{ cfg.server.port }}</dd></div>
             </dl>
-            <p class="text-xs text-muted">Paths and server address are set in configuration and require a restart.</p>
+            <dl aria-label="Authentication" class="grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm border-t border-line pt-4">
+                <div><dt class="text-xs text-muted mb-1">Authentication mode</dt><dd class="font-mono text-ink">{{ auth_mode }}</dd></div>
+                <div><dt class="text-xs text-muted mb-1">Allowed hosts</dt><dd class="font-mono text-ink wrap-anywhere">{{ cfg.server.allowed_hosts | join(', ') }}</dd></div>
+                {% if request.state.verified_owner %}
+                <div><dt class="text-xs text-muted mb-1">Verified owner</dt><dd class="wrap-anywhere"><bdi>{{ request.state.verified_owner }}</bdi></dd></div>
+                <div><dt class="text-xs text-muted mb-1">PAM owner subject</dt><dd class="font-mono text-ink"><bdi>••••{{ pam_subject_suffix }}</bdi></dd></div>
+                {% endif %}
+            </dl>
+            <p class="text-xs text-muted">Paths, network and authentication settings come from the config file or environment. Changes require a restart.</p>
             <div>
                 <label for="musicbrainz-user-agent" class="block text-xs font-bold text-ink mb-1">MusicBrainz user agent</label>
                 <input id="musicbrainz-user-agent" type="text" name="user_agent" required value="{{ cfg.musicbrainz.user_agent }}"
@@ -395,16 +403,6 @@
             </div>
         </section>
     </form>
-
-    {% if request.state.verified_owner %}
-    <section aria-labelledby="authentication-heading" class="border border-line rounded-lg">
-        <h2 id="authentication-heading" class="rounded-t-lg px-4 py-2.5 bg-line/50 border-b border-line text-sm font-bold text-ink uppercase tracking-widest">Authentication</h2>
-        <dl class="grid grid-cols-1 sm:grid-cols-3 gap-4 p-4 text-sm">
-            <div><dt class="text-xs text-muted mb-1">Provider</dt><dd>Tailscale PAM</dd></div>
-            <div class="sm:col-span-2"><dt class="text-xs text-muted mb-1">Verified owner</dt><dd class="wrap-anywhere"><bdi>{{ request.state.verified_owner }}</bdi></dd></div>
-        </dl>
-    </section>
-    {% endif %}
 
     <details class="p-4">
         <summary class="text-sm font-semibold text-muted hover:text-ink cursor-pointer">Maintenance</summary>

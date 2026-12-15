@@ -327,6 +327,21 @@ def test_pam_env_and_file(tmp_path, monkeypatch):
         config.load()
 
 
+def test_settings_fully_masks_short_pam_subject(tmp_path, monkeypatch):
+    signer = Signer()
+    serve_keys(monkeypatch, signer)
+    subject = "Q8ab"
+    cfg = _full_cfg(
+        tmp_path, auth=AUTH | {"pam_owner_subject": subject}, server={"allowed_hosts": [HOST]}
+    )
+    client = TestClient(create_app(cfg), base_url=f"https://{HOST}", headers={"HX-Request": "true"})
+    signed = signer.sign("/settings", **{"x-auth-subject": subject})
+    response = client.get("/settings", headers=signed)
+    assert response.status_code == 200
+    assert "PAM owner subject" in response.text and "••••" in response.text
+    assert subject not in response.text
+
+
 def test_invalid_toml_reports_file_and_location_without_secrets(tmp_path, monkeypatch):
     monkeypatch.setenv("HARMONIST_CONFIG_DIR", str(tmp_path))
     path = tmp_path / "harmonist.toml"

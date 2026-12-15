@@ -9,7 +9,8 @@ versions follow [semantic versioning](https://semver.org).
 ### Added
 
 - **Tailscale PAM setup** can save the library owner on first sign-in without a separate service (#1193).
-- **Tailscale PAM can sign you in** as the verified library owner and show your name in the footer and Settings (#1067, #1193).
+- **Tailscale PAM can sign you in** as the verified library owner and show your name in the footer (#1067).
+- **Settings → Server** shows the active authentication mode, allowed hosts and, for Tailscale PAM, the verified owner and masked subject (#1193).
 - **Create an artist's NFO from their page**, where their albums are in a folder
   with their name; the **Can create NFO** filter on the Artists page finds them
   (#1181).

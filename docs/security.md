@@ -31,7 +31,7 @@ is needed for Harmonist. There are two ways to use it.
 - **Verified owner** also checks each request in Harmonist. Only the configured
   person's signed requests for this service get through. There's no second
   password. The verified name (or email if there's no name) appears in the
-  page footer and under **Settings → Authentication**.
+  page footer and under **Settings → Server**.
 
 ### Setting up the service
 
@@ -93,8 +93,9 @@ account should have access. The library stays offline until setup finishes.
    one update, then stops.
 5. **Wait for the restart.** Start Harmonist once if it stays stopped.
    Look for `Tailscale PAM owner verification enabled` and a new
-   `Application startup complete.` Reload the home page. Your name or
-   email under **Settings → Authentication** confirms verification.
+   `Application startup complete.` Reload the home page. In **Settings →
+   Server**, check for `tailscale_pam` under **Authentication mode** and
+   your name or email under **Verified owner**.
 
 For a [502 during startup](troubleshooting.md#502-bad-gateway-during-startup)
 or a [failed sign-in](troubleshooting.md#tailscale-pam-refuses-access),

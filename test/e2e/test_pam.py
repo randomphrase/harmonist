@@ -110,15 +110,20 @@ def test_pam_browser(browser_factory, tmp_path, monkeypatch, verify):
             expect(owner).to_have_count(0)
 
         page.get_by_role("banner").get_by_role("link", name="Settings", exact=True).click()
-        account = page.get_by_role("region", name="Authentication")
+        server = page.get_by_role("region", name="Server", exact=True)
+        account = server.get_by_label("Authentication", exact=True)
         expect(owner).to_have_count(0)
+        expect(account.locator("input, select, button, textarea")).to_have_count(0)
+        expect(account).to_contain_text(HOST)
         if verify:
-            expect(account).to_contain_text("Tailscale PAM")
+            expect(account).to_contain_text("tailscale_pam")
+            expect(account).to_contain_text("••••" + SUBJECT[-4:])
             expect(account).to_contain_text(name)
-            expect(account.locator("input, select, button, textarea")).to_have_count(0)
             assert SUBJECT not in page.content()
         else:
-            expect(account).to_have_count(0)
+            expect(account).to_contain_text("none")
+            expect(account).not_to_contain_text("PAM owner subject")
+            expect(account).not_to_contain_text(name)
         cover = page.get_by_label("Create cover.jpg in album folders")
         cover.select_option("if_missing")
         save = page.get_by_role("button", name="Save settings", exact=True)
@@ -130,6 +135,8 @@ def test_pam_browser(browser_factory, tmp_path, monkeypatch, verify):
                 save.press("Enter")
             assert saved.value.request.headers["origin"] == origin
             assert saved.value.request.headers["hx-request"] == "true"
+            body = saved.value.request.post_data or ""
+            assert "pam_owner_subject" not in body and SUBJECT not in body
             return saved.value.status
 
         assert submit() == 200
@@ -140,6 +147,7 @@ def test_pam_browser(browser_factory, tmp_path, monkeypatch, verify):
         expect(cover).to_have_value("if_missing")
         if verify:
             expect(account).to_contain_text(EMAIL)
+            expect(account).to_contain_text("••••" + SUBJECT[-4:])
             expect(page.locator("header")).not_to_contain_text(EMAIL)
         active = False
         cover.select_option("never")

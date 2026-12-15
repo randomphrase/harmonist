@@ -8516,8 +8516,11 @@ def _register_routes(app: FastAPI) -> None:
         of them is a template that renders on the paths you tested and raises on
         the one you didn't, which is exactly what adding the artwork figure did.
         """
+        subject = cfg.auth.pam_owner_subject
         return _ctx(
             request,
+            auth_mode=cfg.auth.mode or ("basic" if cfg.auth.enabled else "none"),
+            pam_subject_suffix=subject[-4:] if subject and len(subject) >= 8 else "",
             bandcamp_ok=_bandcamp_configured(cfg),
             sidecar_count=sidecar_mod.count_all(cfg.paths.music_dir),
             ignored=_read_user_ignores(cfg.ignores_file),
