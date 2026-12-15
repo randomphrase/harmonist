@@ -224,6 +224,12 @@ recursively attempting to store their own error.
   otherwise be fifty audited writes into the music folders, each waking the file
   watcher. Artists' are kept beside them, by MBID and against the stored answer
   (#1078), in a table of their own, since the albums' is keyed by album.
+- **Artists left without an NFO**: which the Inbox no longer offers to create
+  one for, by MBID, with when (#1186). Not in the file it's about, since there
+  is no file, and not as an empty one either: an empty `artist.nfo` is how a
+  user asks for one to be filled in. Creating an NFO for the artist, from the
+  Inbox or their page, ends it, so an Undo that removes the file brings the
+  card back.
 - **Squished images**: which image each copy squished to fit was made from (see
   [artwork](artwork.md#an-image-over-the-size-limit-is-written-squished)). Keyed
   by image rather than album, since one front squished into every disc of a set

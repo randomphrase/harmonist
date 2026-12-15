@@ -21,6 +21,7 @@ from collections.abc import (
     AsyncIterator,
     Awaitable,
     Callable,
+    Container,
     Coroutine,
     Iterable,
     Mapping,
@@ -1074,6 +1075,7 @@ def create_app(
     templates.env.globals["artwork_queued"] = auto_apply.artwork_queued
     templates.env.globals["update_queued"] = auto_apply.queued
     templates.env.globals["artist_update_queued"] = auto_apply.artist_queued
+    templates.env.globals["artist_nfo_queued"] = auto_apply.nfo_queued
     templates.env.globals["applying_updates"] = auto_apply.is_applying
     templates.env.globals["album_writing"] = album_writes.writing
     templates.env.globals["store_name"] = store_name
@@ -3943,6 +3945,43 @@ def _artist_update_ctx(listing: ArtistListing) -> dict[str, Any]:
     return {"artist_update_cards": cards or [], "artist_updates_unavailable": cards is None}
 
 
+async def _nfos_to_create(
+    request: Request, listing: ArtistListingRead
+) -> list[artists.NfoToCreate] | None:
+    """The Inbox's artists without an NFO (#1186), where the setting asks for
+    them: none when it doesn't, and None when which have been left can't be
+    read, since listing them all would bring back what the user cleared, and
+    listing none would say there are none. Shared by the Inbox and its count."""
+    if not request.app.state.cfg.artists.inbox_without_nfo:
+        return []
+    jobs: background.Jobs = request.app.state.scan_runner.jobs
+    try:
+        left = await jobs.store.artists_left()
+    except activity_store.StoreUnavailableError:
+        return None  # logged by the store
+    root = request.app.state.cfg.paths.music_dir
+    return await jobs.io.run(lambda: _nfo_offers(_albums(request), listing.inventory, root, left))
+
+
+def _nfo_offers(
+    albums: Sequence[Album], inventory: artist_nfo.Inventory, root: Path, left: Container[str]
+) -> list[artists.NfoToCreate]:
+    """`artists.to_create` over the Library's albums, which are the ones an
+    artist page lists. Not told apart by disambiguation, which would read
+    stored releases on every status poll: a card shows its folder, which
+    tells two artists of one name apart anyway."""
+    eligible = [a for a in albums if a.state in _TERMINAL_STATES]
+    return artists.to_create(artists.build_index(eligible, inventory), inventory, root, left)
+
+
+NfosToCreate = Annotated[list[artists.NfoToCreate] | None, Depends(_nfos_to_create)]
+
+
+def _nfo_create_ctx(cards: list[artists.NfoToCreate] | None) -> dict[str, Any]:
+    """The Inbox's artists without an NFO, and whether they couldn't be listed."""
+    return {"nfo_cards": cards or [], "nfo_cards_unavailable": cards is None}
+
+
 def _artist_ignore(
     profile: artist_nfo.Profile | None,
     stored: activity_store.CachedArtist | None,
@@ -5479,6 +5518,124 @@ def _start_bulk_artist_apply(app: FastAPI, chosen: Mapping[str, str]) -> str | N
     return _submit_async_apply_pass(
         scan_runner.jobs, "bulk-artist-apply", _run, auto_apply.release_artist_claim
     )
+
+
+def _start_bulk_nfo_create(app: FastAPI, chosen: Sequence[auto_apply.ChosenNfo]) -> str | None:
+    """Create the NFOs of the Inbox artists the user selected (#1186), in the
+    background, sharing the pass that applies updates: nothing is asked of
+    MusicBrainz, so it's as quick. Filling them in then starts at once rather
+    than at the next tick. `None` when the pass was started, otherwise why
+    not, as `_start_bulk_artist_apply` says."""
+    state = app.state
+    if state.sync_runner.is_running or state.reconcile_runner.is_running:
+        return "A sync or reconcile is running"
+    scan_runner: ScanRunner = state.scan_runner
+    if not scan_runner.has_completed():
+        return "The library hasn't finished scanning yet"
+    work: artist_work.ArtistWork | None = getattr(state, "artist_work", None)
+    if work is None:
+        return "Harmonist is starting or stopping"
+    with album_writes.using(scan_runner.jobs.writes):
+        if not auto_apply.claim_artists(c.queue_key for c in chosen):
+            return "Updates are already being applied"
+
+    async def _run() -> None:
+        result = await auto_apply.create_claimed_nfos(
+            chosen, partial(_create_chosen_nfo, work, app)
+        )
+        if result.applied and not background.stopping():
+            # The tick's own guards decide; a refusal leaves them to the next
+            # tick, and its log line says why.
+            _start_filling_in(
+                app, state.sync_runner, state.reconcile_runner, scan_runner, check=False
+            )
+
+    return _submit_async_apply_pass(
+        scan_runner.jobs, "bulk-nfo-create", _run, auto_apply.release_artist_claim
+    )
+
+
+async def _create_chosen_nfo(
+    work: artist_work.ArtistWork, app: FastAPI, chosen: auto_apply.ChosenNfo
+) -> bool | str:
+    """Create one selected artist's NFO (#1186), holding their name and MBID
+    as the Library albums' tags credit them, and nothing asked of anyone.
+
+    Its place is worked out again first, from the scan as it is now. Where it
+    isn't the folder the card showed, or there's no place any more, nothing is
+    written, and Activity says why: True when created, otherwise the reason.
+    Creating it takes back leaving the artist without one."""
+    runner: ScanRunner = app.state.scan_runner
+    root: Path = app.state.cfg.paths.music_dir
+
+    async def refused(reason: str, level: Level = Level.WARNING) -> str:
+        await activity.record_async(
+            work.store.events,
+            f"NFO not created — {reason}",
+            level,
+            artist_id=chosen.key,
+            artist_label=chosen.label,
+        )
+        return reason
+
+    if work.stopping:
+        # Its pools close with it; the pass ends here, as a write refused
+        # by the runtime ends it.
+        raise background.Stopped
+    inventory = await runner.nfo_inventory_async(work.io)
+
+    def find() -> tuple[artists.Artist | None, artists.NfoPlace | None]:
+        eligible = [a for a in _library_albums(app) if a.state in _TERMINAL_STATES]
+        index = artists.build_index(eligible, inventory)
+        artist = next((a for a in index if a.key == chosen.key), None)
+        return artist, artists.nfo_places(index, inventory, root).get(chosen.key)
+
+    artist, place = await work.io.run(find)
+    if artist is None or artist.mbid is None:
+        return await refused("no Library album credits this artist any more")
+    if place is None:
+        return await refused("this artist has an NFO already")
+    if place.folder is None:
+        return await refused(place.why_not)
+    if artists.place_token(place.folder) != chosen.token:
+        rel = _relative_path(place.folder, root)
+        return await refused(f"its folder is now {rel}, not the one its card showed")
+    path = place.folder / "artist.nfo"
+    mbid = artist.mbid
+    wanted: dict[str, str | None] = {"name": artist.name, "musicbrainzartistid": mbid}
+
+    def create() -> nfo_history.Written:
+        return nfo_history.create(path, root=root, key=chosen.key, wanted=wanted)
+
+    def recorded(written: nfo_history.Written) -> None:
+        failures = [written.history_error] if written.history_error else []
+        _record_artist_written(
+            runner,
+            written,
+            path,
+            "Created NFO",
+            _filled_details(_relative_path(path, root), written, failures),
+            Level.WARNING if failures else Level.INFO,
+        )
+        try:
+            activity_store.take_back_left(mbid)
+        except activity_store.StoreUnavailableError:
+            # Logged by the store. The artist now has an NFO, so being left
+            # without one hides nothing while it's there.
+            pass
+
+    async def complete() -> bool | str:
+        try:
+            written = await work.write_io.run(lambda: _serialized_artist(path, create))
+        except nfo_writer.NfoExistsError:
+            await work.write_io.run(partial(runner.refresh_nfo, path))
+            return await refused(f"{_relative_path(path, root)} is there already")
+        except nfo_writer.NfoWriteError as exc:
+            return await refused(str(exc), Level.ERROR)
+        await work.write_io.run(partial(recorded, written))
+        return True
+
+    return await _pass_write(work, path, complete)
 
 
 def _submit_async_apply_pass(
@@ -7062,6 +7219,7 @@ def _register_routes(app: FastAPI) -> None:
         request: Request,
         ignored: AlbumBookmarks,
         artist_listing: ArtistListingRead,
+        nfo_cards: NfosToCreate,
         routing: InboxRouting = Depends(_inbox_routing),
         album: LegacyAlbumRouteId = None,
         tab: str | None = None,
@@ -7104,6 +7262,7 @@ def _register_routes(app: FastAPI) -> None:
             updates=_review_updates(request, albums, ignored),
             artwork_cards=_artwork_cards(request, albums),
             **_artist_update_ctx(artist_listing),
+            **_nfo_create_ctx(nfo_cards),
             total_albums=len(albums),
             sync_status=request.app.state.sync_runner.status(),
             deep_link_missing=deep_link_missing,
@@ -7112,7 +7271,7 @@ def _register_routes(app: FastAPI) -> None:
             # carries them. Unrecognised tab → None, and the script falls back to
             # the remembered one, so a mangled link still lands somewhere sane.
             initial_tab=tab if tab in _INDEX_TABS else None,
-            nav_counts=_nav_counts(request, routing, ignored, artist_listing),
+            nav_counts=_nav_counts(request, routing, ignored, artist_listing, nfo_cards),
             # The Library grid renders inline, so `?page=` / `?limit=` / `?filter=` /
             # `?q=` are honoured by the HTML itself rather than by a follow-up fetch
             # that would have to be told which page it's on.
@@ -7137,6 +7296,7 @@ def _register_routes(app: FastAPI) -> None:
         request: Request,
         ignored: AlbumBookmarks,
         artist_listing: ArtistListingRead,
+        nfo_cards: NfosToCreate,
         routing: InboxRouting = Depends(_inbox_routing),
         artist_page: int = 1,
         artist_q: str | None = None,
@@ -7181,7 +7341,7 @@ def _register_routes(app: FastAPI) -> None:
                 _ctx(
                     request,
                     artists_view=vars_,
-                    nav_counts=_nav_counts(request, routing, ignored, artist_listing),
+                    nav_counts=_nav_counts(request, routing, ignored, artist_listing, nfo_cards),
                     standalone_artists=True,
                 ),
                 headers={**headers, "Vary": "HX-Target, HX-History-Restore-Request, Cookie"},
@@ -7275,6 +7435,15 @@ def _register_routes(app: FastAPI) -> None:
                     checked = await work.store.cached_artist(profile.mbid)
                 except activity_store.StoreUnavailableError:
                     checked_unavailable = True
+            # Whether an artist without an NFO has been left without one
+            # (#1186), which this page is where to take back. None where it
+            # can't be read: then the page offers neither, rather than guess.
+            nfo_left: datetime | Literal[False] | None = False
+            if profile is None and (mbid := listed[key].mbid):
+                try:
+                    nfo_left = (await runner.jobs.store.artists_left()).get(mbid, False)
+                except activity_store.StoreUnavailableError:
+                    nfo_left = None  # logged by the store
             response = await work.io.run(
                 partial(
                     _draw_artist_page,
@@ -7299,6 +7468,7 @@ def _register_routes(app: FastAPI) -> None:
                     check_failed=failed,
                     ignored=ignored,
                     ignored_artists=ignored_artists,
+                    nfo_left=nfo_left,
                 )
             )
         # The address is the same either way, and only a visit carries the read.
@@ -7329,6 +7499,7 @@ def _register_routes(app: FastAPI) -> None:
         find: str | None,
         may_read: bool,
         check_failed: str | None,
+        nfo_left: datetime | Literal[False] | None = False,
     ) -> Response:
         key = artists.page_key(artist_key) or ""
         artist = listed[key]
@@ -7433,6 +7604,9 @@ def _register_routes(app: FastAPI) -> None:
                 nfo_place=artists.nfo_places(
                     list(listed.values()), inventory, request.app.state.cfg.paths.music_dir
                 ).get(artist.key),
+                # Whether they've been left without one (#1186): when, False
+                # where not, None where that can't be read.
+                nfo_left=nfo_left,
                 # The file being found, where an identified file's edit button
                 # leads, and where Cancel goes back to.
                 artist_finding=finding,
@@ -7776,6 +7950,12 @@ def _register_routes(app: FastAPI) -> None:
                 artist=(key, str(answer.get("name") or path.parent.name)),
             )
         failures = _filled_failures(filled, written)
+        if mbid := artists.mbid(artist_key):
+            try:
+                # Creating one takes back leaving the artist without one (#1186).
+                activity_store.take_back_left(mbid)
+            except activity_store.StoreUnavailableError:
+                pass  # Logged by the store; with an NFO there, it hides nothing.
         return _artist_written(
             request,
             written,
@@ -8168,6 +8348,110 @@ def _register_routes(app: FastAPI) -> None:
             request, "Applying updates", f"{count} artist{'s' if count != 1 else ''} selected"
         )
 
+    @app.post("/artist-nfos/create", response_class=HTMLResponse)
+    async def create_artist_nfos(
+        request: Request, artist: list[str] = Form(default=[])
+    ) -> Response:
+        """Create the NFOs of the Inbox artists the user selected (#1186), in
+        the background, then fill them in.
+
+        Each `artist` is a page key and the token of the folder its card
+        showed, as `key:token`, so a selection creates the file where the card
+        said or nowhere. The folder itself is worked out again from the scan."""
+        request.state.skip_rescan = True
+        chosen: dict[str, str] = {}
+        for value in artist:
+            key, _, token = value.rpartition(":")
+            if (page_key := artists.page_key(key)) and token:
+                chosen[page_key] = token
+        if not chosen:
+            return await _flash_response_async(
+                request,
+                "Nothing created",
+                "no artists were selected",
+                level=Level.WARNING,
+                tasks_changed=False,
+            )
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+
+        def labelled() -> list[auto_apply.ChosenNfo]:
+            eligible = [a for a in _albums(request) if a.state in _TERMINAL_STATES]
+            names = {a.key: a.name for a in artists.build_index(eligible, _nfo_inventory(request))}
+            # One no album credits any more has nothing to be created for,
+            # and no name to say so under.
+            return [
+                auto_apply.ChosenNfo(key, names[key], token)
+                for key, token in chosen.items()
+                if key in names
+            ]
+
+        todo = await jobs.io.run(labelled)
+        refused = await jobs.io.run(partial(_start_bulk_nfo_create, request.app, todo))
+        if refused is not None:
+            return await _flash_response_async(
+                request, "Not created", refused, level=Level.WARNING, tasks_changed=False
+            )
+        count = len(todo)
+        return await _flash_response_async(
+            request, "Creating NFOs", f"{count} artist{'s' if count != 1 else ''} selected"
+        )
+
+    @app.post("/artist/{artist_key}/leave-nfo", response_class=HTMLResponse)
+    async def artist_leave_nfo(
+        request: Request, artist_key: str, leave: bool = Form(False)
+    ) -> Response:
+        """Leave an artist without an NFO, or take that back (#1186): the
+        Inbox card's Leave it, or a ticked box on their page, posts
+        `leave=true`, and an unticked box nothing.
+
+        Kept by the artist's MBID, and writes nothing to the files. The Inbox
+        stops offering them; their page still offers Create, which takes it
+        back, and **Can create NFO** still lists them."""
+        request.state.skip_rescan = True
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+
+        def find() -> artists.Artist | None:
+            return _artist_index(request, _nfo_inventory(request)).get(
+                artists.page_key(artist_key) or ""
+            )
+
+        found = await jobs.io.run(find)
+        if found is None or found.mbid is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "artist not found in the library")
+        label = (found.key, found.name)
+        try:
+            if leave:
+                changed = await jobs.store.leave_artist(found.mbid)
+            else:
+                changed = await jobs.store.take_back_left(found.mbid)
+        except activity_store.StoreUnavailableError:
+            return await _flash_response_async(
+                request,
+                "Leave it not changed",
+                "it could not be saved; try again",
+                level=Level.ERROR,
+                status_code=503,
+                artist=label,
+                tasks_changed=False,
+            )
+        if leave:
+            return await _flash_response_async(
+                request,
+                "Left without an NFO",
+                None if changed else "this artist already was",
+                level=Level.INFO if changed else Level.WARNING,
+                artist=label,
+                tasks_changed=changed,
+            )
+        return await _flash_response_async(
+            request,
+            "Taken back" if changed else "Not left",
+            "no longer left without an NFO" if changed else "this artist wasn't left without one",
+            level=Level.INFO if changed else Level.WARNING,
+            artist=label,
+            tasks_changed=changed,
+        )
+
     @app.post("/artist/{artist_key}/undo", response_class=HTMLResponse)
     async def artist_nfo_undo(
         request: Request, artist_key: str, event_id: int = Form(...)
@@ -8276,6 +8560,7 @@ def _register_routes(app: FastAPI) -> None:
         request: Request,
         ignored: AlbumBookmarks,
         artist_listing: ArtistListingRead,
+        nfo_cards: NfosToCreate,
         routing: InboxRouting = Depends(_inbox_routing),
     ) -> Response:
         albums = routing.albums
@@ -8319,6 +8604,7 @@ def _register_routes(app: FastAPI) -> None:
             artwork_cards=_artwork_cards(request, albums),
             artist_cards=_artist_cards(request, albums),
             **_artist_update_ctx(artist_listing),
+            **_nfo_create_ctx(nfo_cards),
             total_albums=len(albums),
             pending=pending,
             redownloading=redownloads.all_pending(),
@@ -8624,6 +8910,10 @@ def _register_routes(app: FastAPI) -> None:
         # the update grid does; a form that predates the section keeps the key.
         fanart_tv: str | None = Form(None),
         fanart_tv_personal_key: str | None = Form(None),
+        # Whether artists without an NFO wait in the Inbox (#1186): a checkbox
+        # behind a marker, for the reason the fanart.tv key has one.
+        artists_inbox: str | None = Form(None),
+        inbox_without_nfo: bool = Form(default=False),
     ) -> Response:
         jobs: background.Jobs = request.app.state.scan_runner.jobs
         cfg: config_mod.Config = request.app.state.cfg
@@ -8677,6 +8967,11 @@ def _register_routes(app: FastAPI) -> None:
                     **(
                         {"fanart_tv_personal_key": fanart_tv_personal_key or ""}
                         if fanart_tv is not None
+                        else {}
+                    ),
+                    **(
+                        {"inbox_without_nfo": inbox_without_nfo}
+                        if artists_inbox is not None
                         else {}
                     ),
                 }
@@ -8737,6 +9032,8 @@ def _register_routes(app: FastAPI) -> None:
                     # Always written, so emptying the field rewrites the key
                     # rather than leaving the old one to be read back at startup.
                     "artists.fanart_tv_personal_key": new_artists.fanart_tv_personal_key,
+                    # Always written, so unticking rewrites the key.
+                    "artists.inbox_without_nfo": new_artists.inbox_without_nfo,
                     "log_level": new_cfg.log_level,
                 },
             )
@@ -8829,6 +9126,7 @@ def _register_routes(app: FastAPI) -> None:
         routing: InboxRouting,
         ignored: Mapping[str, activity_store.IgnoredUpdate],
         artist_listing: ArtistListing,
+        nfo_cards: Sequence[artists.NfoToCreate] | None,
     ) -> dict[str, int]:
         """The counts the status poll reports, and the navigation's badges draw
         with the page: a badge left for the first poll to fill shows empty on
@@ -8850,6 +9148,8 @@ def _register_routes(app: FastAPI) -> None:
         # And identified artists' updates routed to it (#1078), a card per file.
         # None counted while the store can't be read; the Inbox says so.
         counts["inbox"] += len(artist_listing.cards or [])
+        # And the artists without an NFO it offers to create one for (#1186).
+        counts["inbox"] += len(nfo_cards or [])
         # Less the folders shown only as a disc of another album's suggestion
         # (#876), which the Inbox doesn't list either.
         for album in albums:
@@ -8863,6 +9163,7 @@ def _register_routes(app: FastAPI) -> None:
         request: Request,
         ignored: AlbumBookmarks,
         artist_listing: ArtistListingRead,
+        nfo_cards: NfosToCreate,
         routing: InboxRouting = Depends(_inbox_routing),
     ) -> Response:
         """Consolidated status — one poll instead of three. The status bar
@@ -8875,7 +9176,7 @@ def _register_routes(app: FastAPI) -> None:
                 "scan": state.scan_runner.status(),
                 # Single source of truth for the inbox/library counts — kept live
                 # by transitions (live_counts.move) and reset from each scan.
-                "counts": _nav_counts(request, routing, ignored, artist_listing),
+                "counts": _nav_counts(request, routing, ignored, artist_listing, nfo_cards),
                 # Potential downloads awaiting a decision (in-memory, from the last
                 # link-only sync). They need attention, so they count toward inbox.
                 "pending": pending_downloads.count(),

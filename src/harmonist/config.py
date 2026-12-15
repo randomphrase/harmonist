@@ -212,6 +212,11 @@ class ArtistsConfig(BaseModel):
     #: and at once for a VIP member. It is theirs, so it is sent only to
     #: fanart.tv, in a header, and never shown or logged.
     fanart_tv_personal_key: str = Field(default="", repr=False)
+    #: Whether artists without an NFO, who have a folder named for them, wait
+    #: in the Inbox to have one created (#1186). Off by default: an NFO is
+    #: optional, and turning this on for everyone would put a card for every
+    #: such artist into the Inbox on upgrade, as artwork updates would (#852).
+    inbox_without_nfo: bool = False
 
     @field_validator("fanart_tv_personal_key")
     @classmethod
@@ -584,6 +589,9 @@ def _apply_env_overrides(data: dict[str, Any]) -> dict[str, Any]:
     if v := env.get("HARMONIST_ARTISTS_FANART_TV_PERSONAL_KEY"):
         # A secret, so an environment variable is often where it's kept.
         artists["fanart_tv_personal_key"] = v
+    if v := env.get("HARMONIST_ARTISTS_INBOX_WITHOUT_NFO"):
+        # Pydantic's own bool parsing, for the reason given above.
+        artists["inbox_without_nfo"] = v.strip()
     if v := env.get("HARMONIST_DEMO_MODE"):
         data["demo_mode"] = v.strip() not in ("", "0", "false", "False", "no")
     return data

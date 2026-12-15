@@ -492,6 +492,23 @@ _MIGRATIONS: tuple[tuple[str, ...], ...] = (
     # An older build given a row with it offers the Undo it knows, which empties
     # the fields and leaves the file, so it can still use the database.
     ("ALTER TABLE nfo_changes ADD COLUMN created TEXT",),
+    # 18 -> 19: artists the user has chosen to leave without an NFO (#1186),
+    # with **Leave it** on their Inbox card. Kept here rather than in the
+    # user's files, as the ignores are: it's Harmonist's own decision about
+    # what to offer, and there's no file to keep it in.
+    #
+    # Keyed by the artist's MBID, which is what the NFO would carry. Only when
+    # it was left, for the page that takes it back; unlike `artist_ignores`,
+    # there's no answer to wait for, so it never lapses. No index; a row per
+    # artist left, not per album.
+    #
+    # A table an older build never names, so it can still use the database.
+    (
+        """CREATE TABLE artists_left (
+            mbid    TEXT PRIMARY KEY,
+            left_at TEXT NOT NULL
+        )""",
+    ),
 )
 
 SCHEMA_VERSION = len(_MIGRATIONS)  # the version this build expects/creates
@@ -2414,6 +2431,21 @@ def unignore_artist_update(mbid: str) -> bool:
     except sqlite3.Error as exc:
         log.exception("activity_store unignore_artist_update(%s) failed", mbid, extra=_QUIET_MIRROR)
         raise StoreUnavailableError("could not change Ignore bookmark") from exc
+
+
+def take_back_left(mbid: str) -> bool:
+    """Take back leaving the artist `mbid` without an NFO (#1186), as creating
+    one does, from the worker that created it. True where they had been left;
+    raises StoreUnavailableError on failure."""
+    try:
+        with _LOCK:
+            conn = _ensure()
+            cur = conn.execute("DELETE FROM artists_left WHERE mbid = ?", (mbid,))
+            conn.commit()
+            return cur.rowcount > 0
+    except sqlite3.Error as exc:
+        log.exception("activity_store take_back_left(%s) failed", mbid, extra=_QUIET_MIRROR)
+        raise StoreUnavailableError("could not change Leave it") from exc
 
 
 IGNORED_ARTIST_UPDATES_SELECT = "SELECT mbid, answer_version, ignored_at FROM artist_ignores"

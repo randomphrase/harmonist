@@ -94,6 +94,23 @@
                         <span class="sr-only">Reading this artist from MusicBrainz…</span>
                     </span>
                     {% endif %}
+                    {# Whether the Inbox offers to create it (#1186): shown where
+                       it would, or where the artist has been left out of it,
+                       since this is where that's taken back. Not where whether
+                       they've been left can't be read (`nfo_left` None). #}
+                    {% if artist.mbid and nfo_left is not none and (nfo_left or (cfg.artists.inbox_without_nfo and nfo_place.folder)) %}
+                    <label class="album-update__ignore"
+                           title="{% if nfo_left %}Untick to have the Inbox offer to create this artist's NFO again.{% else %}Stop offering to create this artist's NFO in the Inbox. Create NFO here still works.{% endif %}">
+                        <input type="checkbox" name="leave" value="true" class="cursor-pointer"
+                               {% if nfo_left %}checked{% endif %}
+                               hx-post="/artist/{{ artist.key }}/leave-nfo"
+                               hx-swap="none" hx-disabled-elt="this"
+                               {# The page redraws on success; a failed write
+                                  redraws nothing, so put the tick back. #}
+                               hx-on::after-request="if (!event.detail.successful) this.checked = !this.checked">
+                        Leave without an NFO
+                    </label>
+                    {% endif %}
                 </dd>
                 {% endif %}
                 {# Where the picture would be, an identified artist without one

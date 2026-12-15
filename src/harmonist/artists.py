@@ -13,7 +13,7 @@ import hashlib
 import re
 import unicodedata
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Container, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -417,6 +417,51 @@ def nfo_places(index: Sequence[Artist], inventory: Inventory, root: Path) -> dic
         return NfoPlace(root.joinpath(*folder))
 
     return {a.key: place(a) for a in index if a.albums and not inventory.by_key.get(a.key)}
+
+
+@dataclass(frozen=True)
+class NfoToCreate:
+    """An artist waiting in the Inbox to have an NFO created (#1186): who, the
+    folder it would go in, and their Library albums beneath it."""
+
+    artist: Artist
+    folder: Path
+    albums: tuple[Album, ...]
+
+    @property
+    def token(self) -> str:
+        """What a card says about the folder it showed, so a selection writes
+        there or nowhere: the folder may have changed by the time it's created.
+        A digest, since the request names no folder (#1181)."""
+        return place_token(self.folder)
+
+
+def place_token(folder: Path) -> str:
+    return hashlib.sha256(str(folder).encode("utf-8", "surrogateescape")).hexdigest()[:16]
+
+
+def to_create(
+    index: Sequence[Artist], inventory: Inventory, root: Path, left: Container[str]
+) -> list[NfoToCreate]:
+    """The artists the Inbox offers to create an NFO for: those `nfo_places`
+    finds a folder for, identified, and not `left` without one, by MBID.
+
+    One with no such folder isn't offered, as nothing in the Inbox could clear
+    the card; their page says why."""
+    places = nfo_places(index, inventory, root)
+    found: list[NfoToCreate] = []
+    for artist in index:
+        place = places.get(artist.key)
+        if place is None or place.folder is None or artist.mbid is None or artist.mbid in left:
+            continue
+        folder = place.folder
+        beneath = tuple(
+            album
+            for album in artist.albums
+            if any(f == folder or folder in f.parents for f in album.folders)
+        )
+        found.append(NfoToCreate(artist, folder, beneath))
+    return sorted(found, key=lambda c: (alphabetical(c.artist.name), str(c.folder)))
 
 
 def _below(folder: Path, root: Path) -> tuple[str, ...]:

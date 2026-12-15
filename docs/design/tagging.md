@@ -625,6 +625,19 @@ Where one holds no more than a name and an ID, the background pass fills it in
 without asking again, as long as nothing has touched it
 ([staying current](staying-current.md#filling-in-a-new-artist-nfo)).
 
+**Several at once go through the Inbox** (#1186), and only where Settings asks
+for it: an artist with a folder of their own is otherwise no reason for
+Harmonist to raise anything. Ticking cards is still asking for each one, so the
+rule above holds. What the Inbox writes is the name and ID alone, with no
+MusicBrainz request, and the background pass fills each in after. Asking about
+each while writing would hold the whole selection to MusicBrainz's rate, and
+writing nothing more than a name and an ID means there is nothing on a card to
+review. Each card carries the folder it showed, and a file goes there or
+nowhere. **Leave it** is the way out short of creating one, kept until the
+artist's page takes it back
+([storage](storage.md#activitydb)). It never lapses, since how long the user
+meant isn't something Harmonist could know.
+
 **What MusicBrainz says later is an update** (#1034, #1054), worked out as an
 album's is ([staying current](staying-current.md#what-decides-update-available)):
 a dry run of writing the stored answer's mapped fields into the file, with the
@@ -686,5 +699,6 @@ flattening it, would be choosing for the user, so the file is refused and the
 review says why.
 
 Only a file that exists is filled in, and Harmonist creates one only when asked
-(above): an empty `artist.nfo` or **Create NFO** is how a user asks for an
-artist to be filled in, so nobody gets an NFO for every artist in their library.
+(above): an empty `artist.nfo`, **Create NFO** or a ticked Inbox card is how a
+user asks for an artist to be filled in, so nobody gets an NFO for every artist
+in their library.

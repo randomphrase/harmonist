@@ -355,6 +355,21 @@
             </div>
         </section>
 
+        {# Whether artists without an NFO wait in the Inbox (#1186), off by
+           default. An unticked box posts nothing a route can tell from a form
+           without it, so the section says it was there, as fanart.tv's does. #}
+        <section aria-labelledby="artists-heading" class="border border-line rounded-lg">
+            <h2 id="artists-heading" class="rounded-t-lg px-4 py-2.5 bg-line/50 border-b border-line text-sm font-bold text-ink uppercase tracking-widest">Artists</h2>
+            <div class="p-4">
+            <input type="hidden" name="artists_inbox" value="1">
+            <label class="flex items-center gap-2 cursor-pointer w-fit">
+                <input type="checkbox" name="inbox_without_nfo" value="true" class="cursor-pointer"
+                       {{ 'checked' if cfg.artists.inbox_without_nfo }}>
+                <span class="text-sm text-ink">List artists without an NFO in the Inbox</span>
+            </label>
+            </div>
+        </section>
+
         <section aria-labelledby="server-heading" class="border border-line rounded-lg">
             <h2 id="server-heading" class="rounded-t-lg px-4 py-2.5 bg-line/50 border-b border-line text-sm font-bold text-ink uppercase tracking-widest">Server</h2>
             <div class="p-4 space-y-3">

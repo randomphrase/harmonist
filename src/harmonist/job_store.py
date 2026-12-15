@@ -312,7 +312,9 @@ class JobStore:
                 "could not read ignored artist updates"
             ) from exc
 
-    async def _bookmark_write(self, sql: str, values: tuple[str, ...]) -> int:
+    async def _bookmark_write(
+        self, sql: str, values: tuple[str, ...], *, what: str = "Ignore bookmark"
+    ) -> int:
         """A committed mutation or a typed failure, never a successful-looking default."""
 
         async def write(conn: aiosqlite.Connection) -> int:
@@ -323,7 +325,7 @@ class JobStore:
             return await self._db.run(write, write=True)
         except sqlite3.Error as exc:
             log.exception("job_store bookmark write failed", extra=_LOG_ONLY)
-            raise activity_store.StoreUnavailableError("could not change Ignore bookmark") from exc
+            raise activity_store.StoreUnavailableError(f"could not change {what}") from exc
 
     async def ignore_update(self, album_id: str, *, release_version: str) -> None:
         await self._bookmark_write(
@@ -354,6 +356,56 @@ class JobStore:
 
     async def unignore_artist_update(self, mbid: str) -> bool:
         return await self._bookmark_write("DELETE FROM artist_ignores WHERE mbid = ?", (mbid,)) > 0
+
+    async def artists_left(self) -> dict[str, datetime]:
+        """The artists left without an NFO (#1186), by MBID, with when. Raises
+        `StoreUnavailableError` rather than answering that none are."""
+
+        async def read(conn: aiosqlite.Connection) -> dict[str, datetime]:
+            async with conn.execute("SELECT mbid, left_at FROM artists_left") as cursor:
+                rows = await cursor.fetchall()
+            left: dict[str, datetime] = {}
+            for mbid, stamp in rows:
+                try:
+                    left[mbid] = datetime.fromisoformat(stamp)
+                except TypeError, ValueError:
+                    # Still left: when only says so on the artist's page.
+                    log.warning(
+                        "artists_left row %s has an unreadable stamp", mbid, extra=_LOG_ONLY
+                    )
+                    left[mbid] = datetime.fromtimestamp(0, UTC)
+            return left
+
+        try:
+            return await self._db.run(read, write=False)
+        except sqlite3.Error as exc:
+            log.exception("job_store artists_left() failed", extra=_LOG_ONLY)
+            raise activity_store.StoreUnavailableError(
+                "could not read the artists left without an NFO"
+            ) from exc
+
+    async def leave_artist(self, mbid: str) -> bool:
+        """Leave the artist `mbid` without an NFO (#1186): they're no longer
+        offered in the Inbox. Leaving them again keeps the first date. True
+        where they hadn't been left."""
+        return (
+            await self._bookmark_write(
+                "INSERT OR IGNORE INTO artists_left (mbid, left_at) VALUES (?, ?)",
+                (mbid, datetime.now(UTC).isoformat()),
+                what="Leave it",
+            )
+            > 0
+        )
+
+    async def take_back_left(self, mbid: str) -> bool:
+        """Take back leaving the artist `mbid` without an NFO, which creating
+        one does too. True where they had been left."""
+        return (
+            await self._bookmark_write(
+                "DELETE FROM artists_left WHERE mbid = ?", (mbid,), what="Leave it"
+            )
+            > 0
+        )
 
     async def release_fetch_times(self, inc: str) -> dict[str, datetime]:
         """Strict timestamp snapshot; callers choose how to handle an unavailable read."""

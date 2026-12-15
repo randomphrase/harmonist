@@ -14,6 +14,10 @@ versions follow [semantic versioning](https://semver.org).
 - **Create an artist's NFO from their page**, where their albums are in a folder
   with their name; the **Can create NFO** filter on the Artists page finds them
   (#1181).
+- **Create several artists' NFOs at once from the Inbox**, turned on in
+  Settings under **Artists**: each starts with the artist's name and ID and is
+  filled in from MusicBrainz in the background; **Leave it** takes an artist
+  out of the list (#1186).
 
 ### Changed
 

@@ -147,6 +147,15 @@ artists with one. An empty `artist.nfo` placed by hand in any other folder can
 be identified instead, as above. Undoing a creation removes the file, unless
 something has changed it since.
 
+With [**List artists without an NFO in the Inbox**](configuration.md#artists)
+on, the Inbox lists those same artists, each with the folder its file would go
+in and the albums there, to tick and create together. These start with the
+name and MusicBrainz ID alone, and are filled in from MusicBrainz in the
+background shortly after, whether or not the background check is on. A card
+whose folder has moved since it was drawn creates nothing, and Activity says
+why. **Leave it** takes an artist out of the list until **Leave without an
+NFO** is unticked on their page; creating their NFO ends it too.
+
 The ↻ beside **MB checked** reads the artist from MusicBrainz again and fills in
 a biography or picture that is missing, so one linked on MusicBrainz since
 arrives without identifying the artist again. A page whose artist was last read

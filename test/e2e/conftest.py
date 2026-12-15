@@ -359,6 +359,18 @@ def bulk_apply_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]
 
 
 @pytest.fixture(scope="module")
+def nfo_inbox_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
+    """The public demo with Settings listing artists without an NFO in the
+    Inbox (#1186), on a server of its own: the group would change every other
+    test's Inbox."""
+    yield from _run_demo_server(
+        tmp_path_factory.mktemp("e2e-nfo-inbox"),
+        config_toml="[artists]\ninbox_without_nfo = true\n",
+        app_module="harmonist.web.main:app",
+    )
+
+
+@pytest.fixture(scope="module")
 def stale_cache_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
     """A demo server whose stored MusicBrainz releases are stale the moment they
     are written (#387).

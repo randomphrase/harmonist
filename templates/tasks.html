@@ -9,7 +9,7 @@
 {% set syncing = sync and sync.state == 'running' %}
 {# The tab badges come from /status `counts` (live_counts) now, not from a marker
    here. This `inbox_n` only feeds the in-page "N need attention" line below. #}
-{% set inbox_n = reconcile.inbox if reconciling else (albums|length + (pending|default([])|length) + (updates|default([])|length) + (artwork_cards|default([])|length) + (artist_cards|default([])|length) + (artist_update_cards|default([])|length)) %}
+{% set inbox_n = reconcile.inbox if reconciling else (albums|length + (pending|default([])|length) + (updates|default([])|length) + (artwork_cards|default([])|length) + (artist_cards|default([])|length) + (artist_update_cards|default([])|length) + (nfo_cards|default([])|length)) %}
 <div class="flex justify-between items-baseline mb-3 text-sm flex-wrap gap-2">
     <p class="text-muted">
         <span class="font-bold text-ink">{{ inbox_n }}</span> need attention
@@ -50,7 +50,7 @@
     </p>
     <p class="text-2xs text-muted mt-1">Large libraries on a network mount can take a few minutes.</p>
 </div>
-{% elif not albums and not pending and not redownloading|default([]) and not updates|default([]) and not artwork_cards|default([]) and not artist_cards|default([]) and not artist_update_cards|default([]) and not artist_updates_unavailable|default(false) %}
+{% elif not albums and not pending and not redownloading|default([]) and not updates|default([]) and not artwork_cards|default([]) and not artist_cards|default([]) and not artist_update_cards|default([]) and not artist_updates_unavailable|default(false) and not nfo_cards|default([]) and not nfo_cards_unavailable|default(false) %}
 <div class="p-10 text-center border border-line rounded-lg">
     <p class="text-muted italic">
         {% if total_albums %}
@@ -366,9 +366,46 @@
 </section>
 {% endif %}
 
+{# Artists without an NFO who have a folder named for them (#1186), where
+   Settings asks for them. Ticked and created together, as updates are
+   applied, through the same pass: each file holds the name and ID the albums
+   credit, and the background check fills it in. #}
+{% if nfo_cards_unavailable|default(false) and not reconciling %}
+<p id="inbox-artist-nfos-unavailable" class="mt-6 text-xs text-amber-800" role="status">
+    Artists without an NFO can't be listed right now: which have been left without one can't be read.
+</p>
+{% endif %}
+{% if nfo_cards|default([]) and not reconciling %}
+{% set applying = applying_updates() %}
+<section id="inbox-artist-nfos" class="space-y-6 mt-6">
+    <form id="artist-nfo-group" class="update-group space-y-3" hx-post="/artist-nfos/create" hx-swap="none"
+          hx-disabled-elt="find .update-group__apply" data-count-noun="artist">
+        <div id="inbox-artist-nfos-head" class="rounded-md border-l-4 border-mb-purple bg-mb-purple/10 px-3 py-2">
+            <h3 class="text-sm font-bold text-mb-purple flex flex-wrap items-center gap-2 min-h-7">
+                <input type="checkbox" class="update-group__all"
+                       aria-label="Select every artist without an NFO"{% if applying %} disabled{% endif %}>
+                Artists without an NFO
+                <span class="text-muted font-normal">· {{ nfo_cards|length }}</span>
+                {% if applying %}
+                <span class="ml-auto text-xs font-normal text-muted" role="status">Applying…</span>
+                {% else %}
+                <button type="submit" class="album-finding__act update-group__apply ml-auto">
+                    Create <span class="update-group__count"></span>
+                </button>
+                {% endif %}
+            </h3>
+        </div>
+        <div id="artist-nfo-cards" class="update-cards update-cards--pickable">
+            {% for card in nfo_cards %}{% include 'partials/task_card_artist_nfo.html' %}{% endfor %}
+        </div>
+    </form>
+</section>
+{% endif %}
+
 {# The tag, artwork and artist update groups' shared behaviour: Show all, the
-   selection, and a card folding away once applied. #}
-{% if (updates|default([]) or artwork_cards|default([]) or artist_update_cards|default([])) and not reconciling %}
+   selection, and a card folding away once applied. The artists without an NFO
+   share it, counting artists rather than updates. #}
+{% if (updates|default([]) or artwork_cards|default([]) or artist_update_cards|default([]) or nfo_cards|default([])) and not reconciling %}
 <script>
 (function () {
     // Show all / Show fewer on each update card (#801). Once per page load: the
@@ -411,7 +448,8 @@
             all.indeterminate = on > 0 && on < boxes.length;
         }
         const label = group.querySelector('.update-group__count');
-        if (label) label.textContent = on === 1 ? '1 update' : on + ' updates';
+        const noun = group.dataset.countNoun || 'update';
+        if (label) label.textContent = on === 1 ? '1 ' + noun : on + ' ' + noun + 's';
     }
     function restore() {
         document.querySelectorAll('.update-pick').forEach(function (box) {
@@ -454,7 +492,7 @@
     callbacks.beforeNodeRemoved = function (node) {
         if (before && before(node) === false) return false;
         if (!(node instanceof Element) || still.matches
-                || !node.matches('.update-card, .art-card, .update-group, #inbox-updates, #inbox-artwork, #inbox-artist-updates')) return true;
+                || !node.matches('.update-card, .art-card, .update-group, #inbox-updates, #inbox-artwork, #inbox-artist-updates, #inbox-artist-nfos')) return true;
         if (node.dataset.leaving) return false;
         node.dataset.leaving = 'true';
         // Keeps its id: without one, a morph landing mid-fold could match it

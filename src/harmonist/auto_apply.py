@@ -894,29 +894,103 @@ async def write_claimed_artists(
     a failure is reported rather than held, as for albums.
 
     The pass awaits each owned write without occupying a worker itself."""
+    result = await _write_artist_queue(
+        todo,
+        write,
+        key=lambda c: c.file_key,
+        label=lambda c: c.label,
+        title="Applying updates",
+        summary=_artists_summary,
+    )
+    log.info("bulk artist apply: %d artist(s) updated, %d not", result.applied, result.failed)
+    return result
+
+
+async def _write_artist_queue[T](
+    todo: Sequence[T],
+    write: Callable[[T], Awaitable[bool | str | None]],
+    *,
+    key: Callable[[T], str],
+    label: Callable[[T], str],
+    title: str,
+    summary: Callable[[int, int], str],
+) -> ChosenResult:
+    """Write each of `todo`, claimed by `claim_artists`, through `write`, in
+    the status bar under `title` with each one's `label`, and release the
+    pass. `key` is what its card is queued under."""
     try:
         applied = failed = 0
-        with progress.job("Applying updates", total=len(todo)) as job:
-            for chosen in background.items(job.items(todo, lambda c: c.label)):
+        with progress.job(title, total=len(todo)) as job:
+            for chosen in background.items(job.items(todo, label)):
                 owner = album_writes.current()
                 with owner.queue_lock:
-                    owner.artist_queue[chosen.file_key] = "applying"
+                    owner.artist_queue[key(chosen)] = "applying"
                 try:
                     outcome = await write(chosen)
                 except background.Stopped:
                     break
                 finally:
                     with owner.queue_lock:
-                        owner.artist_queue.pop(chosen.file_key, None)
+                        owner.artist_queue.pop(key(chosen), None)
                 if outcome is True:
                     applied += 1
                 elif outcome is not None:
                     failed += 1
-            job.closing = _artists_summary(applied, failed)
-        log.info("bulk artist apply: %d artist(s) updated, %d not", applied, failed)
+            job.closing = summary(applied, failed)
         return ChosenResult(applied=applied, failed=failed)
     finally:
         release_artist_claim()
+
+
+@dataclass(frozen=True)
+class ChosenNfo:
+    """An artist the user selected in the Inbox to have an NFO created
+    (#1186): by page key, with the token of the folder its card showed
+    (`artists.NfoToCreate.token`), since that's where they agreed to."""
+
+    key: str
+    label: str
+    token: str
+
+    @property
+    def queue_key(self) -> str:
+        return nfo_queue_key(self.key)
+
+
+def nfo_queue_key(key: str) -> str:
+    """Where an artist's NFO to create waits in the artist queue: beside the
+    files whose updates are applied, under a key no file has."""
+    return f"create:{key}"
+
+
+async def create_claimed_nfos(
+    todo: Sequence[ChosenNfo], create: Callable[[ChosenNfo], Awaitable[bool | str | None]]
+) -> ChosenResult:
+    """Create the NFOs `claim_artists` took (#1186), each through `create`,
+    and release the pass, as `write_claimed_artists` writes updates: `create`
+    says True when created, a reason already in Activity when not."""
+    result = await _write_artist_queue(
+        todo,
+        create,
+        key=lambda c: c.queue_key,
+        label=lambda c: c.label,
+        title="Creating artist NFOs",
+        summary=_created_summary,
+    )
+    log.info("bulk NFO create: %d created, %d not", result.applied, result.failed)
+    return result
+
+
+def _created_summary(created: int, failed: int) -> str:
+    if not created and not failed:
+        return "Nothing created"
+    done = f"{created} artist NFO created" if created == 1 else f"{created} artist NFOs created"
+    return f"{done}, {failed} couldn't be: see Activity" if failed else done
+
+
+def nfo_queued(key: str) -> str | None:
+    """`queued`, for the card of an artist whose NFO is to be created."""
+    return artist_queued(nfo_queue_key(key))
 
 
 def release_artist_claim() -> None:
