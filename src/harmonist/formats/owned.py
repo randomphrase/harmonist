@@ -237,8 +237,9 @@ class Significance(StrEnum):
     #: didn't have, a date narrowed from a year to a day. Nothing about what the
     #: album is, or how it is laid out, moves.
     ENRICHMENT = "enrichment"
-    #: What the album or one of its tracks IS — its name, its artist, or any of
-    #: the MusicBrainz ids that say which entity it points at.
+    #: What the album or one of its tracks IS — its name, its artist, or the
+    #: MusicBrainz ids that say which release, recording or artist it is. Not
+    #: what it credits: a composer's or a work's id is Enrichment (#1191).
     IDENTITY = "identity"
     #: How the album is laid out: track identities, numbers and totals. A changed
     #: tracklist can call the release match itself into question.
@@ -278,18 +279,19 @@ SIGNIFICANCE: dict[str, Significance] = {
     Owned.DISC_SUBTITLE: Significance.ENRICHMENT,
     Owned.MEDIA: Significance.ENRICHMENT,
     Owned.ISRCS: Significance.ENRICHMENT,
-    # A work's title changing under the same id is MusicBrainz correcting how a
-    # composition is named. Which work a track performs is the id's to say, and
-    # the id is IDENTITY when it moves (#680).
+    # Credits, not identity: the work a track performs, and who wrote it, don't
+    # change which recording the track is or how a player groups the album, as
+    # its artist credit does. That holds for their ids as much as their names
+    # (#1191). An id here can move for every reason the album's own ids can —
+    # a merge on MusicBrainz, a re-pointing, somebody else entirely — and under
+    # each the album and its tracks are the same ones: at most a credit is
+    # corrected.
     Owned.WORKS: Significance.ENRICHMENT,
-    # Credits, not identity: who wrote a work doesn't change which recording a
-    # track is, or how a player groups the album, as its artist credit does.
-    # A composer who is genuinely someone else shows as their id moving, which
-    # is IDENTITY; a file with no ids can't prove that either way (#680).
+    Owned.MB_WORK_IDS: Significance.ENRICHMENT,
     Owned.COMPOSERS: Significance.ENRICHMENT,
     Owned.COMPOSER_SORT: Significance.ENRICHMENT,
-    # Credits for the same reason. Picard writes no id for either, so a
-    # lyricist or writer who is somebody else can only show as a name.
+    Owned.MB_COMPOSER_IDS: Significance.ENRICHMENT,
+    # Credits for the same reason. Picard writes no id for either.
     Owned.LYRICISTS: Significance.ENRICHMENT,
     Owned.WRITERS: Significance.ENRICHMENT,
     # --- Identity: what the album, or one of its tracks, IS ---
@@ -304,7 +306,9 @@ SIGNIFICANCE: dict[str, Significance] = {
     # would not be absurd as ENRICHMENT, and watching it in the Inbox is how
     # that gets decided rather than by argument here.
     Owned.MB_ALBUM_TYPE: Significance.IDENTITY,
-    # Every MusicBrainz id, including the ones that can only have moved because
+    # Every MusicBrainz id that says what the album or a track is — not the ids
+    # of the works and composers it credits, which are Enrichment with their
+    # names (#1191) — including the ones that can only have moved because
     # MusicBrainz merged the entity behind them. The cheaper reading — "a merge
     # already happened, so there is nothing to authorise", which is what #268
     # settled for the RELEASE id — was considered and not taken: that decision
@@ -324,10 +328,6 @@ SIGNIFICANCE: dict[str, Significance] = {
     Owned.MB_RELEASE_GROUP_ID: Significance.IDENTITY,
     Owned.MB_ALBUM_ARTIST_IDS: Significance.IDENTITY,
     Owned.MB_ARTIST_IDS: Significance.IDENTITY,
-    # IDENTITY when it moves or goes; arriving where there was none is lower —
-    # see BY_VALUE. The composer ids alike.
-    Owned.MB_WORK_IDS: Significance.IDENTITY,
-    Owned.MB_COMPOSER_IDS: Significance.IDENTITY,
     Owned.MB_TRACK_ID: Significance.IDENTITY,
     Owned.MB_RELEASE_TRACK_ID: Significance.IDENTITY,
     # Identity by default, and the one field that can be less than that — see
@@ -437,14 +437,6 @@ BY_VALUE: dict[str, Significance] = {
     Owned.ARTISTS: Significance.ENRICHMENT,
     Owned.MB_ALBUM_ARTIST_IDS: Significance.ENRICHMENT,
     Owned.MB_ARTIST_IDS: Significance.ENRICHMENT,
-    # Unlike the artist ids, a work or composer id ARRIVING drops too (#680).
-    # An artist id arriving says which entities the album's own credit points
-    # at; these add a fact about the composition beside a track that already
-    # says what it is, and can contradict nothing on the file. Adopted libraries
-    # carry none, so holding every arrival at IDENTITY would make the first pass
-    # an IDENTITY update on nearly every album.
-    Owned.MB_WORK_IDS: Significance.ENRICHMENT,
-    Owned.MB_COMPOSER_IDS: Significance.ENRICHMENT,
 }
 
 

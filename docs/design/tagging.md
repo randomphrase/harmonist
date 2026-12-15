@@ -268,12 +268,13 @@ change to it calls into question:
   punctuation). Never declared for a field; only reached when a change turns out
   to be small.
 - **Enrichment**: MusicBrainz filling in or correcting a detail: a date, label,
-  catalogue number, ISRC, sort name.
+  catalogue number, ISRC, sort name, or a track's composer, writer or work,
+  IDs included.
 - **Structure**: the layout: track and disc numbers and totals. The layout is
   evidence of which release this is, so a changed tracklist is always reviewed
   track by track before it's applied (#530).
 - **Identity**: what the album or a track *is*: titles, artists, release type,
-  every MusicBrainz ID.
+  and the MusicBrainz IDs of the release, its tracks and its artists.
 
 **Significance is not whether a change needs review.** Those are two questions,
 and answering both with one word was an earlier mistake: a slight change can
@@ -316,22 +317,25 @@ contain a slash (*AC/DC*), so the names alone can't rule out a single artist
 becoming two; the IDs can, since a genuine change of artist changes them, and
 an album takes the level of its furthest-reaching change.
 
-**Identifiers never drop below Identity when they move**, even when the change is
-probably a merge on MusicBrainz. A release merge is provable, once, when the fetch redirects
+**The album's and its tracks' identifiers never drop below Identity when they
+move**, even when the change is probably a merge on MusicBrainz. A release
+merge is provable, once, when the fetch redirects
 ([external services](external-services.md#merges-and-deletions)). An ID that
 simply arrives different inside a release gives no such evidence: it could be a
 merge, a re-pointing, or a track replaced outright.
 
-**A work or composer ID arriving is Enrichment, unlike an artist ID list**
-(#680). An artist ID arriving says which entities the album's own credit
-points at. A work or composer ID adds a fact about the composition beside a
-track that already says what it is, and contradicts nothing on the file. No
-adopted library carries them, so holding their arrival at Identity would have
-made the first update check an Identity update on nearly every album. Moving or
-going, they're Identity like every ID. The credited names are Enrichment
-however they change: a composer is a credit, not what the track is or how a
-player groups the album, and a genuinely different person shows as their ID
-moving.
+**Work and composer IDs are Enrichment however they change** (#1191). Identity
+is what the album or a track is, and these IDs identify what a track credits:
+the composition it performs, and who wrote it. Neither says which recording the
+track is or how a player groups the album, as an artist credit does. A work or
+composer ID can move for every reason the album's own IDs can (a merge, a
+re-pointing, somebody else entirely), and under each the album and its tracks
+are the same ones, with at most a credit corrected, which doesn't warrant
+review. The names were always Enrichment for that reason. The earlier rule held
+the IDs at Identity unless they were arriving where there were none (#680), and
+it put albums in the Inbox over a band re-credited from composer to writer on
+its own songs: Picard writes no ID for a writer, so the composer ID went with
+nothing in its place, though nothing about the album had changed.
 
 **Artwork isn't on this scale.** It says nothing about a picture. An image write
 is described by what it does instead (see [artwork](artwork.md)).

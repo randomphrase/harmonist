@@ -756,10 +756,6 @@ LOWERED_WHEN: dict[str, Callable[[Any, Any], bool]] = {
     # says which entities the album points at, and that is what IDENTITY is for.
     owned.Owned.MB_ALBUM_ARTIST_IDS: owned.splits_a_joined_list,
     owned.Owned.MB_ARTIST_IDS: owned.splits_a_joined_list,
-    # Work and composer ids fill, which the artist ids above do not: see
-    # `owned.BY_VALUE`.
-    owned.Owned.MB_WORK_IDS: owned.fills_in_an_absent_list,
-    owned.Owned.MB_COMPOSER_IDS: owned.fills_in_an_absent_list,
 }
 
 

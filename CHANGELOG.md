@@ -17,6 +17,8 @@ versions follow [semantic versioning](https://semver.org).
 
 ### Changed
 
+- **A composer's or work's MusicBrainz ID changing is an Enrichment update**,
+  not Identity, like their names (#1191).
 - **Docker queues early connections** while Harmonist starts and reports configuration errors in the container log (#1193).
 - **An artist's MusicBrainz link always has their name**, where it could show
   the MusicBrainz ID (#1181).

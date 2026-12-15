@@ -349,22 +349,23 @@ def test_a_write_with_no_answer_keeps_the_works_on_the_file(tmp_path: Path, fixt
     assert _work_tags(path) == (["Aria"], ["wk-1"])
 
 
+@pytest.mark.parametrize("field", ["mb_work_ids", "mb_composer_ids"])
 @pytest.mark.parametrize(
-    ("before", "after", "expected"),
+    ("before", "after"),
     [
-        # Arriving where there was none is Enrichment, unlike an artist id list.
-        (None, ["wk-1"], Significance.ENRICHMENT),
-        ([], ["wk-1", "wk-2"], Significance.ENRICHMENT),
-        # Moving or going stays Identity, as every id does.
-        (["wk-1"], ["wk-2"], Significance.IDENTITY),
-        (["wk-1"], [], Significance.IDENTITY),
-        (["wk-1"], ["wk-1", "wk-2"], Significance.IDENTITY),
+        (None, ["id-1"]),  # arriving where there was none
+        ([], ["id-1", "id-2"]),
+        (["id-1"], ["id-2"]),  # moving: a merge, or somebody else
+        (["id-1"], []),  # going
+        (["id-1"], ["id-1", "id-2"]),  # joined by another
     ],
 )
-def test_a_work_id_is_identity_unless_it_arrives(
-    before: Any, after: Any, expected: Significance
+def test_a_work_or_composer_id_is_enrichment_however_it_changes(
+    field: str, before: Any, after: Any
 ) -> None:
-    assert tagger.significance_of("mb_work_ids", before, after) is expected
+    # Each identifies a credit, not the album or a track (#1191): unlike an
+    # artist id, no reading of the change makes the track something else.
+    assert tagger.significance_of(field, before, after) is Significance.ENRICHMENT
 
 
 def test_a_work_title_changing_is_enrichment() -> None:
@@ -444,13 +445,24 @@ def test_a_composer_from_another_tagger_is_replaced_as_enrichment(album_with_tra
     assert _verdict(album_dir, release, TaggingChoices()) is Significance.ENRICHMENT
 
 
-def test_a_composer_whose_id_moves_is_identity(album_with_tracks: Any) -> None:
+def test_a_composer_whose_id_moves_is_enrichment(album_with_tracks: Any) -> None:
     album_dir = album_with_tracks(2)
     release = _with_aria(_release_2_tracks())
     tagger.tag_album(album_dir, release)
     _overwrite_first(album_dir, mb_composer_ids=["somebody-else"])
 
-    assert _verdict(album_dir, release, TaggingChoices()) is Significance.IDENTITY
+    assert _verdict(album_dir, release, TaggingChoices()) is Significance.ENRICHMENT
+
+
+def test_a_composer_recredited_as_a_writer_is_enrichment(album_with_tracks: Any) -> None:
+    # MusicBrainz moving a band from composer to writer on its own works
+    # (#1191). Picard writes no id for a writer, so the composer id goes with
+    # nothing in its place, and the album is the same album.
+    album_dir = album_with_tracks(2)
+    tagger.tag_album(album_dir, _composed(_rel("composer", NICKS)))
+    recredited = _composed(_rel("writer", NICKS))
+
+    assert _verdict(album_dir, recredited, TaggingChoices()) is Significance.ENRICHMENT
 
 
 def test_a_composer_without_an_id_is_removed_as_enrichment(album_with_tracks: Any) -> None:

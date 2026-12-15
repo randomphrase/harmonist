@@ -958,14 +958,20 @@ def test_no_level_applies_itself_yet():
         assert needs_review(level), level
 
 
-def test_no_identifier_is_classified_below_identity():
-    """Every MusicBrainz id is IDENTITY, including ones that only move on a merge.
+def test_only_the_ids_of_what_a_track_credits_are_classified_below_identity():
+    """Every MusicBrainz id that says what the album or a track is is IDENTITY,
+    including ones that only move on a merge.
 
     Stated as a rule rather than left implicit in a list of thirty entries: an id
     changing is the album being re-pointed at something else, and the one case
     where that is settled rather than proposed — a merged release, which arrives
     as a redirect naming both ids — is corrected at the fetch and never reaches
     the classifier as a question (#268, `docs/design/external-services.md`).
+
+    The exceptions are the ids of what a track credits, the works it performs
+    and their composers, which are Enrichment with their names: however one
+    moves, the album and its tracks are the same ones (#1191). Pinned as a whole
+    set, so a new id field is IDENTITY unless someone decides otherwise here.
     """
     from harmonist.formats.owned import SIGNIFICANCE, Owned, Significance
 
@@ -975,8 +981,11 @@ def test_no_identifier_is_classified_below_identity():
     # stopped selecting anything would fail here rather than pass vacuously.
     ids = [f for f in Owned if f.value.endswith(("_id", "_ids"))]
     assert len(ids) == 8
-    for field in ids:
-        assert SIGNIFICANCE[field] is Significance.IDENTITY, field
+    below = {f: SIGNIFICANCE[f] for f in ids if SIGNIFICANCE[f] is not Significance.IDENTITY}
+    assert below == {
+        Owned.MB_WORK_IDS: Significance.ENRICHMENT,
+        Owned.MB_COMPOSER_IDS: Significance.ENRICHMENT,
+    }
 
 
 @pytest.mark.parametrize(
