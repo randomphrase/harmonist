@@ -32,6 +32,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from functools import partial, wraps
 from inspect import iscoroutinefunction, signature
+from ipaddress import ip_address
 from pathlib import Path
 from threading import Lock
 from typing import Annotated, Any, Literal, Protocol, get_args
@@ -1423,6 +1424,14 @@ def _pam_host(cfg: config_mod.Config) -> str:
     return hosts[0]
 
 
+def _is_loopback(host: str) -> bool:
+    try:
+        return ip_address(host).is_loopback
+    except ValueError:
+        # A hostname outside Docker gives no assurance of a local bind.
+        return host == "localhost"
+
+
 def _install_security_middleware(app: FastAPI, cfg: config_mod.Config) -> None:
     """Install the security stack from inside out.
 
@@ -1473,9 +1482,7 @@ def _install_security_middleware(app: FastAPI, cfg: config_mod.Config) -> None:
     # rebinding attack to a passing browser. We don't refuse to start
     # — some setups (Docker behind a trusted proxy) intentionally use
     # ["*"] — but we want this to land in the logs.
-    if cfg.server.host not in ("127.0.0.1", "localhost", "::1") and cfg.server.allowed_hosts == [
-        "*"
-    ]:
+    if not _is_loopback(cfg.server.host) and cfg.server.allowed_hosts == ["*"]:
         log.warning(
             "server.host=%s but server.allowed_hosts=['*']. For non-loopback "
             "binds, set allowed_hosts to your actual hostname(s) to enable "

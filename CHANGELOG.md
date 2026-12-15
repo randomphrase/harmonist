@@ -32,6 +32,7 @@ versions follow [semantic versioning](https://semver.org).
 
 ### Fixed
 
+- **Docker now honours the configured host and port** when starting Harmonist and checking its health (#1199).
 - **An artist's page no longer flickers while Harmonist checks for tag
   updates** (#1183).
 - **An album without a cover no longer gains an empty frame** when the Library

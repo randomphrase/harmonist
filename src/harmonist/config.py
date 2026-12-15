@@ -12,6 +12,7 @@ from typing import Any, Literal, Self
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from . import config_file
 from .artwork import FolderCoverPolicy, Operation
 from .formats.owned import Significance
 from .transforms import ArtistNames, TaggingChoices, TagTransform
@@ -94,7 +95,7 @@ class MusicBrainzConfig(BaseModel):
 
 class ServerConfig(BaseModel):
     host: str = "127.0.0.1"
-    port: int = 8000
+    port: int = config_file.DEFAULT_PORT
     # DNS-rebinding protection (Starlette's TrustedHostMiddleware). Default
     # ["*"] is permissive — set this to your real hostname(s) when exposing
     # Harmonist beyond loopback. Loopback aliases are always implicitly
@@ -463,29 +464,10 @@ class Config(BaseModel):
         return v.lower()
 
 
-def _default_config_dir() -> Path:
-    if Path("/config").exists() and Path("/config").is_dir():
-        return Path("/config")
-    return Path.home() / ".config" / "harmonist"
-
-
 def _default_music_dir() -> Path:
     if Path("/music").exists() and Path("/music").is_dir():
         return Path("/music")
     return Path("./music").resolve()
-
-
-def _load_toml(config_dir: Path) -> dict[str, Any]:
-    toml_path = config_dir / "harmonist.toml"
-    if not toml_path.exists():
-        return {}
-    with open(toml_path, "rb") as f:
-        try:
-            return tomllib.load(f)
-        except tomllib.TOMLDecodeError as exc:
-            raise ValueError(
-                f"{toml_path}: {exc.msg} (line {exc.lineno}, column {exc.colno})"
-            ) from None
 
 
 def _apply_env_overrides(data: dict[str, Any]) -> dict[str, Any]:
@@ -508,10 +490,6 @@ def _apply_env_overrides(data: dict[str, Any]) -> dict[str, Any]:
         bandcamp["download_format"] = v.strip()
     if v := env.get("HARMONIST_MAX_DOWNLOADS_PER_SYNC"):
         bandcamp["max_downloads_per_sync"] = int(v)
-    if v := env.get("HARMONIST_HOST"):
-        server["host"] = v
-    if v := env.get("HARMONIST_PORT"):
-        server["port"] = int(v)
     if v := env.get("HARMONIST_ALLOWED_HOSTS"):
         # Comma-separated list, e.g. "harmonist.example.com,localhost".
         server["allowed_hosts"] = [h.strip() for h in v.split(",") if h.strip()]
@@ -629,20 +607,18 @@ def _warn_retired(data: dict[str, Any]) -> None:
         )
 
 
-def load() -> Config:
-    """Load config from env + optional TOML file. Env wins over TOML wins over defaults."""
-    config_dir = Path(os.environ.get("HARMONIST_CONFIG_DIR", str(_default_config_dir())))
+def load(*, data: dict[str, Any] | None = None) -> Config:
+    """Apply the environment and validate the startup file, optionally read before binding."""
+    if data is None:
+        data = config_file.read()
     music_dir_env = os.environ.get("HARMONIST_MUSIC_DIR")
     music_dir = Path(music_dir_env) if music_dir_env else _default_music_dir()
 
-    data = _load_toml(config_dir)
     # Before the model is built, because that is where a retired key disappears:
     # an unknown key is ignored, so this is the last point at which the file can
     # be seen as the user wrote it (#497).
     _warn_retired(data)
-    paths = data.setdefault("paths", {})
-    paths["config_dir"] = str(config_dir)
-    paths.setdefault("music_dir", str(music_dir))
+    data["paths"].setdefault("music_dir", str(music_dir))
 
     data = _apply_env_overrides(data)
     cfg = Config(**data)

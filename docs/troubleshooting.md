@@ -8,6 +8,7 @@ what to do. For the ideas behind the answers, see
   [Synology permissions](#synology-the-user-is-right-but-it-still-cant-write) ·
   [artwork cache migration](#startup-fails-with-artwork-cache-migration) ·
   [download format](#startup-fails-with-bandcampdownload_format) ·
+  [Docker address or port](#docker-cannot-listen-or-the-published-port-doesnt-work) ·
   [invalid host header](#the-browser-shows-invalid-host-header) ·
   [502 Bad Gateway](#502-bad-gateway-during-startup) ·
   [Tailscale PAM](#tailscale-pam-refuses-access) ·
@@ -95,6 +96,18 @@ Set `download_format` in the `[bandcamp]` section of `harmonist.toml` in the
 config folder, or `HARMONIST_DOWNLOAD_FORMAT`, to one of the formats the error
 lists, such as `flac`, and restart.
 
+### Docker cannot listen or the published port doesn't work
+
+Check [server settings](configuration.md#server) and the `HARMONIST_HOST` and
+`HARMONIST_PORT` environment overrides. An address must belong to the
+container. The browser hostname belongs in `allowed_hosts`.
+
+On a Docker bridge, leave `host` at `0.0.0.0` so published ports can reach
+Harmonist. A container listening on `127.0.0.1` can pass its own health
+check while unreachable from the host. Match the last number in the
+Compose port mapping to the container port. For example, `"9000:8000"`
+publishes port 9000 on the host while Harmonist listens on 8000.
+
 ### The browser shows "Invalid host header"
 
 You've restricted `allowed_hosts` and are visiting Harmonist under a name
@@ -120,11 +133,12 @@ still be visible after a successful restart.
   `[server]` contains exactly one hostname and no wildcard, port or scheme.
   Check `HARMONIST_ALLOWED_HOSTS` too. Save the corrected file and start again.
 - **Running.** Open `/healthz` on the same HTTPS hostname in your browser.
-  A 200 from `127.0.0.1` in the container log only proves the internal
-  health check worked. If the browser still gets a 502, check the
+  A healthy container only proves the internal health check worked.
+  If the browser still gets a 502, check the
   connector log and the [upstream address, port and scheme](security.md#setting-up-the-service).
   In a separate container on a bridge, `127.0.0.1` points back to the
-  connector itself.
+  connector itself. Check [Harmonist's address and port](#docker-cannot-listen-or-the-published-port-doesnt-work)
+  on the bridge too.
 
 ### Tailscale PAM refuses access
 

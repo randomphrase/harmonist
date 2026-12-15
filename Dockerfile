@@ -31,7 +31,6 @@ FROM python:3.15-slim
 
 ENV HARMONIST_MUSIC_DIR=/music \
     HARMONIST_CONFIG_DIR=/config \
-    HARMONIST_HOST=0.0.0.0 \
     PYTHONUNBUFFERED=1 \
     PATH=/app/.venv/bin:$PATH
 
@@ -65,8 +64,8 @@ VOLUME ["/music", "/config"]
 
 EXPOSE 8000
 
-# slim has no curl; use Python for the healthcheck.
+# Probe the address selected at startup, including any host and port overrides.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz')" || exit 1
+  CMD ["python", "-c", "from harmonist.web.container import healthcheck; healthcheck()"]
 
 CMD ["python", "-m", "harmonist.web.container"]

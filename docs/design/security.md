@@ -8,8 +8,10 @@ behind a reverse proxy that handles login.
 The attacks worth defending against follow from that:
 
 - **Accidental exposure.** Harmonist listens only on the local machine unless
-  told otherwise. (The Docker image has to listen on all interfaces, which is why
-  exposure through Docker is the case the user docs warn about.)
+  told otherwise. Docker defaults to all container interfaces so the bridge
+  can reach it. Host-side port publishing controls which host addresses
+  accept connections. A configured address must agree with the listener so
+  a loopback setting cannot hide a network exposure warning.
 - **Cross-site requests** from a malicious page open in a browser that can also
   reach Harmonist. Every request that changes anything must carry the header
   HTMX sends. A browser can't add that header to a cross-origin request without

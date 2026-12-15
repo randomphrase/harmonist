@@ -108,11 +108,20 @@ release's own comment; missing or identical comments can leave titles identical.
 
 | Key | Env | Default | |
 |---|---|---|---|
-| `host` | `HARMONIST_HOST` | `127.0.0.1` (`0.0.0.0` in Docker) | Address to listen on. |
-| `port` | `HARMONIST_PORT` | `8000` | Port to listen on. |
+| `host` | `HARMONIST_HOST` | `127.0.0.1` (`0.0.0.0` in Docker) | Address to listen on. The Docker image accepts an IPv4 address or `localhost` (`127.0.0.1`). |
+| `port` | `HARMONIST_PORT` | `8000` | Port to listen on, from 1 to 65535. |
 | `allowed_hosts` | `HARMONIST_ALLOWED_HOSTS` | `["*"]` | Hostnames Harmonist answers to. The env var is comma-separated. See [security](security.md#limiting-the-hostnames-it-answers-to). |
 
-Needs a restart.
+In Docker, `host` and `port` control where Harmonist listens **inside the
+container**. Changes take effect on restart. The health check uses the
+running address and port, so the container needs a writable `/tmp`.
+
+With bridge networking, setting `host` to `127.0.0.1` limits access to the
+container itself. To publish only on the Docker host's loopback interface,
+the default `0.0.0.0` inside the container works with a Compose port mapping
+of `"127.0.0.1:8000:8000"`. The last number is the container port.
+
+When running Uvicorn directly, its `--host` and `--port` options control the listener.
 
 ## `[auth]`
 

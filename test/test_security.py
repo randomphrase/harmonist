@@ -293,17 +293,26 @@ def test_create_app_trusted_host_accepts_allowed(tmp_path):
 
 
 def test_create_app_trusted_host_allows_loopback_when_tightened(tmp_path):
-    """The Docker HEALTHCHECK hits http://127.0.0.1:8000/healthz — loopback must
+    """The Docker HEALTHCHECK sends Host: 127.0.0.1 — loopback must
     stay allowed even when allowed_hosts is tightened to a real hostname, else the
     container is perpetually unhealthy (400 Invalid host header)."""
     cfg = _full_cfg(tmp_path, server={"allowed_hosts": ["harmonist.example.com"]})
     client = TestClient(
         create_app(cfg),
-        headers={"HX-Request": "true", "Host": "127.0.0.1:8000"},
-        base_url="http://127.0.0.1:8000",
+        headers={"HX-Request": "true", "Host": "127.0.0.1"},
+        base_url="http://127.0.0.1:9876",
     )
     r = client.get("/healthz")
     assert r.status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("host", "warn"), [("0.0.0.0", True), ("192.0.2.1", True), ("127.0.0.2", False)]
+)
+def test_network_warning_follows_the_listening_address(tmp_path, mocker, host, warn):
+    warning = mocker.patch("harmonist.web.main.log.warning")
+    create_app(_full_cfg(tmp_path, server={"host": host}))
+    assert any("server.allowed_hosts" in call.args[0] for call in warning.call_args_list) is warn
 
 
 def test_create_app_basic_auth_when_enabled(tmp_path):
