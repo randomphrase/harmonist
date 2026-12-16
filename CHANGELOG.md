@@ -14,13 +14,15 @@ versions follow [semantic versioning](https://semver.org).
 - **Create an artist's NFO from their page**, where their albums are in a folder
   with their name; the **Can create NFO** filter on the Artists page finds them
   (#1181).
-- **Create several artists' NFOs at once from the Inbox**, turned on in
-  Settings under **Artists**: each starts with the artist's name and ID and is
-  filled in from MusicBrainz in the background; **Leave it** takes an artist
-  out of the list (#1186).
+- **Create several artists' NFOs at once from the Inbox**, a page at a time,
+  turned on in Settings under **Artists**: each starts with the artist's name
+  and ID and is filled in from MusicBrainz in the background; **Leave without
+  an NFO** on an artist's page takes them out of the list (#1186).
 
 ### Changed
 
+- **The Inbox shows tag updates 20 at a time**, with a choice of 40 or 60, so a
+  large group is selected and applied a page at a time (#1201).
 - **A composer's or work's MusicBrainz ID changing is an Enrichment update**,
   not Identity, like their names (#1191).
 - **Docker queues early connections** while Harmonist starts and reports configuration errors in the container log (#1193).
@@ -37,6 +39,8 @@ versions follow [semantic versioning](https://semver.org).
   updates** (#1183).
 - **An album without a cover no longer gains an empty frame** when the Library
   refreshes (#1183).
+- **Potential downloads stays folded once folded**, where the Inbox's next
+  refresh opened it again (#1202).
 
 ## [1.36.1] - 2026-12-11
 

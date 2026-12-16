@@ -83,14 +83,14 @@ class Library:
             update={"artists": state.cfg.artists.model_copy(update={"inbox_without_nfo": on})}
         )
 
-    def inbox(self) -> BeautifulSoup:
-        return BeautifulSoup(self.client.get("/tasks").text, "html.parser")
+    def inbox(self, **params: str) -> BeautifulSoup:
+        return BeautifulSoup(self.client.get("/tasks", params=params).text, "html.parser")
 
-    def cards(self) -> dict[str, str]:
+    def cards(self, **params: str) -> dict[str, str]:
         """Each card the group shows: its checkbox's value, by artist name."""
         found: dict[str, str] = {}
-        for card in self.inbox().select("#inbox-artist-nfos .update-card"):
-            name, pick = card.select_one("h3 a"), card.select_one(".update-pick")
+        for card in self.inbox(**params).select("#inbox-artist-nfos .nfo-card"):
+            name, pick = card.select_one("a"), card.select_one(".update-pick")
             assert name is not None and pick is not None
             found[name.get_text(strip=True)] = str(pick["value"])
         return found
@@ -171,14 +171,18 @@ def test_the_group_is_off_until_settings_asks_for_it(library):
     assert [a.name for a in creatable.context["artists_view"]["rows"]] == ["Carol", "Dave"]
 
 
-def test_a_card_says_where_the_file_would_go_and_whose_albums_make_it_theirs(library):
-    """Only artists with such a folder: nothing in the Inbox could clear Bob's
-    card, whose album is loose in the library, nor Alice's, who has an NFO."""
+def test_a_card_names_the_artist_and_their_albums_and_where_the_file_would_go(library):
+    """As the Artists page lists them, with where the file would go as the
+    tooltip. Only artists with such a folder: nothing in the Inbox could clear
+    Bob's card, whose album is loose in the library, nor Alice's, who has an
+    NFO."""
     library.offering()
     card = library.inbox().select_one(f"#artist-nfo-{CAROL}")
-    assert card.select_one("h3 a")["href"] == f"/artist/{CAROL}"
-    assert card.select_one("p").get_text(strip=True) == "Carol/artist.nfo"
-    assert [li.get_text(strip=True) for li in card.select("li")] == ["Carol/First"]
+    assert card.select_one("a")["href"] == f"/artist/{CAROL}"
+    assert card["title"] == "Carol/artist.nfo"
+    assert card.get_text(" ", strip=True) == "Carol 1 album"
+    # No album's cover: it would say nothing about the artist (#1186).
+    assert card.select("img") == []
     assert library.inbox().select_one(f"#artist-nfo-{BOB}") is None
     # Drawing it asks nothing of MusicBrainz.
     assert library.asked == []
@@ -190,6 +194,29 @@ def test_the_card_names_its_folder_by_a_token_not_a_path(library):
     assert key == CAROL
     assert token == artists.place_token(library.root / "Carol")
     assert "/" not in token
+
+
+def test_the_group_draws_twenty_artists_at_a_time(library):
+    """The page the Inbox's refresh names, while the heading counts them all:
+    a library can have hundreds (#1186)."""
+    for i in range(21):
+        name = f"Artist {i:02d}"
+        album(library.root, f"{name}/Album", 10 + i, [name], [f"{i:08d}-0000-4000-8000-{i:012d}"])
+    library.offering()
+    first = list(library.cards())
+    assert first == [f"Artist {i:02d}" for i in range(20)]
+    inbox = library.inbox()
+    assert "· 23" in inbox.select_one("#inbox-artist-nfos-head").get_text(" ", strip=True)
+    # The first page is what the group shows unless told otherwise, so the
+    # Inbox's refresh is told only of another.
+    assert inbox.select_one('input[name="first.nfo"]') is None
+    assert inbox.select_one('[hx-vals*="first.nfo"]')["hx-vals"] == '{"first.nfo": "21"}'
+    second = library.inbox(**{"first.nfo": "21"})
+    assert second.select_one('input[name="first.nfo"]')["value"] == "21"
+    rest = list(library.cards(**{"first.nfo": "21"}))
+    assert rest == ["Artist 20", "Carol", "Dave"]
+    # A bigger page keeps the cards being looked at, and holds them all.
+    assert list(library.cards(**{"first.nfo": "21", "show.nfo": "40"})) == first + rest
 
 
 # --- Create --------------------------------------------------------------------
@@ -388,7 +415,7 @@ def test_an_unreadable_leave_it_lists_none_and_says_so(library, monkeypatch):
     store = library.client.app.state.scan_runner.jobs.store
     monkeypatch.setattr(store, "artists_left", broken)
     inbox = library.inbox()
-    assert inbox.select("#inbox-artist-nfos .update-card") == []
+    assert inbox.select("#inbox-artist-nfos .nfo-card") == []
     assert inbox.select_one("#inbox-artist-nfos-unavailable") is not None
     assert library.badge() == before - 2
     # And the page offers neither, rather than guess.
@@ -399,12 +426,12 @@ def test_a_leave_it_that_cannot_be_saved_says_so(library, monkeypatch):
     library.offering()
 
     async def broken(_mbid):
-        raise activity_store.StoreUnavailableError("could not change Leave it")
+        raise activity_store.StoreUnavailableError("could not change Leave without an NFO")
 
     monkeypatch.setattr(library.client.app.state.scan_runner.jobs.store, "leave_artist", broken)
     response = library.leave()
     assert response.status_code == 503
-    assert status(response)["verb"] == "Leave it not changed"
+    assert status(response)["verb"] == "Leave without an NFO not changed"
     assert "Carol" in library.cards()
 
 

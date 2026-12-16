@@ -493,7 +493,7 @@ _MIGRATIONS: tuple[tuple[str, ...], ...] = (
     # the fields and leaves the file, so it can still use the database.
     ("ALTER TABLE nfo_changes ADD COLUMN created TEXT",),
     # 18 -> 19: artists the user has chosen to leave without an NFO (#1186),
-    # with **Leave it** on their Inbox card. Kept here rather than in the
+    # with **Leave without an NFO** on their page. Kept here rather than in the
     # user's files, as the ignores are: it's Harmonist's own decision about
     # what to offer, and there's no file to keep it in.
     #
@@ -2445,7 +2445,7 @@ def take_back_left(mbid: str) -> bool:
             return cur.rowcount > 0
     except sqlite3.Error as exc:
         log.exception("activity_store take_back_left(%s) failed", mbid, extra=_QUIET_MIRROR)
-        raise StoreUnavailableError("could not change Leave it") from exc
+        raise StoreUnavailableError("could not change Leave without an NFO") from exc
 
 
 IGNORED_ARTIST_UPDATES_SELECT = "SELECT mbid, answer_version, ignored_at FROM artist_ignores"

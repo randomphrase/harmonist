@@ -1,0 +1,63 @@
+"""The page arithmetic behind the Inbox's paged groups (#1186, #1201)."""
+
+from harmonist.inbox_pages import SIZES, Pages
+
+
+def test_a_group_shows_its_first_twenty_unless_asked_otherwise():
+    page = Pages({}).of("nfo", 325)
+    assert (page.size, page.number, page.pages) == (20, 1, 17)
+    assert (page.start, page.stop, page.first_row) == (0, 20, 1)
+    assert (page.previous, page.next) == (None, 21)
+
+
+def test_the_first_card_names_the_page_it_is_on():
+    page = Pages({"first.nfo": "41"}).of("nfo", 325)
+    assert (page.number, page.start, page.stop) == (3, 40, 60)
+    assert (page.previous, page.next) == (21, 61)
+
+
+def test_a_bigger_page_keeps_the_cards_being_looked_at():
+    # Cards 41-60 at 20 a page are on the second page at 40: 41-80.
+    page = Pages({"first.nfo": "41", "show.nfo": "40"}).of("nfo", 325)
+    assert (page.size, page.number, page.start, page.stop) == (40, 2, 40, 80)
+
+
+def test_the_last_page_holds_what_is_left():
+    page = Pages({"first.nfo": "321"}).of("nfo", 325)
+    assert (page.number, page.start, page.stop, page.next) == (17, 320, 325, None)
+
+
+def test_a_page_past_the_end_shows_the_last_one():
+    # The group shrank under the page: its last cards were applied.
+    page = Pages({"first.nfo": "81"}).of("nfo", 70)
+    assert (page.number, page.start, page.stop) == (4, 60, 70)
+
+
+def test_each_group_keeps_its_own_page():
+    pages = Pages({"first.nfo": "21", "show.tags-enrichment": "60"})
+    assert pages.of("tags-enrichment", 300).size == 60
+    assert pages.of("tags-enrichment", 300).number == 1
+    assert pages.of("nfo", 300).size == 20
+    assert pages.of("nfo", 300).number == 2
+
+
+def test_a_size_or_card_it_does_not_offer_shows_the_first_page_of_twenty():
+    for query in (
+        {"show.nfo": "25"},
+        {"show.nfo": "0"},
+        {"show.nfo": "-20"},
+        {"first.nfo": "x"},
+        {"first.nfo": "0"},
+    ):
+        page = Pages(query).of("nfo", 325)
+        assert (page.size, page.number) == (20, 1), query
+
+
+def test_sizes_are_offered_only_once_they_would_change_something():
+    assert Pages({}).of("nfo", SIZES[0]).sizes == ()
+    assert Pages({}).of("nfo", SIZES[0] + 1).sizes == SIZES
+
+
+def test_an_empty_group_has_one_empty_page():
+    page = Pages({"first.nfo": "21"}).of("nfo", 0)
+    assert (page.number, page.pages, page.start, page.stop, page.first_row) == (1, 1, 0, 0, 0)

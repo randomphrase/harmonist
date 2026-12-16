@@ -633,8 +633,10 @@ MusicBrainz request, and the background pass fills each in after. Asking about
 each while writing would hold the whole selection to MusicBrainz's rate, and
 writing nothing more than a name and an ID means there is nothing on a card to
 review. Each card carries the folder it showed, and a file goes there or
-nowhere. **Leave it** is the way out short of creating one, kept until the
-artist's page takes it back
+nowhere. They come a page at a time, as tag updates do
+([staying current](staying-current.md#applying-a-selection)): a library can
+have hundreds. Leaving an artist without one is the way out short of creating
+one, set and taken back on the artist's page
 ([storage](storage.md#activitydb)). It never lapses, since how long the user
 meant isn't something Harmonist could know.
 

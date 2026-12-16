@@ -1,9 +1,13 @@
 """Creating artists' NFOs from the Inbox, in a browser (#1186).
 
-The rung pytest can't reach: whether Leave it, a button inside the Inbox's own
-refresh container, sends its request at all; whether the selection counts
-artists and Create sends the ticked cards; and whether the artist page's box
-takes Leave it back."""
+The rung pytest can't reach: whether the pager's buttons and page size send
+the page they name, and the Inbox's own refresh sends it back rather than
+returning to the first; whether a folded group stays folded through that
+refresh; whether the selection counts artists and Create sends the ticked
+cards; and whether the artist page's box leaves an artist and takes it back.
+
+The server pages two at a time (`inbox_pages_app`), so the demo's six artists
+fill three pages."""
 
 from __future__ import annotations
 
@@ -26,48 +30,130 @@ def posted(path: str):
     return lambda r: posting(path)(r.request)
 
 
-def test_leave_it_and_create_from_the_inbox(browser_factory, nfo_inbox_server: str) -> None:
+def fetching(**params: str):
+    """A request for the Inbox carrying `params`. Waited for by its values:
+    a refresh already queued can go first, and sends the page as it was."""
+
+    def match(request) -> bool:
+        url = urlsplit(request.url)
+        sent = parse_qs(url.query)
+        return (
+            request.method == "GET"
+            and url.path == "/tasks"
+            and all(sent.get(name) == [value] for name, value in params.items())
+        )
+
+    return match
+
+
+# Resolves once the Inbox's own refresh has been swapped in: the summary reads
+# the same before it as after, if the page survived it, so waiting on the text
+# would pass before the refresh had landed.
+REFRESH = """() => new Promise(resolve => {
+    document.body.addEventListener('htmx:afterSettle', function settled(e) {
+        if (e.detail.target.id !== 'task-list') return;
+        document.body.removeEventListener('htmx:afterSettle', settled);
+        resolve();
+    });
+    htmx.trigger(document.body, 'inbox-changed');
+})"""
+
+
+# Notes the cards on screen at the swap that first draws `text` in the
+# summary, before any card leaving the page before has finished folding away:
+# read later, a fold that showed both pages at once would have ended.
+WATCH = """text => {
+    window.harmonistCardsAt = new Promise(resolve => {
+        document.body.addEventListener('htmx:afterSwap', function swapped(e) {
+            const summary = document.querySelector('#group-ARTIST-NFOS summary');
+            if (e.detail.target.id !== 'task-list' || summary.textContent.trim() !== text) return;
+            document.body.removeEventListener('htmx:afterSwap', swapped);
+            resolve([...document.querySelectorAll('#artist-nfo-group .nfo-card')].map(c => c.id));
+        });
+    });
+}"""
+
+
+def test_pages_create_and_leave_it(browser_factory, nfo_inbox_server: str) -> None:
     base = nfo_inbox_server
     page = browser_factory("chromium").new_page(viewport={"width": 1280, "height": 900})
     page.goto(f"{base}/")
     group = page.locator("#artist-nfo-group")
-    cards = group.locator(".update-card")
+    fold = group.locator("#group-ARTIST-NFOS")
+    summary = fold.locator("summary")
+    cards = group.locator(".nfo-card")
     apply = group.locator(".update-group__apply")
     # The demo's albums reach the Library once the sync links them, and only
     # a Library album gives an artist a folder.
     page.get_by_role("button", name="Sync Bandcamp").click()
-    pw.expect(cards.first).to_be_visible(timeout=20_000)
-    ids = cards.evaluate_all("cards => cards.map(card => card.id)")
-    assert len(ids) >= 3, ids
-    left, created, kept = (group.locator(f"#{i}") for i in ids[:3])
-    left_key = ids[0].removeprefix("artist-nfo-")
+    pw.expect(summary).to_have_text("Artists 1–2 of 6", timeout=20_000)
+    pw.expect(cards).to_have_count(2)
+    first = cards.evaluate_all("cards => cards.map(card => card.id)")
 
-    # Leave it: the card goes, and the rest stay.
-    with page.expect_response(posted(f"/artist/{left_key}/leave-nfo")) as answer:
-        left.get_by_role("button", name="Leave it").click()
-    assert answer.value.ok
-    pw.expect(left).to_have_count(0)
-    pw.expect(cards).to_have_count(len(ids) - 1)
+    # Next sends the page after, and draws it in place of the first, which
+    # doesn't fold away as if its cards had been applied.
+    page.evaluate(WATCH, "Artists 3–4 of 6")
+    with page.expect_request(fetching(**{"first.nfo": "3"})):
+        group.get_by_role("button", name="Next").click()
+    second = page.evaluate("() => window.harmonistCardsAt")
+    assert len(second) == 2 and not set(second) & set(first)
 
-    # One ticked: Create counts artists, and sends that one.
+    # The Inbox's own refresh sends the page back, and stays on it: without
+    # it, the refresh would draw the first page.
+    page.evaluate(REFRESH)
+    assert cards.evaluate_all("cards => cards.map(card => card.id)") == second
+
+    # Folded, it stays folded through a refresh, though the server draws it open.
+    summary.click()
+    pw.expect(fold).not_to_have_attribute("open", "")
+    page.evaluate(REFRESH)
+    assert fold.evaluate("details => details.open") is False
+    summary.click()
+    pw.expect(fold).to_have_attribute("open", "")
+
+    # A bigger page keeps the cards being looked at: 3-4 is on the first of four.
+    with page.expect_request(fetching(**{"show.nfo": "4", "first.nfo": "3"})):
+        group.get_by_label("Show", exact=True).select_option("4")
+    pw.expect(summary).to_have_text("Artists 1–4 of 6")
+    pw.expect(cards).to_have_count(4)
+
+    # Select-all ticks the cards shown, and Create counts artists.
     pw.expect(apply).to_be_hidden()
+    group.get_by_label("Select the artists shown").check()
+    pw.expect(apply).to_have_text("Create 4 artists", ignore_case=True)
+    group.get_by_label("Select the artists shown").uncheck()
+    pw.expect(apply).to_be_hidden()
+
+    # One ticked: Create sends that one, it leaves, and the next moves up.
+    ids = cards.evaluate_all("cards => cards.map(card => card.id)")
+    created = group.locator(f"#{ids[0]}")
     created.locator(".update-pick").check()
     pw.expect(apply).to_have_text("Create 1 artist", ignore_case=True)
     with page.expect_request(posting("/artist-nfos/create")) as request:
         apply.click()
-    sent = parse_qs(request.value.post_data or "")
-    assert [pick.split(":")[0] for pick in sent["artist"]] == [ids[1].removeprefix("artist-nfo-")]
+    picks = parse_qs(request.value.post_data or "")["artist"]
+    assert [pick.split(":")[0] for pick in picks] == [ids[0].removeprefix("artist-nfo-")]
     pw.expect(created).to_have_count(0, timeout=20_000)
-    pw.expect(kept).to_be_visible()
+    pw.expect(summary).to_have_text("Artists 1–4 of 5")
+    pw.expect(cards).to_have_count(4)
 
-    # The artist page takes Leave it back, and the Inbox lists them again.
+    # The artist page leaves an artist without one, and takes it back.
+    left = cards.evaluate_all("cards => cards.map(card => card.id)")[0]
+    left_key = left.removeprefix("artist-nfo-")
     page.goto(f"{base}/artist/{left_key}")
     box = page.get_by_role("checkbox", name="Leave without an NFO")
-    pw.expect(box).to_be_checked()
+    pw.expect(box).not_to_be_checked()
+    with page.expect_response(posted(f"/artist/{left_key}/leave-nfo")) as answer:
+        box.check()
+    assert answer.value.ok
+    page.goto(f"{base}/")
+    pw.expect(summary).to_have_text("Artists 1–2 of 4")
+    pw.expect(group.locator(f"#{left}")).to_have_count(0)
+    page.goto(f"{base}/artist/{left_key}")
     with page.expect_response(posted(f"/artist/{left_key}/leave-nfo")) as answer:
         box.uncheck()
     assert answer.value.ok
-    pw.expect(box).not_to_be_checked()
     page.goto(f"{base}/")
-    pw.expect(group.locator(f"#{ids[0]}")).to_be_visible()
+    pw.expect(summary).to_have_text("Artists 1–2 of 5")
+    pw.expect(group.locator(f"#{left}")).to_be_visible()
     page.context.close()

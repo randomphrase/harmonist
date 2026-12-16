@@ -326,6 +326,12 @@ selection. An update whose release has moved since is left alone, as a
 reviewed confirmation refuses a release that changed under its review. The
 apply threshold doesn't apply: the user chose these.
 
+**A page at a time** (#1201). A new mapping can put hundreds of albums at one
+level at once, and the Inbox redraws every card it shows at each refresh. So a
+group shows a page of its cards, and a selection is made from the page shown:
+what is applied leaves, and the next cards move up. Selecting across pages
+would approve cards the user never saw, which is no review.
+
 **Never Structure, still.** Selecting a card shows its field changes, but a
 changed tracklist can need its assignments reviewed, which the album page does
 and a list can't. Structure updates aren't selectable.

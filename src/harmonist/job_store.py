@@ -392,7 +392,7 @@ class JobStore:
             await self._bookmark_write(
                 "INSERT OR IGNORE INTO artists_left (mbid, left_at) VALUES (?, ?)",
                 (mbid, datetime.now(UTC).isoformat()),
-                what="Leave it",
+                what="Leave without an NFO",
             )
             > 0
         )
@@ -402,7 +402,7 @@ class JobStore:
         one does too. True where they had been left."""
         return (
             await self._bookmark_write(
-                "DELETE FROM artists_left WHERE mbid = ?", (mbid,), what="Leave it"
+                "DELETE FROM artists_left WHERE mbid = ?", (mbid,), what="Leave without an NFO"
             )
             > 0
         )

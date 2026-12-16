@@ -87,6 +87,7 @@ from harmonist import (
     gardener,
     id_registry,
     images,
+    inbox_pages,
     library_index,
     library_titles,
     live_counts,
@@ -8412,8 +8413,7 @@ def _register_routes(app: FastAPI) -> None:
         request: Request, artist_key: str, leave: bool = Form(False)
     ) -> Response:
         """Leave an artist without an NFO, or take that back (#1186): the
-        Inbox card's Leave it, or a ticked box on their page, posts
-        `leave=true`, and an unticked box nothing.
+        box on their page posts `leave=true` ticked, and nothing unticked.
 
         Kept by the artist's MBID, and writes nothing to the files. The Inbox
         stops offering them; their page still offers Create, which takes it
@@ -8438,7 +8438,7 @@ def _register_routes(app: FastAPI) -> None:
         except activity_store.StoreUnavailableError:
             return await _flash_response_async(
                 request,
-                "Leave it not changed",
+                "Leave without an NFO not changed",
                 "it could not be saved; try again",
                 level=Level.ERROR,
                 status_code=503,
@@ -8616,6 +8616,9 @@ def _register_routes(app: FastAPI) -> None:
             artist_cards=_artist_cards(request, albums),
             **_artist_update_ctx(artist_listing),
             **_nfo_create_ctx(nfo_cards),
+            # The page each large group is on, as the Inbox's refresh sends it
+            # back (#1186, #1201): only those cards are drawn.
+            inbox_pages=inbox_pages.Pages(request.query_params),
             total_albums=len(albums),
             pending=pending,
             redownloading=redownloads.all_pending(),

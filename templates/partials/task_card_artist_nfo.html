@@ -1,53 +1,31 @@
 {# An artist without an NFO waiting in the Inbox to have one created (#1186),
-   drawn as an update card is (`task_card_update.html`): who, the folder the
-   file would go into, and their Library albums beneath it, which are what
-   make it theirs. The cover is the first of those albums'.
+   drawn as the Artists page's list card is (`artist_card.html`), with a
+   checkbox: an album's cover would say nothing about the artist, and drawing
+   hundreds of them was most of what made the group slow. The folder the file
+   would go in is the card's tooltip, since it nearly always just repeats the
+   name; the artist page says it too, beside its own Create NFO.
 
-   The checkbox carries the token of the folder shown, so the selection
-   creates the file there or nowhere. While a selection is created the card
-   says whether it waits its turn or is being written.
-
-   Leave it is the way out other than creating the file: the artist isn't
-   offered again, and their page takes it back.
+   The checkbox carries the token of that folder, so the selection creates the
+   file there or nowhere. While a selection is created the card says whether
+   it waits its turn or is being written.
 
    Expects `card` (artists.NfoToCreate) and `applying`. #}
 {% set artist = card.artist %}
 {% set place = artist_nfo_queued(artist.key) %}
-{% set cover = card.albums | selectattr('has_cover') | first %}
-<div id="artist-nfo-{{ artist.key }}" class="update-card{% if place %} update-card--{{ place }}{% endif %}">
-    <label class="update-card__pick">
-        <input type="checkbox" class="update-pick" name="artist" value="{{ artist.key }}:{{ card.token }}"
-               data-pick="nfo:{{ artist.key }}"
-               aria-label="Select {{ artist.name }}"{% if place %} checked{% endif %}{% if applying %} disabled{% endif %}>
-    </label>
-    {% if cover %}
-    <img src="/cover/{{ cover.id }}" loading="lazy" onerror="this.style.visibility='hidden'" alt=""
-         width="88" height="88" class="update-card__cover">
-    {% else %}
-    <div class="update-card__cover" aria-hidden="true"></div>
-    {% endif %}
-    <div class="min-w-0">
-        <h3 class="text-sm flex items-center gap-2 min-w-0">
-            <a href="/artist/{{ artist.key }}" class="app-link font-bold text-ink transition truncate">{{ artist.name }}</a>
-            {% if place %}
-            <span class="update-card__place" role="status">{{ 'Creating…' if place == 'applying' else 'Queued' }}</span>
-            {% elif not applying %}
-            <button type="button" class="ml-auto shrink-0 px-2 py-0.5 bg-surface hover:bg-line text-ink border border-line rounded text-2xs font-bold uppercase tracking-widest transition"
-                    hx-post="/artist/{{ artist.key }}/leave-nfo" hx-vals='{"leave": "true"}'
-                    hx-swap="none" hx-disabled-elt="this"
-                    title="Don't offer to create an NFO for this artist. Their page takes this back.">Leave it</button>
-            {% endif %}
-        </h3>
-        {# Relative to the library, as an album card's path is (#98). #}
-        <p class="mt-1 text-muted text-2xs truncate"
-           title="{{ card.folder }}/artist.nfo">{{ rel_path(card.folder, cfg.paths.music_dir) }}/artist.nfo</p>
-        <ul class="mt-1.5 text-xs text-muted space-y-0.5">
-            {% for album in card.albums[:3] %}
-            <li class="truncate"><a href="/album/{{ album.id }}" class="app-link transition">{{ album.title }}</a></li>
-            {% endfor %}
-            {% if card.albums | length > 3 %}
-            <li>and {{ card.albums | length - 3 }} more</li>
-            {% endif %}
-        </ul>
-    </div>
-</div>
+{% set count = artist.albums | length %}
+<li id="artist-nfo-{{ artist.key }}" class="nfo-card{% if place %} nfo-card--{{ place }}{% endif %}"
+    title="{{ rel_path(card.folder, cfg.paths.music_dir) }}/artist.nfo">
+    <input type="checkbox" class="update-pick" name="artist" value="{{ artist.key }}:{{ card.token }}"
+           data-pick="nfo:{{ artist.key }}"
+           aria-label="Select {{ artist.name }}"{% if place %} checked{% endif %}{% if applying %} disabled{% endif %}>
+    {% with picture_class='relative flex items-center justify-center w-20 h-20 shrink-0' %}
+        {% include 'partials/_artist_picture.html' %}
+    {% endwith %}
+    <span class="block min-w-0 flex-1">
+        <a href="/artist/{{ artist.key }}" class="app-link text-sm font-bold text-ink break-words transition">{{ artist.name }}</a>
+        <span class="block text-xs text-muted mt-1">{{ count }} {{ 'album' if count == 1 else 'albums' }}</span>
+        {% if place %}
+        <span class="block mt-1 update-card__place" role="status">{{ 'Creating…' if place == 'applying' else 'Queued' }}</span>
+        {% endif %}
+    </span>
+</li>

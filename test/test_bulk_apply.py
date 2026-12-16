@@ -317,6 +317,24 @@ def test_a_card_is_selected_with_the_version_it_was_drawn_at(web, monkeypatch): 
     assert 'hx-post="/updates/apply"' in page
 
 
+def test_a_group_draws_twenty_updates_at_a_time(web, monkeypatch):  # noqa: F811
+    """The page the Inbox's refresh names, while the heading counts them all:
+    a new mapping can bring hundreds at once (#1201)."""
+    cfg, client = web
+    albums = _inbox_library(cfg, monkeypatch, 23, (_row("album", "Album", "Old", "New"),))
+
+    def shown(**params: str) -> list[str]:
+        page = client.get("/tasks", params=params).text
+        return [a.id for a in albums if f'name="album" value="{a.id}:v1"' in page]
+
+    first = shown()
+    assert len(first) == 20
+    assert re.search(r'id="inbox-updates-enrichment".*?· 23', client.get("/tasks").text, re.DOTALL)
+    rest = shown(**{"first.tags-enrichment": "21"})
+    assert len(rest) == 3 and not set(rest) & set(first)
+    assert sorted(shown(**{"show.tags-enrichment": "40"})) == sorted(first + rest)
+
+
 def test_a_structure_update_cannot_be_selected(web, monkeypatch):  # noqa: F811
     client, _ = _inbox(web, monkeypatch, level=S.STRUCTURE)
 

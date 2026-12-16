@@ -102,7 +102,7 @@ release's own comment; missing or identical comments can leave titles identical.
 |---|---|---|---|
 | `biography_languages` | `HARMONIST_ARTISTS_BIOGRAPHY_LANGUAGES` | `["en"]` | The Wikipedias an artist NFO's biography comes from, by language code, most wanted first: `["pt", "en"]` takes the Portuguese article, or the English one where there's no Portuguese. The env var is comma-separated. |
 | `fanart_tv_personal_key` | `HARMONIST_ARTISTS_FANART_TV_PERSONAL_KEY` | `""` | Your own [fanart.tv API key](https://fanart.tv/get-an-api-key/), optional. Without it, a picture reaches Harmonist a week after fanart.tv approves it; with it, after two days, and at once for a fanart.tv VIP member. It's sent only to fanart.tv. On the Settings page under **fanart.tv**. |
-| `inbox_without_nfo` | `HARMONIST_ARTISTS_INBOX_WITHOUT_NFO` | `false` | Lists in the Inbox each artist who has no NFO and a folder of their own name, so their NFOs can be created several at once. An artist left out with **Leave it** stays out until their page takes it back. On the Settings page under **Artists**. |
+| `inbox_without_nfo` | `HARMONIST_ARTISTS_INBOX_WITHOUT_NFO` | `false` | Lists in the Inbox each artist who has no NFO and a folder of their own name, so their NFOs can be created several at once. An artist left out with **Leave without an NFO** on their page stays out until it's unticked there. On the Settings page under **Artists**. |
 
 ## `[server]`
 

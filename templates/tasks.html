@@ -244,6 +244,7 @@
     {% set group = updates | selectattr('update_significance', 'equalto', level) | list %}
     {% if group %}
     {% set pickable = level.value != 'structure' %}
+    {% set page = inbox_pages.of('tags-' ~ level.value, group|length) %}
     {# A form, so the selection posts as the platform posts checkboxes: each
        ticked, enabled card's `album`. #}
     {# Its id keeps the morph from turning one level's group into another's
@@ -254,7 +255,7 @@
             <h3 class="text-sm font-bold text-mb-purple flex flex-wrap items-center gap-2 min-h-7">
                 {% if pickable %}
                 <input type="checkbox" class="update-group__all"
-                       aria-label="Select every {{ level.value }} update"{% if applying %} disabled{% endif %}>
+                       aria-label="Select the {{ level.value }} updates shown"{% if applying %} disabled{% endif %}>
                 {% endif %}
                 Tag updates {{ severity_chip(level) }}
                 <span class="text-muted font-normal">· {{ group|length }}</span>
@@ -270,10 +271,18 @@
             </h3>
         </div>
         {# Never collapsed, unlike the state groups above: these are the updates
-           the user asked to review, and the rows are compact enough to list. #}
-        <div id="update-cards-{{ level.value }}" class="update-cards{% if pickable %} update-cards--pickable{% endif %}">
-            {% for album in group %}{% include 'partials/task_card_update.html' %}{% endfor %}
+           the user asked to review. But a page at a time (#1201): a new
+           mapping can bring hundreds at once, and each card draws its changes.
+           Ticking and applying work on the page shown, so a large group is
+           worked through by applying a page and taking the next. Another page
+           is another list, by its id, so the morph replaces it rather than
+           folding each card away as if it had been applied. #}
+        <div id="update-cards-{{ level.value }}-{{ page.first_row }}-{{ page.size }}" class="update-cards{% if pickable %} update-cards--pickable{% endif %}">
+            {% for album in group[page.start:page.stop] %}{% include 'partials/task_card_update.html' %}{% endfor %}
         </div>
+        {% with label=level.value ~ ' tag updates', head='inbox-updates-' ~ level.value %}
+            {% include 'partials/_inbox_pager.html' %}
+        {% endwith %}
     </form>
     {% endif %}
     {% endfor %}
@@ -369,7 +378,14 @@
 {# Artists without an NFO who have a folder named for them (#1186), where
    Settings asks for them. Ticked and created together, as updates are
    applied, through the same pass: each file holds the name and ID the albums
-   credit, and the background check fills it in. #}
+   credit, and the background check fills it in.
+
+   A library can have hundreds, so they come a page at a time, and fold away
+   beneath their heading: opt-in, last in the Inbox, and worked through in
+   batches rather than read. The server always draws it open, so the status
+   bar's script keeps a fold across the Inbox's refreshes, as it keeps an
+   album group opened. The summary carries the range, so the pager beneath
+   doesn't repeat it. #}
 {% if nfo_cards_unavailable|default(false) and not reconciling %}
 <p id="inbox-artist-nfos-unavailable" class="mt-6 text-xs text-amber-800" role="status">
     Artists without an NFO can't be listed right now: which have been left without one can't be read.
@@ -377,13 +393,14 @@
 {% endif %}
 {% if nfo_cards|default([]) and not reconciling %}
 {% set applying = applying_updates() %}
+{% set page = inbox_pages.of('nfo', nfo_cards|length) %}
 <section id="inbox-artist-nfos" class="space-y-6 mt-6">
     <form id="artist-nfo-group" class="update-group space-y-3" hx-post="/artist-nfos/create" hx-swap="none"
           hx-disabled-elt="find .update-group__apply" data-count-noun="artist">
         <div id="inbox-artist-nfos-head" class="rounded-md border-l-4 border-mb-purple bg-mb-purple/10 px-3 py-2">
             <h3 class="text-sm font-bold text-mb-purple flex flex-wrap items-center gap-2 min-h-7">
                 <input type="checkbox" class="update-group__all"
-                       aria-label="Select every artist without an NFO"{% if applying %} disabled{% endif %}>
+                       aria-label="Select the artists shown"{% if applying %} disabled{% endif %}>
                 Artists without an NFO
                 <span class="text-muted font-normal">· {{ nfo_cards|length }}</span>
                 {% if applying %}
@@ -395,9 +412,19 @@
                 {% endif %}
             </h3>
         </div>
-        <div id="artist-nfo-cards" class="update-cards update-cards--pickable">
-            {% for card in nfo_cards %}{% include 'partials/task_card_artist_nfo.html' %}{% endfor %}
-        </div>
+        <details id="group-ARTIST-NFOS" class="hmt-group" open>
+            <summary class="cursor-pointer select-none text-xs font-bold uppercase tracking-widest text-muted hover:text-ink">
+                Artists {{ page.first_row }}–{{ page.stop }} of {{ page.total }}
+            </summary>
+            {# Keyed to the page, as the tag updates' list is. #}
+            <ul id="artist-nfo-cards-{{ page.first_row }}-{{ page.size }}" aria-label="Artists without an NFO"
+                class="mt-3 grid auto-rows-fr grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {% for card in nfo_cards[page.start:page.stop] %}{% include 'partials/task_card_artist_nfo.html' %}{% endfor %}
+            </ul>
+            {% with label='artists without an NFO', head='inbox-artist-nfos-head', summarised=true %}
+                {% include 'partials/_inbox_pager.html' %}
+            {% endwith %}
+        </details>
     </form>
 </section>
 {% endif %}
@@ -492,7 +519,7 @@
     callbacks.beforeNodeRemoved = function (node) {
         if (before && before(node) === false) return false;
         if (!(node instanceof Element) || still.matches
-                || !node.matches('.update-card, .art-card, .update-group, #inbox-updates, #inbox-artwork, #inbox-artist-updates, #inbox-artist-nfos')) return true;
+                || !node.matches('.update-card, .art-card, .nfo-card, .update-group, #inbox-updates, #inbox-artwork, #inbox-artist-updates, #inbox-artist-nfos')) return true;
         if (node.dataset.leaving) return false;
         node.dataset.leaving = 'true';
         // Keeps its id: without one, a morph landing mid-fold could match it
@@ -500,9 +527,9 @@
         node.inert = true;
         node.style.overflow = 'hidden';
         const leave = function () { node.remove(); };
-        // An artwork card sits in a grid, where folding its height would only
-        // squash it in place; it fades, and the grid closes up after it.
-        const frames = node.matches('.art-card')
+        // An artwork or NFO card sits in a grid, where folding its height would
+        // only squash it in place; it fades, and the grid closes up after it.
+        const frames = node.matches('.art-card, .nfo-card')
             ? [{opacity: 1, transform: 'scale(1)'}, {opacity: 0, transform: 'scale(0.96)'}]
             : [{height: node.offsetHeight + 'px', opacity: 1},
                {height: '0px', opacity: 0, paddingTop: '0px', paddingBottom: '0px',

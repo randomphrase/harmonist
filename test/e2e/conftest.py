@@ -362,11 +362,11 @@ def bulk_apply_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]
 def nfo_inbox_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
     """The public demo with Settings listing artists without an NFO in the
     Inbox (#1186), on a server of its own: the group would change every other
-    test's Inbox."""
+    test's Inbox. Its pages hold two, so the demo's six fill three."""
     yield from _run_demo_server(
         tmp_path_factory.mktemp("e2e-nfo-inbox"),
         config_toml="[artists]\ninbox_without_nfo = true\n",
-        app_module="harmonist.web.main:app",
+        app_module="test.e2e.inbox_pages_app:app",
     )
 
 
