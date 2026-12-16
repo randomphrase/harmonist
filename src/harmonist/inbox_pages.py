@@ -18,6 +18,10 @@ from dataclasses import dataclass
 
 # The Library's sizes, so the two controls offer the same choice.
 SIZES = (20, 40, 60)
+# A group whose cards are a line each, as the artists without an NFO are: a
+# line is cheap to draw, so a page holds as many as SIZES' largest, and there
+# is no size to choose.
+LINES = (60,)
 
 
 @dataclass(frozen=True)
@@ -28,6 +32,7 @@ class Page:
     total: int
     size: int
     number: int
+    choices: tuple[int, ...]
 
     @property
     def pages(self) -> int:
@@ -59,8 +64,9 @@ class Page:
     @property
     def sizes(self) -> tuple[int, ...]:
         """The sizes worth offering: none at all while every card fits on
-        the smallest page, since choosing one would change nothing."""
-        return SIZES if self.total > SIZES[0] else ()
+        the smallest page, since choosing one would change nothing, nor for
+        a group with only one."""
+        return self.choices if len(self.choices) > 1 and self.total > self.choices[0] else ()
 
 
 class Pages:
@@ -69,16 +75,17 @@ class Pages:
     def __init__(self, query: Mapping[str, str]) -> None:
         self._query = query
 
-    def of(self, group: str, total: int) -> Page:
-        """`group`'s page of `total` cards. One the request names no page
-        for, or a page past the end, shows the first or last page: a group
-        shrinks as it's applied, and the refresh can name a card that's gone."""
-        size = _number(self._query.get(f"show.{group}"))
-        if size not in SIZES:
-            size = SIZES[0]
+    def of(self, group: str, total: int, *, lines: bool = False) -> Page:
+        """`group`'s page of `total` cards, a page of LINES if they are
+        `lines`. One the request names no page for, or a page past the end,
+        shows the first or last page: a group shrinks as it's applied, and the
+        refresh can name a card that's gone."""
+        choices = LINES if lines else SIZES
+        asked = _number(self._query.get(f"show.{group}"))
+        size = asked if asked is not None and asked in choices else choices[0]
         first = _number(self._query.get(f"first.{group}")) or 1
         pages = max(1, -(-total // size))
-        return Page(group, total, size, min((first - 1) // size + 1, pages))
+        return Page(group, total, size, min((first - 1) // size + 1, pages), choices)
 
 
 def _number(value: str | None) -> int | None:

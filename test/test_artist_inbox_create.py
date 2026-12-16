@@ -196,27 +196,44 @@ def test_the_card_names_its_folder_by_a_token_not_a_path(library):
     assert "/" not in token
 
 
-def test_the_group_draws_twenty_artists_at_a_time(library):
-    """The page the Inbox's refresh names, while the heading counts them all:
-    a library can have hundreds (#1186)."""
-    for i in range(21):
+def test_the_group_draws_sixty_artists_at_a_time(library):
+    """The page the Inbox's refresh names, a line each, while the heading's
+    pager counts them all: a library can have hundreds (#1186)."""
+    for i in range(61):
         name = f"Artist {i:02d}"
         album(library.root, f"{name}/Album", 10 + i, [name], [f"{i:08d}-0000-4000-8000-{i:012d}"])
     library.offering()
     first = list(library.cards())
-    assert first == [f"Artist {i:02d}" for i in range(20)]
+    assert first == [f"Artist {i:02d}" for i in range(60)]
     inbox = library.inbox()
-    assert "· 23" in inbox.select_one("#inbox-artist-nfos-head").get_text(" ", strip=True)
+    head = inbox.select_one("#inbox-artist-nfos-head")
+    assert head.select_one(".inbox-pager__range").get_text(strip=True) == "1–60 of 63"
+    # The pager says how many, so the count beside the title is for the
+    # folded heading only.
+    assert "inbox-fold__folded" in head.select_one("h3 span")["class"]
     # The first page is what the group shows unless told otherwise, so the
     # Inbox's refresh is told only of another.
     assert inbox.select_one('input[name="first.nfo"]') is None
-    assert inbox.select_one('[hx-vals*="first.nfo"]')["hx-vals"] == '{"first.nfo": "21"}'
-    second = library.inbox(**{"first.nfo": "21"})
-    assert second.select_one('input[name="first.nfo"]')["value"] == "21"
-    rest = list(library.cards(**{"first.nfo": "21"}))
-    assert rest == ["Artist 20", "Carol", "Dave"]
-    # A bigger page keeps the cards being looked at, and holds them all.
-    assert list(library.cards(**{"first.nfo": "21", "show.nfo": "40"})) == first + rest
+    assert head.select_one('[hx-vals*="first.nfo"]')["hx-vals"] == '{"first.nfo": "61"}'
+    second = library.inbox(**{"first.nfo": "61"})
+    assert second.select_one('input[name="first.nfo"]')["value"] == "61"
+    rest = list(library.cards(**{"first.nfo": "61"}))
+    assert rest == ["Artist 60", "Carol", "Dave"]
+    # There is no size to choose, as there is for tag updates: one asked for
+    # anyway changes nothing.
+    assert inbox.select_one('[name="show.nfo"]') is None
+    assert list(library.cards(**{"first.nfo": "61", "show.nfo": "20"})) == rest
+
+
+def test_a_group_on_one_page_counts_its_artists_beside_the_title(library):
+    """With no pager to say how many there are, the count beside the title
+    stays while the group is open, as it doesn't on a group of pages."""
+    library.offering()
+    head = library.inbox().select_one("#inbox-artist-nfos-head")
+    assert head.select_one(".inbox-pager") is None
+    count = head.select_one("h3 span")
+    assert count.get_text(strip=True) == "· 2"
+    assert "inbox-fold__folded" not in count["class"]
 
 
 # --- Create --------------------------------------------------------------------

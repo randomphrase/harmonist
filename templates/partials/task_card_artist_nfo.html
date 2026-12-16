@@ -1,13 +1,14 @@
-{# An artist without an NFO waiting in the Inbox to have one created (#1186),
-   drawn as the Artists page's list card is (`artist_card.html`), with a
-   checkbox: an album's cover would say nothing about the artist, and drawing
-   hundreds of them was most of what made the group slow. The folder the file
-   would go in is the card's tooltip, since it nearly always just repeats the
-   name; the artist page says it too, beside its own Create NFO.
+{# An artist without an NFO waiting in the Inbox to have one created (#1186), as
+   one line: a checkbox, their name linking to their page, and how many albums
+   they have, the whole line ticking the box. No picture: an artist's picture
+   is read from their NFO, so one without an NFO never has one, and every card
+   drew the same placeholder. The folder the file would go in is the line's
+   tooltip, since it nearly always just repeats the name; the artist page says
+   it too, beside its own Create NFO.
 
    The checkbox carries the token of that folder, so the selection creates the
-   file there or nowhere. While a selection is created the card says whether
-   it waits its turn or is being written.
+   file there or nowhere. While a selection is created the line says, in place
+   of the album count, whether it waits its turn or is being written.
 
    Expects `card` (artists.NfoToCreate) and `applying`. #}
 {% set artist = card.artist %}
@@ -15,17 +16,15 @@
 {% set count = artist.albums | length %}
 <li id="artist-nfo-{{ artist.key }}" class="nfo-card{% if place %} nfo-card--{{ place }}{% endif %}"
     title="{{ rel_path(card.folder, cfg.paths.music_dir) }}/artist.nfo">
-    <input type="checkbox" class="update-pick" name="artist" value="{{ artist.key }}:{{ card.token }}"
-           data-pick="nfo:{{ artist.key }}"
-           aria-label="Select {{ artist.name }}"{% if place %} checked{% endif %}{% if applying %} disabled{% endif %}>
-    {% with picture_class='relative flex items-center justify-center w-20 h-20 shrink-0' %}
-        {% include 'partials/_artist_picture.html' %}
-    {% endwith %}
-    <span class="block min-w-0 flex-1">
-        <a href="/artist/{{ artist.key }}" class="app-link text-sm font-bold text-ink break-words transition">{{ artist.name }}</a>
-        <span class="block text-xs text-muted mt-1">{{ count }} {{ 'album' if count == 1 else 'albums' }}</span>
+    <label class="nfo-card__line">
+        <input type="checkbox" class="update-pick" name="artist" value="{{ artist.key }}:{{ card.token }}"
+               data-pick="nfo:{{ artist.key }}"
+               aria-label="Select {{ artist.name }}"{% if place %} checked{% endif %}{% if applying %} disabled{% endif %}>
+        <span class="nfo-card__name"><a href="/artist/{{ artist.key }}" class="app-link text-ink transition">{{ artist.name }}</a></span>
         {% if place %}
-        <span class="block mt-1 update-card__place" role="status">{{ 'Creating…' if place == 'applying' else 'Queued' }}</span>
+        <span class="update-card__place" role="status">{{ 'Creating…' if place == 'applying' else 'Queued' }}</span>
+        {% else %}
+        <span class="nfo-card__count">{{ count }} {{ 'album' if count == 1 else 'albums' }}</span>
         {% endif %}
-    </span>
+    </label>
 </li>

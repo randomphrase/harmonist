@@ -8,5 +8,6 @@ from harmonist import inbox_pages
 from harmonist.web import main
 
 inbox_pages.SIZES = (2, 4, 6)
+inbox_pages.LINES = (2,)
 
 app: FastAPI = main.app

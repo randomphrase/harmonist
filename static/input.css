@@ -85,18 +85,54 @@
 .art-card--applying { border-color: var(--color-mb-purple); background: color-mix(in srgb, var(--color-mb-purple) 5%, #fff); }
 .art-card--queued > :not(.art-card__head) { opacity: .5; }
 .art-card--applying .update-card__place { color: var(--color-mb-purple); }
-/* Artists without an NFO (#1186), as the Artists page's list cards with a
-   checkbox before the picture; ticked, waiting and being written as an
-   artwork card is. */
-.nfo-card {
-  display: flex; align-items: center; gap: .75rem; height: 100%; min-width: 0; padding: .75rem;
-  border: 1px solid var(--color-line); border-radius: .375rem; background: #fff;
+/* An Inbox group whose whole heading folds it (#1186), as Potential downloads'
+   does, with the group's tools in a row beneath that folds with it: the two
+   read as one heading while open. A chevron rather than the summary's own
+   marker, which a flex summary doesn't draw in every browser. */
+.inbox-fold__head { list-style: none; cursor: pointer; user-select: none; }
+.inbox-fold__head::-webkit-details-marker { display: none; }
+.inbox-fold[open] > .inbox-fold__head { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+.inbox-fold__chevron {
+  width: .875rem; height: .875rem; flex: none; color: var(--color-mb-purple); transition: transform .15s ease;
 }
-.nfo-card > .update-pick { flex: none; }
-.nfo-card .update-card__place { margin-left: 0; }
-.nfo-card:has(.update-pick:checked:enabled),
-.nfo-card--applying { border-color: var(--color-mb-purple); background: color-mix(in srgb, var(--color-mb-purple) 5%, #fff); }
-.nfo-card--queued > :not(.update-pick) { opacity: .5; }
+.inbox-fold[open] .inbox-fold__chevron { transform: rotate(90deg); }
+/* The count beside the title, where the pager says it while open. */
+.inbox-fold[open] .inbox-fold__folded { display: none; }
+.inbox-fold__tools { border-bottom-left-radius: .375rem; border-bottom-right-radius: .375rem; }
+.inbox-fold__tools .album-finding__act { margin-left: 0; }
+.album-finding__act:disabled { opacity: .45; cursor: default; }
+.album-finding__act:disabled:hover { background: color-mix(in srgb, var(--color-mb-purple) 10%, transparent); }
+/* A pager on a heading line (#1186): a step either side of which cards these
+   are, at the line's far end. */
+.inbox-pager { display: inline-flex; align-items: center; gap: .25rem; margin-left: auto; font-weight: 400; cursor: default; }
+.inbox-pager__step {
+  display: inline-flex; align-items: center; justify-content: center; width: 1.75rem; height: 1.75rem;
+  border: 1px solid color-mix(in srgb, var(--color-mb-purple) 30%, transparent); border-radius: .25rem;
+  background: #fff; color: var(--color-mb-purple); font-size: .875rem; font-weight: 700; cursor: pointer;
+}
+.inbox-pager__step:hover:not(:disabled) { background: color-mix(in srgb, var(--color-mb-purple) 10%, #fff); }
+.inbox-pager__step:disabled { opacity: .35; cursor: default; }
+.inbox-pager__range {
+  min-width: 6.5em; text-align: center; font-size: var(--text-xs); color: var(--color-muted);
+  font-variant-numeric: tabular-nums;
+}
+/* Artists without an NFO (#1186): a line each, read down each column like an
+   index, the whole line ticking its box; ticked, waiting and being written
+   as an artwork card is. */
+.nfo-lines { columns: 13rem 4; column-gap: 1.5rem; margin-top: .5rem; padding: 0 .25rem; }
+.nfo-card { break-inside: avoid; }
+.nfo-card__line {
+  display: flex; align-items: center; gap: .5rem; min-width: 0; padding: .3125rem .5rem;
+  border-radius: .25rem; cursor: pointer;
+}
+.nfo-card__line:hover { background: var(--color-surface); }
+.nfo-card__line > .update-pick { flex: none; }
+.nfo-card__name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-sm); }
+.nfo-card__count { flex: none; font-size: .6875rem; color: var(--color-muted); font-variant-numeric: tabular-nums; }
+.nfo-card .update-card__place { margin-left: 0; flex: none; }
+.nfo-card:has(.update-pick:checked:enabled) .nfo-card__line,
+.nfo-card--applying .nfo-card__line { background: color-mix(in srgb, var(--color-mb-purple) 8%, #fff); }
+.nfo-card--queued .nfo-card__line > :not(.update-pick) { opacity: .5; }
 .nfo-card--applying .update-card__place { color: var(--color-mb-purple); }
 /* Show all / Show fewer (#801): the full list replaces the lead rows while
    expanded, and the button stays beneath whichever is showing. */
@@ -110,7 +146,8 @@
 .update-card__more:hover { color: var(--color-ink); text-decoration: underline; }
 /* Selecting updates to apply together (#814): a checkbox in a gutter at each
    card's left edge, the gutter's whole height its target. Apply shows once
-   something in the group is ticked. */
+   something in the group is ticked, or in a group that keeps it shown
+   (`data-apply-shown`), can be pressed once something is. */
 .update-cards--pickable .update-card { grid-template-columns: 1rem 5.5rem minmax(0, 1fr); }
 .update-card__pick {
   display: flex; align-items: center; justify-content: center; align-self: stretch;
@@ -120,7 +157,7 @@
 .update-pick:disabled, .update-group__all:disabled { cursor: default; }
 .update-card:has(.update-pick:checked:enabled),
 .update-card--applying { background: color-mix(in srgb, var(--color-mb-purple) 5%, #fff); }
-.update-group:not(:has(.update-pick:checked:enabled)) .update-group__apply { display: none; }
+.update-group:not([data-apply-shown]):not(:has(.update-pick:checked:enabled)) .update-group__apply { display: none; }
 /* While a selection is written: the cards waiting their turn recede, and the
    one being written says so. */
 .update-card--queued > :not(.update-card__pick) { opacity: .5; }

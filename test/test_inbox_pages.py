@@ -1,6 +1,6 @@
 """The page arithmetic behind the Inbox's paged groups (#1186, #1201)."""
 
-from harmonist.inbox_pages import SIZES, Pages
+from harmonist.inbox_pages import LINES, SIZES, Pages
 
 
 def test_a_group_shows_its_first_twenty_unless_asked_otherwise():
@@ -56,6 +56,14 @@ def test_a_size_or_card_it_does_not_offer_shows_the_first_page_of_twenty():
 def test_sizes_are_offered_only_once_they_would_change_something():
     assert Pages({}).of("nfo", SIZES[0]).sizes == ()
     assert Pages({}).of("nfo", SIZES[0] + 1).sizes == SIZES
+
+
+def test_a_group_of_lines_holds_sixty_a_page_with_no_size_to_choose():
+    # A size the cards' own group would offer is not one a group of lines does.
+    page = Pages({"first.nfo": "61", "show.nfo": "20"}).of("nfo", 325, lines=True)
+    assert LINES == (60,)
+    assert (page.size, page.number, page.pages, page.start, page.stop) == (60, 2, 6, 60, 120)
+    assert page.sizes == ()
 
 
 def test_an_empty_group_has_one_empty_page():

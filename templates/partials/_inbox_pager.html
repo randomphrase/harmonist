@@ -1,8 +1,9 @@
-{# The pager and page size beneath a paged Inbox group (#1186, #1201), as the
-   Library's are beneath its albums. Expects `page` (inbox_pages.Page), `label`
-   naming its cards, and `head`, the id of the group's heading, which a new
-   page scrolls to: the cards it brings are above the control that brought
-   them. With `summarised`, a summary above already says which cards these are.
+{# The pager of a paged Inbox group (#1186, #1201): beneath its cards with a page
+   size, as the Library's are beneath its albums, or `in_heading`, as a step
+   either side of which cards these are, on the group's heading line. Expects
+   `page` (inbox_pages.Page), `label` naming its cards, and `head`, the id of
+   the group's heading, which a new page scrolls to: beneath the cards, the
+   cards it brings are above the control that brought them.
 
    The Inbox's refresh sends back every `data-inbox-paging` value, so a group
    stays on its page while the rest of the Inbox is redrawn; the hidden input
@@ -15,7 +16,20 @@
 {% endif %}
 {% set fetch %}hx-get="/tasks" hx-include="[data-inbox-paging]" hx-target="#task-list"
     hx-swap="morph:innerHTML show:#{{ head }}:top" hx-sync="body:queue last"{% endset %}
-{% if page.pages > 1 %}
+{% if page.pages > 1 and in_heading %}
+{# In a <summary>, which takes no <nav>, so a group named as the <nav> would
+   be. A click on its words or between its steps is still on the heading,
+   and would fold the group under the pointer; the steps are buttons, which
+   a click folds nothing through. #}
+<span class="inbox-pager" role="group" aria-label="Pages of {{ label }}"
+      onclick="if (!event.target.closest('button')) event.preventDefault()">
+    <button type="button" class="inbox-pager__step" aria-label="Previous page"
+            {% if page.previous %}{{ fetch }} hx-vals='{"first.{{ page.group }}": "{{ page.previous }}"}'{% else %}disabled{% endif %}>‹</button>
+    <span class="inbox-pager__range">{{ page.first_row }}–{{ page.stop }} of {{ page.total }}</span>
+    <button type="button" class="inbox-pager__step" aria-label="Next page"
+            {% if page.next %}{{ fetch }} hx-vals='{"first.{{ page.group }}": "{{ page.next }}"}'{% else %}disabled{% endif %}>›</button>
+</span>
+{% elif page.pages > 1 %}
 <nav class="mt-3 flex items-center justify-between gap-4" aria-label="Pages of {{ label }}">
     {% set nav_class = 'px-3 py-1.5 rounded border border-line text-sm font-bold transition' %}
     {% set live_class = nav_class ~ ' bg-surface hover:bg-line text-ink' %}
@@ -27,10 +41,8 @@
     <button type="button" disabled class="{{ dead_class }}">← Previous</button>
     {% endif %}
     <span class="text-xs text-muted tabular-nums">
-        {% if not summarised %}
         {{ page.first_row }}–{{ page.stop }} of {{ page.total }}
         <span class="mx-1 opacity-50">·</span>
-        {% endif %}
         page {{ page.number }} of {{ page.pages }}
     </span>
     {% if page.next %}
