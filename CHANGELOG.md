@@ -21,6 +21,8 @@ versions follow [semantic versioning](https://semver.org).
 
 ### Changed
 
+- **The Inbox's update groups fold from their heading**, and **Apply** stays
+  beside **All shown**, ready once something is ticked (#1217).
 - **The Inbox shows tag updates 20 at a time**, with a choice of 40 or 60, so a
   large group is selected and applied a page at a time (#1201).
 - **A composer's or work's MusicBrainz ID changing is an Enrichment update**,

@@ -1,9 +1,9 @@
-{# The pager of a paged Inbox group (#1186, #1201): beneath its cards with a page
-   size, as the Library's are beneath its albums, or `in_heading`, as a step
-   either side of which cards these are, on the group's heading line. Expects
-   `page` (inbox_pages.Page), `label` naming its cards, and `head`, the id of
-   the group's heading, which a new page scrolls to: beneath the cards, the
-   cards it brings are above the control that brought them.
+{# A paged Inbox group's pager and page size (#1186, #1201, #1217), drawn by
+   `_inbox_fold.html`: the pager on the group's heading line, as a step either
+   side of which cards these are, and the size at the end of the row beneath.
+   Each takes `page` (inbox_pages.Page) and `head`, the id of the group's
+   heading, which a new page scrolls to; the pager also `label`, naming its
+   cards.
 
    The Inbox's refresh sends back every `data-inbox-paging` value, so a group
    stays on its page while the rest of the Inbox is redrawn; the hidden input
@@ -11,12 +11,16 @@
    otherwise. Previous and Next send the same, with this group's first card
    replaced. They are buttons rather than links: the Inbox's address names no
    page, so there is nowhere for a link to go. #}
+{% macro _fetch(head) -%}
+hx-get="/tasks" hx-include="[data-inbox-paging]" hx-target="#task-list"
+    hx-swap="morph:innerHTML show:#{{ head }}:top" hx-sync="body:queue last"
+{%- endmacro %}
+
+{% macro pager(page, label, head) -%}
 {% if page.number > 1 %}
 <input type="hidden" name="first.{{ page.group }}" value="{{ page.first_row }}" data-inbox-paging>
 {% endif %}
-{% set fetch %}hx-get="/tasks" hx-include="[data-inbox-paging]" hx-target="#task-list"
-    hx-swap="morph:innerHTML show:#{{ head }}:top" hx-sync="body:queue last"{% endset %}
-{% if page.pages > 1 and in_heading %}
+{% if page.pages > 1 %}
 {# In a <summary>, which takes no <nav>, so a group named as the <nav> would
    be. A click on its words or between its steps is still on the heading,
    and would fold the group under the pointer; the steps are buttons, which
@@ -24,48 +28,27 @@
 <span class="inbox-pager" role="group" aria-label="Pages of {{ label }}"
       onclick="if (!event.target.closest('button')) event.preventDefault()">
     <button type="button" class="inbox-pager__step" aria-label="Previous page"
-            {% if page.previous %}{{ fetch }} hx-vals='{"first.{{ page.group }}": "{{ page.previous }}"}'{% else %}disabled{% endif %}>‹</button>
+            {% if page.previous %}{{ _fetch(head) }} hx-vals='{"first.{{ page.group }}": "{{ page.previous }}"}'{% else %}disabled{% endif %}>‹</button>
     <span class="inbox-pager__range">{{ page.first_row }}–{{ page.stop }} of {{ page.total }}</span>
     <button type="button" class="inbox-pager__step" aria-label="Next page"
-            {% if page.next %}{{ fetch }} hx-vals='{"first.{{ page.group }}": "{{ page.next }}"}'{% else %}disabled{% endif %}>›</button>
+            {% if page.next %}{{ _fetch(head) }} hx-vals='{"first.{{ page.group }}": "{{ page.next }}"}'{% else %}disabled{% endif %}>›</button>
 </span>
-{% elif page.pages > 1 %}
-<nav class="mt-3 flex items-center justify-between gap-4" aria-label="Pages of {{ label }}">
-    {% set nav_class = 'px-3 py-1.5 rounded border border-line text-sm font-bold transition' %}
-    {% set live_class = nav_class ~ ' bg-surface hover:bg-line text-ink' %}
-    {% set dead_class = nav_class ~ ' text-muted opacity-40 cursor-default' %}
-    {% if page.previous %}
-    <button type="button" {{ fetch }} hx-vals='{"first.{{ page.group }}": "{{ page.previous }}"}'
-            class="{{ live_class }}">← Previous</button>
-    {% else %}
-    <button type="button" disabled class="{{ dead_class }}">← Previous</button>
-    {% endif %}
-    <span class="text-xs text-muted tabular-nums">
-        {{ page.first_row }}–{{ page.stop }} of {{ page.total }}
-        <span class="mx-1 opacity-50">·</span>
-        page {{ page.number }} of {{ page.pages }}
-    </span>
-    {% if page.next %}
-    <button type="button" {{ fetch }} hx-vals='{"first.{{ page.group }}": "{{ page.next }}"}'
-            class="{{ live_class }}">Next →</button>
-    {% else %}
-    <button type="button" disabled class="{{ dead_class }}">Next →</button>
-    {% endif %}
-</nav>
 {% endif %}
-{% if page.sizes %}
-<div class="mt-3 flex items-baseline justify-end gap-1.5">
+{%- endmacro %}
+
+{% macro page_size(page, head) -%}
+<span class="ml-auto inline-flex items-baseline gap-1.5">
     <label for="show-{{ page.group }}"
            class="text-xs text-muted uppercase tracking-widest font-bold">Show</label>
     {# Preserved: a refresh already on its way when the size is chosen would
        otherwise morph the select back to the size it was drawn at, before
        the request for the new one, queued behind it, reads it. #}
-    <select id="show-{{ page.group }}" name="show.{{ page.group }}" data-inbox-paging hx-preserve="true" {{ fetch }}
+    <select id="show-{{ page.group }}" name="show.{{ page.group }}" data-inbox-paging hx-preserve="true" {{ _fetch(head) }}
             class="bg-white border border-line rounded px-1.5 py-0.5 text-xs text-ink focus:border-accent outline-none">
         {% for size in page.sizes %}
         <option value="{{ size }}" {{ 'selected' if size == page.size }}>{{ size }}</option>
         {% endfor %}
     </select>
     <span class="text-xs text-muted">per page</span>
-</div>
-{% endif %}
+</span>
+{%- endmacro %}

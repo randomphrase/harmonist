@@ -359,6 +359,17 @@ def bulk_apply_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]
 
 
 @pytest.fixture(scope="module")
+def update_pages_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
+    """`bulk_apply_server`'s Inbox with its tag updates paged one at a time
+    (#1217), on a server of its own: the pages would change every other
+    test's Inbox."""
+    yield from _run_demo_server(
+        tmp_path_factory.mktemp("e2e-update-pages"),
+        app_module="test.e2e.inbox_update_pages_app:app",
+    )
+
+
+@pytest.fixture(scope="module")
 def nfo_inbox_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
     """The public demo with Settings listing artists without an NFO in the
     Inbox (#1186), on a server of its own: the group would change every other

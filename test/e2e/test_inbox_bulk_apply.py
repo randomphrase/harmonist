@@ -2,7 +2,7 @@
 
 The selection lives in the page and has to survive the Inbox's background
 refreshes, which redraw every box unticked; the Apply button and its count
-follow the ticks by CSS and script; and each applied card leaves the list as
+follow the ticks by script; and each applied card leaves the list as
 its album is written. None of that is visible to a route test, which sees only
 the markup.
 
@@ -63,9 +63,9 @@ def test_a_selection_survives_a_refresh_and_each_album_leaves_once_applied(
     expect(picks.first).to_be_visible()
     ids = cards.evaluate_all("cards => cards.map(card => card.id)")
     assert len(ids) >= 2, ids
-    expect(apply).to_be_hidden()
+    expect(apply).to_be_disabled()
 
-    # One ticked: the button appears, and select-all reads as partial.
+    # One ticked: the button can be pressed, and select-all reads as partial.
     picks.first.check()
     expect(apply).to_have_text("Apply 1 update", ignore_case=True)
     assert group.locator(".update-group__all").evaluate("box => box.indeterminate")
@@ -78,7 +78,7 @@ def test_a_selection_survives_a_refresh_and_each_album_leaves_once_applied(
         page.evaluate("document.body.dispatchEvent(new Event('tasks-changed'))")
     for i in range(len(ids)):
         expect(picks.nth(i)).to_be_checked()
-    expect(apply).to_be_visible()
+    expect(apply).to_be_enabled()
 
     with page.expect_response(lambda r: r.url.endswith("/updates/apply")):
         apply.click()

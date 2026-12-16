@@ -85,13 +85,15 @@
 .art-card--applying { border-color: var(--color-mb-purple); background: color-mix(in srgb, var(--color-mb-purple) 5%, #fff); }
 .art-card--queued > :not(.art-card__head) { opacity: .5; }
 .art-card--applying .update-card__place { color: var(--color-mb-purple); }
-/* An Inbox group whose whole heading folds it (#1186), as Potential downloads'
-   does, with the group's tools in a row beneath that folds with it: the two
-   read as one heading while open. A chevron rather than the summary's own
-   marker, which a flex summary doesn't draw in every browser. */
+/* An Inbox group whose whole heading folds it (#1186, #1217), as Potential
+   downloads' does, with the group's tools in a row beneath that folds with
+   it: the two read as one heading while open. A group with no tools, as
+   Structure's tag updates, keeps the heading's own corners. A chevron rather
+   than the summary's own marker, which a flex summary doesn't draw in every
+   browser. */
 .inbox-fold__head { list-style: none; cursor: pointer; user-select: none; }
 .inbox-fold__head::-webkit-details-marker { display: none; }
-.inbox-fold[open] > .inbox-fold__head { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+.inbox-fold[open] > .inbox-fold__head:has(+ .inbox-fold__tools) { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
 .inbox-fold__chevron {
   width: .875rem; height: .875rem; flex: none; color: var(--color-mb-purple); transition: transform .15s ease;
 }
@@ -145,9 +147,7 @@
 .update-card__more { margin-top: .25rem; font-size: var(--text-xs); color: var(--color-muted); }
 .update-card__more:hover { color: var(--color-ink); text-decoration: underline; }
 /* Selecting updates to apply together (#814): a checkbox in a gutter at each
-   card's left edge, the gutter's whole height its target. Apply shows once
-   something in the group is ticked, or in a group that keeps it shown
-   (`data-apply-shown`), can be pressed once something is. */
+   card's left edge, the gutter's whole height its target. */
 .update-cards--pickable .update-card { grid-template-columns: 1rem 5.5rem minmax(0, 1fr); }
 .update-card__pick {
   display: flex; align-items: center; justify-content: center; align-self: stretch;
@@ -157,7 +157,6 @@
 .update-pick:disabled, .update-group__all:disabled { cursor: default; }
 .update-card:has(.update-pick:checked:enabled),
 .update-card--applying { background: color-mix(in srgb, var(--color-mb-purple) 5%, #fff); }
-.update-group:not([data-apply-shown]):not(:has(.update-pick:checked:enabled)) .update-group__apply { display: none; }
 /* While a selection is written: the cards waiting their turn recede, and the
    one being written says so. */
 .update-card--queued > :not(.update-card__pick) { opacity: .5; }
