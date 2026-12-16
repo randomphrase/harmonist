@@ -34,6 +34,7 @@ versions follow [semantic versioning](https://semver.org).
 
 ### Fixed
 
+- **Re-reading MusicBrainz in a review waits for the review's last action**, where a quick click could undo Cancel and lose the artwork panel (#1215).
 - **Re-download** no longer skips the replacement when Bandcamp sync reaches the album immediately after archiving (#1212).
 - **Docker now honours the configured host and port** when starting Harmonist and checking its health (#1199).
 - **An artist's page no longer flickers while Harmonist checks for tag

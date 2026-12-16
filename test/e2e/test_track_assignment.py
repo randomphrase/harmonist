@@ -325,7 +325,9 @@ def test_inbox_refresh_during_an_editor_load_reads_it_once(
     page.context.close()
 
 
-def test_column_display_toggle_survives_moves_and_reset(browser_factory, reset_demo_server):
+def test_column_display_toggle_survives_moves_and_reset(
+    browser_factory, reset_demo_server, htmx_ready
+):
     browser = browser_factory("chromium")
     page = browser.new_page()
     _, review = _review(page, reset_demo_server)
@@ -364,11 +366,69 @@ def test_column_display_toggle_survives_moves_and_reset(browser_factory, reset_d
         "els => els.map(el => el.getBoundingClientRect().x)"
     ) == pytest.approx(positions, abs=1)
     editor.get_by_role("button", name="Cancel", exact=True).click()
+    # Re-read from the read-only view Cancel draws. Clicked before it lands,
+    # the re-read is the editing view's, and waits for Cancel to drop it (#1215).
+    pw.expect(editor.get_by_role("button", name="Edit track assignments")).to_be_visible()
+    reread = "Read this release from MusicBrainz again and reset assignment changes"
+    with page.expect_response(lambda r: "reread=true" in r.url) as reread_response:
+        htmx_ready(editor.get_by_role("button", name=reread)).click()
+    assert "cancel=true" in reread_response.value.url
+    page.wait_for_function("() => !document.querySelector('.htmx-request, .htmx-settling')")
+    pw.expect(editor.get_by_role("button", name="Edit track assignments")).to_be_visible()
+    pw.expect(editor.get_by_role("button", name="Move on-disk entry down")).to_have_count(0)
+    page.context.close()
+
+
+@pytest.mark.parametrize("on_album", [False, True])
+def test_reread_cannot_discard_a_cancel_in_flight(browser_factory, reset_demo_server, on_album):
+    """The re-read and the review's form redraw the same content (#1215). A
+    re-read clicked while Cancel answers waits for it; run alongside, the later
+    answer swapped into the content the first had replaced and was lost, and
+    the artwork panel with it."""
+    base = reset_demo_server
+    browser = browser_factory("chromium")
+    page = browser.new_page()
+    aid, review = _review(page, base)
+    if on_album:
+        page.goto(f"{base}/album/{aid}")
+        review = _opened(page, page.locator("#album-inbox-actions"))
+    editor = review.locator(".assignment-editor")
+    editor.get_by_role("button", name="Edit track assignments").click()
+    pw.expect(editor.get_by_role("button", name="Done", exact=True)).to_be_visible()
+    held = []
+
+    def hold(route):
+        held.append((route, route.fetch()))
+        page.evaluate("window.cancelResponseHeld = true")
+
+    page.route(f"**/assignments/{aid}", hold)
+    editor.get_by_role("button", name="Cancel", exact=True).click()
+    page.wait_for_function("window.cancelResponseHeld === true")
+    page.evaluate("""() => {
+            window.rereadStarted = false;
+            window.rereadSettled = false;
+            document.body.addEventListener('htmx:beforeRequest', e => {
+                if (e.detail.elt.matches('.mb-reread')) window.rereadStarted = true;
+            });
+            document.body.addEventListener('htmx:afterSettle', e => {
+                if (e.detail.requestConfig?.path.includes('reread=true')) {
+                    window.rereadSettled = true;
+                }
+            });
+        }""")
     editor.get_by_role(
         "button", name="Read this release from MusicBrainz again and reset assignment changes"
     ).click()
+    # Without a shared lock, deliberately land the re-read first. With it,
+    # the re-read waits for Cancel, whose redraw leaves it nothing to redraw.
+    if page.evaluate("window.rereadStarted"):
+        page.wait_for_function("window.rereadSettled")
+    route, response = held.pop()
+    route.fulfill(response=response)
     pw.expect(editor.get_by_role("button", name="Edit track assignments")).to_be_visible()
+    page.wait_for_function("() => !document.querySelector('.htmx-request, .htmx-settling')")
     pw.expect(editor.get_by_role("button", name="Move on-disk entry down")).to_have_count(0)
+    pw.expect(review.locator(".assignment-artwork")).to_contain_text("CAA checked")
     page.context.close()
 
 
