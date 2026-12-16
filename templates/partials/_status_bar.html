@@ -108,16 +108,22 @@
     // the dir-watcher settling after a confirm, mid-scroll) fires tasks-changed →
     // #task-list re-renders → an opened group would collapse, forcing the user to
     // re-open + re-scroll while working through a list (mis-tags especially).
-    // Track toggles; put each toggled group back as it was left after each inbox
-    // swap: open, or folded, for one the server draws open, as Potential
-    // downloads and the artists without an NFO are (#1202, #1186).
+    // Note each group's state as it changes; put each changed group back as it
+    // was left after each inbox swap: open, or folded, for one the server draws
+    // open, as Potential downloads and the artists without an NFO are (#1202,
+    // #1186). Noted by a MutationObserver, whose callback runs at the end of
+    // the click's own task, rather than on `toggle`, which the browser fires as
+    // a task of its own: a swap landing in between would put back the state
+    // from before the click, and the late `toggle` would then note that.
     const _openGroups = new Map();
-    document.body.addEventListener('toggle', function (e) {
-        const d = e.target;
-        if (d.tagName === 'DETAILS' && d.classList && d.classList.contains('hmt-group') && d.id) {
-            _openGroups.set(d.id, d.open);
-        }
-    }, true);
+    new MutationObserver(function (records) {
+        records.forEach(function (r) {
+            const d = r.target;
+            if (d.tagName === 'DETAILS' && d.classList.contains('hmt-group') && d.id) {
+                _openGroups.set(d.id, d.open);
+            }
+        });
+    }).observe(document.body, {subtree: true, attributes: true, attributeFilter: ['open']});
     document.body.addEventListener('htmx:afterSwap', function (evt) {
         // Restore after a full inbox re-swap, and after a Potential-downloads
         // action re-swaps just #pending-section (so triaging a card doesn't
@@ -132,7 +138,7 @@
                 && tid !== 'artist-detail' && tid !== 'artist-info') return;
         _openGroups.forEach(function (open, id) {
             const d = document.getElementById(id);
-            if (d) d.open = open;
+            if (d && d.open !== open) d.open = open;
         });
     });
 

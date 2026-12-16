@@ -59,6 +59,19 @@ REFRESH = """() => new Promise(resolve => {
 })"""
 
 
+# Folds the group, then runs a redraw's swap as the task after the click would:
+# after its microtasks, before the `toggle` event the browser queues for the
+# fold. What a response landing at that moment does, without waiting for one.
+FOLD_AS_A_SWAP_LANDS = """async () => {
+    const group = document.getElementById('group-ARTIST-NFOS');
+    group.querySelector('summary').click();
+    await Promise.resolve();
+    const list = document.getElementById('task-list');
+    list.dispatchEvent(new CustomEvent('htmx:afterSwap', {bubbles: true, detail: {target: list}}));
+    return group.open;
+}"""
+
+
 # Notes the cards on screen at the swap that first draws `text` in the
 # summary, before any card leaving the page before has finished folding away:
 # read later, a fold that showed both pages at once would have ended.
@@ -103,9 +116,9 @@ def test_pages_create_and_leave_it(browser_factory, nfo_inbox_server: str) -> No
     page.evaluate(REFRESH)
     assert cards.evaluate_all("cards => cards.map(card => card.id)") == second
 
-    # Folded, it stays folded through a refresh, though the server draws it open.
-    summary.click()
-    pw.expect(fold).not_to_have_attribute("open", "")
+    # Folded, it stays folded through a refresh, though the server draws it open:
+    # even one whose swap lands before the browser announces the fold.
+    assert page.evaluate(FOLD_AS_A_SWAP_LANDS) is False
     page.evaluate(REFRESH)
     assert fold.evaluate("details => details.open") is False
     summary.click()
