@@ -19,9 +19,8 @@ dependencies = ["aiosqlite~=0.22.1", "mutagen", "bandcampsync~=0.9.0", "cryptogr
 dev = ["pytest", "pytest-mock", "pytest-xdist==3.9.0", "pytailwindcss", "ruff==0.17.7", "mypy==2.4.1", "coverage"]
 # Browser smoke tests (opt-in; see test/e2e/). Needs `playwright install chromium webkit`.
 # Pinned so a new browser build can't redden CI on a day nothing here changed.
-# Each Playwright release drives its own browser builds: after bumping it, run
-# `playwright install chromium webkit` again and update the matching CI image
-# version and digest in .github/workflows/ci.yml.
+# Dependabot groups Playwright with the CI image in .github/playwright/Dockerfile.
+# After a bump, reinstall the matching browsers locally (docs/development.md).
 # Both extras support their parallel make target when installed independently.
 e2e = ["pytest-playwright==0.10.0", "playwright==1.66.0", "pytest-xdist==3.9.0"]
 

@@ -107,18 +107,47 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  # Dependabot tracks FROM in a Dockerfile. Actions needs the image before
+  # the browser job can check out the repository, so read it in a separate job.
+  playwright-image:
+    runs-on: ubuntu-24.04
+    outputs:
+      image: ${{ steps.pin.outputs.image }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check the Playwright image against the Python pin
+        id: pin
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import re
+          import tomllib
+          from pathlib import Path
+
+          dockerfile = Path(".github/playwright/Dockerfile")
+          pin = re.fullmatch(
+              r"FROM (mcr\.microsoft\.com/playwright/python:v([0-9]+\.[0-9]+\.[0-9]+)-noble@sha256:[0-9a-f]{64})",
+              dockerfile.read_text().strip(),
+          )
+          if not pin:
+              raise SystemExit(f"Expected one digest-pinned Playwright Python noble image in {dockerfile}")
+          image, version = pin.groups()
+          project = tomllib.loads(Path("pyproject.toml").read_text())["project"]
+          if f"playwright=={version}" not in project["optional-dependencies"]["e2e"]:
+              raise SystemExit(f"Playwright {version} in {dockerfile} does not match pyproject.toml")
+          print(f"image={image}")
+          PY
+
   # The browser suite (test/e2e/), which `check` collects and skips: the only
   # layer that sees whether a click produced a request, where focus landed, or
   # what an HTMX poll did to the page around it. Its own job so a browser
   # failure reads as one, on one Python — the browser layer doesn't vary by
   # interpreter.
   e2e:
+    needs: playwright-image
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    # Keep this image and the Playwright pin in pyproject.toml in sync. Baking
-    # browsers and OS libraries into the image avoids apt downloads on every run.
     container:
-      image: mcr.microsoft.com/playwright/python:v1.66.0-noble@sha256:3bf4f79ee1a783259b966e0b6f5ec2275c50090afdcb08b12bb4cc03d53396d0
+      image: ${{ needs.playwright-image.outputs.image }}
       options: --ipc=host
     env:
       # GitHub mounts HOME with the runner's owner, while this image runs as
@@ -166,7 +195,7 @@ jobs:
           image = json.loads(Path("/ms-playwright/.docker-info").read_text())
           assert installed == image["driverVersion"], (
               f"Playwright {installed} does not match CI image {image['driverVersion']}; "
-              "update the pinned image in .github/workflows/ci.yml with pyproject.toml"
+              "check the image digest in .github/playwright/Dockerfile"
           )
           print(f"Playwright {installed}: using browsers and system libraries from the CI image")
           PY

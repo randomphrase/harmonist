@@ -221,10 +221,20 @@ scripts with external requests blocked as well as the app's normal interactions.
 CI runs the browser job in a digest-pinned Playwright image containing the
 browser builds and their system libraries, with Python 3.15 selected separately
 by `setup-python`. It does not install OS packages or download browsers per run.
-When upgrading Playwright in `pyproject.toml`, update the image version and digest
-in `.github/workflows/ci.yml` together; the job checks that their versions match.
 Python dependency caches are separate for each test job and interpreter, so the
 small CSS install cannot populate the cache used by the test suites.
+
+Dependabot groups the Python Playwright update (`pyproject.toml` and `uv.lock`)
+with the image tag and digest in [the browser Dockerfile](../.github/playwright/Dockerfile)
+in a weekly PR. CI reads its single `FROM` line and checks the tag against the
+Python pin before starting the browser job. The job also checks the installed
+package against the driver version inside the image.
+
+If the two releases arrive at different times, or for a manual upgrade, the
+matching image is `mcr.microsoft.com/playwright/python:v<version>-noble`.
+`docker buildx imagetools inspect` on that tag reports the image index digest
+to use in the Dockerfile. The tag and digest belong in the same change as the
+Python update.
 
 The devcontainer's setup installs the e2e extras and their matching browser
 builds, so the suite runs there once the container is created. After a

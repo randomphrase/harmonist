@@ -1,8 +1,12 @@
 # Dependabot keeps our dependencies current across the ecosystems this
-# repo actually uses. Weekly cadence with grouped PRs keeps the noise low for a
-# solo-maintained project — minor/patch bumps land as one PR per ecosystem,
-# while majors (more likely to break) come through individually for review.
+# repo actually uses. Playwright's Python driver and browser image share a
+# release version, so they get their own weekly PR.
 version: 2
+multi-ecosystem-groups:
+  playwright:
+    schedule:
+      interval: weekly
+
 updates:
   # GitHub Actions pinned in .github/workflows/*.yml (checkout, setup-python, …).
   - package-ecosystem: github-actions
@@ -19,9 +23,26 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    # Leave security updates enabled while the group handles version updates.
+    ignore:
+      - dependency-name: playwright
+        update-types:
+          - version-update:semver-major
+          - version-update:semver-minor
+          - version-update:semver-patch
     groups:
       python-minor-patch:
         update-types: [minor, patch]
+
+  - package-ecosystem: uv
+    directory: /
+    patterns: [playwright]
+    multi-ecosystem-group: playwright
+
+  - package-ecosystem: docker
+    directory: /.github/playwright
+    patterns: ["*"]
+    multi-ecosystem-group: playwright
 
   # Browser packages installed during the image build and development setup.
   - package-ecosystem: npm
