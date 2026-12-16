@@ -11025,7 +11025,8 @@ def _register_routes(app: FastAPI) -> None:
                 "This album isn't linked to a single Bandcamp purchase, so there's "
                 "nothing to re-download.",
             )
-        if request.app.state.sync_runner.is_running:
+        runner: SyncRunner = request.app.state.sync_runner
+        if runner.is_running:
             return _flash_response(
                 "Can't re-download now",
                 "a sync is already running — wait for it to finish and try again",
@@ -11127,13 +11128,18 @@ def _register_routes(app: FastAPI) -> None:
                 album_id=aid,
                 album_label=label,
             )
-        try:
-            request.app.state.sync_runner.start()
-        except AlreadyRunningError:
-            # Raced with a sync started between the check above and here. The
-            # archive stands and the purchase is un-ignored, so the *next* sync
-            # fetches it; the card stays up meanwhile saying exactly that.
-            log.info("a sync started while archiving %s — the next one will fetch it", label)
+
+        def start_replacement() -> None:
+            try:
+                runner.start()
+            except AlreadyRunningError as error:
+                # The purchase stays approved for the next sync if an
+                # overlapping sync missed it or the runner is stopping.
+                log.info("deferring re-download of %s to the next sync: %s", label, error)
+
+        # Both downloaders defer busy destinations. The archive still owns
+        # the old folders through the response's Activity entry and publication.
+        album_writes.after_release(start_replacement)
         return _flash_response(
             "Re-downloading",
             f"old files archived to {result.path.name} in your music folder",

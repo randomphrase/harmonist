@@ -30,16 +30,8 @@ def _purchase(item_id=202, title="Favourite"):
     )
 
 
-@pytest.fixture
-def downloads(tmp_path, monkeypatch):
-    """Only the network is fake; destination selection, skip and writes are real."""
-    library_index.clear()
-    pending_downloads.reset()
-    music = tmp_path / "music"
-    music.mkdir()
-    ignores = tmp_path / "ignores.txt"
-    ignores.write_text("# empty\n")
-    bandcamp = MagicMock(purchases=[], collection_items=[])
+def _offline_bandcamp(monkeypatch, *purchases):
+    bandcamp = MagicMock(purchases=list(purchases), collection_items=list(purchases))
     bandcamp.check_download_stat.return_value = "https://bandcamp.invalid/download"
     monkeypatch.setattr("bandcampsync.sync.Bandcamp", lambda cookies, impersonate: bandcamp)
 
@@ -50,6 +42,19 @@ def downloads(tmp_path, monkeypatch):
 
     network = MagicMock(side_effect=download_file)
     monkeypatch.setattr("bandcampsync.sync.download_file", network)
+    return network
+
+
+@pytest.fixture
+def downloads(tmp_path, monkeypatch):
+    """Only the network is fake; destination selection, skip and writes are real."""
+    library_index.clear()
+    pending_downloads.reset()
+    music = tmp_path / "music"
+    music.mkdir()
+    ignores = tmp_path / "ignores.txt"
+    ignores.write_text("# empty\n")
+    network = _offline_bandcamp(monkeypatch)
     syncer = HarmonistSyncer(
         cookies="fake",
         dir_path=music,

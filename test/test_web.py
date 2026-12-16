@@ -10408,17 +10408,46 @@ def test_redownload_clears_the_collection_checkpoint(client, cfg, quiet_sync):
     assert not state_file.exists()
 
 
-def test_redownload_starts_a_sync(client, cfg, quiet_sync):
-    started = []
-    quiet_sync._runner_fn = mock.AsyncMock(side_effect=lambda: started.append(True))
-    d = _make_tagged_album(
-        cfg, "Fetch Me", mbid="rel-rd-5", tagged_at=datetime.now(UTC), item_id=31337
+def test_redownload_releases_the_destination_before_starting_sync(
+    client, cfg, monkeypatch, no_cover_fetch
+):
+    """A fast sync can reach the same folder before the archive response (#1212)."""
+    from test.test_download_destination import _offline_bandcamp, _purchase
+
+    purchase = _purchase(31337, "Fetch Me")
+    download = _offline_bandcamp(monkeypatch, purchase)
+    cfg.cookies_file.write_text("fake")
+    _ignores_with(cfg, auto=[purchase.item_id])
+    folder = _make_tagged_album(
+        cfg,
+        purchase.item_title,
+        mbid="rel-rd-5",
+        tagged_at=datetime.now(UTC),
+        item_id=purchase.item_id,
+    )
+    monkeypatch.setattr(
+        mb_lookup, "fetch_release", lambda m: _release_with_rg(m, "rg-rd", n_tracks=1)
     )
 
-    client.post(f"/library/{_id_for(cfg, d)}/redownload")
+    # Observe admission synchronously. Checking in the worker would only catch
+    # the race when it happened to outrun the archive's inventory publication.
+    runner = client.app.state.sync_runner
+    start = runner.start
+    busy_at_start = []
 
-    asyncio.run(quiet_sync.jobs.wait_idle())
-    assert started == [True]
+    def observe_start():
+        busy_at_start.append(runner.jobs.writes.writing([folder]))
+        return start()
+
+    monkeypatch.setattr(runner, "start", observe_start)
+    response = client.post(f"/library/{_id_for(cfg, folder)}/redownload")
+    assert response.status_code == 200
+    asyncio.run(asyncio.wait_for(runner.jobs.wait_idle(), 10))
+    assert busy_at_start == [False]
+    assert runner.status()["last_error"] is None
+    assert runner.status()["new_items"] == 1
+    download.assert_called_once()
+    assert sc.read(folder).mb_release_id == "rel-rd-5"
 
 
 def test_redownload_refuses_while_a_sync_is_running_and_keeps_the_album(client, cfg):

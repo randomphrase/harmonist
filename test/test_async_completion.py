@@ -27,6 +27,10 @@ def test_reserved_async_completion_keeps_claim_context_and_publication(tmp_path)
         owner.on_completed = publish
         reservation = await owner.reserve_async([tmp_path], io)
 
+        def start_replacement():
+            assert not owner.writing([tmp_path])
+            phases.append("replacement")
+
         async def complete():
             assert album_writes.executing()
             assert album_writes.current() is owner
@@ -35,6 +39,7 @@ def test_reserved_async_completion_keeps_claim_context_and_publication(tmp_path)
             await io.run(lambda: album_writes.run([tmp_path], lambda: phases.append("written")))
             assert owner.writing([tmp_path])
             phases.append("recorded")
+            album_writes.after_release(start_replacement)
 
         task = asyncio.create_task(reservation.run_complete_async(complete, io))
         try:
@@ -49,7 +54,7 @@ def test_reserved_async_completion_keeps_claim_context_and_publication(tmp_path)
             release.set()
             with pytest.raises(asyncio.CancelledError):
                 await asyncio.wait_for(task, 5)
-            assert phases == ["written", "recorded", "published"]
+            assert phases == ["written", "recorded", "published", "replacement"]
             assert not owner.writing([tmp_path])
             assert owner.ended() == 1
         finally:

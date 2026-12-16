@@ -138,6 +138,7 @@ class Reservation:
         self._active = False
         self._released = False
         self._published = False
+        self._after_release: Callable[[], None] | None = None
 
     def publish(self) -> None:
         if not self._published and self.owner.on_completed is not None:
@@ -279,6 +280,10 @@ class Reservation:
                 self.owner._active -= 1
             self.owner._ended += 1
             self.owner._notify()
+        # The follow-up may need these same folders. Admit it outside the lock,
+        # but still within the completion that survives request cancellation.
+        if self._after_release is not None:
+            self._after_release()
 
 
 def _wake(waiter: asyncio.Future[None]) -> None:
@@ -304,6 +309,16 @@ def current() -> Owner:
 def executing() -> bool:
     """Whether this context is completing an accepted album mutation."""
     return _reservation.get() is not None
+
+
+def after_release(start: Callable[[], None]) -> None:
+    """Schedule one non-blocking follow-up after publication and folder release."""
+    held = _reservation.get()
+    if held is None or held._released:
+        raise RuntimeError("A follow-up needs an active album write")
+    if held._after_release is not None:
+        raise RuntimeError("This album write already has a follow-up")
+    held._after_release = start
 
 
 @contextmanager

@@ -34,6 +34,7 @@ versions follow [semantic versioning](https://semver.org).
 
 ### Fixed
 
+- **Re-download** no longer skips the replacement when Bandcamp sync reaches the album immediately after archiving (#1212).
 - **Docker now honours the configured host and port** when starting Harmonist and checking its health (#1199).
 - **An artist's page no longer flickers while Harmonist checks for tag
   updates** (#1183).
