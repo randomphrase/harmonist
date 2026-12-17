@@ -135,6 +135,17 @@ sidecar rewrites.
   that runs it twice and asserts a no-op the second time. This is the one item
   where a test IS the gate — require it.
 
+## 8. Album write reservations
+
+For a [folder reservation](../../../docs/design/history.md#two-records-one-store),
+what change is ready to make when the claim begins? Can background discovery
+rule it out before excluding an edit? Check decorators and the no-change path
+through inventory refresh too (#1223, #1226).
+
+If discovery moves earlier, what protects a newer edit or a Forget decision?
+Recheck the relevant evidence under the reservation. Once a write is accepted,
+keep ownership through recording and publication, including on cancellation.
+
 ## Output format
 
 After checking, emit a short block in the commit conversation (not the commit

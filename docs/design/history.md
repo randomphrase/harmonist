@@ -48,6 +48,18 @@ review, until audit, History, Activity and inventory agree on the outcome.
 Sidecar actions and maintenance participate too; a second entry point must not
 bypass an accepted write's exclusion.
 
+**Background checks leave the album available during discovery** (#1223,
+#1226). A provider can take seconds to answer a question that leads to no
+change. Even with every file worker free, a folder reservation would turn away
+an edit for that entire time. A check first establishes a change worth making,
+then reserves the folders and verifies that the evidence still applies. An
+edit that won the race takes precedence over the earlier observation.
+
+The boundary is acceptance. Discovery can be abandoned. Once Harmonist accepts
+a write, even its final checks and refresh belong to that operation. A download,
+for example, already owns its destination while completing the
+[post-download tagging](bandcamp.md) that goes with it.
+
 Unrelated albums can be written together under bounded capacity. A bulk pass
 owns its selection, not the whole library, and interactive work takes the next
 available slot before the pass starts another album. Pending work is bounded as

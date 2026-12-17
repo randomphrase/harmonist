@@ -193,6 +193,12 @@ Choose the evidence the next assertion actually needs:
 - **Races:** hold a request or response with routing, observe that it reached
   the barrier, perform the competing action, then release it. Exercise the
   relevant response orders explicitly. Do not guess when a request is in flight.
+- **Album reservations:** a free worker and an available album are separate
+  observations (#1223, #1226). Pause background discovery, let a competing
+  edit take the same folders, then check that its result survives. A completed
+  no-op can hide a brief reservation. Compare `jobs.writes.ended()` before and
+  after in an isolated test. For the positive control, hold a real write at
+  publication and verify that the folders stay reserved until it finishes.
 - **Timers and polling:** install Playwright's clock before navigation and
   advance it deliberately. Use `run_for` when intermediate callbacks matter;
   `fast_forward` can coalesce timers. Clock advancement does not complete HTTP
