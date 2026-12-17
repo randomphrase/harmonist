@@ -13170,6 +13170,33 @@ def test_a_stand_in_sends_the_page_for_the_releases_own_front_however_small(clie
     assert f'hx-get="/album/{aid}/artwork?check=1' in page
 
 
+@pytest.mark.parametrize("front", ["group", "absent", "different"])
+def test_checking_a_stand_in_that_stays_put_never_reserves_the_album(client, cfg, front):
+    """Even a short reservation can turn a concurrent Apply artwork away (#1223)."""
+    d, theirs = _borrowing_album(cfg)
+    aid = _id_for(cfg, d)
+    _apply_shown(client, aid, _pick(client, aid, client.get(f"/album/{aid}/artwork").text))
+    if front == "different":
+        _gains_its_own_front(_png(3))
+    elif front == "group":
+        from harmonist import cover_art
+
+        cover_art.cache_image(_BORROW_MBID, theirs, "image/png")
+        activity_store.store_cover_art(
+            _BORROW_MBID,
+            activity_store.CachedCoverArt(
+                fetched_at=datetime.now(UTC), image_url=_OWN_URL, source="release-group"
+            ),
+        )
+
+    writes = client.app.state.scan_runner.jobs.writes
+    before = writes.ended()
+    page = client.get(f"/album/{aid}/artwork", params={"check": "1"})
+
+    assert "borrowed from the release group" in page.text
+    assert writes.ended() == before
+
+
 def test_a_stand_in_that_turns_out_to_be_the_releases_own_is_cleared(client, cfg, monkeypatch):
     """The release's new front can be the very image that stood in for it —
     the group's front was its own all along. Then nothing was borrowed: the
@@ -13186,9 +13213,12 @@ def test_a_stand_in_that_turns_out_to_be_the_releases_own_is_cleared(client, cfg
     monkeypatch.setattr(cover_art, "check_front", lambda *a, **kw: pytest.fail("asked"))
     monkeypatch.setattr(cover_art, "fetch_listing", lambda *a, **kw: pytest.fail("listed"))
 
+    writes = client.app.state.scan_runner.jobs.writes
+    before = writes.ended()
     page = client.get(f"/album/{aid}/artwork", params={"check": "1"}).text
     client.get(f"/album/{aid}/artwork", params={"check": "1"})
 
+    assert writes.ended() == before + 1
     assert sc.read(d).borrowed_artwork == ()
     assert "borrowed from" not in page
     assert "Apply artwork" not in page

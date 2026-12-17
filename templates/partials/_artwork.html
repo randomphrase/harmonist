@@ -663,6 +663,8 @@
 </form>
 {% endif %}
 </div>
+{# A refused Apply leaves the reviewed plan and its controls in place (#1223). #}
+<div id="artwork-apply-error" role="alert" class="empty:hidden [&>div]:text-amber-800"></div>
 
 {# The full-size views, one per distinct image. A popover rather than a
    hand-rolled overlay: it brings its own dismiss, Escape handling and top-layer

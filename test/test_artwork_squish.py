@@ -489,14 +489,13 @@ def test_a_squished_stand_in_that_was_the_releases_own_front_settles(
         jobs = background.Jobs(workers=1)
         jobs.attach_loop()
         try:
-            await jobs.store.store_cover_art(
-                "rel",
-                activity_store.CachedCoverArt(
-                    fetched_at=datetime.now(UTC), image_url="https://example.test/front.jpg"
-                ),
+            caa = activity_store.CachedCoverArt(
+                fetched_at=datetime.now(UTC), image_url="https://example.test/front.jpg"
             )
-            assert await main._settle_own_front(album, "rel", jobs) is mapped
-            assert not await main._settle_own_front(album, "rel", jobs)
+            await jobs.store.store_cover_art("rel", caa)
+            archive = formats.EmbeddedArt.of(big, "image/jpeg")
+            assert await main._settle_own_front(album, "rel", jobs, caa, archive) is mapped
+            assert not await main._settle_own_front(album, "rel", jobs, caa, archive)
         finally:
             await jobs.close()
 

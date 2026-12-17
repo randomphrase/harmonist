@@ -8,6 +8,45 @@ pytestmark = pytest.mark.skipif(os.environ.get("RUN_E2E") != "1", reason="e2e di
 pw = pytest.importorskip("playwright.sync_api")
 
 
+def test_busy_album_keeps_the_artwork_choice_for_retry(
+    browser_factory, write_progress_server, htmx_ready, htmx_complete
+):
+    base, aid = write_progress_server, "demo-rel-otis-day"
+    page = browser_factory("webkit").new_page()
+    page.goto(f"{base}/album/{aid}")
+    with htmx_complete(page, "album-artwork"):
+        htmx_ready(page.locator("#album-artwork button.art-pick__use:visible")).click()
+    choice = page.locator('#album-artwork .art-apply input[name="use"]')
+    selected = choice.input_value()
+    assert selected
+    apply = page.get_by_role("button", name="Apply this album's artwork")
+
+    # A tag write from elsewhere owns the folders but leaves this choice valid.
+    headers = {"HX-Request": "true"}
+    assert page.request.post(f"{base}/test/write/arm/tags", headers=headers).ok
+    try:
+        other = page.request.post(
+            f"{base}/retag/{aid}", headers=headers, form={"include_artwork": "false"}
+        )
+        assert "album-write-accepted" in other.headers["hx-trigger"]
+        with htmx_complete(page, "album-artwork", "htmx:afterRequest"):
+            apply.click()
+        # The status bar can be showing the other write's progress.
+        pw.expect(page.locator("#album-artwork")).to_contain_text("already being written")
+        pw.expect(choice).to_have_value(selected)
+        pw.expect(apply).to_be_enabled()
+    finally:
+        assert page.request.post(f"{base}/test/write/arm/off", headers=headers).ok
+        assert page.request.post(f"{base}/test/write/continue", headers=headers).ok
+
+    page.wait_for_function(
+        "async () => !(await (await fetch(location.pathname + '/revision')).json()).writing"
+    )
+    with page.expect_navigation():
+        apply.click()
+    pw.expect(page.locator(".album-history")).to_contain_text("Updated artwork on 2 files")
+
+
 @pytest.mark.parametrize("kind", ["tags", "artwork"])
 def test_album_write_reports_tracks_and_locks_actions(browser_factory, write_progress_server, kind):
     base = write_progress_server

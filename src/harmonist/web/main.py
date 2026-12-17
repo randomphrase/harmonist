@@ -131,6 +131,7 @@ from harmonist.models import (
     AlbumState,
     ArtworkWatch,
     BandcampInfo,
+    BorrowedArtwork,
     FoundBy,
     IncludedPregap,
     MatchCandidate,
@@ -3712,8 +3713,33 @@ def _tagging(request: Request, album: Album) -> TaggingChoices:
     return library_titles.choices(cfg.tagging.choices(), excluding=album.folders)
 
 
-async def _settle_own_front(album: Album, mbid: str, jobs: background.Jobs) -> bool:
-    if background.stopping():
+def _remaining_stand_ins(sc: Sidecar, own: str) -> tuple[BorrowedArtwork, ...]:
+    # A stand-in squished to fit is recorded as the copy (#888).
+    originals = derived.originals()
+    return tuple(
+        b
+        for b in sc.borrowed_artwork
+        if not (b.release == sc.mb_release_id and originals.get(b.digest, b.digest) == own)
+    )
+
+
+async def _settle_own_front(
+    album: Album,
+    mbid: str,
+    jobs: background.Jobs,
+    caa: activity_store.CachedCoverArt | None,
+    archive: formats.EmbeddedArt | None,
+) -> bool:
+    # Even a no-op reservation excludes Apply through inventory refresh (#1223).
+    # The page's evidence can rule out a change. Recheck the archive and each
+    # folder's sidecar under the reservation before actually clearing anything.
+    sc = album.sidecar
+    if background.stopping() or sc is None or not sc.borrowed_artwork:
+        return False
+    if caa is None or not caa.has_art or caa.from_release_group or archive is None:
+        return False
+    kept = await jobs.io.run(partial(_remaining_stand_ins, sc, archive.digest))
+    if kept == sc.borrowed_artwork:
         return False
     try:
         reservation = await jobs.writes.reserve_async(album.folders, jobs.io, interactive=False)
@@ -3757,18 +3783,12 @@ def _settle_own_front_complete(album: Album, mbid: str) -> bool:
     if front is None:
         return False
     own = images.digest(front.data)
-    # A stand-in squished to fit is recorded as the copy (#888).
-    originals = derived.originals()
     settled = False
     for folder in album.folders or [album.path]:
         sc = sidecar_mod.read(folder)
         if sc is None or sc.mb_release_id != mbid:
             continue
-        kept = tuple(
-            b
-            for b in sc.borrowed_artwork
-            if not (b.release == mbid and originals.get(b.digest, b.digest) == own)
-        )
+        kept = _remaining_stand_ins(sc, own)
         if kept != sc.borrowed_artwork:
             sidecar_mod.write(folder, replace(sc, borrowed_artwork=kept))
             settled = True
@@ -5822,6 +5842,8 @@ async def _accept_album_write_async(
     album: Album,
     label: str,
     write: Callable[[], Awaitable[_AlbumOutcome]],
+    *,
+    refusal_target: str | None = None,
 ) -> Response:
     """Accept awaited validation and file work through the recorded outcome."""
     app = request.app
@@ -5871,7 +5893,7 @@ async def _accept_album_write_async(
     reason = await jobs.start_write_async(album.folders, complete)
     request.state.skip_rescan = True
     if reason is not None:
-        return _flash_response(
+        response = _flash_response(
             "Not started",
             reason,
             level=Level.WARNING,
@@ -5879,6 +5901,9 @@ async def _accept_album_write_async(
             album=album,
             record_activity=False,
         )
+        if refusal_target is not None:
+            response.headers["HX-Retarget"] = refusal_target
+        return response
     return _flash_response(
         label,
         tasks_changed=False,
@@ -11609,17 +11634,13 @@ def _register_routes(app: FastAPI) -> None:
                             )
                         )
                     await artwork_updates.observe_async(mbid, jobs)
-            if (
-                album.sidecar is not None
-                and album.sidecar.borrowed_artwork
-                and await _settle_own_front(album, mbid, jobs)
-            ):
-                album = await _refreshed_from_disk_async(
-                    request, await jobs.io.run(lambda: _find_album(request, album_id))
-                )
             reads = await _artwork_reads(request, mbid)
         caa = caa_cache.stored(mbid, reads=reads) if mbid else None
         archive = await jobs.io.run(partial(album_artwork_mod.archive_image, mbid, reads=reads))
+        if asking and mbid is not None and await _settle_own_front(album, mbid, jobs, caa, archive):
+            album = await _refreshed_from_disk_async(
+                request, await jobs.io.run(lambda: _find_album(request, album_id))
+            )
         choices = artwork.parse_choices(use)
         # What a press of Use names: the image the picker shows, by archive id,
         # or — as the section spelled it before #659 — the release's own front.
@@ -11940,7 +11961,9 @@ def _register_routes(app: FastAPI) -> None:
                 record=False,
             )
 
-        return await _accept_album_write_async(request, album, "Applying artwork", write)
+        return await _accept_album_write_async(
+            request, album, "Applying artwork", write, refusal_target="#artwork-apply-error"
+        )
 
     # No `/album/{id}/artwork/load-archive`. It fetched the archive's one front
     # cover when it lost on size, so it could be looked at (#448); since #659

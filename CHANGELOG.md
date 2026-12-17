@@ -37,6 +37,7 @@ versions follow [semantic versioning](https://semver.org).
 
 ### Fixed
 
+- **Apply artwork** no longer gets blocked by a check that leaves a borrowed cover unchanged, and keeps your choice for retry if the album is busy (#1223).
 - **Only the Inbox group whose selection is being applied says "Applying…"**; the others keep their button, which can't be pressed until it finishes (#1219).
 - **Re-reading MusicBrainz in a review waits for the review's last action**, where a quick click could undo Cancel and lose the artwork panel (#1215).
 - **Re-download** no longer skips the replacement when Bandcamp sync reaches the album immediately after archiving (#1212).
