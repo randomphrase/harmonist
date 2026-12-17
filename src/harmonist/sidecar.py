@@ -272,6 +272,8 @@ def _audit_sidecar_change(album_dir: Path, old: Sidecar | None, new: Sidecar) ->
     the user can't easily undo":
 
       * identity — MBID / Bandcamp item_id / store_url
+      * Bandcamp `candidate_item_ids` — an ambiguous purchase takes the album
+        out of Needs Linking even while its item_id remains unset.
       * `bandcamp_downloaded` — actual download provenance, which enables
         contribution checks independently of purchase linkage or file comments.
       * `origin_override` — the owner's decision about where the audio came from,
@@ -309,6 +311,7 @@ def _audit_sidecar_change(album_dir: Path, old: Sidecar | None, new: Sidecar) ->
     Rows carry the album's id AFTER the write; when the id itself changes (an MBID
     rewrite), the `mbid` field records both sides so the two ids can be linked."""
     new_item = new.bandcamp.item_id if new.bandcamp else None
+    new_candidates = new.bandcamp.candidate_item_ids if new.bandcamp else None
     album_id = _album_id_of(new)
     if old is None:
         audit.record(
@@ -321,9 +324,11 @@ def _audit_sidecar_change(album_dir: Path, old: Sidecar | None, new: Sidecar) ->
             bandcamp_downloaded=new.bandcamp_downloaded,
             origin_override=new.origin_override,
             **({"included_pregaps": str(new.included_pregaps)} if new.included_pregaps else {}),
+            **({"candidate_item_ids": str(new_candidates)} if new_candidates else {}),
         )
         return
     old_item = old.bandcamp.item_id if old.bandcamp else None
+    old_candidates = old.bandcamp.candidate_item_ids if old.bandcamp else None
     # str-valued (not object) so it splats cleanly into audit.record's typed
     # keyword-only params.
     changes: dict[str, str] = {}
@@ -331,6 +336,8 @@ def _audit_sidecar_change(album_dir: Path, old: Sidecar | None, new: Sidecar) ->
         changes["mbid"] = f"{old.mb_release_id}->{new.mb_release_id}"
     if old_item != new_item:
         changes["item_id"] = f"{old_item}->{new_item}"
+    if old_candidates != new_candidates:
+        changes["candidate_item_ids"] = f"{old_candidates}->{new_candidates}"
     if old.store_url != new.store_url:
         changes["store_url"] = f"{old.store_url}->{new.store_url}"
     if old.bandcamp_downloaded != new.bandcamp_downloaded:

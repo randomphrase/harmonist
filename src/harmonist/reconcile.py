@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
@@ -50,17 +50,39 @@ from .models import Album, FoundBy, Sidecar, is_bandcamp_url
 log = logging.getLogger(__name__)
 
 
+@dataclass(frozen=True)
+class Reconciliation:
+    """A proposed sidecar and the local inputs it was derived from."""
+
+    album_dir: Path
+    stamp: tuple[tuple[Path, int, int, int], ...]
+    result: Sidecar
+
+    def apply(self) -> Sidecar | None:
+        """Recheck under the folder reservation, including edits made during discovery."""
+        if album_writes.snapshot([self.album_dir]) != self.stamp:
+            return None
+        sidecar_mod.write(self.album_dir, self.result)
+        return self.result
+
+
 async def reconcile_album_async(album_dir: Path, jobs: background.Jobs) -> Sidecar | None:
-    """Reconcile inside an admitted reservation, awaiting discovery on the loop.
+    """Complete an explicit Reconcile already accepted by the album page."""
+    plan = await prepare_album_async(album_dir, jobs)
+    return await jobs.write_io.run(plan.apply) if plan is not None else None
+
+
+async def prepare_album_async(album_dir: Path, jobs: background.Jobs) -> Reconciliation | None:
+    """Discover a change before the background pass takes write capacity (#1226).
 
     Existing sidecars change only when a consistent file MBID differs from the
     recorded release: an external re-tag wins, while a surrendered release is
     never re-promoted. New sidecars come from tagged releases, embedded purchase
     URLs, or barcode evidence; audio files are never changed here.
 
-    The final local snapshot check also catches edits by Picard while a lookup
-    was waiting. No provider call is made by the bounded sidecar writer.
+    An explicit Reconcile is already admitted and uses its dedicated file pool.
     """
+    io = jobs.write_io if album_writes.executing() else jobs.io
 
     def inspect() -> tuple[
         tuple[tuple[Path, int, int, int], ...], Sidecar | None, list[Path], str | None, str | None
@@ -71,7 +93,7 @@ async def reconcile_album_async(album_dir: Path, jobs: background.Jobs) -> Sidec
         mbid = _consistent_file_mbid(files) if existing else _read_album_id_and_comment(files)[0]
         return stamp, existing, files, mbid, url_recovery.recover_store_url(album_dir)
 
-    stamp, existing, files, mbid, url = await jobs.write_io.run(inspect)
+    stamp, existing, files, mbid, url = await io.run(inspect)
     if not files:
         return None
     now = datetime.now(UTC)
@@ -96,12 +118,12 @@ async def reconcile_album_async(album_dir: Path, jobs: background.Jobs) -> Sidec
     elif url:
         result = Sidecar(store_url=url, added_at=now)
     else:
-        fields = await jobs.write_io.run(lambda: [formats.read_scan_fields(f) for f in files])
+        fields = await io.run(lambda: [formats.read_scan_fields(f) for f in files])
         evidence = barcodes.evidence(fields)
         if evidence is None:
             return None
         results, total = await mb_search.search_barcode_async(evidence)
-        album = await jobs.write_io.run(
+        album = await io.run(
             partial(scanner.build_album, album_dir, files, scanner.AlbumIO(None, fields, None))
         )
         release = await mb_search.barcode_suggestion_async(
@@ -114,18 +136,12 @@ async def reconcile_album_async(album_dir: Path, jobs: background.Jobs) -> Sidec
         )
         result = Sidecar(added_at=now)
         if release is not None:
-            candidate = await jobs.write_io.run(partial(match.assess_match, album_dir, release))
+            candidate = await io.run(partial(match.assess_match, album_dir, release))
             result = replace(
                 result, mb_match_candidate=replace(candidate, found_by=FoundBy.BARCODE)
             )
 
-    def write() -> Sidecar | None:
-        if album_writes.snapshot([album_dir]) != stamp:
-            return None
-        sidecar_mod.write(album_dir, result)
-        return result
-
-    return await jobs.write_io.run(write)
+    return Reconciliation(album_dir, stamp, result)
 
 
 def _consistent_file_mbid(files: list[Path]) -> str | None:

@@ -238,6 +238,9 @@ def _bare_syncer(max_downloads: int = 5) -> HarmonistSyncer:
     s._prepared_urls = None
     s.bandcamp = MagicMock()
     s.ignores = MagicMock()
+    s.ignores.is_ignored.return_value = False
+    s.show_id_file_warning = False
+    s.skip_hidden = False
     s.local_media = MagicMock()
     s.local_media.is_path_used_by_other_item.return_value = False
     return s
@@ -876,7 +879,8 @@ def test_an_item_without_an_is_preorder_key_is_not_treated_as_unfinished(tmp_pat
     assert seen == [30]  # nothing unfinished → the checkpoint advances normally
 
 
-def test_sync_item_skips_relink_for_already_linked_album(tmp_path, monkeypatch):
+@pytest.mark.parametrize("ignored", [True, False])
+def test_sync_item_skips_relink_for_already_linked_album(tmp_path, monkeypatch, ignored):
     """The on-disk short-circuit runs every sync (a link-only full re-page pages
     the WHOLE collection), but an album already linked must NOT be re-written —
     else every sidecar's mtime bumps (slow rescan) and the feed is spammed."""
@@ -893,7 +897,7 @@ def test_sync_item_skips_relink_for_already_linked_album(tmp_path, monkeypatch):
     s = _bare_syncer()
     s.local_media = MagicMock()
     s.local_media.media_dir = str(tmp_path)
-    s.ignores.is_ignored = lambda item: True
+    s.ignores.is_ignored = lambda item: ignored
 
     wrote: list[int] = []
 
@@ -904,8 +908,32 @@ def test_sync_item_skips_relink_for_already_linked_album(tmp_path, monkeypatch):
     monkeypatch.setattr("harmonist.bandcamp_hook.write_sidecar_for_item", fake_write)
     # Purchase URL matches the album's store_url → short-circuit finds it.
     item = _StubItem(item_id=555, url_hints={"subdomain": "x", "slug": "a"})
+    before = s._write_owner.ended()
     assert s.sync_item(item) is False
     assert wrote == []  # already linked → no rewrite (no mtime bump, no spam)
+    assert s.ignores.add.call_count == (0 if ignored else 1)
+    assert s._write_owner.ended() == before
+
+
+def test_link_rechecks_the_sidecar_after_admission(tmp_path, monkeypatch):
+    album = tmp_path / "Album"
+    album.mkdir()
+    sc.write(album, Sidecar(store_url=_WUS_URL, mb_release_id="old"))
+    syncer = _bare_syncer()
+    syncer.ignores.is_ignored = lambda item: False
+    owner = syncer._write_owner
+    reserve = owner.reserve
+
+    def competing_edit(*args, **kwargs):
+        sc.write(album, Sidecar(mb_release_id="new"))
+        return reserve(*args, **kwargs)
+
+    monkeypatch.setattr(owner, "reserve", competing_edit)
+    assert not syncer.sync_item(_wus_item(123))
+    assert sc.read(album).mb_release_id == "new"
+    assert sc.read(album).bandcamp is None
+    assert syncer._unfinished == {123}
+    syncer.ignores.add.assert_not_called()
 
 
 def test_sync_item_writes_sidecar_on_successful_download(monkeypatch, tmp_path):
@@ -1558,6 +1586,31 @@ def test_backfill_marks_ambiguous_when_title_cannot_separate(
     assert len(outcomes) == (1 if linked_after_survey else 2)
     assert all(action and writing for _, action, writing in outcomes)
     assert [(folder, action) for folder, action, _ in outcomes] == writes
+    if not linked_after_survey:
+        before = s._write_owner.ended()
+        s._backfill_ignored_purchases(survey_album_links(tmp_path))
+        assert s._write_owner.ended() == before
+        assert len(writes) == len(outcomes) == 2
+
+
+def test_ambiguous_backfill_cannot_annotate_a_different_release(tmp_path, monkeypatch):
+    album = tmp_path / "Album"
+    album.mkdir()
+    sc.write(album, Sidecar(store_url=_WUS_URL, mb_release_id="old"))
+    syncer = _bare_syncer()
+    syncer.bandcamp.purchases = [_wus_item(111), _wus_item(222)]
+    syncer.ignores.is_ignored = lambda item: True
+    syncer.local_media.media_dir = str(tmp_path)
+    reserve = syncer._write_owner.reserve
+
+    def competing_edit(*args, **kwargs):
+        sc.write(album, Sidecar(mb_release_id="new"))
+        return reserve(*args, **kwargs)
+
+    monkeypatch.setattr(syncer._write_owner, "reserve", competing_edit)
+    syncer._backfill_ignored_purchases(survey_album_links(tmp_path))
+    assert sc.read(album).mb_release_id == "new"
+    assert sc.read(album).bandcamp is None
 
 
 def test_backfill_cross_slug_title_fallback_links_longform(tmp_path, caplog):

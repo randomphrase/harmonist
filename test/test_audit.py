@@ -44,6 +44,22 @@ def test_sidecar_write_audits_create_and_identity_change(tmp_path, caplog):
     assert any(m.startswith("sidecar.update") and "item_id=None->555" in m for m in msgs)
 
 
+def test_ambiguous_purchase_changes_are_audited_once(tmp_path, caplog):
+    sc.write(tmp_path, _sc(mb_release_id="rel"))
+    candidates = BandcampInfo(candidate_item_ids=[111, 222])
+    with caplog.at_level(logging.INFO, logger="harmonist.audit"):
+        sc.write(tmp_path, _sc(mb_release_id="rel", bandcamp=candidates))
+        sc.write(tmp_path, _sc(mb_release_id="rel", bandcamp=candidates))
+        sc.write(tmp_path, _sc(mb_release_id="rel", bandcamp=BandcampInfo(item_id=111)))
+    updates = [
+        r.getMessage() for r in caplog.records if r.getMessage().startswith("sidecar.update")
+    ]
+    assert len(updates) == 2
+    assert 'candidate_item_ids="None->[111, 222]"' in updates[0]
+    assert 'candidate_item_ids="[111, 222]->None"' in updates[1]
+    assert "item_id=None->111" in updates[1]
+
+
 def test_move_file_is_audited(tmp_path, caplog):
     """Importing bandcamp_hook wraps bandcampsync's move_file so every extract
     move is recorded — and still actually moves the file."""

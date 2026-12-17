@@ -245,31 +245,24 @@ def write_sidecar_for_item(
     return True
 
 
-@album_writes.protect("album_dir")
-def write_ambiguous_candidates(album_dir: Path, item_ids: list[int]) -> bool:
-    """Record the set of purchase ids this album *could* be — when several
+def _ambiguous_update(existing: Sidecar, item_ids: list[int]) -> Sidecar | None:
+    """Propose the set of purchase ids this album *could* be — when several
     editions share one store URL and a title tiebreak couldn't separate them.
 
     Leaves `item_id` unset (we don't know which) but stores the candidates, so
     the scanner treats the album as resolved-enough (out of NEEDS_SYNC) rather
     than nagging forever. Only annotates an existing (reconciled) sidecar.
     """
-    existing = sidecar_mod.read(album_dir)
-    if existing is None:
-        return False
     bc = existing.bandcamp
     if bc is not None and bc.item_id is not None:
-        return False  # A completed link supersedes the backfill's earlier survey.
+        return None  # A completed link supersedes the backfill's earlier survey.
     merged_bc = BandcampInfo(
         item_id=None,
         band_id=bc.band_id if bc else None,
         is_private=bc.is_private if bc else False,
         candidate_item_ids=sorted({int(i) for i in item_ids}),
     )
-    # `replace`, not a fresh `Sidecar(...)` — see the note in `write_sidecar` (#263).
-    merged = replace(existing, bandcamp=merged_bc)
-    sidecar_mod.write(album_dir, merged)
-    return True
+    return replace(existing, bandcamp=merged_bc) if bc != merged_bc else None
 
 
 def _norm_title(s: str) -> str:
@@ -352,6 +345,8 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
     ``dir_path`` is foolproofed (str or Path → Path) because bandcampsync's
     ``LocalMedia`` uses Path-only operations (`.iterdir()`, `/`).
     """
+
+    show_id_file_warning: bool  # initialised by bandcampsync
 
     def __init__(
         self,
@@ -756,24 +751,31 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
         ambiguous = 0
         for album_dir in unpaired:
             try:
+                existing = sidecar_mod.read(album_dir)
+                if existing is None:
+                    continue
+                updated = _ambiguous_update(existing, cand_ids)
+                if updated is None:
+                    continue  # The same candidates may recur on every full sync.
                 reservation = album_writes.current().reserve([album_dir], interactive=False)
+                with reservation.executing(), activity_store.action():
+                    if sidecar_mod.read(album_dir) != existing:
+                        continue  # The candidates belonged to the previous release.
+                    sidecar_mod.write(album_dir, updated)
+                    ambiguous += 1
+                    log.warning(
+                        "Ambiguous Bandcamp link for %r: could be item_id %s — "
+                        "%d releases share this store URL and the title didn't "
+                        "single one out. Stored all candidates; left out of Needs Linking.",
+                        album_dir.name,
+                        cand_desc,
+                        len(cand_ids),
+                    )
             except album_writes.Busy:
                 continue  # The next backfill can reconsider this album.
-            with reservation.executing(), activity_store.action():
-                try:
-                    if write_ambiguous_candidates(album_dir, cand_ids):
-                        ambiguous += 1
-                        log.warning(
-                            "Ambiguous Bandcamp link for %r: could be item_id %s — "
-                            "%d releases share this store URL and the title didn't "
-                            "single one out. Stored all candidates; left out of Needs Linking.",
-                            album_dir.name,
-                            cand_desc,
-                            len(cand_ids),
-                        )
-                except Exception:
-                    # Per-album boundary: report the failure and continue the pass.
-                    log.exception("could not mark %s ambiguous", album_dir.name)
+            except Exception:
+                # Per-album boundary: report the failure and continue the pass.
+                log.exception("could not mark %s ambiguous", album_dir.name)
         return (linked, ambiguous, [])
 
     def _build_adopt_index(
@@ -1014,59 +1016,48 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
 
         return self._sync_new(item, encoding, url, this_release, lookalikes)
 
-    @album_writes.protect("existing_dir", interactive=False)
     def _sync_existing(self, existing_dir: Path, item: Any, *, by_slug: bool) -> bool:
-        with activity_store.action():
-            # This runs EVERY sync for every on-disk album whose purchase is
-            # re-paged (a link-only full sync pages the WHOLE collection). Only
-            # actually LINK — write the sidecar AND log the transition — when
-            # the album isn't already linked. Otherwise we'd rewrite every
-            # sidecar each sync (bumping mtimes → the next scan re-reads every
-            # album's tags, the slow "finishing up") and spam the feed with
-            # "Needs Linking → Library" for albums long since in the Library.
-            #
-            # An unreadable sidecar must NOT read as "not linked yet". That
-            # sends us down the write path above — rewriting a sidecar we
-            # can't even read, over an album that may well be linked already,
-            # for exactly the churn this guard exists to prevent (#104). Treat
-            # it as "leave it alone", loudly: not overwriting what we can't
-            # read is also the non-destructive answer.
-            unreadable = False
-            existing = None
-            try:
-                existing = sidecar_mod.read(existing_dir)
-            except OSError, sidecar_mod.InvalidSidecarError:
-                unreadable = True
-                log.exception(
-                    "could not read the sidecar at %s while linking Bandcamp "
-                    "purchase %s — leaving it untouched",
-                    existing_dir,
-                    getattr(item, "item_id", "?"),
-                )
-            already_linked = bool(
-                existing and existing.bandcamp and existing.bandcamp.item_id is not None
+        # A full sync revisits already-linked purchases. Reserving a folder
+        # just to discover that fact excludes Apply through publication (#1226).
+        try:
+            existing = sidecar_mod.read(existing_dir)
+            if existing is None:
+                raise _CrossListingChangedError("the indexed sidecar has disappeared")
+            if existing.bandcamp is None or existing.bandcamp.item_id is None:
+                self._link_existing(existing_dir, item, by_slug=by_slug, expected=existing)
+        except OSError, sidecar_mod.InvalidSidecarError:
+            # An unreadable sidecar is never evidence of a missing link (#104).
+            log.exception(
+                "could not read the sidecar at %s while linking Bandcamp "
+                "purchase %s — leaving it untouched",
+                existing_dir,
+                getattr(item, "item_id", "?"),
             )
-            if not already_linked and not unreadable:
-                try:
-                    write_sidecar_for_item(item, existing_dir, prefer_item_url=by_slug)
+        # The ignore file belongs to the sync. Its append has no deduplication.
+        if not self.ignores.is_ignored(item):
+            self.ignores.add(item)
+        return False  # didn't download (already on disk)
+
+    @album_writes.protect("existing_dir", interactive=False)
+    def _link_existing(
+        self, existing_dir: Path, item: Any, *, by_slug: bool, expected: Sidecar
+    ) -> None:
+        if sidecar_mod.read(existing_dir) != expected:
+            raise _CrossListingChangedError("the album changed before linking")
+        with activity_store.action():
+            try:
+                if write_sidecar_for_item(item, existing_dir, prefer_item_url=by_slug):
                     activity.record(
                         f"{getattr(item, 'band_name', '?')} — "
                         f"{getattr(item, 'item_title', '?')}: Needs Linking → Library "
                         f"(linked to Bandcamp purchase {getattr(item, 'item_id', '?')}"
                         f"{' by slug' if by_slug else ''})"
                     )
-                except Exception as e:
-                    log.warning(
-                        "could not fill in pre-existing sidecar for %s: %s",
-                        getattr(item, "item_id", "?"),
-                        e,
-                    )
-            # Keep the purchase in ignores.txt regardless (cheap, idempotent —
-            # bandcampsync's Ignores.add appends with no dedup, so guard it) so
-            # bandcampsync never re-downloads it.
-            if not self.ignores.is_ignored(item):
-                self.ignores.add(item)
-            return False  # didn't download (already on disk)
+            except Exception:
+                log.exception(
+                    "could not fill in pre-existing sidecar for %s",
+                    getattr(item, "item_id", "?"),
+                )
 
     def _sync_new(
         self,
@@ -1153,32 +1144,32 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
             )
             return False
 
+        # Preserve the downloader's skip decisions without reserving a folder
+        # for a purchase that cannot download (#1226).
+        if getattr(item, "hidden", False) and self.skip_hidden:
+            return False
+        ignored = self.ignores.is_ignored(item)
+        preorder = _is_preorder(item)
+        eligible = not ignored and not preorder
+        if eligible and item_id_int in self.local_media.media:
+            return False
+
         # Check before even the cap's upstream is_locally_downloaded call: it
         # treats a DIFFERENT purchase's marker as already downloaded (#703).
         # Neither an explicit Download nor an upstream duplicate-name suffix
         # authorises writing into an occupied destination.
         local_path = self.local_media.get_path_for_purchase(item)
-        if (
-            not self.ignores.is_ignored(item)
-            and not _is_preorder(item)
-            and not getattr(item, "hidden", False)
-            and item_id_int not in self.local_media.media
-            and not self._can_download_to(item, local_path, encoding)
-        ):
+        if eligible and not self._can_download_to(item, local_path, encoding):
             return False
 
         # Per-sync download limit: once we've downloaded the cap this run, defer
         # the rest to the next sync (don't mark them ignored, so they retry).
-        # Only a genuinely-new item counts as "deferred" — ignored / preorder /
-        # hidden / already-local items wouldn't download anyway, so let super()
-        # skip them normally and don't inflate the "remaining" tally. An explicitly
-        # approved (user clicked Download) item bypasses the cap.
+        # Only a genuinely new item counts as deferred. An explicitly approved
+        # (user clicked Download) item bypasses the cap.
         if (
-            not approved
+            eligible
+            and not approved
             and self.new_items >= self._max_downloads_per_sync
-            and not self.ignores.is_ignored(item)
-            and not _is_preorder(item)
-            and not getattr(item, "hidden", False)
             and not self.local_media.is_locally_downloaded(item, local_path)
         ):
             self.skipped_for_limit += 1
@@ -1195,6 +1186,18 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
                 folder_suffix=f" [{item.item_id}]",
             )
             destinations.append(self.local_media.get_path_for_purchase(separate))
+
+        # Both checks need the path bandcampsync would have used.
+        if ignored:
+            if not self.show_id_file_warning and self.local_media.is_locally_downloaded(
+                item, destinations[-1]
+            ):
+                self.show_id_file_warning = True
+            return False
+        if preorder:
+            self._note_preorder_deferral(item, destinations[-1])
+            return False
+
         try:
             return album_writes.run(
                 destinations,
@@ -1223,7 +1226,6 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
         if (
             not self.ignores.is_ignored(item)
             and not _is_preorder(item)
-            and not getattr(item, "hidden", False)
             and _item_id(item) not in self.local_media.media
             and not all(self._can_download_to(item, path, encoding) for path in destinations)
         ):

@@ -161,9 +161,13 @@ def test_unreadable_destination_is_blocked_and_reported(downloads, monkeypatch):
 
 
 @pytest.mark.parametrize("ownership", ["marker", "sidecar", "both"])
-def test_exact_purchase_is_skipped_without_rewriting(downloads, ownership):
+@pytest.mark.parametrize("hidden", [True, False])
+def test_exact_purchase_is_skipped_without_rewriting(downloads, ownership, hidden):
     syncer, network = downloads
     purchase = _purchase()
+    # A hidden purchase is still eligible when the downloader includes hidden items.
+    purchase._data["hidden"] = hidden
+    syncer.skip_hidden = False
     destination = syncer.local_media.get_path_for_purchase(purchase)
     destination.mkdir(parents=True)
     (destination / "01 Track.m4a").write_bytes(b"already downloaded")
@@ -172,14 +176,40 @@ def test_exact_purchase_is_skipped_without_rewriting(downloads, ownership):
     if ownership in {"sidecar", "both"}:
         sidecar.write(destination, Sidecar(bandcamp=BandcampInfo(item_id=202)))
     before = _snapshot(destination)
+    ended = syncer._write_owner.ended()
 
     assert syncer.sync_item(purchase) is False
     assert syncer.sync_item(purchase) is False
 
     network.assert_not_called()
     assert _snapshot(destination) == before
+    assert syncer._write_owner.ended() == ended
     assert syncer._unfinished == set()
     assert syncer._pending_this_run == []
+
+
+@pytest.mark.parametrize("reason", ["local", "hidden", "ignored", "preorder"])
+def test_skipped_purchase_never_reserves_a_download_folder(downloads, reason):
+    syncer, network = downloads
+    purchase = _purchase()
+    destination = syncer.local_media.get_path_for_purchase(purchase)
+    if reason == "hidden":
+        purchase._data["hidden"] = True
+        syncer.skip_hidden = True
+    if reason == "preorder":
+        purchase._data["is_preorder"] = True
+    if reason in {"local", "ignored"}:
+        syncer.local_media.media[purchase.item_id] = destination
+    if reason == "ignored":
+        syncer.ignores.ids.add(purchase.item_id)
+
+    before = syncer._write_owner.ended()
+    assert not syncer.sync_item(purchase)
+
+    network.assert_not_called()
+    assert syncer._unfinished == ({purchase.item_id} if reason == "preorder" else set())
+    assert syncer.show_id_file_warning == (reason == "ignored")
+    assert syncer._write_owner.ended() == before
 
 
 @pytest.mark.parametrize("empty_folder", [False, True])

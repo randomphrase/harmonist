@@ -397,9 +397,12 @@ def test_pass_that_wrote_nothing_does_not_rescan(client, tmp_path, monkeypatch):
     is already right — rescanning walks and stats the whole library for nothing."""
     d = _make_album(tmp_path / "music", "Untagged")
     scans = _count_scans(client, monkeypatch)
+    writes = client.app.state.scan_runner.jobs.writes
+    before = writes.ended()
     _run_pass(client)
     assert not sc.has_sidecar(d)  # the pass really did write nothing...
     assert scans == []  # ...so the snapshot was left alone
+    assert writes.ended() == before  # no folder reservation or targeted refresh either
 
 
 def test_pass_that_wrote_a_sidecar_rescans(client, tmp_path, monkeypatch):

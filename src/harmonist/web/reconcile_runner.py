@@ -4,9 +4,8 @@ Mirror of `SyncRunner`'s shape: single-flight, application-owned, status pollabl
 When the scanner sees Orphan albums, `/tasks` kicks this runner (subject to a
 small debounce so back-to-back polls don't spawn redundant work).
 
-The async pass admits one album at a time, awaits MusicBrainz and storage,
-and dispatches filesystem work to bounded workers. The shared MusicBrainz
-client owns request pacing; the pass does not add per-album sleeps.
+The async pass discovers changes one album at a time and reserves the folders
+only for a proposed change. The shared MusicBrainz client owns request pacing.
 """
 
 from __future__ import annotations
@@ -217,7 +216,7 @@ async def reconcile_pending_orphans_async(
     exempt_paths: set[Path] | None = None,
     albums: list[Album] | None = None,
 ) -> dict[str, int]:
-    """Own one complete album at a time, with no worker parked on MusicBrainz.
+    """Keep provider discovery cancellable until there is a write to own.
 
     A scan snapshot bounds maintenance to missing whole media whose video status
     is unknown, and file writes newer than the last tagging. Successful answers
@@ -228,7 +227,7 @@ async def reconcile_pending_orphans_async(
     from harmonist import mb_lookup, reconcile, scanner
     from harmonist.models import AlbumState
 
-    exempt = exempt_paths or set()
+    exempt = exempt_paths if exempt_paths is not None else set()
     if albums is None:
         await activity.record_async(jobs.store.events, "Reconcile: scanning the library…")
         albums = await jobs.io.run(partial(scanner.scan, music_dir))
@@ -265,7 +264,7 @@ async def reconcile_pending_orphans_async(
             continue
         video = reconcile.needs_video_media(album)
         external = reconcile.looks_externally_retagged(album)
-        if not video and not external:
+        if not (video or external) or jobs.writes.writing(album.folders):
             continue
         written = album.files_written_at
         if (
@@ -276,23 +275,18 @@ async def reconcile_pending_orphans_async(
             external = False
         if not video and not external:
             continue
-        try:
-            reservation = await jobs.writes.reserve_async(album.folders, jobs.io)
-        except album_writes.Busy:
-            continue
 
         async def maintain(
+            positions: tuple[int, ...] | None,
             album: Album = album,
-            video: bool = video,
             external: bool = external,
             written: datetime | None = written,
         ) -> None:
             with activity_store.action():
                 current = await jobs.write_io.run(partial(sidecar.read, album.path))
-                if current != album.sidecar:
+                if current != album.sidecar or album.path in exempt:
                     return
-                if video and current is not None and current.mb_release_id:
-                    positions = await mb_lookup.fetch_video_media_async(current.mb_release_id)
+                if positions is not None:
                     recorded = await jobs.write_io.run(
                         partial(
                             reconcile.record_video_media,
@@ -326,7 +320,24 @@ async def reconcile_pending_orphans_async(
                         )
 
         try:
-            await reservation.run_complete_async(maintain, jobs.write_io)
+            positions = None
+            if video:
+                # A previous pass may already have recorded this answer. Check
+                # before spending a request, then again under the reservation.
+                current = await jobs.io.run(partial(sidecar.read, album.path))
+                if current != album.sidecar or current is None or not current.mb_release_id:
+                    continue
+                positions = await jobs.read(
+                    partial(mb_lookup.fetch_video_media_async, current.mb_release_id)
+                )
+            if album.path in exempt:
+                continue
+            reservation = await jobs.writes.reserve_async(album.folders, jobs.io)
+            await reservation.run_complete_async(partial(maintain, positions), jobs.write_io)
+        except album_writes.Busy:
+            continue
+        except background.Stopped:
+            raise
         except Exception as error:
             await activity.log_async(
                 jobs.store.events,
@@ -340,16 +351,14 @@ async def reconcile_pending_orphans_async(
             jobs.store.events, f"Reconcile started — {len(pending)} album(s) to check"
         )
     for album in background.items(pending):
-        try:
-            reservation = await jobs.writes.reserve_async(album.folders, jobs.io)
-        except album_writes.Busy:
+        if album.path in exempt or jobs.writes.writing(album.folders):
             continue
         if status_updater:
             status_updater(current_item=f"{album.artist} / {album.title}")
 
-        async def adopt(album: Album = album) -> None:
+        async def adopt(plan: reconcile.Reconciliation, album: Album = album) -> None:
             with activity_store.action():
-                sc = await reconcile.reconcile_album_async(album.path, jobs)
+                sc = None if album.path in exempt else await jobs.write_io.run(plan.apply)
                 if sc is None:
                     stats["skipped"] += 1
                     return
@@ -390,7 +399,16 @@ async def reconcile_pending_orphans_async(
                 )
 
         try:
-            await reservation.run_complete_async(adopt, jobs.write_io)
+            plan = await jobs.read(partial(reconcile.prepare_album_async, album.path, jobs))
+            if plan is None or album.path in exempt:
+                stats["skipped"] += 1
+            else:
+                reservation = await jobs.writes.reserve_async(album.folders, jobs.io)
+                await reservation.run_complete_async(partial(adopt, plan), jobs.write_io)
+        except album_writes.Busy:
+            continue
+        except background.Stopped:
+            raise
         except Exception as error:
             stats["errors"] += 1
             await activity.log_async(

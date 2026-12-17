@@ -3,6 +3,7 @@
 import asyncio
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -68,11 +69,14 @@ def test_reconcile_cancellation_finishes_accepted_album_and_no_next(tmp_path, mo
 
         async def urls(mbid, store, **kwargs):
             calls.append(mbid)
-            entered.set()
-            await finish.wait()
             return ["https://artist.bandcamp.com/album/first"]
 
+        async def publish(folders):
+            entered.set()
+            await finish.wait()
+
         monkeypatch.setattr(mb_cache, "fetch_release_urls_async", urls)
+        jobs.writes.on_completed_async = publish
         try:
             with background.using(jobs), album_writes.using(jobs.writes):
                 task = asyncio.create_task(
@@ -91,6 +95,122 @@ def test_reconcile_cancellation_finishes_accepted_album_and_no_next(tmp_path, mo
             assert not jobs.writes.any_writing()
         finally:
             finish.set()
+            await jobs.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("outcome", ["cancel", "changed", "forget", "apply"])
+def test_reconcile_lookup_leaves_folders_available_until_a_write(tmp_path, monkeypatch, outcome):
+    from test.test_reconcile_runner import _make_album
+
+    path = _make_album(tmp_path, "Album", mbid="one", comment="https://artist.bandcamp.com")
+    albums = scanner.scan(tmp_path)
+    exempt: set[Path] = set()
+    url = "https://artist.bandcamp.com/album/first"
+
+    async def run():
+        jobs = background.Jobs(workers=1)
+        jobs.attach_loop()
+        entered, finish = asyncio.Event(), asyncio.Event()
+        calls = []
+
+        async def urls(mbid, store, **kwargs):
+            calls.append(mbid)
+            entered.set()
+            await finish.wait()
+            return [url]
+
+        monkeypatch.setattr(mb_cache, "fetch_release_urls_async", urls)
+        with background.using(jobs), album_writes.using(jobs.writes):
+            task = asyncio.create_task(
+                reconcile_pending_orphans_async(tmp_path, jobs, albums=albums, exempt_paths=exempt)
+            )
+            try:
+                await asyncio.wait_for(entered.wait(), 5)
+                assert not jobs.writes.writing([path])
+                if outcome == "cancel":
+                    task.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await asyncio.wait_for(task, 5)
+                    assert not sidecar.has_sidecar(path)
+                    assert jobs.writes.ended() == 0
+                    return
+                if outcome == "changed":
+                    from harmonist.models import Sidecar
+
+                    other = await jobs.writes.reserve_async([path], jobs.io, interactive=True)
+                    await other.run_async(
+                        lambda: sidecar.write(path, Sidecar(mb_release_id="other")), jobs.write_io
+                    )
+                if outcome == "forget":
+                    exempt.add(path)
+                finish.set()
+                result = await asyncio.wait_for(task, 5)
+                assert calls == ["one"]
+                assert result["errors"] == 0
+                assert result["reconciled_bandcamp"] == (outcome == "apply")
+                if outcome == "apply":
+                    assert sidecar.read(path).store_url == url
+                    assert jobs.writes.ended() == 1
+                elif outcome == "changed":
+                    assert sidecar.read(path).mb_release_id == "other"
+                else:
+                    assert not sidecar.has_sidecar(path)
+                    assert jobs.writes.ended() == 0
+            finally:
+                finish.set()
+                await asyncio.gather(task, return_exceptions=True)
+                await jobs.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("outcome", ["answer", "failed", "changed"])
+def test_video_lookup_leaves_album_available_and_rechecks_release(
+    tmp_path, monkeypatch, outcome, caplog
+):
+    from test.test_video_media import _album
+
+    path = _album(tmp_path, tracks=2, disc=1, disc_total=2)
+    original = sidecar.read(path)
+    assert original is not None
+    sidecar.write(path, replace(original, tagged_at=datetime.now(UTC)))
+    albums = scanner.scan(tmp_path)
+    calls = []
+
+    async def run():
+        jobs = background.Jobs(workers=1)
+        jobs.attach_loop()
+
+        async def video(mbid):
+            calls.append((mbid, jobs.writes.writing([path])))
+            if outcome == "failed":
+                raise mb_lookup.MBError("unavailable")
+            if outcome == "changed":
+                other = await jobs.writes.reserve_async([path], jobs.io, interactive=True)
+                await other.run_async(
+                    lambda: sidecar.write(path, replace(original, mb_release_id="other")),
+                    jobs.write_io,
+                )
+            return (2,)
+
+        monkeypatch.setattr(mb_lookup, "fetch_video_media_async", video)
+        try:
+            with background.using(jobs), album_writes.using(jobs.writes):
+                result = await reconcile_pending_orphans_async(tmp_path, jobs, albums=albums)
+                if outcome == "answer":
+                    # Even a second pass with the old scan can see that the answer is in.
+                    await reconcile_pending_orphans_async(tmp_path, jobs, albums=albums)
+            assert calls == [(albums[0].sidecar.mb_release_id, False)]
+            assert ("Reconcile maintenance failed" in caplog.text) == (outcome == "failed")
+            assert result["video_checked"] == (outcome == "answer")
+            assert sidecar.read(path).video_media == ((2,) if outcome == "answer" else None)
+            if outcome == "changed":
+                assert sidecar.read(path).mb_release_id == "other"
+            else:
+                assert jobs.writes.ended() == (outcome == "answer")
+        finally:
             await jobs.close()
 
     asyncio.run(run())
