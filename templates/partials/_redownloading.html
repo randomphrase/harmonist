@@ -17,29 +17,19 @@
    library can see again, so nothing has to remember to remove a card.
 
    Also what the album's own page is while the album is off disk (#1003), with
-   `on_album_page` set: one album, already where it will reappear, so the count
-   and the sentence about the Library have nothing to say there. #}
+   `on_album_page` set: one album, already where it will reappear, so the count,
+   the page and the sentence about the Library have nothing to say there. #}
+{% from 'partials/_inbox_fold.html' import inbox_fold %}
 <section id="redownload-section" class="space-y-3 mb-6">
     {% if redownloading %}
-    <div class="rounded-md border-l-4 border-mb-purple bg-mb-purple/10 px-3 py-2">
-        <h3 class="text-sm font-bold text-mb-purple">
-            Re-downloading
-            {% if not on_album_page %}
-            <span class="text-muted font-normal ml-1">· {{ redownloading|length }}</span>
-            {% endif %}
-        </h3>
-        <p class="text-xs text-muted mt-0.5">
-            Archived and being fetched from Bandcamp again.
-            {% if not on_album_page %}
-            They reappear in your Library when the download finishes.
-            {% endif %}
-            {% if not (sync and sync.state == 'running') %}
-            <span class="font-bold text-mb-purple">Click Sync</span> if {{ 'it' if on_album_page else 'one' }} doesn't arrive.
-            {% endif %}
-        </p>
-    </div>
-    <div class="grid grid-cols-1 gap-3">
-        {% for r in redownloading %}
+    {% set page = none if on_album_page else inbox_pages.of('redownloading', redownloading|length) %}
+    {% set line %}Archived and being fetched from Bandcamp again{% if on_album_page %}.{% else %}; each reappears in your Library when its download lands.{% endif %}
+        {% if not (sync and sync.state == 'running') %}Sync Bandcamp if {{ 'it' if on_album_page else 'one' }} doesn't arrive.{% endif %}{% endset %}
+    {% call inbox_fold('group-REDOWNLOADING', 'inbox-redownloading-head', 'Re-downloading',
+                       none if on_album_page else redownloading|length, tone='teal', line=line, page=page,
+                       label='albums being downloaded again') %}
+    <div class="mt-3 grid grid-cols-1 gap-3">
+        {% for r in (redownloading[page.start:page.stop] if page else redownloading) %}
         <div class="rounded-lg border border-line bg-surface px-4 py-3">
             <div class="min-w-0">
                 <div class="font-semibold text-ink truncate">{{ r.label }}</div>
@@ -59,5 +49,6 @@
         </div>
         {% endfor %}
     </div>
+    {% endcall %}
     {% endif %}
 </section>

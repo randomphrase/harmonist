@@ -76,12 +76,13 @@ FOLD_AS_A_SWAP_LANDS = """async () => {
 
 # Notes the cards on screen at the swap that first draws `text` in the
 # pager, before any card leaving the page before has finished folding away:
-# read later, a fold that showed both pages at once would have ended.
+# read later, a fold that showed both pages at once would have ended. A new
+# page swaps in the section alone (#1221), the refresh the whole Inbox.
 WATCH = """text => {
     window.harmonistCardsAt = new Promise(resolve => {
         document.body.addEventListener('htmx:afterSwap', function swapped(e) {
             const range = document.querySelector('#group-ARTIST-NFOS .inbox-pager__range');
-            if (e.detail.target.id !== 'task-list' || range.textContent.trim() !== text) return;
+            if (!e.detail.target.closest('#task-list') || range.textContent.trim() !== text) return;
             document.body.removeEventListener('htmx:afterSwap', swapped);
             resolve([...document.querySelectorAll('#artist-nfo-group .nfo-card')].map(c => c.id));
         });

@@ -21,6 +21,10 @@ versions follow [semantic versioning](https://semver.org).
 
 ### Changed
 
+- **Every Inbox section has the same heading**: it folds the section, is
+  coloured by what the section waits for, says what the section is for, and
+  pages it 20 at a time, with a choice of 40 or 60, in place of **Show all**;
+  a new page redraws only its own section (#1221).
 - **Artist biographies load on demand**, and `/debug/memory` now reports artist and NFO counts, peak memory, swap, container usage and filesystem cache (#15).
 - **The Inbox's update groups fold from their heading**, and **Apply** stays
   beside **All shown**, ready once something is ticked (#1217).

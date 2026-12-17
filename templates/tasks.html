@@ -5,9 +5,6 @@
    isn't in any count yet; reconcile files it as it goes. Otherwise it's the
    live snapshot count. #}
 {% set reconciling = reconcile and reconcile.state == 'running' %}
-{# A sync in flight collapses the Needs-Sync group to a progress note (its albums
-   are being linked right now); syncing gates that below. #}
-{% set syncing = sync and sync.state == 'running' %}
 {# The tab badges come from /status `counts` (live_counts) now, not from a marker
    here. This `inbox_n` only feeds the in-page "N need attention" line below. #}
 {% set inbox_n = reconcile.inbox if reconciling else (albums|length + (pending|default([])|length) + (updates|default([])|length) + (artwork_cards|default([])|length) + (artist_cards|default([])|length) + (artist_update_cards|default([])|length) + (nfo_cards|default([])|length)) %}
@@ -66,18 +63,21 @@
    and/or artist NFOs remain — the sections around this show them. #}
 {% else %}
 
-{# Render albums grouped by state with a header + instruction per group.
-   Order is deliberate: by urgency / common-flow direction. #}
+{# Render albums grouped by state, each section with its heading and the line
+   saying what it's for. Order is deliberate: by urgency / common-flow
+   direction. Each also names its band's colour, by what it waits for, its
+   page's name, and what its pager calls its cards. A section is paged, as
+   every Inbox section is (#1221), so importing a big library doesn't bury the
+   page under an endless wall of cards. (Only reached when reconcile is idle —
+   a running pass renders the live-count panel above instead of any groups.) #}
+{% set mbid %}<abbr title="MusicBrainz Identifier — the unique ID of a specific release in the MusicBrainz database" class="cursor-help underline decoration-dotted underline-offset-2">MBID</abbr>{% endset %}
 {% set state_order = [
-    AlbumState.INCONSISTENT,
-    AlbumState.NEW,
-    AlbumState.NEEDS_MBID,
-    AlbumState.NEEDS_SYNC,
-    AlbumState.TAGGING,
+    (AlbumState.INCONSISTENT, 'red', 'inconsistent', 'inconsistent albums'),
+    (AlbumState.NEW, 'grey', 'new', 'new albums'),
+    (AlbumState.NEEDS_MBID, 'orange', 'needs-mbid', 'albums that need an MBID'),
+    (AlbumState.NEEDS_SYNC, 'teal', 'needs-linking', 'albums that need linking'),
+    (AlbumState.TAGGING, 'purple', 'tagging', 'albums being tagged'),
 ] %}
-{# Groups larger than this collapse into a <details> so importing a big
-   library doesn't bury the page under an endless wall of cards. #}
-{% set collapse_threshold = 12 %}
 
 <div class="space-y-6">
 {# Likely mis-tagged: NEEDS_MBID albums whose candidate carries an owned Bandcamp
@@ -89,93 +89,48 @@
     | selectattr('state', 'equalto', AlbumState.NEEDS_MBID)
     | selectattr('sidecar.mb_match_candidate.mistag_owned_url') | list %}
 {% if mistag_albums %}
-<section class="space-y-3">
-    <div class="rounded-md border-l-4 border-amber-500 bg-amber-50 px-3 py-2">
-        <h3 class="text-sm font-bold text-amber-800">
-            Possibly mis-tagged
-            <span class="text-muted font-normal ml-1">· {{ mistag_albums|length }}</span>
-        </h3>
-        <p class="text-xs text-muted mt-0.5">
-            Tagged to a different release than the one you own on Bandcamp — same
-            release group. Review the side-by-side and
-            <span class="font-bold text-amber-700">confirm to re-tag</span>; that also
-            clears the matching potential download.
-        </p>
+<section>
+    {% set page = inbox_pages.of('mistag', mistag_albums|length) %}
+    {% set line %}Tagged as a sibling of the release you bought on Bandcamp. Review the side-by-side and confirm to re-tag; that also clears the matching potential download.{% endset %}
+    {% call inbox_fold('group-MISTAG', 'inbox-mistag-head', 'Possibly mis-tagged', mistag_albums|length, tone='orange',
+                       line=line, page=page, label='possibly mis-tagged albums') %}
+    <div class="mt-3 grid grid-cols-1 gap-3">
+        {% for album in mistag_albums[page.start:page.stop] %}{% include 'partials/task_card_needs_mbid.html' %}{% endfor %}
     </div>
-    {% set cards %}
-    <div class="grid grid-cols-1 gap-3">
-        {% for album in mistag_albums %}{% include 'partials/task_card_needs_mbid.html' %}{% endfor %}
-    </div>
-    {% endset %}
-    {% if mistag_albums|length > collapse_threshold %}
-    <details id="group-MISTAG" class="hmt-group rounded-md border border-line bg-white/40 px-3 py-2">
-        <summary class="cursor-pointer select-none text-xs font-bold uppercase tracking-widest text-muted hover:text-ink">
-            Show all {{ mistag_albums|length }} mis-tagged albums
-        </summary>
-        <div class="mt-3">{{ cards }}</div>
-    </details>
-    {% else %}
-    {{ cards }}
-    {% endif %}
+    {% endcall %}
 </section>
 {% endif %}
-{% for state in state_order %}
+{% for state, tone, slug, label in state_order %}
     {% set group = albums | selectattr('state', 'equalto', state) | list %}
-    {# Within Needs MBID, surface albums that already have a suggestion first —
-       confirming one is quicker than hunting for an MBID. #}
     {% if state == AlbumState.NEEDS_MBID %}
     {# Mis-tags render in their own top-level section above; here show only the
-       rest, suggestion-carrying first (quicker to confirm than hunting an MBID). #}
+       rest, suggestion-carrying first (quicker to confirm than hunting an MBID),
+       across the section's pages. #}
     {% set group = group | rejectattr('sidecar.mb_match_candidate.mistag_owned_url') | list %}
     {% set group = (group | selectattr('sidecar.mb_match_candidate') | list)
                  + (group | rejectattr('sidecar.mb_match_candidate') | list) %}
     {% endif %}
     {% if group %}
-    <section class="space-y-3">
-        <div class="rounded-md border-l-4 px-3 py-2
-            {% if state == AlbumState.INCONSISTENT %}border-red-400 bg-red-50
-            {% elif state == AlbumState.NEW %}border-zinc-300 bg-surface
-            {% elif state == AlbumState.NEEDS_MBID %}border-accent bg-accent-soft
-            {% elif state == AlbumState.NEEDS_SYNC %}border-bc-teal/40 bg-bc-teal-soft
-            {% elif state == AlbumState.TAGGING %}border-mb-purple bg-mb-purple/10
-            {% endif %}">
-            <h3 class="text-sm font-bold
-                {% if state == AlbumState.INCONSISTENT %}text-red-700
-                {% elif state == AlbumState.NEEDS_MBID %}text-accent-dark
-                {% elif state == AlbumState.NEEDS_SYNC %}text-bc-teal-dark
-                {% elif state == AlbumState.TAGGING %}text-mb-purple
-                {% else %}text-ink{% endif %}">
-                {% if state == AlbumState.INCONSISTENT %}Inconsistent
-                {% elif state == AlbumState.NEW %}New
-                {% elif state == AlbumState.NEEDS_MBID %}Needs <abbr title="MusicBrainz Identifier — the unique ID of a specific release in the MusicBrainz database" class="cursor-help underline decoration-dotted underline-offset-2">MBID</abbr>
-                {% elif state == AlbumState.NEEDS_SYNC %}Needs Linking
-                {% elif state == AlbumState.TAGGING %}Tagging
-                {% endif %}
-                <span class="text-muted font-normal ml-1">· {{ group|length }}</span>
-            </h3>
-            <p class="text-xs text-muted mt-0.5">
-                {% if state == AlbumState.INCONSISTENT %}Files in one directory disagree on album title or MBID. Harmonist won't guess — use <a href="https://picard.musicbrainz.org/" target="_blank" rel="noopener" class="text-mb-purple hover:underline">Picard</a> to sort into separate folders, then refresh.
-                {% elif state == AlbumState.NEW %}These albums need a MusicBrainz release — search by name to locate it, or paste an <abbr title="MusicBrainz Identifier — the unique ID of a specific release in the MusicBrainz database" class="cursor-help underline decoration-dotted underline-offset-2">MBID</abbr>.
-                {% elif state == AlbumState.NEEDS_MBID %}No confirmed MusicBrainz release yet. Where a suggestion was found, review the side-by-side and confirm; otherwise search by name, barcode or store URL, paste an <abbr title="MusicBrainz Identifier — the unique ID of a specific release in the MusicBrainz database" class="cursor-help underline decoration-dotted underline-offset-2">MBID</abbr>, or seed a missing release via Harmony and search again.
-                {% elif state == AlbumState.NEEDS_SYNC %}Sync Bandcamp to link these albums. While any remain, that sync links your existing albums and <span class="font-bold">downloads nothing new</span>; new purchases download on the next run.
-                {% elif state == AlbumState.TAGGING %}Files being written…
-                {% endif %}
-            </p>
-        </div>
-        {% if syncing and state == AlbumState.NEEDS_SYNC %}
-        {# A sync is running: don't offer the "Show all N albums" list. These are
-           being linked to Bandcamp right now and clear from the inbox as the
-           sync completes. #}
-        <p class="text-xs text-muted italic px-1">
-            Linking these to your Bandcamp purchases — they clear as the sync finishes.
-        </p>
-        {% else %}
-        {# Render the cards inline, or inside a collapsed disclosure for big
-           groups. (Only reached when reconcile is idle — a running pass renders
-           the live-count panel above instead of any groups.) #}
-        {% set cards %}
-        <div class="grid grid-cols-1 gap-3">
-            {% for album in group %}
+    {% set page = inbox_pages.of(slug, group|length) %}
+    {# Needs MBID's words are one flex item, or the heading's gap would part
+       them. #}
+    {% set title %}{% if state == AlbumState.INCONSISTENT %}Inconsistent
+        {%- elif state == AlbumState.NEW %}New
+        {%- elif state == AlbumState.NEEDS_MBID %}<span>Needs {{ mbid }}</span>
+        {%- elif state == AlbumState.NEEDS_SYNC %}Needs Linking
+        {%- elif state == AlbumState.TAGGING %}Tagging{% endif %}{% endset %}
+    {% set line %}{% if state == AlbumState.INCONSISTENT %}Files in one folder disagree on album title or {{ mbid }}. Harmonist won't guess: sort them into separate folders with <a href="https://picard.musicbrainz.org/" target="_blank" rel="noopener" class="text-mb-purple hover:underline">Picard</a>, then refresh.
+        {%- elif state == AlbumState.NEW %}Harmonist doesn't know which release these are: search MusicBrainz by name, or paste an {{ mbid }}.
+        {%- elif state == AlbumState.NEEDS_MBID %}No confirmed release yet. Review a suggestion where there is one; otherwise search by name, barcode or store URL, paste an {{ mbid }}, or seed the release via Harmony.
+        {%- elif state == AlbumState.NEEDS_SYNC %}Sync Bandcamp to link these to your purchases. While any remain, a sync links and <span class="font-bold">downloads nothing new</span>.
+        {%- elif state == AlbumState.TAGGING %}Files being written…{% endif %}{% endset %}
+    {# Needs Linking's cards stay while a sync links them: the Inbox is locked
+       meanwhile, and its banner says so. #}
+    <section>
+        {% call inbox_fold('group-' ~ state.name, 'inbox-' ~ slug ~ '-head', title, group|length, tone=tone,
+                           line=line, page=page, label=label) %}
+        <div class="mt-3 grid grid-cols-1 gap-3">
+            {% for album in group[page.start:page.stop] %}
                 {% if state == AlbumState.INCONSISTENT %}{% include 'partials/task_card_inconsistent.html' %}{% endif %}
                 {% if state == AlbumState.NEW %}{% include 'partials/task_card_new.html' %}{% endif %}
                 {% if state == AlbumState.NEEDS_MBID %}{% include 'partials/task_card_needs_mbid.html' %}{% endif %}
@@ -183,20 +138,7 @@
                 {% if state == AlbumState.TAGGING %}{% include 'partials/task_card_tagging.html' %}{% endif %}
             {% endfor %}
         </div>
-        {% endset %}
-        {% if group|length > collapse_threshold %}
-        {# Stable id so JS can restore the open state after an inbox re-swap (a
-           rescan re-renders this and would otherwise collapse a group mid-task). #}
-        <details id="group-{{ state.name }}" class="hmt-group rounded-md border border-line bg-white/40 px-3 py-2">
-            <summary class="cursor-pointer select-none text-xs font-bold uppercase tracking-widest text-muted hover:text-ink">
-                Show all {{ group|length }} albums
-            </summary>
-            <div class="mt-3">{{ cards }}</div>
-        </details>
-        {% else %}
-        {{ cards }}
-        {% endif %}
-        {% endif %}
+        {% endcall %}
     </section>
     {% endif %}
 {% endfor %}
@@ -205,31 +147,17 @@
 
 {# Artist NFOs that name no artist yet (#996), an empty file being how a user
    asks for one to be filled in. After the albums: an album is what the
-   library is, and these only describe its artists. Collapsed past the same
-   size as an album group, with its own stable id. #}
+   library is, and these only describe its artists. #}
 {% if artist_cards|default([]) and not reconciling %}
-<section id="inbox-artists" class="space-y-3 mt-6">
-    <div class="rounded-md border-l-4 border-accent bg-accent-soft px-3 py-2">
-        <h3 class="text-sm font-bold text-accent-dark">
-            Artists not identified
-            <span class="text-muted font-normal ml-1">· {{ artist_cards|length }}</span>
-        </h3>
+<section id="inbox-artists" class="mt-6">
+    {% set page = inbox_pages.of('artists', artist_cards|length) %}
+    {% set line %}Their artist.nfo names no artist yet. Identify each from the artists its albums credit, or search.{% endset %}
+    {% call inbox_fold('group-ARTISTS', 'inbox-artists-head', 'Artists not identified', artist_cards|length, tone='orange',
+                       line=line, page=page, label='artists not identified') %}
+    <div class="mt-3 grid grid-cols-1 gap-3">
+        {% for card in artist_cards[page.start:page.stop] %}{% include 'partials/task_card_artist.html' %}{% endfor %}
     </div>
-    {% set cards %}
-    <div class="grid grid-cols-1 gap-3">
-        {% for card in artist_cards %}{% include 'partials/task_card_artist.html' %}{% endfor %}
-    </div>
-    {% endset %}
-    {% if artist_cards|length > 12 %}
-    <details id="group-ARTISTS" class="hmt-group rounded-md border border-line bg-white/40 px-3 py-2">
-        <summary class="cursor-pointer select-none text-xs font-bold uppercase tracking-widest text-muted hover:text-ink">
-            Show all {{ artist_cards|length }} artists
-        </summary>
-        <div class="mt-3">{{ cards }}</div>
-    </details>
-    {% else %}
-    {{ cards }}
-    {% endif %}
+    {% endcall %}
 </section>
 {% endif %}
 
@@ -253,12 +181,13 @@
     <form id="update-group-{{ level.value }}" class="update-group" hx-post="/updates/apply" hx-swap="none"
           hx-disabled-elt="find .update-group__apply">
         {% set title %}Tag updates {{ severity_chip(level) }}{% endset %}
+        {% set line %}{% if not pickable %}The tracklist changed, so each needs its track assignments reviewed on the album's page.
+            {%- else %}Their tags differ from {{ 'your tagging settings' if level.value == 'settings' else "MusicBrainz's release" }}. Ticked ones are written as their cards show.{% endif %}{% endset %}
         {% call inbox_fold('group-TAG-UPDATES-' ~ level.value|upper, 'inbox-updates-' ~ level.value, title, group|length,
-                           page=page, label=level.value ~ ' tag updates', action='Apply' if pickable else none,
+                           line=line, page=page, label=level.value ~ ' tag updates', action='Apply' if pickable else none,
                            busy=busy, applying=any_queued(update_queued, group)) %}
-        {# Drawn open, unlike the state groups above: these are the updates the
-           user asked to review. But a page at a time (#1201): a new mapping
-           can bring hundreds at once, and each card draws its changes.
+        {# A page at a time (#1201): a new mapping can bring hundreds at
+           once, and each card draws its changes.
            Ticking and applying work on the page shown, so a large group is
            worked through by applying a page and taking the next. Another page
            is another list, by its id, so the morph replaces it rather than
@@ -285,15 +214,19 @@
     {% for op in artwork_operations %}
     {% set group = artwork_cards | selectattr('1.operation', 'equalto', op) | list %}
     {% if group %}
+    {% set page = inbox_pages.of('artwork-' ~ op.value, group|length) %}
     {# Its id keeps the morph matching each group to itself, as the tag
        groups' do. #}
     <form id="artwork-group-{{ op.value }}" class="update-group" hx-post="/artwork-updates/apply" hx-swap="none"
           hx-disabled-elt="find .update-group__apply">
         {% set title %}Artwork updates {{ artwork_chip(op) }}{% endset %}
+        {% set line %}Ticked artwork is written as shown{% if op.value == 'replacement' %}; what it replaces is kept first, so History can undo it{% else %}, where these albums have none{% endif %}.{% endset %}
         {% call inbox_fold('group-ARTWORK-' ~ op.value|upper, 'inbox-artwork-' ~ op.value, title, group|length,
+                           line=line, page=page, label=op.value ~ ' artwork updates', action='Apply',
                            busy=busy, applying=any_queued(artwork_queued, group | map(attribute='0'))) %}
-        <div id="artwork-cards-{{ op.value }}" class="art-grid mt-3">
-            {% for album, proposal in group %}{% include 'partials/task_card_artwork.html' %}{% endfor %}
+        {# Keyed to the page, as the tag updates' list is. #}
+        <div id="artwork-cards-{{ op.value }}-{{ page.first_row }}-{{ page.size }}" class="art-grid mt-3">
+            {% for album, proposal in group[page.start:page.stop] %}{% include 'partials/task_card_artwork.html' %}{% endfor %}
         </div>
         {% endcall %}
     </form>
@@ -306,11 +239,16 @@
    widest first, as the tag groups are, by the same threshold; each card can
    be ticked and the group applied. Then a merge with nothing else, which has
    no level for a threshold to place and waits here until merges are written
-   without asking. The artist page applies or ignores one too. #}
+   without asking. The artist page applies or ignores one too. A section that
+   can't be listed keeps its heading, with why as what it holds. #}
 {% if artist_updates_unavailable|default(false) and not reconciling %}
-<p id="inbox-artist-updates-unavailable" class="mt-6 text-xs text-amber-800" role="status">
-    Artist updates can't be listed right now: their stored answers from MusicBrainz can't be read.
-</p>
+<section class="mt-6">
+    {% call inbox_fold('group-ARTIST-UPDATES', 'inbox-artist-updates-head', 'Artist updates') %}
+    <p id="inbox-artist-updates-unavailable" class="mt-3 text-xs text-amber-800" role="status">
+        Artist updates can't be listed right now: their stored answers from MusicBrainz can't be read.
+    </p>
+    {% endcall %}
+</section>
 {% endif %}
 {% if artist_update_cards|default([]) and not reconciling %}
 {% set busy = applying_updates() %}
@@ -319,16 +257,21 @@
     {% set group = artist_update_cards | selectattr('level', 'equalto', level) | list %}
     {% if group %}
     {% set slug = level.value if level else 'merged' %}
+    {% set page = inbox_pages.of('artist-updates-' ~ slug, group|length) %}
     {# Its id keeps the morph matching each group to itself, as the tag
        groups' do. #}
     <form id="artist-update-group-{{ slug }}" class="update-group" hx-post="/artist-updates/apply" hx-swap="none"
           hx-disabled-elt="find .update-group__apply">
         {% set title %}Artist updates
             {% if level %}{{ severity_chip(level) }}{% else %}<span class="text-xs font-semibold">Merged on MusicBrainz</span>{% endif %}{% endset %}
+        {% set line %}{% if level %}Their NFOs differ from what MusicBrainz now says. Ticked ones are written as their cards show.
+            {%- else %}Merged into another artist on MusicBrainz; ticked ones are written as the artist each became.{% endif %}{% endset %}
         {% call inbox_fold('group-ARTIST-UPDATES-' ~ slug|upper, 'inbox-artist-updates-' ~ slug, title, group|length,
+                           line=line, page=page, label=(level.value if level else 'merged') ~ ' artist updates', action='Apply',
                            busy=busy, applying=any_queued(artist_update_queued, group | map(attribute='file_key'))) %}
-        <div id="artist-update-cards-{{ slug }}" class="update-cards update-cards--pickable mt-3">
-            {% for card in group %}{% include 'partials/task_card_artist_update.html' %}{% endfor %}
+        {# Keyed to the page, as the tag updates' list is. #}
+        <div id="artist-update-cards-{{ slug }}-{{ page.first_row }}-{{ page.size }}" class="update-cards update-cards--pickable mt-3">
+            {% for card in group[page.start:page.stop] %}{% include 'partials/task_card_artist_update.html' %}{% endfor %}
         </div>
         {% endcall %}
     </form>
@@ -346,9 +289,13 @@
    column like an index, and come a page at a time: opt-in, last in the
    Inbox, and worked through in batches rather than read. #}
 {% if nfo_cards_unavailable|default(false) and not reconciling %}
-<p id="inbox-artist-nfos-unavailable" class="mt-6 text-xs text-amber-800" role="status">
-    Artists without an NFO can't be listed right now: which have been left without one can't be read.
-</p>
+<section class="mt-6">
+    {% call inbox_fold('group-ARTIST-NFOS', 'inbox-artist-nfos-head', 'Artists without an NFO') %}
+    <p id="inbox-artist-nfos-unavailable" class="mt-3 text-xs text-amber-800" role="status">
+        Artists without an NFO can't be listed right now: which have been left without one can't be read.
+    </p>
+    {% endcall %}
+</section>
 {% endif %}
 {% if nfo_cards|default([]) and not reconciling %}
 {% set busy = applying_updates() %}
@@ -356,9 +303,10 @@
 <section id="inbox-artist-nfos" class="mt-6">
     <form id="artist-nfo-group" class="update-group" hx-post="/artist-nfos/create" hx-swap="none"
           hx-disabled-elt="find .update-group__apply" data-count-noun="artist">
+        {% set line %}Artists with a folder of their own and no artist.nfo. Ticked ones get one, filled in by the background check.{% endset %}
         {% call inbox_fold('group-ARTIST-NFOS', 'inbox-artist-nfos-head', 'Artists without an NFO', nfo_cards|length,
-                           page=page, label='artists without an NFO', action='Create', busy=busy,
-                           applying=any_queued(artist_nfo_queued, nfo_cards | map(attribute='artist.key'))) %}
+                           line=line, page=page, label='artists without an NFO', action='Create', working='Creating…',
+                           busy=busy, applying=any_queued(artist_nfo_queued, nfo_cards | map(attribute='artist.key'))) %}
         {# Keyed to the page, as the tag updates' list is. #}
         <ul id="artist-nfo-cards-{{ page.first_row }}-{{ page.size }}" aria-label="Artists without an NFO"
             class="nfo-lines">
@@ -390,8 +338,10 @@
         const id = button.getAttribute('aria-controls');
         if (open) { expanded.add(id); } else { expanded.delete(id); }
     });
+    // After the Inbox's refresh, or a section's new page (#1221).
+    const redrawn = evt => evt.detail.target.closest('#task-list') !== null;
     document.body.addEventListener('htmx:afterSwap', function (evt) {
-        if (evt.detail.target.id !== 'task-list') return;
+        if (!redrawn(evt)) return;
         expanded.forEach(function (id) {
             const button = document.querySelector('.update-card__more[aria-controls="' + id + '"]');
             if (button) button.setAttribute('aria-expanded', 'true');
@@ -448,7 +398,7 @@
         count(group);
     });
     document.body.addEventListener('htmx:afterSwap', function (evt) {
-        if (evt.detail.target.id === 'task-list') restore();
+        if (redrawn(evt)) restore();
     });
     restore();
 

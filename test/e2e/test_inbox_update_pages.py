@@ -2,11 +2,11 @@
 
 The rung pytest can't reach: whether the pager on the heading that folds the
 group pages without folding it, and the Inbox's own refresh sends the page
-back; whether a fold survives that refresh; whether the count beside the
-title shows only while it says something the pager doesn't; whether Apply,
-always shown, can be pressed only once something is ticked; and whether the
-page size beneath the pager sends the size chosen and the page being looked
-at.
+back; whether a fold survives that refresh, and hides the pager until it's
+unfolded (#1221); whether the count beside the title shows only while it says
+something the pager doesn't; whether Apply, always shown, can be pressed only
+once something is ticked; and whether the page size beneath the pager sends
+the size chosen and the page being looked at.
 
 The server pages tag updates one at a time (`inbox_update_pages_app`), so the
 Enrichment group's updates fill a page each.
@@ -122,17 +122,21 @@ def test_the_heading_folds_pages_and_applies(browser_factory, update_pages_serve
         page.evaluate(REFRESH)
     pw.expect(shown).to_have_text(f"2–2 of {total}")
 
-    # The title folds the group, leaving the pager and the count beside the
-    # title on the heading; the refresh leaves it folded.
+    # The title folds the group, leaving only the title, its chip and the
+    # count beside it on the heading: there's no page to step to in a section
+    # out of sight (#1221). The refresh leaves it folded, and unfolded, the
+    # pager is back on the page it was on.
     title.click()
     assert fold.evaluate("details => details.open") is False
     pw.expect(count).to_be_visible()
-    pw.expect(shown).to_be_visible()
+    pw.expect(summary.locator(".inbox-pager")).to_be_hidden()
     pw.expect(apply).to_be_hidden()
     page.evaluate(REFRESH)
     assert fold.evaluate("details => details.open") is False
+    pw.expect(summary.locator(".inbox-pager")).to_be_hidden()
     title.click()
     pw.expect(fold).to_have_attribute("open", "")
+    pw.expect(shown).to_have_text(f"2–2 of {total}")
 
     # A bigger page keeps the cards being looked at: the second is on the
     # first page of three. They fit on it, so there are no pages to step

@@ -126,16 +126,18 @@
         });
     }).observe(document.body, {subtree: true, attributes: true, attributeFilter: ['open']});
     document.body.addEventListener('htmx:afterSwap', function (evt) {
-        // Restore after a full inbox re-swap, and after a Potential-downloads
-        // action re-swaps just #pending-section (so triaging a card doesn't
-        // re-collapse the — deliberately collapsed-by-default — list mid-scroll).
-        const tid = evt.detail.target.id;
+        // Restore after a full inbox re-swap, and after anything inside it is
+        // swapped on its own: a Potential-downloads action re-swapping
+        // #pending-section, so triaging a card doesn't unfold the list
+        // mid-scroll, and a section's new page (#1221).
+        const target = evt.detail.target;
+        const tid = target.id;
         // 'activity-feed' included so the per-entry "what changed" disclosures
         // (#84) survive the feed's 2s re-poll — otherwise reading one is a race.
         // Artist biographies and NFO discographies follow the same local
         // disclosure state when the watcher refreshes their page, and when
         // the read behind a stale page redraws its Artist info (#1054).
-        if (tid !== 'task-list' && tid !== 'pending-section' && tid !== 'activity-feed'
+        if (!target.closest('#task-list') && tid !== 'activity-feed'
                 && tid !== 'artist-detail' && tid !== 'artist-info') return;
         _openGroups.forEach(function (open, id) {
             const d = document.getElementById(id);

@@ -85,22 +85,48 @@
 .art-card--applying { border-color: var(--color-mb-purple); background: color-mix(in srgb, var(--color-mb-purple) 5%, #fff); }
 .art-card--queued > :not(.art-card__head) { opacity: .5; }
 .art-card--applying .update-card__place { color: var(--color-mb-purple); }
-/* An Inbox group whose whole heading folds it (#1186, #1217), as Potential
-   downloads' does, with the group's tools in a row beneath that folds with
-   it: the two read as one heading while open. A group with no tools, as
-   Structure's tag updates, keeps the heading's own corners. A chevron rather
-   than the summary's own marker, which a flex summary doesn't draw in every
-   browser. */
-.inbox-fold__head { list-style: none; cursor: pointer; user-select: none; }
+/* Every Inbox section's heading (#1186, #1217, #1221): a band whose whole
+   heading folds the section, with what the section is for and its tools in
+   the band beneath, which fold with it: the two read as one heading while
+   open. A section with neither keeps the heading's own corners. A chevron
+   rather than the summary's own marker, which a flex summary doesn't draw in
+   every browser.
+
+   The band's colour says what the section waits for (#1221): orange a
+   release or an artist to be identified, teal Bandcamp, purple a write from
+   MusicBrainz, red something only fixable outside Harmonist, grey nothing
+   known yet. */
+.inbox-fold--orange { --fold: var(--color-accent); --fold-soft: var(--color-accent-soft); --fold-ink: var(--color-accent-dark); }
+.inbox-fold--teal {
+  --fold: color-mix(in srgb, var(--color-bc-teal) 40%, transparent);
+  --fold-soft: var(--color-bc-teal-soft); --fold-ink: var(--color-bc-teal-dark);
+}
+.inbox-fold--purple {
+  --fold: var(--color-mb-purple);
+  --fold-soft: color-mix(in srgb, var(--color-mb-purple) 10%, transparent); --fold-ink: var(--color-mb-purple);
+}
+.inbox-fold--red { --fold: var(--color-red-400); --fold-soft: var(--color-red-50); --fold-ink: var(--color-red-700); }
+.inbox-fold--grey { --fold: var(--color-zinc-300); --fold-soft: var(--color-surface); --fold-ink: var(--color-ink); }
+.inbox-fold__head, .inbox-fold__band { border-left: 4px solid var(--fold); background: var(--fold-soft); }
+.inbox-fold__head { list-style: none; cursor: pointer; user-select: none; border-radius: .375rem; }
 .inbox-fold__head::-webkit-details-marker { display: none; }
-.inbox-fold[open] > .inbox-fold__head:has(+ .inbox-fold__tools) { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+.inbox-fold[open] > .inbox-fold__head:has(+ .inbox-fold__band) { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+.inbox-fold__title { color: var(--fold-ink); }
 .inbox-fold__chevron {
-  width: .875rem; height: .875rem; flex: none; color: var(--color-mb-purple); transition: transform .15s ease;
+  width: .875rem; height: .875rem; flex: none; color: var(--fold-ink); transition: transform .15s ease;
 }
 .inbox-fold[open] .inbox-fold__chevron { transform: rotate(90deg); }
 /* The count beside the title, where the pager says it while open. */
 .inbox-fold[open] .inbox-fold__folded { display: none; }
-.inbox-fold__tools { border-bottom-left-radius: .375rem; border-bottom-right-radius: .375rem; }
+/* Folded, a section is its title and count: its page is kept, and the pager
+   comes back with the cards. */
+.inbox-fold:not([open]) .inbox-pager { display: none; }
+/* In from the band's edge by the chevron and its gap, under the title. */
+.inbox-fold__band {
+  display: flex; flex-direction: column; gap: .5rem; padding: 0 .75rem .5rem 2.125rem;
+  border-bottom-left-radius: .375rem; border-bottom-right-radius: .375rem;
+}
+.inbox-fold__line { margin-top: -.25rem; font-size: var(--text-xs); color: var(--color-muted); }
 .inbox-fold__tools .album-finding__act { margin-left: 0; }
 .album-finding__act:disabled { opacity: .45; cursor: default; }
 .album-finding__act:disabled:hover { background: color-mix(in srgb, var(--color-mb-purple) 10%, transparent); }
@@ -109,10 +135,10 @@
 .inbox-pager { display: inline-flex; align-items: center; gap: .25rem; margin-left: auto; font-weight: 400; cursor: default; }
 .inbox-pager__step {
   display: inline-flex; align-items: center; justify-content: center; width: 1.75rem; height: 1.75rem;
-  border: 1px solid color-mix(in srgb, var(--color-mb-purple) 30%, transparent); border-radius: .25rem;
-  background: #fff; color: var(--color-mb-purple); font-size: .875rem; font-weight: 700; cursor: pointer;
+  border: 1px solid color-mix(in srgb, var(--fold-ink) 30%, transparent); border-radius: .25rem;
+  background: #fff; color: var(--fold-ink); font-size: .875rem; font-weight: 700; cursor: pointer;
 }
-.inbox-pager__step:hover:not(:disabled) { background: color-mix(in srgb, var(--color-mb-purple) 10%, #fff); }
+.inbox-pager__step:hover:not(:disabled) { background: color-mix(in srgb, var(--fold-ink) 10%, #fff); }
 .inbox-pager__step:disabled { opacity: .35; cursor: default; }
 .inbox-pager__range {
   min-width: 6.5em; text-align: center; font-size: var(--text-xs); color: var(--color-muted);

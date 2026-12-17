@@ -212,7 +212,7 @@ def test_the_group_draws_sixty_artists_at_a_time(library):
     assert head.select_one(".inbox-pager__range").get_text(strip=True) == "1–60 of 63"
     # The pager says how many, so the count beside the title is for the
     # folded heading only.
-    assert "inbox-fold__folded" in head.select_one("h3 span")["class"]
+    assert "inbox-fold__folded" in head.select_one("h2 span")["class"]
     # The first page is what the group shows unless told otherwise, so the
     # Inbox's refresh is told only of another.
     assert inbox.select_one('input[name="first.nfo"]') is None
@@ -233,7 +233,7 @@ def test_a_group_on_one_page_counts_its_artists_beside_the_title(library):
     library.offering()
     head = library.inbox().select_one("#inbox-artist-nfos-head")
     assert head.select_one(".inbox-pager") is None
-    count = head.select_one("h3 span")
+    count = head.select_one("h2 span")
     assert count.get_text(strip=True) == "· 2"
     assert "inbox-fold__folded" not in count["class"]
 
@@ -338,7 +338,8 @@ def test_nothing_selected_creates_nothing(library):
 
 def test_while_a_selection_is_created_its_lines_and_heading_say_so(library):
     """Its heading says so in Create's place, since the selection is the
-    group's own (#1219), and nothing can be ticked meanwhile."""
+    group's own (#1219), with the word its lines use (#1221), and nothing can
+    be ticked meanwhile."""
     library.offering()
     with album_writes.using(library.client.app.state.scan_runner.jobs.writes):
         assert auto_apply.claim_artists([auto_apply.nfo_queue_key(CAROL)])
@@ -351,7 +352,7 @@ def test_while_a_selection_is_created_its_lines_and_heading_say_so(library):
     boxes = page.select("#artist-nfo-group .update-pick")
     assert len(boxes) == 2 and all(box.has_attr("disabled") for box in boxes)
     tools = page.select_one("#artist-nfo-group .inbox-fold__tools")
-    assert "Applying…" in tools.get_text()
+    assert tools.select_one('[role="status"]').get_text(strip=True) == "Creating…"
     assert tools.select_one(".update-group__apply") is None
 
 
@@ -454,7 +455,12 @@ def test_an_unreadable_leave_it_lists_none_and_says_so(library, monkeypatch):
     monkeypatch.setattr(store, "artists_left", broken)
     inbox = library.inbox()
     assert inbox.select("#inbox-artist-nfos .nfo-card") == []
-    assert inbox.select_one("#inbox-artist-nfos-unavailable") is not None
+    notice = inbox.select_one("#inbox-artist-nfos-unavailable")
+    # Under the section's own heading, which folds it as any section's does
+    # (#1221), with no count to give.
+    fold = notice.find_parent("details")
+    assert fold["id"] == "group-ARTIST-NFOS" and fold.has_attr("open")
+    assert fold.summary.h2.get_text(strip=True) == "Artists without an NFO"
     assert library.badge() == before - 2
     # And the page offers neither, rather than guess.
     assert checkbox(library) is None

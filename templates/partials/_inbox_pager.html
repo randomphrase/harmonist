@@ -1,49 +1,51 @@
-{# A paged Inbox group's pager and page size (#1186, #1201, #1217), drawn by
-   `_inbox_fold.html`: the pager on the group's heading line, as a step either
-   side of which cards these are, and the size at the end of the row beneath.
-   Each takes `page` (inbox_pages.Page) and `head`, the id of the group's
-   heading, which a new page scrolls to; the pager also `label`, naming its
-   cards.
+{# A paged Inbox section's pager and page size (#1186, #1201, #1217, #1221),
+   drawn by `_inbox_fold.html`: the pager on the section's heading line, as a
+   step either side of which cards these are, and the size at the end of the
+   row beneath. Each takes `page` (inbox_pages.Page), `fold`, the id of the
+   section's <details>, and `head`, the id of its heading, which a new page
+   scrolls to; the pager also `label`, naming its cards.
 
-   The Inbox's refresh sends back every `data-inbox-paging` value, so a group
+   The Inbox's refresh sends back every `data-inbox-paging` value, so a section
    stays on its page while the rest of the Inbox is redrawn; the hidden input
-   is that page, past the first, which is what a group shows unless told
-   otherwise. Previous and Next send the same, with this group's first card
-   replaced. They are buttons rather than links: the Inbox's address names no
+   is that page, past the first, which is what a section shows unless told
+   otherwise. Previous and Next send the same, with this section's first card
+   replaced, and the size sends its own. Only the section is swapped from the
+   answer, so another section's page, fold and half-made choices are left as
+   they are. They are buttons rather than links: the Inbox's address names no
    page, so there is nowhere for a link to go. #}
-{% macro _fetch(head) -%}
-hx-get="/tasks" hx-include="[data-inbox-paging]" hx-target="#task-list"
-    hx-swap="morph:innerHTML show:#{{ head }}:top" hx-sync="body:queue last"
+{% macro _fetch(fold, head) -%}
+hx-get="/tasks" hx-include="[data-inbox-paging]" hx-select="#{{ fold }}" hx-target="#{{ fold }}"
+    hx-swap="morph:outerHTML show:#{{ head }}:top" hx-sync="body:queue last"
 {%- endmacro %}
 
-{% macro pager(page, label, head) -%}
+{% macro pager(page, label, fold, head) -%}
 {% if page.number > 1 %}
 <input type="hidden" name="first.{{ page.group }}" value="{{ page.first_row }}" data-inbox-paging>
 {% endif %}
 {% if page.pages > 1 %}
 {# In a <summary>, which takes no <nav>, so a group named as the <nav> would
    be. A click on its words or between its steps is still on the heading,
-   and would fold the group under the pointer; the steps are buttons, which
+   and would fold the section under the pointer; the steps are buttons, which
    a click folds nothing through. #}
 <span class="inbox-pager" role="group" aria-label="Pages of {{ label }}"
       onclick="if (!event.target.closest('button')) event.preventDefault()">
     <button type="button" class="inbox-pager__step" aria-label="Previous page"
-            {% if page.previous %}{{ _fetch(head) }} hx-vals='{"first.{{ page.group }}": "{{ page.previous }}"}'{% else %}disabled{% endif %}>‹</button>
+            {% if page.previous %}{{ _fetch(fold, head) }} hx-vals='{"first.{{ page.group }}": "{{ page.previous }}"}'{% else %}disabled{% endif %}>‹</button>
     <span class="inbox-pager__range">{{ page.first_row }}–{{ page.stop }} of {{ page.total }}</span>
     <button type="button" class="inbox-pager__step" aria-label="Next page"
-            {% if page.next %}{{ _fetch(head) }} hx-vals='{"first.{{ page.group }}": "{{ page.next }}"}'{% else %}disabled{% endif %}>›</button>
+            {% if page.next %}{{ _fetch(fold, head) }} hx-vals='{"first.{{ page.group }}": "{{ page.next }}"}'{% else %}disabled{% endif %}>›</button>
 </span>
 {% endif %}
 {%- endmacro %}
 
-{% macro page_size(page, head) -%}
+{% macro page_size(page, fold, head) -%}
 <span class="ml-auto inline-flex items-baseline gap-1.5">
     <label for="show-{{ page.group }}"
            class="text-xs text-muted uppercase tracking-widest font-bold">Show</label>
     {# Preserved: a refresh already on its way when the size is chosen would
        otherwise morph the select back to the size it was drawn at, before
        the request for the new one, queued behind it, reads it. #}
-    <select id="show-{{ page.group }}" name="show.{{ page.group }}" data-inbox-paging hx-preserve="true" {{ _fetch(head) }}
+    <select id="show-{{ page.group }}" name="show.{{ page.group }}" data-inbox-paging hx-preserve="true" {{ _fetch(fold, head) }}
             class="bg-white border border-line rounded px-1.5 py-0.5 text-xs text-ink focus:border-accent outline-none">
         {% for size in page.sizes %}
         <option value="{{ size }}" {{ 'selected' if size == page.size }}>{{ size }}</option>

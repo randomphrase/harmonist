@@ -6453,12 +6453,28 @@ def _render_ignored_section(request: Request) -> Response:
     return _templates(request).TemplateResponse(request, "partials/_ignored.html", ctx)
 
 
-def _render_pending_section(request: Request) -> Response:
+async def _inbox_paging(request: Request) -> inbox_pages.Pages:
+    """The page each Inbox section is on, as the request sends it back (#1186,
+    #1221): in the query of the Inbox's refresh, and in the body of an action
+    whose answer redraws a section, so the section comes back on its page."""
+    if request.method == "GET":
+        return inbox_pages.Pages(request.query_params)
+    form = await request.form()
+    return inbox_pages.Pages(
+        {name: value for name, value in form.items() if isinstance(value, str)}
+    )
+
+
+InboxPaging = Annotated[inbox_pages.Pages, Depends(_inbox_paging)]
+
+
+def _render_pending_section(request: Request, paging: inbox_pages.Pages) -> Response:
     """Re-render the #pending-section partial (the target of every action swap)."""
     ctx = _ctx(
         request,
         pending=pending_downloads.all_pending(),
         pending_suggestions=_pending_suggestions(request),
+        inbox_pages=paging,
     )
     return _templates(request).TemplateResponse(request, "partials/_pending.html", ctx)
 
@@ -8639,6 +8655,7 @@ def _register_routes(app: FastAPI) -> None:
         ignored: AlbumBookmarks,
         artist_listing: ArtistListingRead,
         nfo_cards: NfosToCreate,
+        paging: InboxPaging,
         routing: InboxRouting = Depends(_inbox_routing),
     ) -> Response:
         albums = routing.albums
@@ -8683,9 +8700,9 @@ def _register_routes(app: FastAPI) -> None:
             artist_cards=_artist_cards(request, albums),
             **_artist_update_ctx(artist_listing),
             **_nfo_create_ctx(nfo_cards),
-            # The page each large group is on, as the Inbox's refresh sends it
-            # back (#1186, #1201): only those cards are drawn.
-            inbox_pages=inbox_pages.Pages(request.query_params),
+            # The page each section is on, as the Inbox's refresh sends it
+            # back (#1186, #1201, #1221): only those cards are drawn.
+            inbox_pages=paging,
             total_albums=len(albums),
             pending=pending,
             redownloading=redownloads.all_pending(),
@@ -8701,7 +8718,7 @@ def _register_routes(app: FastAPI) -> None:
 
     @app.post("/pending/{item_id}/skip", response_class=HTMLResponse)
     @_maintenance_action
-    async def pending_skip(request: Request, item_id: int) -> Response:
+    async def pending_skip(request: Request, item_id: int, paging: InboxPaging) -> Response:
         jobs: background.Jobs = request.app.state.scan_runner.jobs
         cfg: config_mod.Config = request.app.state.cfg
         p = pending_downloads.get(item_id)
@@ -8712,11 +8729,11 @@ def _register_routes(app: FastAPI) -> None:
             jobs.store.events, f"Won't download {label} — added to your Bandcamp ignores"
         )
         request.state.skip_rescan = True  # only removed a pending; no album changed
-        return await jobs.io.run(partial(_render_pending_section, request))
+        return await jobs.io.run(partial(_render_pending_section, request, paging))
 
     @app.post("/pending/{item_id}/download", response_class=HTMLResponse)
     @_maintenance_action
-    async def pending_download(request: Request, item_id: int) -> Response:
+    async def pending_download(request: Request, item_id: int, paging: InboxPaging) -> Response:
         jobs: background.Jobs = request.app.state.scan_runner.jobs
         p = pending_downloads.get(item_id)
         label = f"{p.band} — {p.title}" if p else str(item_id)
@@ -8725,7 +8742,7 @@ def _register_routes(app: FastAPI) -> None:
             jobs.store.events, f"Will download {label} on the next sync — click Sync"
         )
         request.state.skip_rescan = True  # only approved a pending; no album changed
-        return await jobs.io.run(partial(_render_pending_section, request))
+        return await jobs.io.run(partial(_render_pending_section, request, paging))
 
     @app.get("/pending/{item_id}/match/results", response_class=HTMLResponse)
     @_file_response
@@ -8741,11 +8758,13 @@ def _register_routes(app: FastAPI) -> None:
     @app.post("/pending/{item_id}/match", response_class=HTMLResponse)
     @_maintenance_action
     @_album_mutation
-    def pending_match_link(request: Request, item_id: int, album_id: FormAlbumRouteId) -> Response:
+    def pending_match_link(
+        request: Request, item_id: int, album_id: FormAlbumRouteId, paging: InboxPaging
+    ) -> Response:
         cfg: config_mod.Config = request.app.state.cfg
         p = pending_downloads.get(item_id)
         if p is None:
-            return _render_pending_section(request)
+            return _render_pending_section(request, paging)
         album = _find_album(request, album_id)
         # Only a match to an INBOX album (a surrender leaving Needs Linking) changes
         # the inbox, so only then let the post-mutation middleware rescan. Matching
@@ -8765,7 +8784,7 @@ def _register_routes(app: FastAPI) -> None:
             album_label=album_label,
         )
         request.state.skip_rescan = not was_inbox
-        return _render_pending_section(request)
+        return _render_pending_section(request, paging)
 
     @app.post("/ignored/{item_id}/restore", response_class=HTMLResponse)
     @_maintenance_action

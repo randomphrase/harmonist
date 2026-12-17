@@ -58,7 +58,7 @@
        the link changed is the album this page is about. #}
     <button hx-post="/pending/{{ sugg.item_id }}/match" hx-vals='{"album_id": "{{ album.id }}"}'
             {% if on_album %}hx-swap="none" {{ reload_on_success(true) }}
-            {% else %}hx-target="#pending-section" hx-swap="morph:outerHTML"{% endif %}
+            {% else %}hx-target="#pending-section" hx-swap="morph:outerHTML" hx-include="[data-inbox-paging]"{% endif %}
             class="px-3 py-1.5 bg-accent hover:bg-accent-dark text-white rounded text-xs font-bold uppercase tracking-widest shrink-0 transition">Link</button>
 </div>
 {% else %}

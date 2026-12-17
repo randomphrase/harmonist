@@ -212,6 +212,12 @@ def test_an_unreadable_store_says_so_rather_than_listing_nothing(carol, monkeypa
     assert soup.select_one("#inbox-artist-updates") is None
     notice = soup.select_one("#inbox-artist-updates-unavailable")
     assert notice is not None and "can't be listed" in notice.get_text()
+    # Under the section's own heading, which folds it as any section's does
+    # (#1221), with no count to give.
+    fold = notice.find_parent("details")
+    assert fold is not None
+    assert fold["id"] == "group-ARTIST-UPDATES" and fold.has_attr("open")
+    assert fold.summary.h2.get_text(strip=True) == "Artist updates"
 
 
 def test_a_merge_only_update_waits_whatever_the_threshold(carol):

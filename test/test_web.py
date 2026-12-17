@@ -392,12 +392,11 @@ def test_tasks_state_group_omitted_when_empty(client, cfg):
     """No section header rendered for states without any albums."""
     _make_album(cfg, "Only New")
     r = client.get("/tasks")
-    assert "New" in r.text
-    # No NEEDS_MBID / NEEDS_REVIEW / NEEDS_SYNC headers. Match a fragment unique
-    # to the NEEDS_MBID header (the New header now also mentions MBID).
-    assert "No confirmed MusicBrainz release" not in r.text
+    assert 'id="group-NEW"' in r.text
+    # No NEEDS_MBID / NEEDS_SYNC sections, each drawn by its id elsewhere.
+    assert 'id="group-NEEDS_MBID"' not in r.text
     assert "Needs Review" not in r.text
-    assert "Needs Linking" not in r.text
+    assert 'id="group-NEEDS_SYNC"' not in r.text
 
 
 def test_tasks_needs_sync_section_advises_sync(client, cfg):
@@ -419,25 +418,114 @@ def test_tasks_needs_sync_section_advises_sync(client, cfg):
     assert "Needs Linking" in r.text
     # Instruction points at the (header) Sync button — there's no inline
     # bulk-sync button; the header Sync popover is the single entry point.
-    assert "Sync Bandcamp to link these albums." in r.text
+    assert "Sync Bandcamp to link these to your purchases." in r.text
     assert "Sync to link" not in r.text
 
 
-def test_large_inbox_group_collapses_into_details(client, cfg):
-    """A group past the collapse threshold (12) folds into a <details> so a
-    big library import doesn't render as an endless wall of cards."""
-    for i in range(13):
+def _section_cards(body: str, fold: str) -> list[str]:
+    """A section's cards on the page drawn, by their albums' titles: each
+    card's title is a heading one level below its section's."""
+    from bs4 import BeautifulSoup
+
+    section = BeautifulSoup(body, "html.parser").find(id=fold)
+    return [h.get_text(strip=True) for h in section.select("h3")]
+
+
+def _new_cards(body: str) -> list[str]:
+    return _section_cards(body, "group-NEW")
+
+
+def test_a_large_inbox_section_shows_a_page_at_a_time(client, cfg):
+    """A state's section past the Library's smallest page size shows a page of
+    its cards, with the pager on its heading and the size beneath, so a big
+    library import doesn't render as an endless wall of cards (#1221)."""
+    from bs4 import BeautifulSoup
+
+    for i in range(21):
         _make_album(cfg, f"New {i:02d}")
-    r = client.get("/tasks")
-    assert "Show all 13 albums" in r.text
+    body = client.get("/tasks").text
+    first = _new_cards(body)
+    assert len(first) == 20
+    soup = BeautifulSoup(body, "html.parser")
+    head = soup.find(id="inbox-new-head")
+    assert head.select_one(".inbox-pager__range").get_text(strip=True) == "1–20 of 21"
+    following = head.select_one('[aria-label="Next page"]')
+    assert following is not None and following["hx-vals"] == '{"first.new": "21"}'
+    sizes = [o["value"] for o in soup.select('[name="show.new"] option')]
+    assert sizes == ["20", "40", "60"]
+    rest = _new_cards(client.get("/tasks", params={"first.new": "21"}).text)
+    assert sorted(first + rest) == [f"New {i:02d}" for i in range(21)]
+    assert _new_cards(client.get("/tasks", params={"show.new": "40"}).text) == first + rest
 
 
-def test_small_inbox_group_not_collapsed(client, cfg):
-    """Below the threshold the cards render inline — no 'Show all' disclosure.
-    (Cards carry their own <details> for tools, so 'Show all N' is the marker.)"""
-    _make_album(cfg, "Solo New")
-    r = client.get("/tasks")
-    assert "Show all" not in r.text
+def test_a_section_that_fits_one_page_has_no_pager(client, cfg):
+    """Twenty cards fit the smallest page: every card is drawn, and there is
+    neither a page to step to nor a size worth choosing."""
+    for i in range(20):
+        _make_album(cfg, f"New {i:02d}")
+    body = client.get("/tasks").text
+    assert len(_new_cards(body)) == 20
+    assert "inbox-pager" not in body
+    assert 'name="show.new"' not in body
+
+
+def test_needs_mbid_pages_its_suggestions_first(client, cfg):
+    """An album with a suggestion is quicker to confirm than one needing a
+    search, so the suggestions lead the section: on its first page, however
+    many albums came before them."""
+    for i in range(21):
+        d = _make_album(cfg, f"Search {i:02d}")
+        sc.write(
+            d, Sidecar(store_url="https://x.bandcamp.com/album/y", bandcamp=BandcampInfo(item_id=i))
+        )
+    d = _make_album(cfg, "Suggested")
+    sc.write(
+        d,
+        Sidecar(
+            store_url="https://x.bandcamp.com/album/y",
+            bandcamp=BandcampInfo(item_id=99),
+            mb_match_candidate=MatchCandidate(
+                mb_release_id="rel-s", confidence="approximate", file_count=1, track_count=1
+            ),
+        ),
+    )
+    first = _section_cards(client.get("/tasks").text, "group-NEEDS_MBID")
+    assert len(first) == 20 and first[0] == "Suggested"
+    rest = _section_cards(
+        client.get("/tasks", params={"first.needs-mbid": "21"}).text, "group-NEEDS_MBID"
+    )
+    assert len(rest) == 2 and "Suggested" not in rest
+
+
+def test_each_section_is_titled_a_level_above_its_cards(client, cfg):
+    """A section's title is a heading, and each card's title the level below,
+    so a screen reader's list of headings reads as the Inbox's outline. Each
+    also takes its colour from what it waits for (#1221): New, of which nothing
+    is known yet, grey; a release, orange; a Bandcamp purchase, teal."""
+    from bs4 import BeautifulSoup
+
+    from harmonist import pending_downloads as pd
+
+    _make_album(cfg, "Unknown")
+    d = _make_album(cfg, "Unconfirmed")
+    sc.write(
+        d, Sidecar(store_url="https://x.bandcamp.com/album/y", bandcamp=BandcampInfo(item_id=1))
+    )
+    _needs_sync_album(cfg, "Unlinked", "rel-u")
+    pd.replace_all([_pp(50)])
+    soup = BeautifulSoup(client.get("/tasks").text, "html.parser")
+    tones = {}
+    for fold in soup.select("details.inbox-fold"):
+        assert fold.summary.h2 is not None, fold["id"]
+        assert not fold.summary.select("h3"), fold["id"]
+        tones[fold["id"]] = next(c for c in fold["class"] if c.startswith("inbox-fold--"))
+    assert tones == {
+        "group-PENDING": "inbox-fold--teal",
+        "group-NEW": "inbox-fold--grey",
+        "group-NEEDS_MBID": "inbox-fold--orange",
+        "group-NEEDS_SYNC": "inbox-fold--teal",
+    }
+    assert [h.get_text(strip=True) for h in soup.select("#group-NEW h3")] == ["Unknown"]
 
 
 def test_tasks_empty_state_message_distinguishes_zero_vs_all_done(client, cfg):
@@ -453,7 +541,7 @@ def test_new_card_rendered(client, cfg):
     _make_album(cfg, "New Album")  # untagged
     r = client.get("/tasks")
     assert "New" in r.text
-    assert "need a MusicBrainz release" in r.text  # group header states what's needed
+    assert "doesn't know which release these are" in r.text  # the section says what's needed
     assert 'id="newtools-' in r.text  # search/paste tools present
 
 
@@ -512,9 +600,9 @@ def test_needs_mbid_card_without_store_url_rendered(client, cfg):
 def test_new_card_untagged_offers_search_no_reconcile(client, cfg):
     _make_album(cfg, "New Album")  # untagged: no MB Album Id atom
     r = client.get("/tasks")
-    # The group header states what's needed; the card is just the search/paste
+    # The section states what's needed; the card is just the search/paste
     # tools — no per-card blurb, and no (useless here) "Reconcile from tags".
-    assert "need a MusicBrainz release" in r.text
+    assert "doesn't know which release these are" in r.text
     assert "Reconcile from tags" not in r.text
     assert "MB release URL or 36-char MBID" in r.text  # the paste box
 
@@ -904,10 +992,10 @@ def test_needs_sync_bulk_button_absent_while_reconciling(client, cfg):
     assert "sync-trigger" not in r.text  # ...no bulk-sync button
 
 
-def test_needs_sync_group_collapses_to_progress_note_while_syncing(client, cfg):
-    # While a sync is in flight the NEEDS_SYNC group hides its bulk button and
-    # its "Show all N albums" card list, showing a progress note instead — the
-    # albums are being linked right now and clear when the sync finishes.
+def test_needs_linking_keeps_its_cards_while_syncing(client, cfg):
+    # While a sync is in flight the Needs Linking section keeps its cards, as
+    # every section does (#1221): the whole Inbox is locked meanwhile, and its
+    # banner says so, so the albums being linked needn't be swapped for a note.
     d = _make_album(cfg, "BulkSyncBusy")
     audio = MP4(d / "01 Track.m4a")
     audio[ATOM_MB_ALBUM_ID] = [b"rel-bulk-3"]
@@ -924,9 +1012,11 @@ def test_needs_sync_group_collapses_to_progress_note_while_syncing(client, cfg):
     client.app.state.sync_runner._status.state = "running"
     r = client.get("/tasks")
     assert r.status_code == 200
-    assert "Linking these to your Bandcamp purchases" in r.text
-    assert "sync-trigger" not in r.text  # bulk button gone while syncing
-    assert "Show all" not in r.text  # no expandable card list either
+    from bs4 import BeautifulSoup
+
+    section = BeautifulSoup(r.text, "html.parser").find(id="group-NEEDS_SYNC")
+    assert [h.get_text(strip=True) for h in section.select("h3")] == ["BulkSyncBusy"]
+    assert "sync-trigger" not in r.text  # no bulk-sync button
 
 
 def test_tasks_shows_live_reconcile_counts(client, cfg):
@@ -9008,6 +9098,78 @@ def test_pending_download_approves_and_removes(client):
     assert pd.is_approved(43)  # the next sync will fetch it
 
 
+def _pending_titles(body: str) -> list[str]:
+    """The potential downloads drawn, by their titles."""
+    from bs4 import BeautifulSoup
+
+    section = BeautifulSoup(body, "html.parser").find(id="pending-section")
+    return [
+        card.select_one(".font-semibold").get_text(strip=True).split(" — ")[1]
+        for card in section.select('div[id^="pending-"]')
+    ]
+
+
+def test_potential_downloads_show_a_page_at_a_time(client):
+    """A collection only partly in the library can leave hundreds of purchases
+    to decide on: they come a page at a time, as every Inbox section does
+    (#1221)."""
+    from harmonist import pending_downloads as pd
+
+    pd.replace_all([_pp(i, title=f"P{i:02d}") for i in range(21)])
+    assert _pending_titles(client.get("/tasks").text) == [f"P{i:02d}" for i in range(20)]
+    assert _pending_titles(client.get("/tasks", params={"first.pending": "21"}).text) == ["P20"]
+
+
+@pytest.mark.parametrize("action", ["skip", "download"])
+def test_a_potential_download_decision_keeps_the_section_on_its_page(client, action):
+    """Deciding on a purchase redraws the section on the page it was on, as
+    the decision sends it back: the second page stays the second page, one
+    purchase shorter, rather than jumping back to the first."""
+    from harmonist import pending_downloads as pd
+
+    pd.replace_all([_pp(i, title=f"P{i:02d}") for i in range(22)])
+    r = client.post(f"/pending/0/{action}", data={"first.pending": "21"})
+    assert r.status_code == 200
+    assert _pending_titles(r.text) == ["P21"]
+
+
+def test_a_potential_download_link_keeps_the_section_on_its_page(client, cfg):
+    from harmonist import pending_downloads as pd
+
+    _make_album(cfg, "Owned")
+    album = next(a for a in scanner.scan(cfg.paths.music_dir) if a.title == "Owned")
+    pd.replace_all([_pp(i, title=f"P{i:02d}") for i in range(22)])
+    r = client.post("/pending/0/match", data={"album_id": album.id, "first.pending": "21"})
+    assert r.status_code == 200
+    assert _pending_titles(r.text) == ["P21"]
+
+
+def test_every_action_redrawing_potential_downloads_sends_back_the_pages(client, cfg):
+    """Each button whose answer replaces the section, on a potential-download
+    card and on the cards that suggest a purchase, sends the Inbox's pages
+    with it, or the section would come back on its first."""
+    from bs4 import BeautifulSoup
+
+    from harmonist import pending_downloads as pd
+
+    d = _needs_sync_album(cfg, "Reunion", "rel-r")
+    a = next(x for x in scanner.scan(cfg.paths.music_dir) if x.path == d)
+    pd.replace_all(
+        [_pp(90, band=a.artist, title=a.title, url="https://x.bandcamp.com/album/reunited")]
+    )
+    soup = BeautifulSoup(client.get("/tasks").text, "html.parser")
+    actions = soup.select('[hx-target="#pending-section"]')
+    # Download, Don't download, the card's own Link, and the Needs Linking
+    # card's Link to the purchase it suggests.
+    assert {b["hx-post"] for b in actions} == {
+        "/pending/90/download",
+        "/pending/90/skip",
+        "/pending/90/match",
+    }
+    assert len(actions) == 4
+    assert all(b.get("hx-include") == "[data-inbox-paging]" for b in actions)
+
+
 def test_pending_card_has_inline_library_search(client):
     """The card carries the unified 'already in your library?' live search inline
     (no separate Match toggle) — the search box + results container are always
@@ -9373,16 +9535,23 @@ def test_case_b_suggestions_render_on_both_cards(client, cfg):
 def test_pending_section_open_by_default_with_summary(client):
     """The potential-downloads list is an OPEN <details> with a one-line summary —
     these purchases need reviewing, so we don't hide them behind an expander. The
-    user can still collapse it (open state is preserved across swaps)."""
+    user can still collapse it (open state is preserved across swaps). Its
+    heading is the one every section has (#1221): the count beside the title,
+    once, and the line under it outside <summary>, so a click on it folds
+    nothing."""
+    from bs4 import BeautifulSoup
+
     from harmonist import pending_downloads as pd
 
     pd.replace_all([_pp(50), _pp(51)])
-    body = client.get("/tasks").text
-    assert 'id="group-PENDING"' in body
-    # Open by default.
-    assert '<details id="group-PENDING" open' in body
-    assert "you own but" in body  # the summary line
-    assert "· 2" in body  # the count
+    fold = BeautifulSoup(client.get("/tasks").text, "html.parser").find(id="group-PENDING")
+    assert fold.name == "details" and fold.has_attr("open")
+    heading = fold.summary.find("h2")
+    assert " ".join(heading.get_text().split()) == "Potential downloads · 2"
+    line = fold.select_one(".inbox-fold__line")
+    assert line.find_parent("summary") is None
+    assert line.get_text().startswith("Purchases you own but haven't downloaded")
+    assert "2" not in line.get_text()
 
 
 # ---------- Sync popover (link-only override) ----------

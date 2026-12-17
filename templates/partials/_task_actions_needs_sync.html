@@ -17,7 +17,7 @@
        not have — so there the answer is discarded and the page reloads instead. #}
     <button hx-post="/pending/{{ sugg.item_id }}/match" hx-vals='{"album_id": "{{ album.id }}"}'
             {% if on_album %}hx-swap="none" {{ reload_on_success(true) }}
-            {% else %}hx-target="#pending-section" hx-swap="morph:outerHTML"{% endif %}
+            {% else %}hx-target="#pending-section" hx-swap="morph:outerHTML" hx-include="[data-inbox-paging]"{% endif %}
             class="px-2 py-0.5 text-xs font-bold rounded bg-accent text-white hover:bg-accent-dark shrink-0 transition">Link</button>
 </div>
 {% endif %}

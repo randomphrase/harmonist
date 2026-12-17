@@ -1,9 +1,10 @@
-"""The page of each large Inbox group on screen (#1186, #1201).
+"""The page of each Inbox section on screen (#1186, #1201, #1221).
 
-A group the user works through in bulk, tag updates or artists without an NFO,
-can hold hundreds of cards, and the Inbox redraws every group it shows at each
-refresh. So such a group shows one page of them, and ticking and applying work
-on that page: what was applied leaves, and the next cards move up.
+Any section can hold hundreds of cards: tag updates after a new mapping,
+artists without an NFO, potential downloads on a library that holds a part of
+a collection. And the Inbox redraws every section it shows at each refresh.
+So each section shows one page of them, and ticking and applying work on that
+page: what was applied leaves, and the next cards move up.
 
 Which page each group is on lives in the page, not the server: the Inbox's
 refresh sends it back, as `first.<group>` (the first card shown, counted from
