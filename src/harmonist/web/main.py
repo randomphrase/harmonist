@@ -30,7 +30,7 @@ from collections.abc import (
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
-from functools import partial, wraps
+from functools import lru_cache, partial, wraps
 from inspect import iscoroutinefunction, signature
 from ipaddress import ip_address
 from pathlib import Path
@@ -4177,7 +4177,7 @@ async def _current_artist_news(
 
 async def _baseline(
     store: ArtistStore, mbid: str, profiles: Sequence[artist_nfo.Profile]
-) -> tuple[activity_store.CachedArtist | None, dict[Path, nfo_history.Credit | None]]:
+) -> tuple[activity_store.CachedArtist | None, dict[Path, nfo_history.CreditedBiography | None]]:
     """What a read is judged against: the answer stored for `mbid` before it,
     with the biography lookup kept beside it, and whose biography each of
     `profiles` holds, as History says (#1074). A file's text is credited only
@@ -4189,11 +4189,14 @@ async def _baseline(
         # The store has logged it. Without a baseline nothing is news, which
         # is the direction an update check fails in: under-reporting.
         stored = None
-    credits: dict[Path, nfo_history.Credit | None] = {}
+    credits: dict[Path, nfo_history.CreditedBiography | None] = {}
     for profile in profiles:
-        biography = dict(profile.held or ()).get("biography")
+        digest = profile.biography_digest
+        if digest is None or profile.held is None:
+            continue
         try:
-            credits[profile.path] = await store.biography_credit(profile.key, biography)
+            _events, detail = await store.history(profile.key)
+            credits[profile.path] = nfo_history.scanned_biography(detail, digest)
         except activity_store.StoreUnavailableError:
             # Logged by the store. A biography nobody can say is Harmonist's
             # isn't replaced, so the replacement waits for History to be
@@ -4203,14 +4206,18 @@ async def _baseline(
 
 
 def _wants_biography(
-    profile: artist_nfo.Profile, credits: Mapping[Path, nfo_history.Credit | None], item: str
+    profile: artist_nfo.Profile,
+    credits: Mapping[Path, nfo_history.CreditedBiography | None],
+    item: str,
 ) -> bool:
     """Whether a file the writer can write wants a biography looked up for
     `item`: it has none, or holds Harmonist's from another item (#1074)."""
     if profile.held is None:
         return False
-    biography = dict(profile.held).get("biography")
-    return artist_updates.wants_biography(biography, credits.get(profile.path), item)
+    previous = credits.get(profile.path)
+    return artist_updates.wants_biography(
+        profile.biography_digest, previous.credit if previous else None, item
+    )
 
 
 #: What an answer says when a biography lookup failed rather than found none.
@@ -4259,20 +4266,42 @@ def _artist_inputs(
         )
 
 
+def _artist_page_files(
+    result: artist_nfo.Result,
+    root: Path,
+    history: Sequence[activity_store.StoredEvent],
+    detail: Mapping[int, activity_store.NfoChanges],
+) -> tuple[artist_nfo.Result, dict[int, nfo_history.HistoryWrite]]:
+    """Share one document for this render's biography and Undo checks.
+    Undo itself always reads the file afresh."""
+    if result.profile is None or result.profile.biography_digest is None:
+        return result, nfo_history.history_writes(history, detail, root=root)
+
+    read_bytes = lru_cache(maxsize=1)(artist_nfo.read_document)
+    try:
+        profile = artist_nfo.with_biography(result.profile, root, read_bytes=read_bytes)
+        result = replace(result, profile=profile)
+    except artist_nfo.NfoError as exc:
+        log.warning("Biography unavailable: %s", exc, exc_info=True, extra=_LOG_ONLY)
+        result = replace(result, errors=(*result.errors, f"Biography unavailable: {exc}"))
+    writes = nfo_history.history_writes(history, detail, root=root, read_bytes=read_bytes)
+    return result, writes
+
+
 def _file_updates(
     files: Sequence[tuple[str, artist_nfo.Profile]],
     stored: activity_store.CachedArtist | None,
-    writes: Mapping[int, nfo_history.HistoryWrite],
+    detail: Mapping[int, activity_store.NfoChanges],
 ) -> dict[str, artist_updates.Update]:
     """What `stored` says that each of a page's files doesn't (#1054), by the
     handle a request names the file with: the dry run of the write, by file,
     since each is written on its own. Every file on an identified page carries
     the page's ID, so one answer serves them all. Whose a file's biography is
-    comes from the page's History, `writes`, as its From Wikipedia credit does
+    comes from the page's History, `detail`, as its From Wikipedia credit does
     (#1074)."""
 
-    def credited(value: str) -> nfo_history.Credit | None:
-        return nfo_history.credit_for(writes, "biography", value)
+    def credited(digest: bytes) -> nfo_history.CreditedBiography | None:
+        return nfo_history.scanned_biography(detail, digest)
 
     return {
         file_key: update
@@ -5083,21 +5112,21 @@ async def _artist_credits(
     work: artist_work.ArtistWork,
     profiles: Sequence[artist_nfo.Profile],
     stored: Mapping[str, activity_store.CachedArtist],
-) -> dict[tuple[str, str], nfo_history.Credit | None]:
+) -> dict[tuple[str, bytes], nfo_history.CreditedBiography | None]:
     """Read provenance only where judging an update needs it, once per page key."""
-    needed: dict[str, set[str]] = {}
+    needed: dict[str, set[bytes]] = {}
 
-    def remember(key: str, value: str) -> None:
-        needed.setdefault(key, set()).add(value)
+    def remember(key: str, digest: bytes) -> None:
+        needed.setdefault(key, set()).add(digest)
 
     # The same judge decides which biographies need attribution. This avoids
     # maintaining a second version of its eligibility rules in the storage path.
     await work.io.run(partial(artist_updates.by_artist, profiles, stored, credited=remember))
-    credits: dict[tuple[str, str], nfo_history.Credit | None] = {}
-    for key, values in needed.items():
+    credits: dict[tuple[str, bytes], nfo_history.CreditedBiography | None] = {}
+    for key, digests in needed.items():
         _events, detail = await work.store.history(key)
-        for value in values:
-            credits[key, value] = nfo_history.biography_credit_from(detail, value)
+        for digest in digests:
+            credits[key, digest] = nfo_history.scanned_biography(detail, digest)
     return credits
 
 
@@ -5107,7 +5136,14 @@ async def _artist_listing(request: Request, ignored: ArtistBookmarks) -> ArtistL
         runner: ScanRunner = request.app.state.scan_runner
         inventory = await runner.nfo_inventory_async(work.io)
         try:
-            stored = await work.store.cached_artists(p.mbid for p in inventory.profiles if p.mbid)
+            held = {
+                key: digest
+                for key, group in inventory.by_key.items()
+                if len(group) == 1 and (digest := group[0].biography_digest) is not None
+            }
+            stored = await work.store.cached_artists(
+                (p.mbid for p in inventory.profiles if p.mbid), held=held
+            )
             credits = await _artist_credits(work, inventory.profiles, stored)
             new = await _new_nfos(work, inventory, runner.music_dir, ignored, io=work.io)
         except activity_store.StoreUnavailableError:
@@ -5115,8 +5151,8 @@ async def _artist_listing(request: Request, ignored: ArtistBookmarks) -> ArtistL
             return ArtistListing(inventory, None, frozenset(), None)
 
         def judge() -> ArtistListing:
-            def credited(key: str, value: str) -> nfo_history.Credit | None:
-                return credits.get((key, value))
+            def credited(key: str, digest: bytes) -> nfo_history.CreditedBiography | None:
+                return credits.get((key, digest))
 
             # A new NFO's is about to be written without asking (#1186), so
             # there's nothing to review in it.
@@ -7574,8 +7610,8 @@ def _register_routes(app: FastAPI) -> None:
         # write (#981). "Couldn't read" is not "nothing recorded" (#104).
         history_unavailable = history_read is None
         history, detail = history_read if history_read is not None else ([], {})
-        history_writes = nfo_history.history_writes(
-            history, detail, root=request.app.state.cfg.paths.music_dir
+        result, history_writes = _artist_page_files(
+            result, request.app.state.cfg.paths.music_dir, history, detail
         )
 
         # When MusicBrainz was last read for the NFO's artist, and why the file
@@ -7590,7 +7626,10 @@ def _register_routes(app: FastAPI) -> None:
             and result.profile.mbid is not None
             and mb_cache.artist_answer_due(checked)
         )
-        updates = _file_updates(files, checked, history_writes)
+        unavailable = bool(
+            result.profile and result.profile.biography_digest and not result.profile.biography
+        )
+        updates = {} if unavailable else _file_updates(files, checked, detail)
 
         return _templates(request).TemplateResponse(
             request,
@@ -7654,8 +7693,10 @@ def _register_routes(app: FastAPI) -> None:
                 ),
                 artist_mbid=result.profile.mbid if result.profile else None,
                 artist_key=artist.key,
-                biography_note=artist_fill.note(checked),
-                biography_unlinked=artist_fill.unlinked(checked),
+                biography_note="Biography unavailable"
+                if unavailable
+                else artist_fill.note(checked),
+                biography_unlinked=not unavailable and artist_fill.unlinked(checked),
                 artist_image=image is not None,
                 artist_image_url=inventory.image_url(artist.key),
                 # The picture's source is credited while it is the file
@@ -8245,8 +8286,8 @@ def _register_routes(app: FastAPI) -> None:
                     work, profiles, {mbid: stored} if stored is not None else {}
                 )
 
-                def credited(key: str, value: str) -> nfo_history.Credit | None:
-                    return credits.get((key, value))
+                def credited(key: str, digest: bytes) -> nfo_history.CreditedBiography | None:
+                    return credits.get((key, digest))
 
                 updates = [
                     update
@@ -11183,18 +11224,25 @@ def _register_routes(app: FastAPI) -> None:
     @app.get("/debug/memory")
     @partial(_file_response, local=True)
     def debug_memory(request: Request) -> Response:
-        """Live memory snapshot for diagnosis: process RSS, the size of the
-        in-memory scan snapshot + cache, GC generation counts, and (when
-        HARMONIST_TRACEMALLOC=1) the top allocation sites."""
+        """Process memory, album and artist counts, cache sizes, GC generation
+        counts and, with HARMONIST_TRACEMALLOC=1, the top allocation sites."""
         import gc
         import tracemalloc
 
         scan_runner = request.app.state.scan_runner
-        rss = _process_rss_bytes()
+        rss, peak_rss, swap = _process_memory_bytes()
+        albums = scan_runner.albums()
+        inventory = scan_runner.nfo_inventory()
         payload: dict[str, Any] = {
             "rss_mb": round(rss / 1e6, 1) if rss is not None else None,
-            "albums_in_snapshot": len(scan_runner.albums()),
+            "peak_rss_mb": round(peak_rss / 1e6, 1) if peak_rss is not None else None,
+            "swap_mb": round(swap / 1e6, 1) if swap is not None else None,
+            "albums_in_snapshot": len(albums),
             "scan_cache_entries": scan_runner.cache_size(),
+            "artists_in_snapshot": artists.library_count(albums, inventory),
+            "nfo_profiles": len(inventory.profiles),
+            "nfos_with_biography": sum(p.biography_digest is not None for p in inventory.profiles),
+            "nfo_cache_entries": artist_nfo.cache_size(),
             "gc_counts": gc.get_count(),
             "tracemalloc": None,
         }
@@ -13673,25 +13721,26 @@ def _is_writable(path: Path) -> bool:
         return False
 
 
-def _process_rss_bytes() -> int | None:
-    """Resident set size of this process, in bytes — None if unavailable.
-
-    Reads /proc/self/status on Linux (where Harmonist runs in Docker); falls
-    back to getrusage for dev on macOS (ru_maxrss is bytes there, kB on Linux)."""
+def _process_memory_bytes() -> tuple[int | None, int | None, int | None]:
+    """Current RSS, peak RSS and swap. An unavailable reading is unknown."""
+    values: dict[str, int] = {}
     try:
         with open("/proc/self/status", encoding="ascii") as f:
             for line in f:
-                if line.startswith("VmRSS:"):
-                    return int(line.split()[1]) * 1024  # value is in kB
+                if line.startswith(("VmRSS:", "VmHWM:", "VmSwap:")):
+                    key, amount, _unit = line.split()
+                    values[key] = int(amount) * 1024
+        return values.get("VmRSS:"), values.get("VmHWM:"), values.get("VmSwap:")
     except OSError:
-        pass
+        pass  # No procfs on macOS. Only the high-water mark is available there.
     try:
         import resource
 
         maxrss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-        return maxrss if sys.platform == "darwin" else maxrss * 1024
+        peak = maxrss if sys.platform == "darwin" else maxrss * 1024
+        return None, peak, None
     except ImportError, OSError:
-        return None
+        return None, None, None
 
 
 def _flash(message: str, *, level: str) -> str:

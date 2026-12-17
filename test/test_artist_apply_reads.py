@@ -8,7 +8,7 @@ import aiosqlite
 import httpx
 import pytest
 
-from harmonist import activity_store
+from harmonist import activity_store, artist_nfo
 from harmonist.async_workers import Workers
 from harmonist.web.artist_work import ArtistWork
 from test.test_artist_biography_updates import RELINKED
@@ -253,10 +253,9 @@ def test_accepted_validation_leaves_workers_free_and_finishes_through_shutdown(
         detail = activity_store.nfo_changes_for(audits)
         assert len(detail) == 1
         assert next(iter(detail.values())).sources["biography"]["item"] == "Q456"
-        assert (
-            "Another biography"
-            in dict(runner.nfo_inventory().for_artist(CAROL).profile.held)["biography"]
-        )
+        profile = runner.nfo_inventory().for_artist(CAROL).profile
+        assert profile.biography_digest == artist_nfo.biography_digest("Another biography")
+        assert "Another biography" not in repr(profile)
         assert not runner.jobs.writes.artist_queue
         assert not runner.jobs.writes.pass_lock.locked()
 

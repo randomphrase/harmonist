@@ -203,7 +203,7 @@ def test_an_unreadable_store_says_so_rather_than_listing_nothing(carol, monkeypa
     activity_store.store_artist(CAROL, CAROLINE)
     route(client, Significance.IDENTITY)
 
-    async def unreadable(self, _mbids):
+    async def unreadable(self, _mbids, *, held):
         raise activity_store.StoreUnavailableError("could not read the stored artists")
 
     monkeypatch.setattr("harmonist.artist_store.ArtistStore.cached_artists", unreadable)

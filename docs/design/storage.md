@@ -294,6 +294,11 @@ the decisions that matter are already recorded somewhere durable:
   **the state counts**. Each full scan rebuilds them, so drift from a missed
   update corrects itself. Between scans they're updated from the one place every
   sidecar write passes through, not by each caller remembering to.
+- **Artist profiles** keep a digest of each biography. That lets the Inbox and
+  update checks compare the text without holding every biography in memory or
+  reopening every NFO. Only a matching History entry can supply both the old
+  text and the credit needed to offer a replacement. The artist page reads
+  the NFO itself, provided it still matches the file the scan saw.
 - **Whether an update is available.** Recomputed from the cached release and the
   files, and rebuilt from the cache after a restart without any requests.
 

@@ -262,7 +262,7 @@ def test_a_new_nfo_is_filled_in_with_the_check_off_and_nothing_else_is_asked(lib
     profile = artist_nfo.read(path)
     assert (profile.name, profile.mbid, profile.sort_name) == ("Carol", CAROL, "Carol, The")
     assert ("Formed", "1999") in profile.facts
-    assert profile.biography == "Carol are a band."
+    assert artist_nfo.with_biography(profile, path.parent).biography == "Carol are a band."
     # One request, over two passes: the second finds nothing to do.
     assert library.asked == [CAROL]
     assert outcomes() == [("Created NFO", CAROL), (FILLED, CAROL)]
@@ -353,7 +353,7 @@ def test_a_failed_biography_lookup_leaves_the_rest_filled_in(library):
     wikimedia.biography.side_effect = wikimedia.WikimediaError("down")
     library.run()
     profile = artist_nfo.read(path)
-    assert (profile.sort_name, profile.biography) == ("Carol, The", "")
+    assert (profile.sort_name, profile.biography_digest) == ("Carol, The", None)
     filled = path.read_bytes()
 
     wikimedia.biography.side_effect = None

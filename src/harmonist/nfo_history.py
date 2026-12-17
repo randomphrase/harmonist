@@ -30,7 +30,7 @@ import logging
 import os
 import threading
 import weakref
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -108,6 +108,14 @@ class Credit:
     url: str
     revision: str
     item: str | None = None
+
+
+@dataclass(frozen=True)
+class CreditedBiography:
+    """The text of a matching History entry, for a replacement's before value."""
+
+    text: str
+    credit: Credit
 
 
 @dataclass(frozen=True)
@@ -391,7 +399,7 @@ def bare(profile: artist_nfo.Profile) -> bool:
     """Whether an identified file holds no more than a name and an ID, of what
     Harmonist writes. Only such a file can be `unfilled`, and few are, so
     History need only be read for those."""
-    if profile.mbid is None or profile.held is None:
+    if profile.mbid is None or profile.held is None or profile.biography_digest is not None:
         return False
     return not any(
         value for field, value in profile.held if field not in {"name", "musicbrainzartistid"}
@@ -566,9 +574,15 @@ def undo_plan(record: activity_store.NfoChanges, *, root: Path) -> UndoPlan:
     """What undoing the write `record` describes would put back, from the file
     as it is now. Raises `UndoUnavailableError` when the file has gone or can't
     be read, and `nfo_writer.NfoWriteError` when it can't be written safely."""
+    return _plan(record, root, Path.read_bytes)
+
+
+def _plan(
+    record: activity_store.NfoChanges, root: Path, read_bytes: Callable[[Path], bytes]
+) -> UndoPlan:
     path = _within(root, record.file)
     try:
-        data = path.read_bytes()
+        data = read_bytes(path)
     except FileNotFoundError as exc:
         raise UndoUnavailableError(f"{record.file} isn't there any more") from exc
     except OSError as exc:
@@ -626,7 +640,11 @@ def _picture_to_remove(
 
 
 def history_writes(
-    events: Sequence[StoredEvent], detail: Mapping[int, activity_store.NfoChanges], *, root: Path
+    events: Sequence[StoredEvent],
+    detail: Mapping[int, activity_store.NfoChanges],
+    *,
+    root: Path,
+    read_bytes: Callable[[Path], bytes] = Path.read_bytes,
 ) -> dict[int, HistoryWrite]:
     """Present already-read history, checking Undo availability on disk.
 
@@ -649,7 +667,7 @@ def history_writes(
                 names=_names(record.changes, entry.artist_label if entry else None),
                 credits=_credits(record),
             ),
-            undoable=_undoable(record, root),
+            undoable=_undoable(record, root, read_bytes),
             picture=(
                 PictureChange(
                     str(record.picture["file"]),
@@ -724,14 +742,21 @@ def biography_credit_from(
     detail: Mapping[int, activity_store.NfoChanges], value: str | None
 ) -> Credit | None:
     """Judge the same stored writes after either a synchronous or async read."""
-    return _credited(
-        (
-            (event_id, changes_of(record.changes, credits=_credits(record)))
-            for event_id, record in detail.items()
-        ),
-        "biography",
-        value,
-    )
+    return _credited(_recorded_changes(detail), "biography", value)
+
+
+def _recorded_changes(
+    detail: Mapping[int, activity_store.NfoChanges],
+) -> Iterator[tuple[int, Sequence[Change]]]:
+    for event_id, record in detail.items():
+        yield event_id, changes_of(record.changes, credits=_credits(record))
+
+
+def scanned_biography(
+    detail: Mapping[int, activity_store.NfoChanges], digest: bytes
+) -> CreditedBiography | None:
+    """Recover an exact before value without opening an NFO for each poll."""
+    return _matching_write(_recorded_changes(detail), "biography", digest)
 
 
 def _credited(
@@ -742,10 +767,23 @@ def _credited(
     wanted = (value or "").strip()
     if not wanted:
         return None
+    matched = _matching_write(writes, field, wanted)
+    return matched.credit if matched else None
+
+
+def _matching_write(
+    writes: Iterable[tuple[int, Sequence[Change]]], field: str, wanted: str | bytes
+) -> CreditedBiography | None:
+    """The scan has a digest. A writer still compares the actual text."""
     for _event, changes in sorted(writes, key=lambda write: write[0], reverse=True):
         for change in changes:
-            if change.field == field and change.after == wanted and change.credit:
-                return change.credit
+            if change.field != field or not change.after or not change.credit:
+                continue
+            value = change.after
+            if (
+                artist_nfo.biography_digest(value) if isinstance(wanted, bytes) else value
+            ) == wanted:
+                return CreditedBiography(value, change.credit)
     return None
 
 
@@ -794,13 +832,15 @@ def changes_of(
     )
 
 
-def _undoable(record: activity_store.NfoChanges, root: Path) -> bool:
+def _undoable(
+    record: activity_store.NfoChanges, root: Path, read_bytes: Callable[[Path], bytes]
+) -> bool:
     """Whether Undo would put anything back. A file that has gone or can't be
     written safely offers none: a button that would only fail is worse than
     no button."""
     try:
-        plan = undo_plan(record, root=root)
-    except UndoUnavailableError, nfo_writer.NfoWriteError:
+        plan = _plan(record, root, read_bytes)
+    except UndoUnavailableError, nfo_writer.NfoWriteError, artist_nfo.NfoError:
         return False
     return bool(plan.revert or plan.picture)
 

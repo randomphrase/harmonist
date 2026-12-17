@@ -25,7 +25,7 @@ from harmonist import (
 from harmonist.activity_store import CachedArtist
 from harmonist.artist_updates import ID, judge
 from harmonist.formats.owned import Significance
-from harmonist.nfo_history import Credit
+from harmonist.nfo_history import Credit, CreditedBiography
 
 CAROL = "77777777-7777-4777-8777-777777777777"
 DAVE = "88888888-8888-4888-8888-888888888888"
@@ -52,9 +52,8 @@ def held(text: str) -> dict[str, str | None]:
     return nfo_writer.values(text.encode(), dict.fromkeys(nfo_writer.ELEMENTS))
 
 
-def uncredited(_value: str) -> Credit | None:
+def uncredited(_value: str | bytes) -> None:
     """No text in the file is Harmonist's, as History would say."""
-    return None
 
 
 def update_of(
@@ -233,7 +232,7 @@ def write_nfo(path, text):
 
 def test_a_read_profile_carries_what_a_write_would_find(tmp_path):
     profile = write_nfo(tmp_path / "Carol" / "artist.nfo", AGREES)
-    assert dict(profile.held or ()) == held(AGREES)
+    assert dict(profile.held or ()) == {k: v for k, v in held(AGREES).items() if k != "biography"}
     renamed = stored({**CAROL_MB, "name": "Caroline"})
     assert artist_updates.for_profile(profile, renamed, credited=uncredited)
 
@@ -246,8 +245,8 @@ def test_a_file_the_writer_can_t_write_has_no_update(tmp_path):
     assert artist_updates.for_profile(profile, renamed, credited=uncredited) is None
 
 
-def nobody_s(_key: str, _value: str) -> Credit | None:
-    return None
+def nobody_s(_key: str, _value: bytes) -> None:
+    """No biography in the listing is credited."""
 
 
 def test_an_artist_s_level_is_the_furthest_among_its_files(tmp_path):
@@ -283,7 +282,7 @@ def read(
     profiles: list[artist_nfo.Profile],
     before: dict[str, Any] | CachedArtist | None,
     after: dict[str, Any] | CachedArtist,
-    credits: Mapping[Any, Credit | None] | None = None,
+    credits: Mapping[Any, CreditedBiography | None] | None = None,
 ) -> artist_updates.News | None:
     """What a read finds new, from the answer stored before it, if any, and
     the one it kept: each a payload, or a stored answer with its lookups."""
@@ -589,7 +588,8 @@ def test_an_item_with_no_article_leaves_harmonist_s_biography_alone():
     ],
 )
 def test_a_file_wants_a_biography_looked_up_where_one_could_be_written(text, credit, item, wanted):
-    assert artist_updates.wants_biography(text, credit, item) is wanted
+    digest = artist_nfo.biography_digest(text) if text else None
+    assert artist_updates.wants_biography(digest, credit, item) is wanted
 
 
 def test_a_biography_a_read_finds_is_news_once(tmp_path):
@@ -605,7 +605,8 @@ def test_a_biography_a_read_finds_is_news_once(tmp_path):
 
 def test_a_replacement_a_read_finds_is_news(tmp_path):
     profile = write_nfo(tmp_path / "Carol" / "artist.nfo", holding(OTHER_INTRO))
-    credits = {profile.path: Credit("https://en.wikipedia.org/wiki/Saint_Carol", "7", Q1)}
+    credit = Credit("https://en.wikipedia.org/wiki/Saint_Carol", "7", Q1)
+    credits = {profile.path: CreditedBiography(artist_nfo.biography_html(OTHER_INTRO), credit)}
     before, after = stored(linked(Q1), kept(Q1, OTHER_INTRO)), stored(linked(Q2), kept(Q2))
     news = read(artist_updates.Judgements(), [profile], before, after, credits)
     assert news == artist_updates.News(CAROL, "Carol", Significance.ENRICHMENT)

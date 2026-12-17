@@ -1,6 +1,7 @@
 """Read existing artist NFOs without directory/name-based identity guesses."""
 
 import os
+from dataclasses import asdict
 
 import pytest
 
@@ -8,6 +9,19 @@ from harmonist import artist_nfo
 
 ALICE = "11111111-1111-4111-8111-111111111111"
 BOB = "22222222-2222-4222-8222-222222222222"
+
+
+def test_inventory_and_cached_parse_keep_no_biography_text(tmp_path):
+    path = tmp_path / "artist.nfo"
+    biography = "A long introduction " * 200
+    path.write_text(f"<artist><name>Alice</name><biography>{biography}</biography></artist>")
+    cached = artist_nfo.read(path)
+    assert artist_nfo.read(path) is cached
+    (scanned,) = artist_nfo.scan(tmp_path).profiles
+    for profile in (scanned, cached):
+        assert profile.name == "Alice"
+        assert biography.strip() not in repr(asdict(profile))
+        assert profile.biography_digest
 
 
 def test_profile_groups_who_the_artist_is_apart_from_what_they_sound_like(tmp_path):
@@ -92,7 +106,7 @@ def test_parser_encoding_and_safe_local_art(tmp_path):
     image.write_bytes(b"local-image")
     profile = artist_nfo.read(path)
     assert (profile.name, profile.mbid) == ("André", ALICE)
-    assert profile.biography == "<script>no</script>"
+    assert artist_nfo.with_biography(profile, tmp_path).biography == "<script>no</script>"
     assert ("Genre", "Jazz · Soul") in profile.facts
     assert artist_nfo.local_image(profile) == image
     # The same metadata file changed externally: the cached parse must change.

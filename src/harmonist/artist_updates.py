@@ -42,11 +42,11 @@ from pathlib import Path
 
 from . import artist_fill, id_registry, nfo_history, nfo_writer
 from .activity_store import CachedArtist, IgnoredArtistUpdate
-from .artist_nfo import Inventory, Profile, biography_text
+from .artist_nfo import Inventory, Profile, biography_digest, biography_text
 from .artists import mbid as normal_mbid
 from .formats.owned import Significance, ranked
 from .models import norm_title
-from .nfo_history import Credit
+from .nfo_history import Credit, CreditedBiography
 
 #: The element a merge moves.
 ID = "musicbrainzartistid"
@@ -216,7 +216,7 @@ def judge(
     credited: Credited,
 ) -> Update | None:
     """The update for a file identified as `file_mbid` that holds `held` in
-    the elements a write may change (`Profile.held`, or `nfo_writer.values`),
+    the elements a write may change (`nfo_writer.values`),
     from `stored`, the answer stored under that ID with the biography its last
     lookup kept. None when there is nothing to write, or nothing to judge
     with: a file that isn't identified, an artist never read, or a file the
@@ -224,9 +224,18 @@ def judge(
     asked only where a replacement could follow."""
     if stored is None or file_mbid is None or held is None:
         return None
+    biography = _biography(held, stored, credited)
+    return _update(file_mbid, held, stored, biography)
+
+
+def _update(
+    file_mbid: str,
+    held: Mapping[str, str | None],
+    stored: CachedArtist,
+    biography: artist_fill.Found | None,
+) -> Update | None:
     answer = stored.payload
     wanted = nfo_writer.mapped(answer)
-    biography = _biography(held, stored, credited)
     if biography is not None:
         wanted["biography"] = biography.html
     planned = nfo_writer.changes(held, wanted)
@@ -276,7 +285,7 @@ def _replaceable(credit: Credit | None, item: str) -> bool:
     return credit is not None and credit.item is not None and credit.item != item
 
 
-def wants_biography(biography: str | None, credit: Credit | None, item: str | None) -> bool:
+def wants_biography(biography: bytes | None, credit: Credit | None, item: str | None) -> bool:
     """Whether a file holding `biography`, credited `credit`, wants one looked
     up for `item`, the Wikidata item MusicBrainz links now (#1074): it has
     none, or holds Harmonist's from another item. Never without an item, since
@@ -287,26 +296,39 @@ def wants_biography(biography: str | None, credit: Credit | None, item: str | No
 
 
 def for_profile(
-    profile: Profile, stored: CachedArtist | None, *, credited: Credited
+    profile: Profile,
+    stored: CachedArtist | None,
+    *,
+    credited: Callable[[bytes], CreditedBiography | None],
 ) -> Update | None:
-    """`judge` for a file as the scan last read it, so a page or a filter
-    judges without reading the file again."""
-    held = dict(profile.held) if profile.held is not None else None
-    return judge(profile.mbid, held, stored, credited=credited)
+    """Judge without reopening the file. Only a replacement needs the old
+    text, and only the write that proves it replaceable can supply that text."""
+    if stored is None or profile.mbid is None or profile.held is None:
+        return None
+    held = dict(profile.held)
+    biography = artist_fill.found(stored)
+    digest = profile.biography_digest
+    if digest is not None and biography is not None:
+        previous = credited(digest) if biography_digest(biography.html) != digest else None
+        if previous is None or not _replaceable(previous.credit, biography.item):
+            biography = None
+        else:
+            held["biography"] = previous.text
+    return _update(profile.mbid, held, stored, biography)
 
 
 def by_artist(
     profiles: Iterable[Profile],
     stored: Mapping[str, CachedArtist],
     *,
-    credited: Callable[[str, str], Credit | None],
+    credited: Callable[[str, bytes], CreditedBiography | None],
 ) -> dict[str, Significance | None]:
     """Each artist with an update in any of its files, keyed as its page is,
     with the furthest-reaching level among them: the Artists page's filter and
     badge, as an album's update is the furthest-reaching change in it. None
     where the only change is a merge's ID. `stored` holds the answers by ID
     (`ArtistStore.cached_artists`), and `credited` says whose a biography
-    on an artist's page is, by its page key and text."""
+    on an artist's page is, by its page key and text digest."""
     found: dict[str, Significance | None] = {}
     for profile in profiles:
         if profile.mbid is None:
@@ -394,7 +416,7 @@ def waiting(
     stored: Mapping[str, CachedArtist],
     ignores: Mapping[str, IgnoredArtistUpdate],
     *,
-    credited: Callable[[str, str], Credit | None],
+    credited: Callable[[str, bytes], CreditedBiography | None],
 ) -> list[Waiting]:
     """Each identified file with an update the user hasn't ignored, by its
     artist's name. `stored` and `credited` as for `by_artist`, and `ignores`
@@ -481,7 +503,7 @@ class Judgements:
         before: CachedArtist | None,
         after: CachedArtist,
         *,
-        credits: Mapping[Path, Credit | None],
+        credits: Mapping[Path, CreditedBiography | None],
     ) -> News | None:
         """The update among `profiles` that a read finds new, at the furthest
         level among those files, or None. `before` is the answer stored under
@@ -522,7 +544,9 @@ class Judgements:
         )
 
 
-def _level(profile: Profile, stored: CachedArtist, credit: Credit | None) -> Significance | None:
+def _level(
+    profile: Profile, stored: CachedArtist, credit: CreditedBiography | None
+) -> Significance | None:
     update = for_profile(profile, stored, credited=lambda _value: credit)
     return update.significance if update is not None else None
 

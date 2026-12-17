@@ -6368,16 +6368,32 @@ def test_settings_page_disables_the_header_setup_button(client, cfg):
 
 
 def test_debug_memory_endpoint(client):
-    r = client.get("/debug/memory")
+    status = "VmHWM:\t 1500000 kB\nVmRSS:\t  534500 kB\nVmSwap:\t  200000 kB\n"
+    with mock.patch("harmonist.web.main.open", mock.mock_open(read_data=status), create=True):
+        r = client.get("/debug/memory")
     assert r.status_code == 200
     data = r.json()
-    assert "rss_mb" in data
+    assert data["rss_mb"] == 547.3
+    assert data["peak_rss_mb"] == 1536.0
+    assert data["swap_mb"] == 204.8
     assert "albums_in_snapshot" in data
     assert "scan_cache_entries" in data
     assert "gc_counts" in data
     # tracemalloc off by default → null payload + the enable hint.
     assert data["tracemalloc"] is None
     assert "tracemalloc_hint" in data
+
+
+def test_debug_memory_does_not_report_the_peak_as_current_without_procfs(client):
+    with (
+        mock.patch("harmonist.web.main.open", side_effect=FileNotFoundError, create=True),
+        mock.patch("resource.getrusage", return_value=mock.Mock(ru_maxrss=123000000)),
+        mock.patch("harmonist.web.main.sys", platform="darwin"),
+    ):
+        data = client.get("/debug/memory").json()
+    assert data["rss_mb"] is None
+    assert data["peak_rss_mb"] == 123.0
+    assert data["swap_mb"] is None
 
 
 def test_settings_save_persists_and_applies_live(client, cfg):

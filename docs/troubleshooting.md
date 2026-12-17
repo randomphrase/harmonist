@@ -13,6 +13,7 @@ what to do. For the ideas behind the answers, see
   [502 Bad Gateway](#502-bad-gateway-during-startup) ·
   [Tailscale PAM](#tailscale-pam-refuses-access) ·
   [changes not showing](#changes-to-my-files-dont-show-up) ·
+  [memory use](#memory-use-looks-high) ·
   [going back a version](#i-want-to-go-back-to-an-older-version)
 - **Matching:** [stuck in the Inbox](#an-album-is-stuck-in-new-or-needs-mbid) ·
   [suggested but not tagged](#harmonist-suggested-a-release-but-didnt-tag-it) ·
@@ -183,6 +184,21 @@ them up in its hourly rescan instead.
 
 To see a change now, open the album's page: it always re-reads the album's
 folder. Reloading the Inbox also rescans.
+
+### Memory use looks high
+
+Compare `/debug/memory` before a bulk update, during it and once the library is
+idle. `rss_mb` is the RAM the server process occupies now. `peak_rss_mb` is
+the most it has occupied since startup. `swap_mb` shows swapped-out memory.
+A `null` reading means the operating system didn't provide that figure.
+A container monitor may also count cached files, so compare readings taken at
+the same time.
+
+`artists_in_snapshot` counts artist pages and `nfo_profiles` counts readable
+artist files. `nfos_with_biography` counts files containing text at the last
+scan. Harmonist keeps a digest for comparison and reads the text when needed.
+`nfo_cache_entries` can be higher than the file count because the cache can
+include earlier versions of a file.
 
 ### I want to go back to an older version
 

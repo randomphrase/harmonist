@@ -14,7 +14,7 @@ import html
 import logging
 import os
 import re
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field, replace
 from functools import cached_property, lru_cache
 from html.parser import HTMLParser
@@ -85,6 +85,11 @@ def biography_text(value: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", "".join(reader.parts)).strip()
 
 
+def biography_digest(value: str) -> bytes:
+    """Compare the exact field text, including its markup, before rendering it."""
+    return hashlib.sha256(value.encode()).digest()
+
+
 class _BiographyReader(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
@@ -128,7 +133,7 @@ class Profile:
     mbid: str | None
     name: str
     sort_name: str
-    biography: str
+    biography_digest: bytes | None
     facts: tuple[tuple[str, str], ...]
     image_ref: str
     modified_ns: int
@@ -141,14 +146,16 @@ class Profile:
     # Include missing preferred files and symlink entries. Canonical strings
     # keep the invalidation index compact even with many missing pictures.
     image_candidates: frozenset[str] = frozenset()
-    #: What the file holds in each element a write may change, as the writer
-    #: reads it, so an update can be judged without reading the file again
-    #: (#1054). None where the writer couldn't write the file: an element it
+    #: What the writer found, except the biography (compared by digest).
+    #: None where the writer couldn't write the file: an element it
     #: decides is repeated, or holds others.
     held: tuple[tuple[str, str | None], ...] | None = None
     #: The digest of the file's bytes, which says whether it's still the one
     #: Harmonist created (#1186) without reading it again.
     digest: str = ""
+    #: Only the artist page's private copy has the text. Neither the parse
+    #: cache nor the inventory should keep a library's biographies (#15).
+    biography: str = ""
 
     @property
     def key(self) -> str:
@@ -285,18 +292,39 @@ def read(path: Path) -> Profile:
         raise NfoError(f"{path}: {exc.strerror}") from exc
 
 
-@lru_cache(maxsize=1024)
-def _read(path: Path, modified_ns: int, size: int, _ctime_ns: int, _inode: int) -> Profile:
-    if size > _MAX_BYTES:
-        raise NfoError(f"{path}: artist.nfo exceeds 1 MiB")
+def read_document(path: Path) -> bytes:
+    """Bound even a file that grew since the stat or the last scan."""
     with path.open("rb") as stream:
         data = stream.read(_MAX_BYTES + 1)
     if len(data) > _MAX_BYTES:
         raise NfoError(f"{path}: artist.nfo exceeds 1 MiB")
-    if _blank(data):
-        # An empty file is how a user asks for an artist to be filled in
-        # (#813, step 1), so it's waiting for identification, not broken.
-        return Profile(path, None, "", "", "", (), "", modified_ns)
+    return data
+
+
+def with_biography(
+    profile: Profile, root: Path, *, read_bytes: Callable[[Path], bytes] = read_document
+) -> Profile:
+    """Read one page's text only from the file the scan actually saw.
+
+    A file or a symlink can change between the scan and the page. Never
+    attach another artist's text to the old identity, update or credit.
+    """
+    if profile.biography_digest is None:
+        return profile
+    path = profile.path
+    try:
+        resolved = path.resolve(strict=True)
+        if not resolved.is_relative_to(root.resolve()) or not resolved.is_file():
+            raise NfoError(f"{path}: no longer a file in the library")
+        data = read_bytes(resolved)
+    except OSError as exc:
+        raise NfoError(f"{path}: {exc.strerror}") from exc
+    if images.digest(data) != profile.digest:
+        raise NfoError(f"{path}: artist.nfo has changed since the scan")
+    return replace(profile, biography=_biography(_xml(path, data)))
+
+
+def _xml(path: Path, data: bytes) -> ET.Element:
     # Also cover UTF-16/32 XML: ASCII declarations are interleaved with NULs.
     declarations = data.replace(b"\0", b"").upper()
     if b"<!DOCTYPE" in declarations or b"<!ENTITY" in declarations:
@@ -307,25 +335,43 @@ def _read(path: Path, modified_ns: int, size: int, _ctime_ns: int, _inode: int) 
         raise NfoError(f"{path}: invalid artist XML ({exc})") from exc
     if root.tag != "artist":
         raise NfoError(f"{path}: expected an <artist> root")
+    return root
 
-    def values(*tags: str) -> tuple[str, ...]:
-        return tuple(
-            dict.fromkeys(
-                text
-                for tag in tags
-                for node in root.findall(tag)
-                if (text := "".join(node.itertext()).strip())
-            )
+
+def _values(root: ET.Element, *tags: str) -> tuple[str, ...]:
+    return tuple(
+        dict.fromkeys(
+            text
+            for tag in tags
+            for node in root.findall(tag)
+            if (text := "".join(node.itertext()).strip())
         )
+    )
+
+
+def _biography(root: ET.Element) -> str:
+    return " · ".join(_values(root, "biography"))
+
+
+@lru_cache(maxsize=1024)
+def _read(path: Path, modified_ns: int, size: int, _ctime_ns: int, _inode: int) -> Profile:
+    if size > _MAX_BYTES:
+        raise NfoError(f"{path}: artist.nfo exceeds 1 MiB")
+    data = read_document(path)
+    if _blank(data):
+        # An empty file is how a user asks for an artist to be filled in
+        # (#813, step 1), so it's waiting for identification, not broken.
+        return Profile(path, None, "", "", None, (), "", modified_ns)
+    root = _xml(path, data)
 
     def text(*tags: str) -> str:
-        return " · ".join(values(*tags))
+        return " · ".join(_values(root, *tags))
 
     # Only the spelling Jellyfin, Lidarr and the Navidrome plugin share. Kodi's
     # musicBrainzArtistID is left alone like any other unmapped element: reading
     # both would make the spelling something a write has to change and undo (#971).
     # The sort name likewise, as `sortname`, which Kodi and Jellyfin both read (#981).
-    ids = values("musicbrainzartistid")
+    ids = _values(root, "musicbrainzartistid")
     identified = {mbid(value) for value in ids}
     if ids and (None in identified or len(identified) != 1):
         raise NfoError(f"{path}: invalid or conflicting MusicBrainz artist IDs")
@@ -347,25 +393,34 @@ def _read(path: Path, modified_ns: int, size: int, _ctime_ns: int, _inode: int) 
         )
         if (value := text(*tags))
     )
+    biography = _biography(root)
     return Profile(
         path,
         next(iter(identified)) if identified else None,
         text("name"),
         text("sortname"),
-        text("biography"),
+        biography_digest(biography) if biography else None,
         facts,
-        next(iter(values("thumb")), ""),
+        next(iter(_values(root, "thumb")), ""),
         modified_ns,
-        genres=values("genre"),
+        genres=_values(root, "genre"),
         held=_held(data),
         digest=images.digest(data),
     )
 
 
+def cache_size() -> int:
+    """Number of recent parses, including older versions of changed files."""
+    return _read.cache_info().currsize
+
+
 def _held(data: bytes) -> tuple[tuple[str, str | None], ...] | None:
     """What a write would find in each element it may change (`Profile.held`)."""
     try:
-        return tuple(nfo_writer.values(data, dict.fromkeys(nfo_writer.ELEMENTS)).items())
+        values = nfo_writer.values(data, dict.fromkeys(nfo_writer.ELEMENTS))
+        # Still validate repeated/nested biographies just as a write would.
+        values.pop("biography")
+        return tuple(values.items())
     except nfo_writer.NfoWriteError:
         return None
 

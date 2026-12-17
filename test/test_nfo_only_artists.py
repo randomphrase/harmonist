@@ -23,7 +23,12 @@ def test_an_empty_nfo_reads_as_waiting_for_identification(tmp_path, content):
     path = tmp_path / "artist.nfo"
     path.write_bytes(content)
     profile = artist_nfo.read(path)
-    assert (profile.mbid, profile.name, profile.facts, profile.biography) == (None, "", (), "")
+    assert (profile.mbid, profile.name, profile.facts, profile.biography_digest) == (
+        None,
+        "",
+        (),
+        None,
+    )
 
 
 @pytest.mark.parametrize("content", [b"<artist>", b"\xff\xff", b"<album/>"])

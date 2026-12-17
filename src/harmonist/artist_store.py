@@ -12,13 +12,13 @@ import json
 import logging
 import sqlite3
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
 
 import aiosqlite
 
-from . import activity_store, async_store, event_store, nfo_history
+from . import activity_store, artist_nfo, async_store, event_store, nfo_history
 
 log = logging.getLogger(__name__)
 # A cache-write failure must not make the log mirror re-enter the same store.
@@ -74,8 +74,15 @@ class ArtistStore:
             log.exception("artist_store cached_artist(%s) failed", mbid, extra=_LOG_ONLY)
             raise activity_store.StoreUnavailableError("could not read the stored artist") from exc
 
-    async def cached_artists(self, mbids: Iterable[str]) -> dict[str, activity_store.CachedArtist]:
-        """Read a listing's answers in bounded SQL batches, without a file worker."""
+    async def cached_artists(
+        self, mbids: Iterable[str], *, held: Mapping[str, bytes] | None = None
+    ) -> dict[str, activity_store.CachedArtist]:
+        """Read a listing's answers in bounded batches, without a file worker.
+
+        A poll compares each stored introduction with the single NFO that
+        holds it. Discard matching text as the cursor advances, before the
+        listing accumulates it. A conflict needs the full answer per file.
+        """
         wanted = sorted(set(mbids))
         if not wanted:
             return {}
@@ -89,9 +96,18 @@ class ArtistStore:
                     f"WHERE mbid IN ({', '.join('?' * len(chunk))})",
                     chunk,
                 ) as cursor:
-                    rows = await cursor.fetchall()
-                for mbid, *row in rows:
-                    if (cached := activity_store.artist_from_row(mbid, row)) is not None:
+                    async for mbid, *row in cursor:
+                        cached = activity_store.artist_from_row(mbid, row)
+                        if cached is None:
+                            continue
+                        if held and mbid in held and cached.biography:
+                            text = cached.biography.get("text")
+                            if (
+                                isinstance(text, str)
+                                and artist_nfo.biography_digest(artist_nfo.biography_html(text))
+                                == held[mbid]
+                            ):
+                                cached = replace(cached, biography=None)
                         found[mbid] = cached
             return found
 

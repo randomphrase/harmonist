@@ -30,7 +30,7 @@ def test_demo_inventory_has_a_portrait_conflicts_and_unmatched_profiles(tmp_path
     profile = inventory.for_artist(barry).profile
     assert profile is not None
     assert profile.name == "Barry Jive and the Uptown Five"
-    assert profile.biography and profile.image_ref == "artist.png"
+    assert artist_nfo.with_biography(profile, root).biography and profile.image_ref == "artist.png"
     assert profile.image_path is not None
     assert profile.image_path.read_bytes() == (demo.ASSETS_DIR / "barry.png").read_bytes()
     conflict = inventory.for_artist(mouse)

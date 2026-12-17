@@ -2,21 +2,104 @@
 
 import asyncio
 import sqlite3
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
 
-from harmonist import activity_store, nfo_history
+from harmonist import activity_store, artist_nfo, nfo_history
 from harmonist.artist_store import ArtistStore
 from harmonist.config import GardenerConfig
 from harmonist.formats.owned import Significance
-from test.test_artist_biography_updates import RELINKED
+from test.test_artist_biography_updates import LINKED, RELINKED
 from test.test_artist_identify import CAROL, CAROL_MB, identify
 from test.test_artist_observation_store import CREDIT, TEXT
 from test.test_artist_update_page import carol
 from test.test_artist_web import artist_client
 
 __all__ = ["artist_client", "carol", "identify"]
+
+
+def test_poll_discards_matching_biographies_as_it_reads_the_listing(biography, monkeypatch):
+    client, path, _file_key, lookup = biography
+    activity_store.store_artist(CAROL, LINKED)
+    activity_store.store_artist_biography(
+        CAROL,
+        {"status": "found", "item": "Q123", "text": TEXT, "url": CREDIT.url, "revision": "7"},
+    )
+    runner = client.app.state.scan_runner
+    runner.refresh_now()
+    monkeypatch.setattr(runner, "is_engaged", lambda: True)
+    listed = []
+    original = ArtistStore.cached_artists
+
+    async def observe(self, *args, **kwargs):
+        answers = await original(self, *args, **kwargs)
+        listed.append(answers[CAROL].biography)
+        return answers
+
+    monkeypatch.setattr(ArtistStore, "cached_artists", observe)
+    assert client.get("/status").status_code == 200
+    assert listed == [None]
+    # The same answer is needed once the file no longer holds its text.
+    path.write_text(path.read_text().replace(TEXT, ""))
+    runner.refresh_now()
+    card = client.get("/tasks").context["artist_update_cards"][0]
+    assert listed[-1] is not None and listed[-1]["text"] == TEXT
+    assert card.update.wanted["biography"] == TEXT
+    lookup.assert_not_called()
+
+
+def test_only_detail_reads_the_scanned_biography(biography, monkeypatch):
+    client, path, file_key, lookup = biography
+    runner = client.app.state.scan_runner
+    runner.refresh_now()
+    monkeypatch.setattr(runner, "is_engaged", lambda: True)
+    opened = []
+    original = Path.open
+
+    def observe(self, *args, **kwargs):
+        if self.name == "artist.nfo":
+            opened.append(self)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", observe)
+    stats = client.get("/debug/memory").json()
+    assert stats.get("artists_in_snapshot") == 3
+    assert stats["nfo_profiles"] == stats["nfos_with_biography"] == 2
+    assert stats["nfo_cache_entries"] == artist_nfo._read.cache_info().currsize
+    assert "peak_rss_mb" in stats and "swap_mb" in stats
+    assert client.get("/status").status_code == 200
+    assert client.get("/artists?updates=any").context["artists_view"]["update_levels"] == {
+        CAROL: Significance.ENRICHMENT
+    }
+    card = client.get("/tasks").context["artist_update_cards"][0]
+    assert card.update.changes[-1].before == TEXT
+    assert not opened
+    page = client.get(f"/artist/{CAROL}")
+    assert TEXT in page.text
+    assert page.context["nfo_updates"][file_key].token == card.update.token
+    assert opened == [path]
+    assert TEXT not in repr(runner.nfo_inventory().by_key[CAROL])
+    assert TEXT in client.get(f"/artist/{CAROL}").text
+    assert opened == [path, path]
+    lookup.assert_not_called()
+
+
+def test_detail_never_attributes_a_changed_file_to_the_scanned_artist(biography, monkeypatch):
+    client, path, _, lookup = biography
+    runner = client.app.state.scan_runner
+    runner.refresh_now()
+    monkeypatch.setattr(runner, "is_engaged", lambda: True)
+    path.write_text("<artist><biography>Someone else</biography></artist>")
+    page = client.get(f"/artist/{CAROL}")
+    assert page.status_code == 200
+    assert "biography unavailable" in page.text.lower()
+    assert TEXT not in page.context["nfo"].profile.biography
+    assert "Someone else" not in page.text
+    assert page.context["biography_credit"] is None
+    assert page.context["nfo_updates"] == {}
+    lookup.assert_not_called()
 
 
 @pytest.mark.parametrize(

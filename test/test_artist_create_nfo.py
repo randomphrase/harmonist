@@ -325,7 +325,7 @@ def test_create_writes_what_identify_would_and_records_it(carol):
     assert response.headers["HX-Redirect"] == f"/artist/{CAROL}"
     profile = artist_nfo.read(folder / "artist.nfo")
     assert (profile.mbid, profile.name, profile.sort_name) == (CAROL, "Carol", "Carol, The")
-    assert profile.biography == "Carol are a band."
+    assert artist_nfo.with_biography(profile, folder).biography == "Carol are a band."
     assert ("Formed", "1999") in profile.facts
     assert (folder / "artist.jpg").read_bytes() == JPEG
 

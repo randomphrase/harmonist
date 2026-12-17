@@ -105,11 +105,11 @@ def test_baselines_and_freshness_finish_with_the_file_pool_busy(tmp_path, monkey
         mbid="artist",
         name="Artist",
         sort_name="",
-        biography=TEXT,
+        biography_digest=artist_nfo.biography_digest(TEXT),
         facts=(),
         image_ref="",
         modified_ns=0,
-        held=(("biography", TEXT),),
+        held=(),
     )
     fetch = AsyncMock(side_effect=AssertionError("a baseline read asked a provider"))
     monkeypatch.setattr(mb_lookup, "fetch_artist_async", fetch)
@@ -141,7 +141,7 @@ def test_baselines_and_freshness_finish_with_the_file_pool_busy(tmp_path, monkey
             assert before == expected
             assert before.biography == {"status": "found", "text": TEXT}
             assert before.picture == {"status": "missing"}
-            assert credits == {profile.path: CREDIT}
+            assert credits == {profile.path: nfo_history.CreditedBiography(TEXT, CREDIT)}
             assert not await asyncio.wait_for(mb_cache.artist_due_async("artist", work.store), 5)
             assert await asyncio.wait_for(mb_cache.artist_due_async("missing", work.store), 5)
             await work.store.store_artist(
