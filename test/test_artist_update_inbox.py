@@ -376,6 +376,10 @@ def test_a_claimed_card_shows_it_is_waiting_its_turn(carol):
             assert "update-card--queued" in card["class"]
             assert card.select_one(".update-card__place").get_text(strip=True) == "Queued"
             assert card.select_one("input.update-pick").has_attr("disabled")
+            group = card.find_parent("form")
+            assert group is not None
+            tools = group.select_one(".inbox-fold__tools")
+            assert tools is not None and "Applying…" in tools.get_text()
             assert not auto_apply.claim_artists([file_key])
         finally:
             auto_apply.release_artist_claim()

@@ -10,7 +10,8 @@
    file there or nowhere. While a selection is created the line says, in place
    of the album count, whether it waits its turn or is being written.
 
-   Expects `card` (artists.NfoToCreate) and `applying`. #}
+   Expects `card` (artists.NfoToCreate) and `busy`, whether any group's
+   selection is being applied. #}
 {% set artist = card.artist %}
 {% set place = artist_nfo_queued(artist.key) %}
 {% set count = artist.albums | length %}
@@ -19,7 +20,7 @@
     <label class="nfo-card__line">
         <input type="checkbox" class="update-pick" name="artist" value="{{ artist.key }}:{{ card.token }}"
                data-pick="nfo:{{ artist.key }}"
-               aria-label="Select {{ artist.name }}"{% if place %} checked{% endif %}{% if applying %} disabled{% endif %}>
+               aria-label="Select {{ artist.name }}"{% if place %} checked{% endif %}{% if busy %} disabled{% endif %}>
         <span class="nfo-card__name"><a href="/artist/{{ artist.key }}" class="app-link text-ink transition">{{ artist.name }}</a></span>
         {% if place %}
         <span class="update-card__place" role="status">{{ 'Creating…' if place == 'applying' else 'Queued' }}</span>

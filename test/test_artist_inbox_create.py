@@ -16,8 +16,10 @@ from bs4 import BeautifulSoup
 
 from harmonist import (
     activity_store,
+    album_writes,
     artist_nfo,
     artists,
+    auto_apply,
     config,
     gardener,
     mb_lookup,
@@ -332,6 +334,25 @@ def test_creating_twice_writes_once(library, monkeypatch):
 def test_nothing_selected_creates_nothing(library):
     response = library.client.post("/artist-nfos/create", data={})
     assert status(response)["verb"] == "Nothing created"
+
+
+def test_while_a_selection_is_created_its_lines_and_heading_say_so(library):
+    """Its heading says so in Create's place, since the selection is the
+    group's own (#1219), and nothing can be ticked meanwhile."""
+    library.offering()
+    with album_writes.using(library.client.app.state.scan_runner.jobs.writes):
+        assert auto_apply.claim_artists([auto_apply.nfo_queue_key(CAROL)])
+        try:
+            page = library.inbox()
+        finally:
+            auto_apply.release_artist_claim()
+    carol = page.select_one(f"#artist-nfo-{CAROL}")
+    assert carol.select_one(".update-card__place").get_text(strip=True) == "Queued"
+    boxes = page.select("#artist-nfo-group .update-pick")
+    assert len(boxes) == 2 and all(box.has_attr("disabled") for box in boxes)
+    tools = page.select_one("#artist-nfo-group .inbox-fold__tools")
+    assert "Applying…" in tools.get_text()
+    assert tools.select_one(".update-group__apply") is None
 
 
 def test_a_pass_already_running_refuses_the_selection(library, monkeypatch):

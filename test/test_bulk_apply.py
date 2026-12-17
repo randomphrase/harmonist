@@ -360,7 +360,10 @@ def test_while_a_selection_is_applied_its_cards_say_where_they_stand(web, monkey
     card = re.search(rf'<div id="task-{re.escape(second.id)}".*?</h3>', page, re.DOTALL)
     assert card and "update-card--queued" in card.group(0) and "Queued" in card.group(0)
     assert re.search(rf'value="{re.escape(second.id)}:v1"[^>]*disabled', page)
-    assert "Applying…" in page
+    group = re.search(r'<form id="update-group-enrichment".*?</form>', page, re.DOTALL)
+    assert group is not None
+    tools = re.search(r'<div class="inbox-fold__tools.*?</div>', group.group(0), re.DOTALL)
+    assert tools is not None and "Applying…" in tools.group(0)
     # Nothing else can be applied meanwhile.
     assert not re.search(r"<button[^>]*update-group__apply", page)
 

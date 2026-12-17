@@ -344,9 +344,48 @@ def test_while_a_selection_is_applied_its_cards_say_where_they_stand(client, cfg
     assert card is not None and "art-card--applying" in card.group(0)
     waiting = re.search(rf'<div id="task-artwork-{re.escape(two.id)}"[^>]*>', html)
     assert waiting is not None and "art-card--queued" in waiting.group(0)
-    assert "Applying…" in html
+    assert "Applying…" in _tools(html, "artwork-group-addition")
     boxes = re.findall(r'<input[^>]*class="update-pick"[^>]*>', html)
     assert boxes and all("disabled" in re.sub(r'"[^"]*"', '""', b) for b in boxes)
+
+
+def _tools(html: str, form: str) -> str:
+    """The row beneath a group's heading: its select-all box, and its button
+    or what stands in for it."""
+    found = re.search(rf'<form id="{form}".*?</form>', html, re.DOTALL)
+    assert found is not None
+    row = re.search(r'<div class="inbox-fold__tools.*?</div>', found.group(0), re.DOTALL)
+    assert row is not None
+    return row.group(0)
+
+
+def test_only_the_group_whose_selection_is_applied_says_so(client, cfg):
+    """#1219: another group's selection holds the one pass, so this group can't
+    be applied meanwhile; but none of its cards is being written, and its
+    heading doesn't say so."""
+    _archive()
+    client.app.state.cfg = client.app.state.cfg.model_copy(update={"gardener": ROUTING})
+    albums = _library(cfg.paths.music_dir, ROUTING, Bare=None, Small=png_bytes(100, 100))
+    bare = albums["Bare"]
+    owner = client.app.state.scan_runner.jobs.writes
+    with album_writes.using(owner):
+        assert auto_apply.claim_artwork([bare], {bare.id: "x"}) is not None
+    try:
+        html = client.get("/tasks").text
+    finally:
+        with owner.queue_lock:
+            owner.artwork_queue.clear()
+        owner.pass_lock.release()
+
+    assert "Applying…" in _tools(html, "artwork-group-addition")
+    waiting = _tools(html, "artwork-group-replacement")
+    assert "Applying…" not in waiting
+    for control in (
+        r"<input[^>]*update-group__all[^>]*>",
+        r"<button[^>]*update-group__apply[^>]*>",
+    ):
+        found = re.search(control, waiting)
+        assert found is not None and "disabled" in re.sub(r'"[^"]*"', '""', found.group(0))
 
 
 def test_the_bulk_artwork_pass_runs_off_the_request_thread(tmp_path, monkeypatch):

@@ -13,7 +13,8 @@
    card shows or nothing. While a selection is applied the card says whether
    it waits its turn or is being written.
 
-   Expects `card` (artist_updates.Waiting) and `applying`. #}
+   Expects `card` (artist_updates.Waiting) and `busy`, whether any group's
+   selection is being applied. #}
 {% set update = card.update %}
 {% set profile = card.profile %}
 {% set place = artist_update_queued(card.file_key) %}
@@ -21,7 +22,7 @@
     <label class="update-card__pick">
         <input type="checkbox" class="update-pick" name="artist" value="{{ card.file_key }}:{{ update.token }}"
                data-pick="artist:{{ card.file_key }}"
-               aria-label="Select {{ card.label }}"{% if place %} checked{% endif %}{% if applying %} disabled{% endif %}>
+               aria-label="Select {{ card.label }}"{% if place %} checked{% endif %}{% if busy %} disabled{% endif %}>
     </label>
     {% if card.pictured %}
     <img src="/artist/{{ profile.key }}/image" loading="lazy" onerror="this.style.visibility='hidden'" alt=""

@@ -17,10 +17,12 @@
    scrolls to; `title` the heading's words, `count` how many cards there are.
    A paged group passes its `page` (inbox_pages.Page) and a `label` naming its
    cards. `action` is the button's verb, none for a group nothing can be
-   applied from; while a selection is written (`applying`) the row says so in
-   its place. The call's body is the cards. #}
+   applied from. While any group's selection is written (`busy`), nothing can
+   be ticked or applied, since the one pass would refuse a second; only the
+   group whose selection it is (`applying`) says so, in its button's place
+   (#1219). The call's body is the cards. #}
 {% from 'partials/_inbox_pager.html' import pager, page_size %}
-{% macro inbox_fold(fold, head, title, count, page=none, label='', action='Apply', applying=false) -%}
+{% macro inbox_fold(fold, head, title, count, page=none, label='', action='Apply', busy=false, applying=false) -%}
 <details id="{{ fold }}" class="hmt-group inbox-fold" open>
     <summary id="{{ head }}" class="inbox-fold__head flex flex-wrap items-center gap-2 min-h-7 rounded-md border-l-4 border-mb-purple bg-mb-purple/10 px-3 py-2">
         <svg class="inbox-fold__chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"
@@ -35,7 +37,7 @@
     <div class="inbox-fold__tools flex flex-wrap items-center gap-3 border-l-4 border-mb-purple bg-mb-purple/10 px-3 pb-2">
         {% if action %}
         <label class="inline-flex items-center gap-2 text-xs text-muted cursor-pointer">
-            <input type="checkbox" class="update-group__all"{% if applying %} disabled{% endif %}>
+            <input type="checkbox" class="update-group__all"{% if busy %} disabled{% endif %}>
             All shown
         </label>
         {% if applying %}

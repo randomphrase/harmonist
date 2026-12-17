@@ -13,7 +13,8 @@
    In a group that can be applied from here (`pickable`, #814), a checkbox in
    the left gutter selects it, carrying the MusicBrainz version this card was
    drawn at: that is what the user reviewed. While a selection is being applied
-   each of its cards says whether it waits its turn or is being written. #}
+   (`busy`, any group's) none can be ticked, and each of its cards says whether
+   it waits its turn or is being written. #}
 {% set why = held_reason(album) %}
 {% set changes = album.update_changes %}
 {% set whole = album.update_lead | length == changes | length %}
@@ -23,7 +24,7 @@
     <label class="update-card__pick">
         <input type="checkbox" class="update-pick" name="album" value="{{ album.id }}:{{ album.mb_version }}"
                data-pick="tags:{{ album.id }}"
-               aria-label="Select {{ album.title }}"{% if place %} checked{% endif %}{% if applying %} disabled{% endif %}>
+               aria-label="Select {{ album.title }}"{% if place %} checked{% endif %}{% if busy %} disabled{% endif %}>
     </label>
     {% endif %}
     {% if album.has_cover %}

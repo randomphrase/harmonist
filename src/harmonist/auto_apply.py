@@ -760,6 +760,15 @@ def is_applying() -> bool:
         return bool(owner.queue or owner.artwork_queue or owner.artist_queue)
 
 
+def any_queued[T](place: Callable[[T], str | None], items: Iterable[T]) -> bool:
+    """Whether any of `items` is in the selection being applied, asked of each
+    as its card asks it (`place`, such as `queued`): so a group says it is
+    applying only when its own cards are (#1219), not whenever another
+    group's selection holds the pass, and agrees with its cards by
+    construction."""
+    return any(place(item) is not None for item in items)
+
+
 def queued(album: Album) -> str | None:
     """Where this album stands in the selection being applied: "queued",
     "applying", or None when it is not part of one."""

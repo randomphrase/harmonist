@@ -239,7 +239,7 @@
    be applied from here, several at once (#814): a tracklist change can need its
    assignments reviewed, which only its page can do. #}
 {% if updates|default([]) and not reconciling %}
-{% set applying = applying_updates() %}
+{% set busy = applying_updates() %}
 <section id="inbox-updates" class="space-y-6 mt-6">
     {% for level in update_levels %}
     {% set group = updates | selectattr('update_significance', 'equalto', level) | list %}
@@ -255,7 +255,7 @@
         {% set title %}Tag updates {{ severity_chip(level) }}{% endset %}
         {% call inbox_fold('group-TAG-UPDATES-' ~ level.value|upper, 'inbox-updates-' ~ level.value, title, group|length,
                            page=page, label=level.value ~ ' tag updates', action='Apply' if pickable else none,
-                           applying=applying) %}
+                           busy=busy, applying=any_queued(update_queued, group)) %}
         {# Drawn open, unlike the state groups above: these are the updates the
            user asked to review. But a page at a time (#1201): a new mapping
            can bring hundreds at once, and each card draws its changes.
@@ -280,7 +280,7 @@
    here as on the album page, which is where a single album is reviewed row by
    row. #}
 {% if artwork_cards|default([]) and not reconciling %}
-{% set applying = applying_updates() %}
+{% set busy = applying_updates() %}
 <section id="inbox-artwork" class="space-y-6 mt-6">
     {% for op in artwork_operations %}
     {% set group = artwork_cards | selectattr('1.operation', 'equalto', op) | list %}
@@ -291,7 +291,7 @@
           hx-disabled-elt="find .update-group__apply">
         {% set title %}Artwork updates {{ artwork_chip(op) }}{% endset %}
         {% call inbox_fold('group-ARTWORK-' ~ op.value|upper, 'inbox-artwork-' ~ op.value, title, group|length,
-                           applying=applying) %}
+                           busy=busy, applying=any_queued(artwork_queued, group | map(attribute='0'))) %}
         <div id="artwork-cards-{{ op.value }}" class="art-grid mt-3">
             {% for album, proposal in group %}{% include 'partials/task_card_artwork.html' %}{% endfor %}
         </div>
@@ -313,7 +313,7 @@
 </p>
 {% endif %}
 {% if artist_update_cards|default([]) and not reconciling %}
-{% set applying = applying_updates() %}
+{% set busy = applying_updates() %}
 <section id="inbox-artist-updates" class="space-y-6 mt-6">
     {% for level in update_levels | list + [none] %}
     {% set group = artist_update_cards | selectattr('level', 'equalto', level) | list %}
@@ -326,7 +326,7 @@
         {% set title %}Artist updates
             {% if level %}{{ severity_chip(level) }}{% else %}<span class="text-xs font-semibold">Merged on MusicBrainz</span>{% endif %}{% endset %}
         {% call inbox_fold('group-ARTIST-UPDATES-' ~ slug|upper, 'inbox-artist-updates-' ~ slug, title, group|length,
-                           applying=applying) %}
+                           busy=busy, applying=any_queued(artist_update_queued, group | map(attribute='file_key'))) %}
         <div id="artist-update-cards-{{ slug }}" class="update-cards update-cards--pickable mt-3">
             {% for card in group %}{% include 'partials/task_card_artist_update.html' %}{% endfor %}
         </div>
@@ -351,13 +351,14 @@
 </p>
 {% endif %}
 {% if nfo_cards|default([]) and not reconciling %}
-{% set applying = applying_updates() %}
+{% set busy = applying_updates() %}
 {% set page = inbox_pages.of('nfo', nfo_cards|length, lines=true) %}
 <section id="inbox-artist-nfos" class="mt-6">
     <form id="artist-nfo-group" class="update-group" hx-post="/artist-nfos/create" hx-swap="none"
           hx-disabled-elt="find .update-group__apply" data-count-noun="artist">
         {% call inbox_fold('group-ARTIST-NFOS', 'inbox-artist-nfos-head', 'Artists without an NFO', nfo_cards|length,
-                           page=page, label='artists without an NFO', action='Create', applying=applying) %}
+                           page=page, label='artists without an NFO', action='Create', busy=busy,
+                           applying=any_queued(artist_nfo_queued, nfo_cards | map(attribute='artist.key'))) %}
         {# Keyed to the page, as the tag updates' list is. #}
         <ul id="artist-nfo-cards-{{ page.first_row }}-{{ page.size }}" aria-label="Artists without an NFO"
             class="nfo-lines">

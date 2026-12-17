@@ -1079,6 +1079,7 @@ def create_app(
     templates.env.globals["artist_update_queued"] = auto_apply.artist_queued
     templates.env.globals["artist_nfo_queued"] = auto_apply.nfo_queued
     templates.env.globals["applying_updates"] = auto_apply.is_applying
+    templates.env.globals["any_queued"] = auto_apply.any_queued
     templates.env.globals["album_writing"] = album_writes.writing
     templates.env.globals["store_name"] = store_name
     templates.env.globals["display_path"] = _display_path
