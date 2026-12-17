@@ -191,8 +191,22 @@ Compare `/debug/memory` before a bulk update, during it and once the library is
 idle. `rss_mb` is the RAM the server process occupies now. `peak_rss_mb` is
 the most it has occupied since startup. `swap_mb` shows swapped-out memory.
 A `null` reading means the operating system didn't provide that figure.
-A container monitor may also count cached files, so compare readings taken at
-the same time.
+
+On Linux, `container` reports the memory group that includes Harmonist. It may
+also include other processes. Compare readings taken at the same time, in
+decimal MB. If the group can't be read, `container` is `null`.
+
+- **Start with `container.current_mb`** for the whole group, including cached
+  files. `peak_mb` is its high-water mark and `limit_mb` is the group's own
+  limit, or `null` if unlimited or unavailable. Swap is reported separately.
+- **Compare `file_cache_mb` with `anon_mb` and `kernel_mb`.** Reading a library
+  can grow the filesystem cache while the application's own allocations
+  stay steady. The cache includes shared memory and temporary files in RAM
+  (`shmem_mb`). Process RSS can overlap these figures, so don't add it to them.
+- **Compare `working_set_mb` with [`docker stats`](https://docs.docker.com/reference/cli/docker/container/stats/).**
+  Both subtract inactive file pages (`inactive_file_mb`) from total usage.
+  Active file pages (`active_file_mb`) still count. A large working set alone
+  doesn't show how much RAM Harmonist holds.
 
 `artists_in_snapshot` counts artist pages and `nfo_profiles` counts readable
 artist files. `nfos_with_biography` counts files containing text at the last

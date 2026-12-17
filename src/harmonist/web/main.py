@@ -142,7 +142,7 @@ from harmonist.models import (
 )
 from harmonist.tagger import PicardCompatibleTagger, Tagger, tagsets_for
 from harmonist.transforms import NO_CHOICES, TaggingChoices, TagTransform
-from harmonist.web import artist_work, dir_watcher, pam_setup, periodic, tailscale_pam
+from harmonist.web import artist_work, cgroup, dir_watcher, pam_setup, periodic, tailscale_pam
 from harmonist.web.reconcile_runner import (
     ReconcileRunner,
     reconcile_pending_orphans_async,
@@ -11224,7 +11224,7 @@ def _register_routes(app: FastAPI) -> None:
     @app.get("/debug/memory")
     @partial(_file_response, local=True)
     def debug_memory(request: Request) -> Response:
-        """Process memory, album and artist counts, cache sizes, GC generation
+        """Process and container memory, album and artist counts, cache sizes, GC generation
         counts and, with HARMONIST_TRACEMALLOC=1, the top allocation sites."""
         import gc
         import tracemalloc
@@ -11237,6 +11237,7 @@ def _register_routes(app: FastAPI) -> None:
             "rss_mb": round(rss / 1e6, 1) if rss is not None else None,
             "peak_rss_mb": round(peak_rss / 1e6, 1) if peak_rss is not None else None,
             "swap_mb": round(swap / 1e6, 1) if swap is not None else None,
+            "container": cgroup.memory(),
             "albums_in_snapshot": len(albums),
             "scan_cache_entries": scan_runner.cache_size(),
             "artists_in_snapshot": artists.library_count(albums, inventory),
