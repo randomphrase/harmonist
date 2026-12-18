@@ -35,6 +35,7 @@ from inspect import iscoroutinefunction, signature
 from ipaddress import ip_address
 from pathlib import Path
 from threading import Lock
+from time import monotonic
 from typing import Annotated, Any, Literal, Protocol, get_args
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 
@@ -1153,7 +1154,9 @@ def create_app(
         # Fail fast on a bind-mount permission problem (otherwise it looks like
         # a silent scan/reconcile jam) and log the process uid/gid.
         try:
-            await scan_runner.jobs.local_io.run(partial(_validate_runtime_paths, cfg))
+            await scan_runner.jobs.probe_io.run(partial(_validate_runtime_paths, cfg))
+            # Startup just created and removed a file in the music directory.
+            _app.state.music_probe = (cfg.paths.music_dir, True, True, monotonic())
         except BaseException:
             # Startup has not reached the normal lifespan cleanup yet.
             await scan_runner.jobs.close()
@@ -9590,7 +9593,7 @@ def _register_routes(app: FastAPI) -> None:
             content = cookies_text
         if not content.strip():
             # Re-render the modal with an error rather than refreshing.
-            return await jobs.io.run(
+            return await jobs.local_io.run(
                 lambda: _templates(request).TemplateResponse(
                     request,
                     "partials/bandcamp_setup_modal.html",
@@ -9608,7 +9611,7 @@ def _register_routes(app: FastAPI) -> None:
                 cfg.cookies_file.parent.mkdir(parents=True, exist_ok=True)
                 cfg.cookies_file.write_text(content, encoding="utf-8")
 
-        await jobs.io.run(save)
+        await jobs.local_io.run(save)
         # Full reload: the header re-renders with the Sync button enabled.
         return HTMLResponse("", headers={"HX-Refresh": "true"})
 
@@ -11447,19 +11450,48 @@ def _register_routes(app: FastAPI) -> None:
         return _flash_response("Forgotten", "reverted to NEW", album=album)
 
     @app.get("/healthz")
-    @partial(_file_response, local=True)
-    def healthz(request: Request) -> Response:
-        cfg: config_mod.Config = request.app.state.cfg
+    async def healthz(request: Request) -> Response:
+        state = request.app.state
+        cfg: config_mod.Config = state.cfg
         music = cfg.paths.music_dir
+        jobs: background.Jobs = state.scan_runner.jobs
+        loop = asyncio.get_running_loop()
+
+        def probe() -> tuple[bool, bool]:
+            sample = (music.exists(), _is_writable(music))
+            # Even if every probe misses the HTTP deadline, the next check
+            # should see the most recent measurement that did finish.
+            loop.call_soon_threadsafe(setattr, state, "music_probe", (music, *sample, monotonic()))
+            return sample
+
+        headers = {}
+        # Docker checks process liveness. Keep the legacy mount diagnostics
+        # fresh when possible, without tying liveness to a stalled NAS.
+        exists: bool | None
+        writable: bool | None
+        try:
+            async with asyncio.timeout(0.25):
+                exists, writable = await jobs.probe_io.run(probe)
+        except TimeoutError:
+            last = getattr(state, "music_probe", None)
+            if last is not None and last[0] == music:
+                _, exists, writable, measured = last
+                headers["X-Harmonist-Music-Probe"] = "cached"
+                headers["X-Harmonist-Music-Probe-Age"] = str(int(monotonic() - measured))
+            else:
+                # An embedder running without lifespan has no startup sample.
+                exists = writable = None
+                headers["X-Harmonist-Music-Probe"] = "unknown"
         return JSONResponse(
             {
                 "status": "ok",
                 "music_dir": str(music),
-                "music_dir_exists": music.exists(),
-                "music_dir_writable": _is_writable(music),
+                "music_dir_exists": exists,
+                "music_dir_writable": writable,
                 "config_dir": str(cfg.paths.config_dir),
-                "sync_state": request.app.state.sync_runner.status()["state"],
-            }
+                "sync_state": state.sync_runner.status()["state"],
+            },
+            headers=headers,
         )
 
     @app.get("/debug/memory")

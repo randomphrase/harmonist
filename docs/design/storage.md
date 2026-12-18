@@ -19,6 +19,14 @@ decisions likewise finish their file and in-memory changes with their outcome.
 Their local work has separate bounded capacity from library reads, so those reads
 cannot consume the capacity needed for settings status and health checks.
 
+A stalled music mount should not trigger a restart of a healthy server. The
+health check gives mount diagnostics 250 ms and marks a reused result with
+`X-Harmonist-Music-Probe: cached` and its age in seconds in
+`X-Harmonist-Music-Probe-Age`. The startup write check supplies the first
+result. A slow probe retains its own single worker until it returns, so
+repeated checks cannot exhaust settings or library capacity. Even a late
+result refreshes the diagnostics for the next check.
+
 ## The sidecar
 
 ### Why a file beside the music, not a database

@@ -90,6 +90,9 @@ class Jobs:
         self.io = async_workers.Workers(workers, "background-files")
         self.write_io = async_workers.Workers(self.writes.capacity, "album-write")
         self.local_io = async_workers.Workers(2, "local-files")
+        # A health probe may block in a mount even after the HTTP deadline.
+        # Limit that to one thread without borrowing a reader or local slot.
+        self.probe_io = async_workers.Workers(1, "music-probe")
         self.musicbrainz: mb_client.Client | None = None
         self.cover_archive: Archive | None = None
         # Workers can start passes or stop admissions. Guard their shared
@@ -418,6 +421,7 @@ class Jobs:
         await self.drain()
         await self.write_io.close()
         await self.local_io.close()
+        await self.probe_io.close()
         # File workers can still be joining an accepted record after their
         # request went away. Storage must outlive every worker using its bridge.
         await self.io.close()

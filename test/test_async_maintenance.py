@@ -2,6 +2,7 @@
 
 import asyncio
 from dataclasses import replace
+from pathlib import Path
 
 import httpx
 import pytest
@@ -22,6 +23,157 @@ from test.test_gardener import _release, _tagged
 from test.test_web import _make_album, _post_settings, cfg
 
 __all__ = ["cfg"]
+
+
+@pytest.mark.parametrize("sampled", [True, False])
+def test_slow_mount_cannot_hold_liveness_or_local_diagnostics(cfg, monkeypatch, sampled):
+    cfg.paths.music_dir.mkdir(parents=True)
+    app = main.create_app(cfg)
+    jobs = app.state.scan_runner.jobs
+
+    async def run():
+        jobs.attach_loop()
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1"
+        ) as browser:
+            if sampled:
+                healthy = (await browser.get("/healthz")).json()
+                assert healthy["music_dir_exists"] and healthy["music_dir_writable"]
+            held = HeldIO(main._is_writable)
+            monkeypatch.setattr(main, "_is_writable", held)
+            first = asyncio.create_task(browser.get("/healthz"))
+            try:
+                await held.reached()
+                first.cancel()
+                await asyncio.gather(first, return_exceptions=True)
+                # Cancellation must not release a probe that's still in the kernel.
+                health, memory = await asyncio.wait_for(
+                    asyncio.gather(browser.get("/healthz"), browser.get("/debug/memory")), 2
+                )
+                assert memory.status_code == 200
+                assert health.status_code == 200
+                if sampled:
+                    assert health.json() == healthy
+                    assert health.headers["X-Harmonist-Music-Probe"] == "cached"
+                else:
+                    assert health.json()["status"] == "ok"
+                    assert health.json()["music_dir_exists"] is None
+                    assert health.json()["music_dir_writable"] is None
+                    assert health.headers["X-Harmonist-Music-Probe"] == "unknown"
+                assert held.on_loop == [False]
+                held.release.set()
+                cfg.paths.music_dir.rmdir()
+                refreshed = await asyncio.wait_for(browser.get("/healthz"), 2)
+                assert refreshed.json()["music_dir_exists"] is False
+                assert refreshed.json()["music_dir_writable"] is False
+            finally:
+                held.release.set()
+                await jobs.close()
+
+    asyncio.run(run())
+
+
+def test_late_probe_refreshes_the_next_slow_health_check(cfg, monkeypatch):
+    cfg.paths.music_dir.mkdir(parents=True)
+    app = main.create_app(cfg)
+    jobs = app.state.scan_runner.jobs
+
+    async def run():
+        jobs.attach_loop()
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1"
+        ) as browser:
+            assert (await browser.get("/healthz")).json()["music_dir_exists"]
+            cfg.paths.music_dir.rmdir()
+            first = HeldIO(main._is_writable)
+            second = HeldIO(main._is_writable)
+            try:
+                monkeypatch.setattr(main, "_is_writable", first)
+                cached = await asyncio.wait_for(browser.get("/healthz"), 2)
+                await first.reached()
+                assert cached.json()["music_dir_exists"]
+                first.release.set()
+                # The single probe worker must publish its late answer
+                # before the next probe can start.
+                monkeypatch.setattr(main, "_is_writable", second)
+                updated = await asyncio.wait_for(browser.get("/healthz"), 2)
+                await second.reached()
+                assert updated.json()["music_dir_exists"] is False
+                assert updated.headers["X-Harmonist-Music-Probe"] == "cached"
+                assert int(updated.headers["X-Harmonist-Music-Probe-Age"]) >= 0
+            finally:
+                first.release.set()
+                second.release.set()
+                await jobs.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("content", ["", "temporary cookie fixture"])
+def test_cookie_form_does_not_queue_behind_music_reads(cfg, content):
+    app = main.create_app(cfg)
+    jobs = app.state.scan_runner.jobs = background.Jobs(workers=1)
+
+    async def run():
+        jobs.attach_loop()
+        held = HeldIO(lambda: None)
+        read = asyncio.create_task(jobs.io.run(held))
+        try:
+            await held.reached()
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="http://127.0.0.1",
+                headers={"HX-Request": "true"},
+            ) as browser:
+                result = await asyncio.wait_for(
+                    browser.post("/bandcamp/cookies", data={"cookies_text": content}), 2
+                )
+                assert result.status_code == 200
+                if content:
+                    assert result.headers["HX-Refresh"] == "true"
+                    assert cfg.cookies_file.read_text() == content
+                else:
+                    assert "Paste your cookies.txt" in result.text
+        finally:
+            held.release.set()
+            await read
+            await jobs.close()
+
+    asyncio.run(run())
+
+
+def test_cancelled_cookie_save_finishes_before_shutdown(cfg, monkeypatch):
+    app = main.create_app(cfg)
+    jobs = app.state.scan_runner.jobs
+
+    async def run():
+        jobs.attach_loop()
+        held = HeldIO(Path.write_text)
+        monkeypatch.setattr(Path, "write_text", lambda path, *a, **kw: held(path, *a, **kw))
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://127.0.0.1",
+            headers={"HX-Request": "true"},
+        ) as browser:
+            save = asyncio.create_task(
+                browser.post("/bandcamp/cookies", data={"cookies_text": "fixture"})
+            )
+            try:
+                await held.reached()
+                save.cancel()
+                await asyncio.gather(save, return_exceptions=True)
+                assert len(jobs.local_io._running) == 1
+                closing = asyncio.create_task(jobs.close())
+                await checkpoint()
+                assert not closing.done()
+                held.release.set()
+                await asyncio.wait_for(closing, 5)
+                assert cfg.cookies_file.read_text() == "fixture"
+            finally:
+                held.release.set()
+                await jobs.close()
+
+    asyncio.run(run())
 
 
 def test_settings_save_owns_file_live_config_and_activity_after_cancellation(cfg, monkeypatch):
