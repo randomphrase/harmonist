@@ -51,6 +51,7 @@ versions follow [semantic versioning](https://semver.org).
 - **Shutdown** no longer hangs on a reserved album if its write is cancelled before it starts (#1234).
 - **Sync and reconciliation** leave albums available for editing while checking existing purchases and looking up missing information (#1226).
 - **Bandcamp sync** keeps a correction made while matching an album and retries the link on the next sync (#1233).
+- **A slow server log** no longer stalls requests. If the log fills up, Harmonist reports how many lines it skipped when output resumes (#1236).
 - **Apply artwork** no longer gets blocked by a check that leaves a borrowed cover unchanged, and keeps your choice for retry if the album is busy (#1223).
 - **Only the Inbox group whose selection is being applied says "Applying…"**; the others keep their button, which can't be pressed until it finishes (#1219).
 - **Re-reading MusicBrainz in a review waits for the review's last action**, where a quick click could undo Cancel and lose the artwork panel (#1215).

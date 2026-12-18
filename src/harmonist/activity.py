@@ -122,8 +122,8 @@ def record(
     artist_id: str | None = None,
     artist_label: str | None = None,
 ) -> None:
-    """Append an event (Activity feed) AND emit it to the log, so the docker
-    log is a superset of the feed. `album_id` ties the event to an album for
+    """Append an event to Activity and send a copy to the server log.
+    `album_id` ties the event to an album for
     per-album history (#33); None when it isn't about one album. `album_label`
     is that album's display name, stored so the entry stays readable after the
     id stops resolving (#65). `artist_id` and `artist_label` do the same for an
@@ -131,6 +131,19 @@ def record(
     message = (message or "").strip()
     if not message:
         return
+    _append(message, level, album_id, album_label, artist_id, artist_label)
+    # The mirror skips this record because we already stored it.
+    log.log(_LOG_LEVELS.get(level, logging.INFO), "%s", message, extra={"_activity": True})
+
+
+def _append(
+    message: str,
+    level: Level,
+    album_id: str | None,
+    album_label: str | None,
+    artist_id: str | None = None,
+    artist_label: str | None = None,
+) -> None:
     if (capture := _capture.get()) is not None:
         capture.events.append(
             activity_store.EventWrite(
@@ -147,9 +160,6 @@ def record(
             artist_id=artist_id,
             artist_label=artist_label,
         )
-    # Mirror to the log. The `_activity` flag stops _ActivityLogHandler from
-    # re-recording it (which would feed back into this function — a loop).
-    log.log(_LOG_LEVELS.get(level, logging.INFO), "%s", message, extra={"_activity": True})
 
 
 def info(message: str, *, album_id: str | None = None, album_label: str | None = None) -> None:
@@ -266,7 +276,9 @@ class _ActivityLogHandler(logging.Handler):
             return
         level = Level.ERROR if rec.levelno >= logging.ERROR else Level.WARNING
         album_id, album_label = _album_ref(rec)
-        record(msg, level, album_id=album_id, album_label=album_label)
+        # The original log line already went to the server handler.
+        if message := msg.strip():
+            _append(message, level, album_id, album_label)
 
 
 _handler_installed = False

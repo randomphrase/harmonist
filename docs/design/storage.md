@@ -196,15 +196,23 @@ hard-cap policy still falls back loudly to oldest-first if History is unreadable
 
 Python's logging API is synchronous, but warnings also belong in Activity. An
 async caller captures the Activity output of its synchronous message formatting,
-then awaits that batch on the existing connection; there is no independent logging
-queue to lose or drain. The capture ends before admission can suspend. It is only
-for messages, never a scope around file mutations or audit intents. Event times,
+then awaits that batch on the existing connection. This also holds for PAM
+verification before route dispatch and during owner setup. The capture ends
+before admission can suspend. It covers only messages and never surrounds
+file mutations or audit intents. Event times,
 identities and action correlation are captured where the event occurs, including
 records deliberately outside an action. Discovery records and accepted-write
 failures stay part of their owner's completion. Captured messages and diagnostics
 excluded from Activity need no handler lock, so they cannot wait behind another
 thread's SQLite write. Recording failures remain loud in the server log without
 recursively attempting to store their own error.
+
+The server log is a separate, best-effort copy. A slow container log driver
+must not hold up a request, an audit intent or a database commit. One writer
+keeps accepted lines and tracebacks in order. With 256 records waiting, new
+server copies are dropped and counted until the writer can report the loss.
+Shutdown allows two seconds to drain stdout. A stuck pipe can cost the last
+lines at exit. Neither overflow nor shutdown discards Activity or audit rows.
 
 - **Events**: the Activity feed and the audit log, append-only (see
   [history](history.md)).

@@ -157,6 +157,7 @@ from harmonist.web.security import (
     OwnerAuthMiddleware,
     Principal,
 )
+from harmonist.web.server_output import ServerOutput
 from harmonist.web.sync_runner import AlreadyRunningError, SyncRunner
 
 _MB_URL_RE = re.compile(r"/release/([a-f0-9-]{36})", re.IGNORECASE)
@@ -631,8 +632,6 @@ _RESCAN_INTERVAL = timedelta(hours=1)
 _LIBRARY_PUSH_HEADER = "x-harmonist-push-url"
 
 
-_logging_configured = False
-
 # Log-line format, with vs without a timestamp. In a container the log driver
 # stamps every line at capture (`docker logs -t`, or a collector) in one clock, so
 # an app timestamp only collides with the driver's in a possibly-different TZ (a
@@ -650,7 +649,7 @@ def _in_container() -> bool:
     return os.environ.get("HARMONIST_IN_CONTAINER") == "1" or Path("/.dockerenv").exists()
 
 
-def _configure_logging(cfg: config_mod.Config) -> None:
+def _configure_logging(cfg: config_mod.Config) -> ServerOutput:
     """Send `harmonist.*` logs (with tracebacks) to stdout so they show up in
     `docker logs`.
 
@@ -664,7 +663,6 @@ def _configure_logging(cfg: config_mod.Config) -> None:
     Idempotent: `create_app()` runs many times under test. The level always
     tracks the current config; the stdout handler is installed once.
     """
-    global _logging_configured
     level = getattr(logging, cfg.log_level.upper(), logging.INFO)
     logger = logging.getLogger("harmonist")
     logger.setLevel(level)
@@ -682,15 +680,16 @@ def _configure_logging(cfg: config_mod.Config) -> None:
         logging.getLogger("ignores").setLevel(logging.ERROR)
         logging.getLogger("sync").setLevel(logging.WARNING)
 
-    if not _logging_configured:
-        handler = logging.StreamHandler(sys.stdout)
-        fmt = _LOG_FORMAT_NO_TS if _in_container() else _LOG_FORMAT_WITH_TS
-        handler.setFormatter(logging.Formatter(fmt))
-        logger.addHandler(handler)
-        # We own the harmonist logger's output; don't also bubble to the root
-        # logger (avoids duplicate lines if anything ever configures root).
-        logger.propagate = False
-        _logging_configured = True
+    for handler in logger.handlers:
+        if isinstance(handler, ServerOutput):
+            return handler
+    output = ServerOutput(sys.stdout)
+    fmt = _LOG_FORMAT_NO_TS if _in_container() else _LOG_FORMAT_WITH_TS
+    output.setFormatter(logging.Formatter(fmt))
+    logger.addHandler(output)
+    # Bubbling to the root logger could perform a second, blocking write.
+    logger.propagate = False
+    return output
 
 
 def _validate_runtime_paths(cfg: config_mod.Config) -> None:
@@ -742,7 +741,7 @@ def create_app(
     """
     if cfg is None:
         cfg = config_mod.load()
-    _configure_logging(cfg)
+    output = _configure_logging(cfg)
     # Durable activity + audit store (issue #33) — point it at the config dir before
     # anything records, so nothing is lost and the feed survives restarts. Demo mode
     # stays in memory: it shares the REAL config dir (only the music dir is
@@ -752,11 +751,12 @@ def create_app(
         activity_store.init_memory()
     else:
         activity_store.init(cfg.paths.config_dir / "activity.db")
+    activity.install_log_handler()
     project_root = Path(__file__).resolve().parent.parent.parent.parent
     if cfg.auth.mode == "tailscale_pam_setup":
         # No library routes, startup scan, sync or background work during enrollment.
         setup = pam_setup.create_app(
-            cfg.paths.config_dir, _pam_host(cfg), project_root / "templates"
+            cfg.paths.config_dir, _pam_host(cfg), project_root / "templates", output
         )
         _install_security_middleware(setup, cfg)
         log.info("Tailscale PAM setup is waiting for the library owner")
@@ -792,7 +792,6 @@ def create_app(
     # so re-pointing a bind-mount at the same library doesn't re-identify all of
     # it (#114).
     id_registry.set_library_root(cfg.paths.music_dir)
-    activity.install_log_handler()
     # Both stores are idle here; the audit store and log mirroring are ready.
     storage_paths.migrate_artwork_cache(cfg.artwork_dir / "caa", cfg.artwork_cache_dir)
 
@@ -1151,6 +1150,14 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        try:
+            async with services(_app):
+                yield
+        finally:
+            await output.drain()
+
+    @asynccontextmanager
+    async def services(_app: FastAPI) -> AsyncIterator[None]:
         # Fail fast on a bind-mount permission problem (otherwise it looks like
         # a silent scan/reconcile jam) and log the process uid/gid.
         try:
@@ -1460,7 +1467,7 @@ def _install_security_middleware(app: FastAPI, cfg: config_mod.Config) -> None:
         app.add_middleware(
             OwnerAuthMiddleware,
             owner=Principal(tailscale_pam.PROVIDER, _pam_host(cfg), subject),
-            verify=tailscale_pam.Verifier().verify,
+            verify=tailscale_pam.Verifier(app.state.scan_runner.jobs.store.events).verify,
         )
         log.info("Tailscale PAM owner verification enabled")
     elif cfg.auth.enabled or cfg.auth.mode == "basic":

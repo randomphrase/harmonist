@@ -13,6 +13,7 @@ import json
 import logging
 import re
 from datetime import datetime
+from functools import partial
 from time import monotonic, time
 
 import httpx
@@ -20,6 +21,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from starlette.requests import Request
 
+from harmonist import activity, event_store
 from harmonist.config import valid_pam_subject
 from harmonist.web.security import (
     InvalidEvidence,
@@ -89,6 +91,10 @@ async def _fetch_keys() -> dict[str, Ed25519PublicKey]:
         return _public_keys(json.loads(data))
 
 
+class _RefreshFailed(VerificationUnavailable):
+    """An actual failed fetch, distinct from requests during its cooldown."""
+
+
 class _SigningKeys:
     """One refresh at a time, with a shared cooldown even on misses and errors."""
 
@@ -111,8 +117,7 @@ class _SigningKeys:
                     ValueError,
                     RecursionError,
                 ) as exc:
-                    log.exception("Could not refresh Tailscale PAM signing keys")
-                    raise VerificationUnavailable from exc
+                    raise _RefreshFailed from exc
                 self._expires = now + _KEY_TTL
             if monotonic() >= self._expires:
                 raise VerificationUnavailable
@@ -162,7 +167,8 @@ def _canonical(request: Request, headers: dict[bytes, bytes]) -> bytes:
 
 
 class Verifier:
-    def __init__(self) -> None:
+    def __init__(self, events: event_store.Events) -> None:
+        self._events = events
         self._keys = _SigningKeys()
         self._seen: dict[bytes, float] = {}
 
@@ -190,7 +196,20 @@ class Verifier:
             or abs(time() - stamp) > _CLOCK_SKEW
         ):
             raise InvalidEvidence
-        key = await self._keys.lookup(kid)
+        try:
+            key = await self._keys.lookup(kid)
+        except _RefreshFailed as failure:
+            # Verification precedes the request's Jobs context. Release the
+            # key lock before awaiting the one mirror for this refresh.
+            await activity.log_async(
+                self._events,
+                partial(
+                    log.error,
+                    "Could not refresh Tailscale PAM signing keys",
+                    exc_info=failure.__cause__,
+                ),
+            )
+            raise
         try:
             key.verify(signature, _canonical(request, fields))
         except InvalidSignature as exc:
