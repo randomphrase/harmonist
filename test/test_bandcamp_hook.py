@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import shutil
+import threading
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -235,9 +236,11 @@ def _bare_syncer(max_downloads: int = 5) -> HarmonistSyncer:
     s._not_downloaded = set()
     s.deferred_preorders = 0
     s._unfinished = set()
+    s._deferred_purchases = set()
+    s.deferred_albums = set()
     s._adopt_index = {}
     s._adopt_consumed = set()
-    s._prepared_urls = None
+    s._prepared = None
     s.bandcamp = MagicMock()
     s.ignores = MagicMock()
     s.ignores.is_ignored.return_value = False
@@ -589,7 +592,7 @@ def test_an_unconfirmable_lookalike_is_not_asked_about_twice(tmp_path, monkeypat
     assert len(s._pending_this_run) == 1
 
 
-@pytest.mark.parametrize("change", ["rematch", "new-copy"])
+@pytest.mark.parametrize("change", ["rematch", "new-copy", "corrected-url"])
 def test_async_sync_defers_unprepared_cross_listing_and_retries_next_run(
     tmp_path, monkeypatch, change
 ):
@@ -638,9 +641,12 @@ def test_async_sync_defers_unprepared_cross_listing_and_retries_next_run(
             return [purchase_url]
 
         monkeypatch.setattr(mb_lookup, "fetch_release_urls_async", fetch_urls)
-        changed = owned if change == "rematch" else tmp_path / "new copy"
+        changed = tmp_path / "new copy" if change == "new-copy" else owned
         replacement = Sidecar(
             store_url="https://artist.bandcamp.com/album/home", mb_release_id="new"
+        )
+        correction = Sidecar(
+            store_url="https://artist.bandcamp.com/album/other", mb_release_id="old"
         )
         task = None
         try:
@@ -651,7 +657,7 @@ def test_async_sync_defers_unprepared_cross_listing_and_retries_next_run(
 
                 def publish_change():
                     changed.mkdir(exist_ok=True)
-                    sc.write(changed, replacement)
+                    sc.write(changed, correction if change == "corrected-url" else replacement)
 
                 await jobs.io.run(publish_change)
                 release.set()
@@ -660,6 +666,10 @@ def test_async_sync_defers_unprepared_cross_listing_and_retries_next_run(
                 assert requested == ["old"], "a moving library must not grow this run's budget"
                 assert downloaded == ignored == checkpoints == []
                 assert pending_downloads.all_pending() == []
+                if change == "corrected-url":
+                    assert await jobs.io.run(lambda: sc.read(changed)) == correction
+                    assert changed in first.deferred_albums
+                    await jobs.io.run(lambda: sc.write(changed, replacement))
                 assert await jobs.io.run(lambda: sc.read(changed)) == replacement
 
                 # The held checkpoint permits the next run to prepare the new
@@ -934,6 +944,27 @@ def test_link_rechecks_the_sidecar_after_admission(tmp_path, monkeypatch):
     assert not syncer.sync_item(_wus_item(123))
     assert sc.read(album).mb_release_id == "new"
     assert sc.read(album).bandcamp is None
+    assert syncer._unfinished == {123}
+    syncer.ignores.add.assert_not_called()
+
+
+def test_slug_link_must_still_be_unique_when_admitted(tmp_path, monkeypatch):
+    album = tmp_path / "Album"
+    other = tmp_path / "Other"
+    album.mkdir()
+    other.mkdir()
+    sc.write(album, Sidecar(store_url=_WUS_URL + "/", mb_release_id="first"))
+    syncer = _bare_syncer()
+    reserve = syncer._write_owner.reserve
+
+    def add_copy(*args, **kwargs):
+        sc.write(other, Sidecar(store_url=_WUS_URL + "?edition=2", mb_release_id="second"))
+        return reserve(*args, **kwargs)
+
+    monkeypatch.setattr(syncer._write_owner, "reserve", add_copy)
+    assert not syncer.sync_item(_wus_item(123))
+    assert sc.read(album).bandcamp is None
+    assert sc.read(other).bandcamp is None
     assert syncer._unfinished == {123}
     syncer.ignores.add.assert_not_called()
 
@@ -1248,7 +1279,8 @@ def test_sync_item_slug_fallback_links_and_adopts_url(monkeypatch, tmp_path):
     s.ignores.add.assert_called_once_with(item)
 
 
-def test_sync_item_ambiguous_slug_skips_download_no_dupe(monkeypatch, tmp_path):
+@pytest.mark.parametrize("edited", [False, True])
+def test_sync_item_ambiguous_slug_skips_download_no_dupe(monkeypatch, tmp_path, edited):
     """Two unlinked albums share the slug → we can't tell which to LINK, but the
     release is plainly already on disk, so we must NOT download a third copy. (The
     old behaviour fell through and downloaded a duplicate.) Picking which copy to
@@ -1282,9 +1314,24 @@ def test_sync_item_ambiguous_slug_skips_download_no_dupe(monkeypatch, tmp_path):
 
     monkeypatch.setattr("harmonist.bandcamp_hook._BCSyncer.sync_item", parent_sync_item)
 
+    if edited:
+        sync_new = s._sync_new
+
+        def correct_before_dedup(*args, **kwargs):
+            for folder in ("One", "Two"):
+                sc.write(tmp_path / folder / "Home", Sidecar(mb_release_id=f"rel-{folder}"))
+            return sync_new(*args, **kwargs)
+
+        monkeypatch.setattr(s, "_sync_new", correct_before_dedup)
+
     item = _StubItem(item_id=5, url_hints={"subdomain": "artist", "slug": "home"})
     assert s.sync_item(item) is False
     assert parent_called == []  # ambiguous but on-disk → NO download (no duplicate)
+    if edited:
+        s.ignores.add.assert_not_called()
+        assert s._unfinished == {5}
+    else:
+        s.ignores.add.assert_called_once_with(item)
 
 
 def test_sync_item_short_circuit_does_not_re_add_already_ignored(monkeypatch, tmp_path):
@@ -1330,6 +1377,170 @@ def _wus_item(item_id: int) -> _StubItem:
     )
 
 
+@pytest.mark.parametrize("route", ["exact", "slug", "backfill", "ambiguous", "title", "adopt"])
+def test_async_link_keeps_a_correction_made_after_selection(tmp_path, monkeypatch, route):
+    """Edit through the interactive writer before the first live read (#1233)."""
+    activity_store.init(tmp_path / "activity.db")
+    album = tmp_path / "Album"
+    album.mkdir()
+    url = _WUS_URL
+    if route == "slug":
+        url += "/"
+    if route in {"title", "adopt"}:
+        url = "https://quietdetails.bandcamp.com"
+        _tag_album_title(album, "While the Universe Sleeps")
+    original = Sidecar(store_url=url, mb_release_id="release")
+    corrected = Sidecar(
+        store_url="https://other.bandcamp.com/album/corrected", mb_release_id="release"
+    )
+    sc.write(album, original)
+    purchases = [_wus_item(123)]
+    if route == "ambiguous":
+        purchases.append(_wus_item(456))
+    ignored = route in {"backfill", "ambiguous", "title"}
+
+    def make_syncer():
+        syncer = _bare_syncer()
+        syncer._link_only = True
+        syncer.local_media.media_dir = tmp_path
+        syncer.ignores.ids = set()
+        syncer.ignores.is_ignored.return_value = ignored
+        syncer.bandcamp.purchases = purchases
+        syncer._select_items_to_sync = lambda: [] if ignored else purchases
+        syncer.notify = syncer._log_sync_error_summary = lambda: None
+        return syncer
+
+    async def run():
+        jobs = background.Jobs()
+        jobs.attach_loop()
+        loop = asyncio.get_running_loop()
+        selected, resume = asyncio.Event(), threading.Event()
+        try:
+            with background.using(jobs), album_writes.using(jobs.writes):
+                first = make_syncer()
+                method = (
+                    "_backfill_ignored_purchases"
+                    if ignored
+                    else ("_adopt_link_at" if route == "adopt" else "_sync_existing")
+                )
+                proceed = getattr(first, method)
+
+                def pause(*args, **kwargs):
+                    loop.call_soon_threadsafe(selected.set)
+                    assert resume.wait(5)
+                    return proceed(*args, **kwargs)
+
+                monkeypatch.setattr(first, method, pause)
+                task = asyncio.create_task(first.run_async(jobs))
+                await asyncio.wait_for(selected.wait(), 5)
+                claim = await jobs.writes.reserve_async([album], jobs.io, interactive=True)
+                await claim.run_async(lambda: sc.write(album, corrected), jobs.write_io)
+                events = await jobs.store.album_history("release")
+                resume.set()
+                await asyncio.wait_for(task, 5)
+
+                assert await jobs.io.run(lambda: sc.read(album)) == corrected
+                assert await jobs.store.album_history("release") == events
+                assert first._unfinished == {p.item_id for p in purchases}
+                assert first.deferred_albums == {album}
+                assert await jobs.io.run(first.unmatched_purchases) == []
+                assert first.new_items == 0 and not first._pending_this_run
+                first.ignores.add.assert_not_called()
+
+                # Once the owner restores the match, one fresh pass links it.
+                # Repeating it must not reserve, publish or record another write.
+                await jobs.io.run(lambda: sc.write(album, original))
+                second = make_syncer()
+                await asyncio.wait_for(second.run_async(jobs), 5)
+                linked = await jobs.io.run(lambda: sc.read(album))
+                if route == "ambiguous":
+                    assert linked.bandcamp.candidate_item_ids == [123, 456]
+                else:
+                    assert linked.bandcamp.item_id == 123
+                assert not second._unfinished
+                events = await jobs.store.album_history("release")
+                before = jobs.writes.ended()
+                await asyncio.wait_for(make_syncer().run_async(jobs), 5)
+                assert jobs.writes.ended() == before
+                assert await jobs.store.album_history("release") == events
+        finally:
+            resume.set()
+            await jobs.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("ignored", [True, False])
+def test_link_rechecks_the_matched_title_under_reservation(tmp_path, monkeypatch, ignored):
+    album = _artist_root_album(
+        tmp_path,
+        "Album",
+        store_url="https://quietdetails.bandcamp.com",
+        title="While the Universe Sleeps",
+    )
+    syncer = _adopt_syncer(tmp_path)
+    syncer.ignores.is_ignored = lambda item: ignored
+    syncer.bandcamp.purchases = [_wus_item(123)]
+    reserve = syncer._write_owner.reserve
+
+    def retag(*args, **kwargs):
+        _tag_album_title(album, "Different title")
+        return reserve(*args, **kwargs)
+
+    monkeypatch.setattr(syncer._write_owner, "reserve", retag)
+    if ignored:
+        syncer._backfill_ignored_purchases(survey_album_links(tmp_path))
+    else:
+        assert not syncer.sync_item(syncer.bandcamp.purchases[0])
+    assert sc.read(album).bandcamp is None
+    assert syncer._unfinished == {123}
+    syncer.ignores.add.assert_not_called()
+
+
+def test_backfill_cannot_eliminate_a_purchase_from_a_stale_pair(tmp_path):
+    first = _artist_root_album(
+        tmp_path, "First", store_url=_WUS_URL, title="While the Universe Sleeps"
+    )
+    other = _artist_root_album(tmp_path, "Other", store_url=_WUS_URL, title="Unrelated")
+    syncer = _bare_syncer()
+    second = _wus_item(456)
+    second.item_title = "Different edition"
+    syncer.bandcamp.purchases = [_wus_item(123), second]
+    syncer.ignores.is_ignored.return_value = True
+    survey = survey_album_links(tmp_path)
+    sc.write(first, Sidecar(mb_release_id="corrected"))
+    syncer._backfill_ignored_purchases(survey)
+    assert sc.read(other).bandcamp is None
+    assert sc.read(first).bandcamp is None
+    assert syncer._unfinished == {123, 456}
+
+
+def test_deferred_purchase_cannot_break_a_title_tie(tmp_path):
+    first = tmp_path / "First"
+    first.mkdir()
+    sc.write(first, Sidecar(store_url=_WUS_URL, mb_release_id="first"))
+    other = _artist_root_album(
+        tmp_path,
+        "Other",
+        store_url="https://quietdetails.bandcamp.com",
+        title="While the Universe Sleeps",
+    )
+    syncer = _bare_syncer()
+    alternate = _StubItem(
+        item_id=456,
+        item_title="While the Universe Sleeps",
+        url_hints={"subdomain": "quietdetails", "slug": "other-edition"},
+    )
+    syncer.bandcamp.purchases = [_wus_item(123), alternate]
+    syncer.ignores.is_ignored.return_value = True
+    survey = survey_album_links(tmp_path)
+    sc.write(first, Sidecar(mb_release_id="corrected"))
+    syncer._backfill_ignored_purchases(survey)
+    assert sc.read(other).bandcamp is None
+    assert syncer._unfinished == {123, 456}
+    assert syncer.deferred_albums == {first, other}
+
+
 def test_survey_album_links_splits_unlinked_and_linked(tmp_path):
     linked = tmp_path / "Linked"
     linked.mkdir()
@@ -1357,8 +1568,11 @@ def test_survey_album_links_splits_unlinked_and_linked(tmp_path):
         ),
     )
     by_slug, slugless_dirs, linked_ids = survey_album_links(tmp_path)
-    assert by_slug == {"album/while-the-universe-sleeps": [unlinked]}
-    assert slugless_dirs == [slugless]
+    assert set(by_slug) == {"album/while-the-universe-sleeps"}
+    (matched,) = by_slug["album/while-the-universe-sleeps"]
+    (artist_root,) = slugless_dirs
+    assert matched.album_dir == unlinked and matched.sidecar == sc.read(unlinked)
+    assert artist_root.album_dir == slugless and artist_root.sidecar == sc.read(slugless)
     assert linked_ids == {631669900}
 
 
@@ -2054,7 +2268,6 @@ def test_sync_item_leaves_an_unreadable_sidecar_alone(monkeypatch, tmp_path, cap
     s = _bare_syncer()
     s.local_media.media_dir = str(tmp_path)
     s.local_media.get_path_for_purchase = MagicMock(return_value=album_dir)
-    monkeypatch.setattr(library_index, "dir_for_url", lambda _u: album_dir)
 
     def unreadable(_dir):
         raise OSError("I/O error")

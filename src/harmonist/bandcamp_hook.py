@@ -15,8 +15,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from collections.abc import Callable
-from dataclasses import replace
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
@@ -43,6 +43,7 @@ from . import (
     pending_downloads,
 )
 from . import sidecar as sidecar_mod
+from .library_index import LinkCandidate, PurchaseMatches
 from .models import BandcampInfo, Sidecar, is_bandcamp_url, title_words, titles_match
 from .pending_downloads import PendingPurchase
 from .url_recovery import album_slug as album_slug  # noqa: PLC0414 (explicit re-export)
@@ -51,8 +52,18 @@ from .url_recovery import store_host
 log = logging.getLogger(__name__)
 
 
-class _CrossListingChangedError(Exception):
-    """A live candidate needs evidence absent from this item's prepared read."""
+class _LinkChangedError(Exception):
+    """The evidence that selected this link is no longer current."""
+
+
+type _Survey = tuple[dict[str, list[LinkCandidate]], list[LinkCandidate], set[int]]
+type _AdoptIndex = dict[str, list[tuple[str, LinkCandidate]]]
+
+
+@dataclass(frozen=True)
+class _PreparedPurchase:
+    matches: PurchaseMatches
+    urls: dict[str, list[str] | mb_lookup.MBError]
 
 
 class _SkippedSidecars:
@@ -285,8 +296,8 @@ def _album_title(album_dir: Path) -> str:
     return ""
 
 
-def survey_album_links(music_dir: Path) -> tuple[dict[str, list[Path]], list[Path], set[int]]:
-    """One pass over music_dir → `({release slug: [unlinked album dirs]},
+def survey_album_links(music_dir: Path) -> _Survey:
+    """One pass over music_dir → `({release slug: [unlinked albums]},
     [unlinked Bandcamp albums with no slug], {item_ids already linked})`.
 
     Built once per sync so the ignored-purchase backfill is O(albums + ignored)
@@ -305,8 +316,8 @@ def survey_album_links(music_dir: Path) -> tuple[dict[str, list[Path]], list[Pat
       still-unlinked long-form album. Skipping already-linked purchases prevents
       that mis-link.
     """
-    by_slug: dict[str, list[Path]] = {}
-    slugless: list[Path] = []
+    by_slug: dict[str, list[LinkCandidate]] = {}
+    slugless: list[LinkCandidate] = []
     linked_ids: set[int] = set()
     skipped = _SkippedSidecars("backfill index")
     for f in music_dir.rglob(".harmonist.json"):
@@ -321,9 +332,9 @@ def survey_album_links(music_dir: Path) -> tuple[dict[str, list[Path]], list[Pat
             linked_ids.add(int(sc.bandcamp.item_id))
             continue  # already linked
         if slug := album_slug(sc.store_url):
-            by_slug.setdefault(slug, []).append(f.parent)
+            by_slug.setdefault(slug, []).append(LinkCandidate(f.parent, sc))
         elif is_bandcamp_url(sc.store_url):
-            slugless.append(f.parent)
+            slugless.append(LinkCandidate(f.parent, sc))
     skipped.done()
     return by_slug, slugless, linked_ids
 
@@ -388,6 +399,10 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
         # purchase deferred by the download cap. The collection checkpoint must
         # not advance past any of them (#351); see _save_collection_checkpoint.
         self._unfinished: set[int] = set()
+        # A deferred link is inconclusive even on a full sync. Keep both
+        # sides out of later matching and surrender until a fresh pass.
+        self._deferred_purchases: set[int] = set()
+        self.deferred_albums: set[Path] = set()
         # Potential downloads accumulated this run (link mode: purchases we
         # couldn't confidently match and so didn't download). Swapped into the
         # module-level in-memory store at the end of the sync.
@@ -400,9 +415,9 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
         # Adoption auto-link (link-only): unlinked artist-root albums indexed by
         # (bandcamp host, normalized title), + the ones consumed this run. Built
         # in sync_items; read in sync_item before a purchase is recorded pending.
-        self._adopt_index: dict[str, list[tuple[tuple[str, ...], Path]]] = {}
+        self._adopt_index: _AdoptIndex = {}
         self._adopt_consumed: set[Path] = set()
-        self._prepared_urls: dict[str, list[str] | mb_lookup.MBError] | None = None
+        self._prepared: _PreparedPurchase | None = None
         options = BandcampSyncOptions(
             cookies=cookies,
             dir_path=Path(dir_path),
@@ -491,12 +506,12 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
         # Link already-downloaded (ignored) purchases to their on-disk albums
         # BEFORE the parent loop — bandcampsync skips ignored items, so their
         # sidecar would otherwise never get its item_id filled in.
+        self._adopt_consumed.clear()
         self._backfill_ignored_purchases(survey)
         # Adoption (link-only): index unlinked artist-root albums so sync_item can
         # confidently auto-link a purchase (same Bandcamp subdomain + title) rather
         # than surfacing it as a potential download.
         self._adopt_index = self._build_adopt_index(survey[1]) if self._link_only else {}
-        self._adopt_consumed = set()
         # The download limit is enforced per item in sync_item (download up to
         # the cap, defer the rest to the next sync) rather than aborting here.
         await super().sync_items()
@@ -525,9 +540,9 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
         def prepare() -> None:
             media_dir = getattr(self.local_media, "media_dir", None)
             survey = survey_album_links(Path(media_dir)) if media_dir else ({}, [], set())
+            self._adopt_consumed.clear()
             self._backfill_ignored_purchases(survey)
             self._adopt_index = self._build_adopt_index(survey[1]) if self._link_only else {}
-            self._adopt_consumed = set()
 
         await jobs.io.run(prepare)
         items = await jobs.io.run(self._select_items_to_sync)
@@ -537,8 +552,9 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
                 break
             prepared: dict[str, list[str] | mb_lookup.MBError] = {}
             url = construct_bandcamp_url(item)
-            if url and library_index.dir_for_url(url) is None:
-                for copy in library_index.slug_copies(url):
+            if url:
+                matches = library_index.purchase_matches(url)
+                for copy in matches.copies:
                     mbid = copy.mb_release_id
                     if copy.same_host or mbid is None or mbid in prepared:
                         continue
@@ -548,7 +564,7 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
                         )
                     except mb_lookup.MBError as error:
                         prepared[mbid] = error
-            self._prepared_urls = prepared
+                self._prepared = _PreparedPurchase(matches, prepared)
 
             async def process(item: Any = item) -> None:
                 await jobs.io.run(partial(self.sync_item, item))
@@ -569,7 +585,7 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
                 if cancelled:
                     raise asyncio.CancelledError
             finally:
-                self._prepared_urls = None
+                self._prepared = None
         self._publish_pending()
 
         def finish() -> None:
@@ -584,9 +600,44 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
 
         await jobs.io.run(finish)
 
-    def _backfill_ignored_purchases(
-        self, survey: tuple[dict[str, list[Path]], list[Path], set[int]]
-    ) -> None:
+    def _defer_links(self, *items: Any) -> None:
+        ids = {_item_id(item) for item in items}
+        self._unfinished.update(ids)
+        self._deferred_purchases.update(ids)
+
+    def _check_matches(self, expected: PurchaseMatches) -> None:
+        # A disappearing candidate is just as significant as a new one.
+        # A URL correction during the lookup must not trigger a download.
+        current = library_index.purchase_matches(expected.url)
+        if current != expected:
+            self.deferred_albums.update(expected.folders() | current.folders())
+            raise _LinkChangedError("library changed while checking cross-listings")
+
+    def _check_link(self, album: LinkCandidate, title: str | None = None) -> None:
+        path = album.album_dir
+        if (
+            path in self.deferred_albums
+            or sidecar_mod.read(path) != album.sidecar
+            or (title is not None and _album_title(path) != title)
+        ):
+            self.deferred_albums.add(path)
+            raise _LinkChangedError(f"{path} changed before linking")
+
+    @contextlib.contextmanager
+    def _link_action(self, album: LinkCandidate, title: str | None = None) -> Iterator[None]:
+        # Discard stale proposals before excluding an editor. Check again
+        # under admission, including the tag when it decided the match.
+        self._check_link(album)
+        try:
+            reservation = self._write_owner.reserve([album.album_dir], interactive=False)
+        except album_writes.Busy:
+            self.deferred_albums.add(album.album_dir)
+            raise
+        with reservation.executing(), activity_store.action():
+            self._check_link(album, title)
+            yield
+
+    def _backfill_ignored_purchases(self, survey: _Survey) -> None:
         """Link already-downloaded (ignored) purchases to their on-disk albums.
 
         bandcampsync's loop skips ignored items before `sync_item` runs, so an
@@ -634,7 +685,7 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
         consumed: set[int] = set()
         linked = 0
         ambiguous = 0
-        unlinked: list[Path] = []  # albums to try by title in phase 2
+        unlinked: list[LinkCandidate] = []  # albums to try by title in phase 2
         for slug, albums in background.items(by_slug.items()):
             purchases = purchases_by_slug.get(slug, [])
             if not purchases:
@@ -660,19 +711,26 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
                 continue
             title_index.setdefault(_norm_title(getattr(p, "item_title", "")), []).append(p)
         title_linked = 0
-        for album_dir in background.items(unlinked):
+        for album in background.items(unlinked):
+            album_dir = album.album_dir
+            title = _album_title(album_dir)
             avail = [
-                p
-                for p in title_index.get(_norm_title(_album_title(album_dir)), [])
-                if int(p.item_id) not in consumed
+                p for p in title_index.get(_norm_title(title), []) if int(p.item_id) not in consumed
             ]
+            # Dropping a deferred purchase could turn a tie into a false
+            # unique title match. Reconsider the whole tie together.
+            if any(_item_id(p) in self._deferred_purchases for p in avail):
+                self._defer_links(*avail)
+                self.deferred_albums.add(album_dir)
+                continue
             if len(avail) == 1:
                 # Capture the album's store_url (its tagged release's URL) BEFORE
                 # linking — _link adopts the purchase URL (prefer_item_url=True).
-                existing = sidecar_mod.read(album_dir)
-                store_url = existing.store_url if existing else None
+                store_url = album.sidecar.store_url
                 purchase_url = construct_bandcamp_url(avail[0])
-                self._link(album_dir, avail[0])
+                if not self._link(album, avail[0], title):
+                    continue
+                self._adopt_consumed.add(album_dir)
                 consumed.add(int(avail[0].item_id))
                 title_linked += 1
                 # A slug-bearing store_url that fell to the title pass had a real
@@ -705,8 +763,8 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
         )
 
     def _resolve_slug_group(
-        self, albums: list[Path], purchases: list[Any], consumed: set[int]
-    ) -> tuple[int, int, list[Path]]:
+        self, albums: list[LinkCandidate], purchases: list[Any], consumed: set[int]
+    ) -> tuple[int, int, list[LinkCandidate]]:
         """Link the on-disk `albums` and `purchases` that all share one store-URL
         slug. Records linked purchase ids into `consumed`. Returns
         (linked, ambiguous, still_unlinked) — the last being albums that couldn't
@@ -722,54 +780,57 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
         """
         purchases = list(purchases)
 
-        def _take(album_dir: Path, item: Any) -> None:
-            self._link(album_dir, item)
+        def _take(album: LinkCandidate, item: Any, title: str | None = None) -> bool:
+            if not self._link(album, item, title):
+                # Neither elimination nor the later title pass can spend a
+                # purchase on the assumption this pairing succeeded.
+                self._defer_links(*purchases)
+                self.deferred_albums.update(a.album_dir for a in albums)
+                return False
             consumed.add(int(item.item_id))
+            purchases.remove(item)
+            return True
 
         if len(albums) == 1 and len(purchases) == 1:
-            _take(albums[0], purchases[0])
-            return (1, 0, [])
+            return (int(_take(albums[0], purchases[0])), 0, [])
 
         linked = 0
-        unpaired: list[Path] = []
-        for album_dir in albums:
-            key = _norm_title(_album_title(album_dir))
+        unpaired: list[tuple[LinkCandidate, str]] = []
+        for album in albums:
+            title = _album_title(album.album_dir)
+            key = _norm_title(title)
             matches = [p for p in purchases if _norm_title(getattr(p, "item_title", "")) == key]
             if len(matches) == 1:
-                _take(album_dir, matches[0])
-                purchases.remove(matches[0])
+                if not _take(album, matches[0], title):
+                    return (linked, 0, [])
                 linked += 1
             else:
-                unpaired.append(album_dir)
+                unpaired.append((album, title))
 
         # Elimination: a lone album + lone purchase left over must be each other.
         if len(unpaired) == 1 and len(purchases) == 1:
-            _take(unpaired[0], purchases[0])
-            return (linked + 1, 0, [])
+            album, title = unpaired[0]
+            return (linked + _take(album, purchases[0], title), 0, [])
 
         # No purchase left for this slug → hand the unpaired albums to phase 2.
         candidates = [p for p in purchases if getattr(p, "item_id", None) is not None]
         cand_ids = [int(p.item_id) for p in candidates]
         if not cand_ids:
-            return (linked, 0, unpaired)
+            return (linked, 0, [album for album, _ in unpaired])
 
         # Leftover purchases the title couldn't separate → ambiguous.
         cand_desc = ", ".join(
             f"{int(p.item_id)} ({getattr(p, 'item_title', '?')})" for p in candidates
         )
         ambiguous = 0
-        for album_dir in unpaired:
+        for album, title in unpaired:
+            album_dir = album.album_dir
             try:
-                existing = sidecar_mod.read(album_dir)
-                if existing is None:
-                    continue
-                updated = _ambiguous_update(existing, cand_ids)
+                updated = _ambiguous_update(album.sidecar, cand_ids)
                 if updated is None:
+                    self._check_link(album, title)
                     continue  # The same candidates may recur on every full sync.
-                reservation = album_writes.current().reserve([album_dir], interactive=False)
-                with reservation.executing(), activity_store.action():
-                    if sidecar_mod.read(album_dir) != existing:
-                        continue  # The candidates belonged to the previous release.
+                with self._link_action(album, title):
                     sidecar_mod.write(album_dir, updated)
                     ambiguous += 1
                     log.warning(
@@ -780,37 +841,26 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
                         cand_desc,
                         len(cand_ids),
                     )
-            except album_writes.Busy:
-                continue  # The next backfill can reconsider this album.
+            except album_writes.Busy, _LinkChangedError:
+                self._defer_links(*candidates)
             except Exception:
                 # Per-album boundary: report the failure and continue the pass.
                 log.exception("could not mark %s ambiguous", album_dir.name)
         return (linked, ambiguous, [])
 
-    def _build_adopt_index(
-        self, slugless: list[Path]
-    ) -> dict[str, list[tuple[tuple[str, ...], Path]]]:
-        """Index unlinked artist-root albums by bandcamp host → [(title words, dir)].
+    def _build_adopt_index(self, slugless: list[LinkCandidate]) -> _AdoptIndex:
+        """Index unlinked artist-root albums by Bandcamp host → [(title, album)].
         These have a Bandcamp store_url but no `/album/` slug — MB's release lacked
         a Bandcamp URL, so reconcile kept the `©cmt` artist page — so they can't
         match a purchase by slug. But the host IS the artist page, so within it we
         match the `©alb` title against the purchase title by word-subsequence
         (`titles_match`). Reading titles for just this (small) set is cheap."""
-        index: dict[str, list[tuple[tuple[str, ...], Path]]] = {}
-        skipped = _SkippedSidecars("adopt index")
-        for album_dir in slugless:
-            try:
-                sc = sidecar_mod.read(album_dir)
-            except OSError, sidecar_mod.InvalidSidecarError:
-                skipped.skip(album_dir)
-                continue
-            if sc is None or not sc.store_url:
-                continue
-            host = (urlparse(sc.store_url).hostname or "").lower()
+        index: _AdoptIndex = {}
+        for album in slugless:
+            host = (urlparse(album.sidecar.store_url or "").hostname or "").lower()
             if not host:
                 continue
-            index.setdefault(host, []).append((title_words(_album_title(album_dir)), album_dir))
-        skipped.done()
+            index.setdefault(host, []).append((_album_title(album.album_dir), album))
         return index
 
     def _adopt_link(self, item: Any, url: str) -> bool:
@@ -825,32 +875,29 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
         if not host or not ptitle:
             return False
         avail = [
-            d
-            for (t, d) in self._adopt_index.get(host, [])
-            if d not in self._adopt_consumed and titles_match(ptitle, t)
+            (title, album)
+            for title, album in self._adopt_index.get(host, [])
+            if album.album_dir not in self._adopt_consumed
+            and titles_match(ptitle, title_words(title))
         ]
         if len(avail) != 1:
             return False  # 0 = no confident match; ≥2 = ambiguous → manual review
-        album_dir = avail[0]
-        return self._adopt_link_at(album_dir, item)
+        title, album = avail[0]
+        return self._adopt_link_at(album, title, item)
 
-    @album_writes.protect("album_dir", interactive=False)
-    def _adopt_link_at(self, album_dir: Path, item: Any) -> bool:
-        existing = sidecar_mod.read(album_dir)
-        if existing is None or (existing.bandcamp and existing.bandcamp.item_id is not None):
-            return False  # another completed action consumed the indexed candidate
-        self._adopt_consumed.add(album_dir)
+    def _adopt_link_at(self, album: LinkCandidate, disk_title: str, item: Any) -> bool:
+        album_dir = album.album_dir
         # One action scope, so the sidecar audit this write produces (which
         # records item_id=None->N — the Bandcamp id) attaches to the entry below
         # as its "what changed" (#97). Without it that row has no action_id and
         # can only be found via the Technical detail toggle.
-        with activity_store.action():
+        with self._link_action(album, disk_title):
             if write_sidecar_for_item(item, album_dir, prefer_item_url=True):
+                self._adopt_consumed.add(album_dir)
                 # Show BOTH titles when they differ (the match was by
                 # word-subsequence, e.g. MB "…" vs Bandcamp "… EP") so a loose
                 # auto-link is auditable.
                 purchase_title = str(getattr(item, "item_title", "?"))
-                disk_title = _album_title(album_dir)
                 matched = (
                     f" → on-disk “{disk_title}”"
                     if disk_title and disk_title != purchase_title
@@ -862,27 +909,16 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
                     album_id=sidecar_mod.album_id_for(album_dir),
                     album_label=f"{getattr(item, 'band_name', '?')} — {purchase_title}",
                 )
-        if not self.ignores.is_ignored(item):
-            self.ignores.add(item)
+            if not self.ignores.is_ignored(item):
+                self.ignores.add(item)
         return True
 
-    def _link(self, album_dir: Path, item: Any) -> None:
+    def _link(self, album: LinkCandidate, item: Any, title: str | None) -> bool:
+        album_dir = album.album_dir
         try:
-            album_writes.run(
-                [album_dir], lambda: self._link_complete(album_dir, item), interactive=False
-            )
-        except album_writes.Busy:
-            # Backfill retries from a fresh index on the next sync.
-            self._unfinished.add(_item_id(item))
-
-    def _link_complete(self, album_dir: Path, item: Any) -> None:
-        try:
-            existing = sidecar_mod.read(album_dir)
-            if existing is None or (existing.bandcamp and existing.bandcamp.item_id is not None):
-                return
             # Scoped so the sidecar audit (item_id=None->N, i.e. the Bandcamp id)
             # attaches to the activity entry as its "what changed" (#97).
-            with activity_store.action():
+            with self._link_action(album, title):
                 if write_sidecar_for_item(item, album_dir, prefer_item_url=True):
                     # A linked album leaves Needs Linking for the Library. Record the
                     # transition in the Activity feed (and server log).
@@ -895,15 +931,21 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
                             f"{getattr(item, 'item_title', '?')}"
                         ),
                     )
+                    return True
+        except (album_writes.Busy, _LinkChangedError) as error:
+            log.info("Deferring backfill for purchase %s: %s", _item_id(item), error)
         except Exception as e:
             log.warning(
                 "could not backfill ignored purchase %s: %s",
                 getattr(item, "item_id", "?"),
                 e,
             )
+        self._defer_links(item)
+        self.deferred_albums.add(album_dir)
+        return False
 
     def _copies_of_release(
-        self, url: str
+        self, url: str, copies: tuple[library_index.SlugCopy, ...]
     ) -> tuple[list[library_index.SlugCopy], list[library_index.SlugCopy]]:
         """Split the albums sharing `url`'s slug into `(this release, lookalikes)`.
 
@@ -929,7 +971,7 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
         """
         this_release: list[library_index.SlugCopy] = []
         lookalikes: list[library_index.SlugCopy] = []
-        for copy in library_index.slug_copies(url):
+        for copy in copies:
             if copy.same_host or self._is_cross_listing(copy, url):
                 this_release.append(copy)
             else:
@@ -948,17 +990,10 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
         if copy.mb_release_id is None:
             return False
         try:
-            if self._prepared_urls is None:
+            if self._prepared is None:
                 known = mb_cache.fetch_release_urls(copy.mb_release_id)
             else:
-                if copy.mb_release_id not in self._prepared_urls:
-                    # A scan or rematch overtook the awaited URL preparation.
-                    # Defer this purchase without guessing, downloading, or
-                    # expanding the request budget around a moving library.
-                    raise _CrossListingChangedError(
-                        "library changed while checking cross-listings; retry on the next sync"
-                    )
-                answer = self._prepared_urls[copy.mb_release_id]
+                answer = self._prepared.urls[copy.mb_release_id]
                 if isinstance(answer, mb_lookup.MBError):
                     raise answer
                 known = answer
@@ -983,8 +1018,8 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
             approved = pending_downloads.is_approved(item_id)
             try:
                 synced = self._sync_purchase(item, encoding, approved=approved)
-            except (album_writes.Busy, _CrossListingChangedError) as error:
-                self._unfinished.add(item_id)
+            except (album_writes.Busy, _LinkChangedError) as error:
+                self._defer_links(item)
                 log.info("Deferring purchase %s: %s", item_id, error)
                 return False
             if approved and self._took_up(item_id, synced=synced):
@@ -1015,10 +1050,8 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
             with contextlib.suppress(Exception):
                 self._progress_callback(label)
 
-        # Short-circuit: if an on-disk album already carries this Bandcamp URL,
-        # don't re-download — fill in the item_id and ignore the purchase. Reads
-        # the in-memory library_index (built from the scan), so ZERO disk reads
-        # here even on a fully-paged collection.
+        # Select from the in-memory index. Only open the selected sidecar
+        # when checking a concrete match.
         url = construct_bandcamp_url(item)
         # Albums that share this purchase's slug, split into the ones that really
         # are its release and the ones that only look like it (#425). Computed
@@ -1026,53 +1059,59 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
         # same question, and the answer can cost a MusicBrainz call.
         this_release: list[library_index.SlugCopy] = []
         lookalikes: list[library_index.SlugCopy] = []
+        matches = None
         if url:
             # Exact-URL match first; fall back to a slug match on another
             # subdomain, which is the same release only where MusicBrainz
             # confirms the cross-listing. The fallback adopts the item's URL as
             # the new store_url.
-            existing_dir = library_index.dir_for_url(url)
-            by_slug = False
-            if existing_dir is None:
-                this_release, lookalikes = self._copies_of_release(url)
-                unlinked = [c.album_dir for c in this_release if not c.linked]
+            if self._prepared is None:
+                matches = library_index.purchase_matches(url)
+            else:
+                matches = self._prepared.matches
+                self._check_matches(matches)
+            existing = matches.exact
+            if existing is None:
+                this_release, lookalikes = self._copies_of_release(url, matches.copies)
+                unlinked = [c for c in this_release if not c.linked]
                 # 0 = nothing to link; 2+ = which one is the user's call.
-                existing_dir = unlinked[0] if len(unlinked) == 1 else None
-                by_slug = existing_dir is not None
-            if existing_dir is not None:
-                return self._sync_existing(existing_dir, item, by_slug=by_slug)
+                existing = unlinked[0] if len(unlinked) == 1 else None
+            if existing is not None:
+                return self._sync_existing(existing, item, matches)
 
-        return self._sync_new(item, encoding, url, this_release, lookalikes, approved=approved)
+        return self._sync_new(item, encoding, matches, this_release, lookalikes, approved=approved)
 
-    def _sync_existing(self, existing_dir: Path, item: Any, *, by_slug: bool) -> bool:
+    def _sync_existing(self, album: LinkCandidate, item: Any, matches: PurchaseMatches) -> bool:
         # A full sync revisits already-linked purchases. Reserving a folder
         # just to discover that fact excludes Apply through publication (#1226).
         try:
-            existing = sidecar_mod.read(existing_dir)
-            if existing is None:
-                raise _CrossListingChangedError("the indexed sidecar has disappeared")
-            if existing.bandcamp is None or existing.bandcamp.item_id is None:
-                self._link_existing(existing_dir, item, by_slug=by_slug, expected=existing)
+            if album.linked:
+                self._check_link(album)
+            else:
+                self._link_existing(album, item, matches)
         except OSError, sidecar_mod.InvalidSidecarError:
             # An unreadable sidecar is never evidence of a missing link (#104).
             log.exception(
                 "could not read the sidecar at %s while linking Bandcamp "
                 "purchase %s — leaving it untouched",
-                existing_dir,
+                album.album_dir,
                 getattr(item, "item_id", "?"),
             )
+            self.deferred_albums.add(album.album_dir)
+            self._defer_links(item)
+            return False
         # The ignore file belongs to the sync. Its append has no deduplication.
         if not self.ignores.is_ignored(item):
             self.ignores.add(item)
         return False  # didn't download (already on disk)
 
-    @album_writes.protect("existing_dir", interactive=False)
-    def _link_existing(
-        self, existing_dir: Path, item: Any, *, by_slug: bool, expected: Sidecar
-    ) -> None:
-        if sidecar_mod.read(existing_dir) != expected:
-            raise _CrossListingChangedError("the album changed before linking")
-        with activity_store.action():
+    def _link_existing(self, album: LinkCandidate, item: Any, matches: PurchaseMatches) -> None:
+        existing_dir = album.album_dir
+        with self._link_action(album):
+            # The selected folder can be unchanged while a second copy
+            # makes the slug match ambiguous.
+            self._check_matches(matches)
+            by_slug = matches.exact is None
             try:
                 if write_sidecar_for_item(item, existing_dir, prefer_item_url=by_slug):
                     activity.record(
@@ -1091,7 +1130,7 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
         self,
         item: Any,
         encoding: str | None,
-        url: str | None,
+        matches: PurchaseMatches | None,
         this_release: list[library_index.SlugCopy],
         lookalikes: list[library_index.SlugCopy],
         *,
@@ -1102,7 +1141,9 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
         # still be on disk under a different subdomain (label vs artist page, same
         # slug, confirmed on MusicBrainz) or linked to a different purchase-id (a
         # cross-listing). If it is, do NOT re-download — ignore so it doesn't churn.
-        if url and this_release and not self.ignores.is_ignored(item):
+        url = matches.url if matches else None
+        if matches and this_release and not self.ignores.is_ignored(item):
+            self._check_matches(matches)
             for copy in this_release:
                 log.info(
                     "already on disk: item_id=%s url=%s at %s (linked=%s) — skipping download",
@@ -1440,7 +1481,7 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
                 iid = int(item.item_id)
             except TypeError, ValueError:
                 continue
-            if iid in linked:
+            if iid in linked or iid in self._deferred_purchases:
                 continue
             url = construct_bandcamp_url(item)
             if url:

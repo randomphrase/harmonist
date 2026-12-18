@@ -263,7 +263,7 @@ def test_undecided_lookalike_stays_reachable_by_later_syncs(downloads, monkeypat
     monkeypatch.setattr(
         syncer,
         "_copies_of_release",
-        lambda url: ([], [other_page] if url.endswith("edition-202") else []),
+        lambda url, copies: ([], [other_page] if url.endswith("edition-202") else []),
     )
     syncer.bandcamp.purchases = [lookalike]
     syncer.bandcamp.collection_items = [lookalike, older]

@@ -37,13 +37,15 @@ def test_reset_from_builds_all_indexes():
         )
     )
     assert library_index.item_ids() == {111}
-    assert library_index.dir_for_url("https://x.bandcamp.com/album/a") == Path("/m/A")
+    exact = library_index.purchase_matches("https://x.bandcamp.com/album/a")
+    assert exact.exact is not None and exact.exact.album_dir == Path("/m/A")
+    assert exact.exact.linked and not exact.copies
     # The slug index reaches across subdomains, and says which side of that line
     # each copy is on — a same-host copy is the release, a cross-host one is a
     # candidate its caller has to confirm (#425).
-    same_host = library_index.slug_copies("https://x.bandcamp.com/album/a")
+    same_host = library_index.purchase_matches("https://x.bandcamp.com/album/a/").copies
     assert [(c.album_dir, c.linked, c.same_host) for c in same_host] == [(Path("/m/A"), True, True)]
-    elsewhere = library_index.slug_copies("https://other.bandcamp.com/album/a")
+    elsewhere = library_index.purchase_matches("https://other.bandcamp.com/album/a").copies
     assert [(c.album_dir, c.same_host, c.mb_release_id) for c in elsewhere] == [
         (Path("/m/A"), False, "rel")
     ]
@@ -58,7 +60,7 @@ def test_upsert_then_remove_maintain_indexes():
     assert library_index.item_ids() == {6}
     library_index.remove(Path("/m/A"))
     assert library_index.item_ids() == set()
-    assert library_index.dir_for_url("https://x.bandcamp.com/album/a") is None
+    assert not library_index.purchase_matches("https://x.bandcamp.com/album/a").folders()
 
 
 def test_slug_copies_carries_linked_flag_and_host():
@@ -69,7 +71,8 @@ def test_slug_copies_carries_linked_flag_and_host():
         )
     )
     copies = {
-        c.album_dir: c for c in library_index.slug_copies("https://artist.bandcamp.com/album/home")
+        c.album_dir: c
+        for c in library_index.purchase_matches("https://artist.bandcamp.com/album/home/").copies
     }
 
     assert copies[Path("/m/linked")].linked and not copies[Path("/m/unl")].linked
@@ -83,7 +86,7 @@ def test_a_www_prefix_is_not_a_different_bandcamp_page():
     library_index.reset_from(
         _albums((Path("/m/A"), _sc(store_url="https://artist.bandcamp.com/album/home")))
     )
-    copies = library_index.slug_copies("https://www.artist.bandcamp.com/album/home")
+    copies = library_index.purchase_matches("https://www.artist.bandcamp.com/album/home").copies
 
     assert [c.same_host for c in copies] == [True]
 
@@ -94,6 +97,7 @@ def test_sidecar_write_and_delete_are_the_single_update_points(tmp_path):
     d.mkdir()
     scmod.write(d, _sc(store_url="https://x.bandcamp.com/album/foo", item_id=77))
     assert 77 in library_index.item_ids()  # write → indexed
-    assert library_index.dir_for_url("https://x.bandcamp.com/album/foo") == d
+    match = library_index.purchase_matches("https://x.bandcamp.com/album/foo").exact
+    assert match is not None and match.album_dir == d
     scmod.delete_all(tmp_path)
     assert library_index.item_ids() == set()  # delete_all → cleared

@@ -1159,6 +1159,26 @@ def _needs_sync_album(cfg, name: str, mbid: str) -> Path:
     return d
 
 
+def test_sync_defers_corrected_album_through_post_sync_matching(client, cfg, monkeypatch):
+    """A full collection cannot settle a link overtaken by an edit (#1233)."""
+    from harmonist.web import main
+
+    corrected = _needs_sync_album(cfg, "Corrected", "kept")
+    other = _needs_sync_album(cfg, "Unmatched", "other")
+    original = sc.read(corrected)
+    result = mock.Mock(collection_checkpoint_token=None, deferred_albums={corrected})
+    result.unmatched_purchases.return_value = [(1, "https://label.bandcamp.com/album/one", "One")]
+    monkeypatch.setattr(main, "_run_bandcamp_sync", mock.AsyncMock(return_value=result))
+    relink, mistags = mock.AsyncMock(), mock.AsyncMock()
+    monkeypatch.setattr(main, "_link_unmatched_by_release_urls", relink)
+    monkeypatch.setattr(main, "_detect_mistags_after_sync", mistags)
+    client.portal.call(client.app.state.sync_runner._runner_fn)
+    for check in (relink, mistags):
+        assert [a.path for a in check.await_args.kwargs["albums"]] == [other]
+    assert sc.read(corrected) == original
+    assert sc.read(other).mb_release_id is None
+
+
 def test_report_unmatched_partial_sync_warns_but_does_not_demote(cfg):
     """On a PARTIAL sync (checkpoint-limited) we only warn — the purchase may be
     below the checkpoint. The album stays NEEDS_SYNC; nothing is demoted."""
@@ -3569,8 +3589,8 @@ def test_unlink_wrong_match_forgets_url_and_stays_in_library(client, cfg):
     # store_url it's invisible to both the slug matcher and adoption.
     assert next(a for a in scan(cfg.paths.music_dir) if a.path == d).state == AlbumState.COMPLETE
     by_slug, slugless, _ = survey_album_links(cfg.paths.music_dir)
-    assert d not in slugless
-    assert all(d not in paths for paths in by_slug.values())
+    assert all(a.album_dir != d for a in slugless)
+    assert all(a.album_dir != d for albums in by_slug.values() for a in albums)
 
 
 def test_rematch_clears_mbid_and_demotes_to_needs_mbid(client, cfg):

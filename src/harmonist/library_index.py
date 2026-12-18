@@ -35,19 +35,41 @@ _by_slug: dict[str, set[Path]] = {}
 
 
 @dataclass(frozen=True)
-class SlugCopy:
-    """An on-disk album sharing a purchase URL's release slug, with what the
-    index knows about how far that resemblance goes."""
+class LinkCandidate:
+    """Keep the sidecar that matched with its path until the write (#1233)."""
 
     album_dir: Path
-    #: Already tied to a Bandcamp purchase id.
-    linked: bool
+    sidecar: Sidecar
+
+    @property
+    def linked(self) -> bool:
+        bc = self.sidecar.bandcamp
+        return bc is not None and bc.item_id is not None
+
+
+@dataclass(frozen=True)
+class SlugCopy(LinkCandidate):
+    """An on-disk album sharing a purchase URL's release slug."""
+
     #: On the same Bandcamp host as the URL asked about — the case where the
     #: shared slug IS shared identity.
     same_host: bool
-    #: The release the album is tagged as, when it has one. What a cross-host
-    #: resemblance can be confirmed (or refused) against.
-    mb_release_id: str | None
+
+    @property
+    def mb_release_id(self) -> str | None:
+        return self.sidecar.mb_release_id
+
+
+@dataclass(frozen=True)
+class PurchaseMatches:
+    """One exact URL or the copies to check for cross-listing, from one lookup."""
+
+    url: str
+    exact: LinkCandidate | None = None
+    copies: tuple[SlugCopy, ...] = ()
+
+    def folders(self) -> set[Path]:
+        return {self.exact.album_dir} if self.exact else {c.album_dir for c in self.copies}
 
 
 def _index(album_dir: Path, sc: Sidecar) -> None:
@@ -133,14 +155,21 @@ def item_ids() -> set[int]:
         return set(_by_item_id)
 
 
-def dir_for_url(url: str) -> Path | None:
-    """Album dir whose store_url is exactly `url`, or None."""
+def purchase_matches(url: str) -> PurchaseMatches:
+    """Keep the path and the evidence that selected it together (#1233).
+
+    A path alone would let a later read silently substitute a different
+    release during an awaited MusicBrainz lookup.
+    """
     with _lock:
-        return _by_url.get(url)
+        folder = _by_url.get(url)
+        if folder is not None:
+            return PurchaseMatches(url, exact=LinkCandidate(folder, _sidecars[folder]))
+        return PurchaseMatches(url, copies=tuple(_slug_copies(url)))
 
 
-def slug_copies(url: str) -> list[SlugCopy]:
-    """Every on-disk album whose store URL carries `url`'s release slug.
+def _slug_copies(url: str) -> list[SlugCopy]:
+    """Every on-disk album sharing the slug. Caller holds the index lock.
 
     Facts, not a verdict (#425). A shared slug on the SAME Bandcamp host is the
     same release — that is what a slug is. On a different host it is only a
@@ -152,16 +181,8 @@ def slug_copies(url: str) -> list[SlugCopy]:
     if slug is None:
         return []
     host = store_host(url)
-    with _lock:
-        out: list[SlugCopy] = []
-        for d in _by_slug.get(slug, set()):
-            sc = _sidecars.get(d)
-            out.append(
-                SlugCopy(
-                    album_dir=d,
-                    linked=bool(sc and sc.bandcamp and sc.bandcamp.item_id is not None),
-                    same_host=bool(host and sc and store_host(sc.store_url) == host),
-                    mb_release_id=sc.mb_release_id if sc else None,
-                )
-            )
-        return out
+    out: list[SlugCopy] = []
+    for folder in sorted(_by_slug.get(slug, set())):
+        sc = _sidecars[folder]
+        out.append(SlugCopy(folder, sc, same_host=bool(host and store_host(sc.store_url) == host)))
+    return out

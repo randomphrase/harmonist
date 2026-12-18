@@ -945,6 +945,7 @@ def create_app(
             # unmatched report, the rescan) can take a few seconds. Re-label the
             # status so it doesn't sit pinned to the last album's name.
             sync_runner.set_current_item("finishing up — checking matches…")
+
             # Post-sync matching used to cold-scan the whole library TWICE (~80s
             # each on a big NAS) for a silent multi-minute hang. Now: each pass
             # gets a FAST cache-backed scan_now() (only just-changed albums re-read
@@ -956,6 +957,11 @@ def create_app(
             #      release's Bandcamp URLs than the tagged slug,
             #   2. spot mis-tags (release-group join → demote with a suggestion),
             #   3. surrender whatever's genuinely still unlinked.
+            def post_sync_albums() -> list[Album]:
+                # A concurrent correction made the match inconclusive. Even a
+                # full sync must leave that album for a fresh pass (#1233).
+                return [a for a in scan_runner.scan_now() if a.path not in result.deferred_albums]
+
             if await scan_runner.jobs.io.run(result.unmatched_purchases):
                 # The relink + mis-tag passes do one MB lookup per still-unlinked
                 # album, and MusicBrainz caps us at ~1/sec — so tell the user why
@@ -969,14 +975,14 @@ def create_app(
                     cfg,
                     result,
                     scan_runner.jobs,
-                    albums=await scan_runner.jobs.io.run(scan_runner.scan_now),
+                    albums=await scan_runner.jobs.io.run(post_sync_albums),
                     progress=sync_runner.set_current_item,
                 )
                 await _detect_mistags_after_sync(
                     cfg,
                     result,
                     scan_runner.jobs,
-                    albums=await scan_runner.jobs.io.run(scan_runner.scan_now),
+                    albums=await scan_runner.jobs.io.run(post_sync_albums),
                     progress=sync_runner.set_current_item,
                 )
             # `collection_checkpoint_token is None` means bandcampsync paged the
@@ -987,7 +993,7 @@ def create_app(
                 cfg,
                 scan_runner.jobs,
                 full_sync=full_sync,
-                albums=await scan_runner.jobs.io.run(scan_runner.scan_now),
+                albums=await scan_runner.jobs.io.run(post_sync_albums),
             )
             # Observability for failed links: pair the surrender line's store_url
             # with the purchase URLs to answer "why didn't X link?". On a full

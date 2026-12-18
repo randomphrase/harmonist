@@ -112,8 +112,13 @@ or "[LP version]", are exactly what makes an exact match tell releases apart.
 
 bandcampsync stops paging at the last purchase it saw, so an old purchase is
 never revisited. If any album is waiting to be linked when a sync starts, that
-sync pages the whole collection instead. It's self-limiting: a full sync either
-links every waiting album or gives up on it.
+sync pages the whole collection instead. A full sync can usually link every
+waiting album or give up on it.
+
+If an edit changes the evidence for a match while sync is running, the album
+and purchase wait for the next pass. Even a full collection can't settle a
+match made against an earlier version of the album. Giving up on it now could
+undo the correction.
 
 **Giving up (surrender) happens only on a full sync.** On a partial one, "no
 purchase found" may only mean the purchase wasn't paged this time.
