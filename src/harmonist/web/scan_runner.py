@@ -31,6 +31,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from functools import partial
+from itertools import chain
 from pathlib import Path
 from typing import Any, cast
 
@@ -115,6 +116,22 @@ def _iso(dt: datetime | None) -> str | None:
     return None if dt is None else dt.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+@dataclass(frozen=True)
+class _Baseline:
+    scanned: list[scanner.ScannedDir]
+    inventory: artist_nfo.Inventory
+    reset: int
+
+
+@dataclass(frozen=True)
+class _Publication:
+    albums: list[Album]
+    rebuilt: list[Album]
+    changed: bool
+    artists_found: int
+    failures: tuple[artist_nfo.Failure, ...]
+
+
 class ScanRunner:
     """Owns the background scan task + the album snapshot it produces."""
 
@@ -137,12 +154,11 @@ class ScanRunner:
         # its parts came from which directory, so refreshing ONE album (#151)
         # would otherwise have to re-walk the whole library to rebuild the rest.
         self._scanned: list[scanner.ScannedDir] = []
-        # Guards the read-modify-write of that pair. Everything else on the
-        # runner is either loop-thread-only or a single GIL-atomic assignment,
-        # but `refresh_album` reads `_scanned`, rebuilds it and publishes both —
-        # from a bounded file worker, while the async scan may be about to
-        # publish its own. Held only for pure-CPU work over data already read.
+        # Published containers are replaced, never edited. Workers can retain
+        # references while building their replacements, then check identity
+        # and swap under the lock. A reset also invalidates walks in progress.
         self._snapshot_lock = threading.Lock()
+        self._reset = 0
         self._completed_once = False
         self._scan_seq = 0  # monotonic; stamped onto status at each completion
         self._status = ScanStatus()
@@ -469,17 +485,15 @@ class ScanRunner:
         that moved an album between states has already told `live_counts` about
         it, and the full rescan is what re-derives them. This only patches the
         snapshot."""
+        baseline = self._baseline()
         discovery = artist_nfo.Discovery(self._music_dir)
         scanned = scanner.scan_dirs(self._music_dir, album_cache=self._cache, nfos=discovery)
         inventory = discovery.finish([entry.album for entry in scanned])
-        with self._snapshot_lock:
-            nfos_changed = inventory != self._nfos
-            _, _, rebuilt, failures = self._publish_locked(scanned, inventory)
-            if nfos_changed:
-                self._scan_seq += 1
-                self._status.seq = self._scan_seq
-        artist_nfo.report_failures(failures)
-        self._report_rebuilt(rebuilt)
+        published = self._publish_scan(scanned, baseline, inventory, notify=False)
+        if published is None:
+            return
+        artist_nfo.report_failures(published.failures)
+        self._report_rebuilt(published.rebuilt)
         self._completed_once = True
 
     def refresh_album(self, dirs: Sequence[Path], *, notify: bool = False) -> bool:
@@ -607,10 +621,11 @@ class ScanRunner:
         if not fresh:
             return set()
         previous = {e.album.path: e.album for e in baseline}
-        retry = set(fresh)
-        with self._snapshot_lock:
+        while True:
+            current = self._baseline()
+            retry = set(fresh)
             entries: list[scanner.ScannedDir] = []
-            for entry in self._scanned:
+            for entry in current.scanned:
                 if entry.album.path not in fresh or entry.album is not previous.get(
                     entry.album.path
                 ):
@@ -620,17 +635,15 @@ class ScanRunner:
                 replacement = fresh[entry.album.path]
                 if replacement is not None:
                     entries.append(replacement)
-                else:
-                    self._cache.pop(entry.album.path, None)
-            results, changed, rebuilt, failures = self._publish_locked(entries)
-            if notify:
-                live_counts.reset_from(results)
-                library_index.reset_from(results)
-                if changed:
-                    self._scan_seq += 1
-                    self._status.seq = self._scan_seq
-        artist_nfo.report_failures(failures)
-        self._report_rebuilt(rebuilt)
+            if len(retry) == len(fresh):
+                return retry
+            published = self._try_publish(current, entries, notify=notify)
+            if published is not None:
+                break
+        for path, replacement in fresh.items():
+            if replacement is None and path not in retry:
+                self._cache.pop(path, None)
+        self._report_rebuilt(published.rebuilt)
         return retry
 
     def refresh_nfo(self, path: Path) -> None:
@@ -733,31 +746,127 @@ class ScanRunner:
             # the visible symptom is only a Library filter missing albums.
             log.exception("on-rebuilt callback failed")
 
-    def _publish_locked(
+    def _baseline(self) -> _Baseline:
+        with self._snapshot_lock:
+            return _Baseline(self._scanned, self._nfos, self._reset)
+
+    def _publish_scan(
         self,
         scanned: list[scanner.ScannedDir],
+        baseline: _Baseline,
+        inventory: artist_nfo.Inventory,
+        *,
+        notify: bool,
+    ) -> _Publication | None:
+        """Fold in newer folder and NFO readings, including any that arrived
+        during preparation. A reset already requested a replacement walk."""
+        while True:
+            current = self._baseline()
+            if current.reset != baseline.reset:
+                return None
+            entries = scanned
+            if current.scanned is not baseline.scanned:
+                original = {e.album.path: e for e in baseline.scanned}
+                latest = {e.album.path: e for e in current.scanned}
+                collected = {e.album.path: e for e in scanned}
+                for path in original.keys() - latest.keys():
+                    collected.pop(path, None)
+                for path, entry in latest.items():
+                    if entry is not original.get(path):
+                        collected[path] = entry
+                entries = list(collected.values())
+            nfos = inventory if current.inventory is baseline.inventory else current.inventory
+            published = self._try_publish(current, entries, inventory=nfos, notify=notify)
+            if published is not None:
+                if notify:
+                    scanner.prune_cache(self._cache, {e.album.path for e in entries})
+                return published
+
+    def _try_publish(
+        self,
+        baseline: _Baseline,
+        scanned: list[scanner.ScannedDir],
+        *,
+        notify: bool,
         inventory: artist_nfo.Inventory | None = None,
-    ) -> tuple[list[Album], bool, list[Album], tuple[artist_nfo.Failure, ...]]:
-        """Fold the per-directory entries into albums and publish both, so the
-        two never disagree. Caller holds `_snapshot_lock`. Also answers whether
-        the snapshot actually CHANGED, which is what the client's refresh hangs
-        off since the hourly rescan started producing identical ones, and which
-        albums it rebuilt (`set_on_rebuilt`).
+    ) -> _Publication | None:
+        """Prepare on the calling worker. Only a competing directory publication
+        or NFO refresh requires the caller to reconcile the collected inputs again.
 
-        Diagnostic transitions follow this publication order too. The caller
-        logs the returned failures outside the lock, keeping log/Activity I/O
-        out of the snapshot's critical section.
+        Assessments replace the albums list without changing folders, identities,
+        artist credits, title membership, counts or sidecars. If one lands during
+        preparation, only the choice of retained values and observations is stale.
+        """
+        with self._snapshot_lock:
+            if self._scanned is not baseline.scanned:
+                return None
+            previous = self._albums
+            old_positions = self._positions
 
-        The comparison is cheap in the case that matters: an unchanged directory
-        is served from the mtime cache as the very same `Album` object, and list
-        equality short-circuits on identity per element."""
-        results, rebuilt = self._keep_unchanged(scanned, scanner.merge_by_identity(scanned))
+        merged = scanner.merge_by_identity(scanned)
+        results, rebuilt = self._keep_unchanged(
+            scanned, merged, baseline.scanned, old_positions, previous
+        )
+        positions = {(a.id, a.folders): i for i, a in enumerate(results)}
+        credited = artists.library_ids(results)
+        nfos_changed = inventory is not None and inventory != baseline.inventory
+        artist_count = (
+            len(credited | artists.nfo_keys(inventory)) if inventory is not None else len(credited)
+        )
+        counts = live_counts.prepare(results) if notify else None
+        index = library_index.prepare(results) if notify else None
+        titles = library_titles.prepare(results)
+
+        while True:
+            self._carry_observations(previous, results)
+            changed = nfos_changed or results != previous
+            with self._snapshot_lock:
+                if self._scanned is not baseline.scanned or (
+                    inventory is not None and self._nfos is not baseline.inventory
+                ):
+                    return None
+                # As in publish_assessment's settings check, take the snapshot
+                # lock before the title lock. Callbacks run outside both.
+                latest = self._albums
+                old_titles = library_titles.publish(titles) if latest is previous else None
+                if old_titles is not None:
+                    failures: tuple[artist_nfo.Failure, ...] = ()
+                    if inventory is not None:
+                        failures = self._nfo_diagnostics.changes(inventory)
+                        self._nfos = inventory
+                    self._scanned = scanned
+                    self._albums = results
+                    self._positions = positions
+                    # Keep retired tables alive until after unlocking. Dropping
+                    # their last references can take a library-wide pass too.
+                    _old_artists, self._artist_ids = self._artist_ids, credited
+                    if counts is not None and index is not None:
+                        live_counts.publish(counts)
+                        _old_index = library_index.publish(index)
+                    if nfos_changed or (notify and changed):
+                        self._scan_seq += 1
+                        # Background walks advertise completion after discovery.
+                        if inventory is None or not notify:
+                            self._status.seq = self._scan_seq
+                    break
+            if latest is previous:
+                titles = titles.refreshed()
+            else:
+                previous = latest
+                results, rebuilt = self._keep_unchanged(
+                    scanned, merged, baseline.scanned, old_positions, previous
+                )
+        titles.report_changes(old_titles)
+        return _Publication(results, rebuilt, changed, artist_count, failures)
+
+    @staticmethod
+    def _carry_observations(published: list[Album], results: list[Album]) -> None:
         # Multi-folder albums are rebuilt from cached parts, whose observations
         # can predate a check on the combined album. Carry the freshest RELEASE
         # evidence; provenance and conclusions still belong to each local copy.
         observations: dict[str, contributions.Observation] = {}
         floor = datetime.min.replace(tzinfo=UTC)
-        for album in [*self._albums, *results]:
+        for album in chain(published, results):
             observed = album.contribution_observation
             if observed is None:
                 continue
@@ -769,21 +878,14 @@ class ScanRunner:
             observed = observations.get(mbid) if mbid else None
             if observed != album.contribution_observation:
                 results[position] = replace(album, contribution_observation=observed)
-        changed = results != self._albums
-        failures: tuple[artist_nfo.Failure, ...] = ()
-        if inventory is not None:
-            changed = changed or inventory != self._nfos
-            self._nfos = inventory
-            failures = self._nfo_diagnostics.changes(inventory)
-        self._scanned = scanned
-        self._albums = results
-        self._positions = {(a.id, a.folders): i for i, a in enumerate(results)}
-        self._artist_ids = artists.library_ids(results)
-        library_titles.reset_from(results)
-        return results, changed, rebuilt, failures
 
+    @staticmethod
     def _keep_unchanged(
-        self, scanned: list[scanner.ScannedDir], merged: list[Album]
+        scanned: list[scanner.ScannedDir],
+        merged: list[Album],
+        baseline: list[scanner.ScannedDir],
+        positions: dict[tuple[str, tuple[Path, ...]], int],
+        published: list[Album],
     ) -> tuple[list[Album], list[Album]]:
         """Swap back in every album the snapshot already holds unchanged; return
         the albums to publish and the ones that are new (#758).
@@ -799,16 +901,15 @@ class ScanRunner:
         gets for free, and a judgement still running on it lands where the
         Library reads it.
 
-        Caller holds `_snapshot_lock`. Identity is compared through `id()`,
-        which is safe here: every object compared is alive in `self._scanned`
-        or `scanned` for the whole call."""
-        kept_parts = {id(e.album) for e in self._scanned}
+        The retained directory lists keep both sets of parts alive throughout
+        the identity comparison."""
+        kept_parts = {id(e.album) for e in baseline}
         parts = {e.album.path: e.album for e in scanned}
-        published = {(a.id, a.folders): a for a in self._albums}
         results: list[Album] = []
         rebuilt: list[Album] = []
         for album in merged:
-            before = published.get((album.id, album.folders))
+            position = positions.get((album.id, album.folders))
+            before = published[position] if position is not None else None
             if before is album:
                 results.append(album)
             elif before is not None and all(
@@ -892,6 +993,7 @@ class ScanRunner:
         # The retained per-directory entries go with it — leaving them would let
         # a per-album refresh in the gap republish the snapshot just cleared.
         with self._snapshot_lock:
+            self._reset += 1
             self._scanned = []
             self._albums = []
             self._positions = {}
@@ -966,9 +1068,7 @@ class ScanRunner:
         assert io is not None  # set in attach_loop before any scan
 
         started = time.monotonic()
-        with self._snapshot_lock:
-            baseline = {entry.album.path: entry for entry in self._scanned}
-            baseline_nfos = self._nfos
+        baseline = self._baseline()
         log.info("Library %s started: %s", "scan" if visible else "rescan", self._music_dir)
         # Carry the last completed seq while scanning; bump it only on completion
         # so the client refreshes when a NEW snapshot is actually ready.
@@ -985,7 +1085,6 @@ class ScanRunner:
         # so that costs no extra I/O, and progress still counts directories,
         # which is what the user watches move.
         scanned: list[scanner.ScannedDir] = []
-        results: list[Album] = []
         credited: set[str] = set()
         last_log = started
 
@@ -1034,47 +1133,28 @@ class ScanRunner:
                 )
                 last_log = now
 
-        inventory = await io.run(partial(discovery.finish, [entry.album for entry in scanned]))
-        # Fold the directories that hold parts of one release into single albums.
-        # Pure CPU over tags already read, so it stays on the loop thread.
-        # Under the lock so it can't interleave with a per-album refresh
-        # rebuilding the same pair from a file worker (#151).
-        with self._snapshot_lock:
-            current = {entry.album.path: entry for entry in self._scanned}
-            collected = {entry.album.path: entry for entry in scanned}
-            for path in baseline.keys() | current.keys():
-                if current.get(path) is not baseline.get(path):
-                    if path in current:
-                        collected[path] = current[path]
-                    else:
-                        collected.pop(path, None)
-            scanner.prune_cache(self._cache, set(collected))
-            # A synchronous refresh may have published newer NFO evidence while
-            # this full walk was running, just as with the albums above.
-            if self._nfos is not baseline_nfos:
-                inventory = self._nfos
-            results, changed, rebuilt, failures = self._publish_locked(
-                list(collected.values()), inventory
-            )
-            live_counts.reset_from(results)
-            library_index.reset_from(results)
-            if changed:
-                self._scan_seq += 1
+        def finish_scan() -> _Publication | None:
+            inventory = discovery.finish([entry.album for entry in scanned])
+            return self._publish_scan(scanned, baseline, inventory, notify=True)
 
+        published = await io.run(finish_scan)
+        if published is None:
+            return  # reset_and_rescan superseded this walk
+        results, changed = published.albums, published.changed
         await activity.log_async(
-            self.jobs.store.events, partial(artist_nfo.report_failures, failures)
+            self.jobs.store.events, partial(artist_nfo.report_failures, published.failures)
         )
 
         def notify_rebuilt() -> None:
             # Callbacks may do file work. Keep their explicit worker boundary,
             # with a completion bridge for any records they produce.
             with background.using(self.jobs):
-                self._report_rebuilt(rebuilt)
+                self._report_rebuilt(published.rebuilt)
 
         await io.run(notify_rebuilt)
         await self._announce_discoveries(results)
         status.albums_found = len(results)
-        status.artists_found = artists.library_count(results, inventory)
+        status.artists_found = published.artists_found
         first = not self._completed_once
         self._completed_once = True
         # Only a scan that produced a DIFFERENT snapshot advances the counter the

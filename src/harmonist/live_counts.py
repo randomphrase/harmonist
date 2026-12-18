@@ -1,8 +1,8 @@
 """Process-wide live album-state counts — the single source of truth for the
 inbox/library numbers the UI shows.
 
-The authoritative source is the scanner: every completed scan calls
-``reset_from`` with the fresh snapshot, so the counts are self-healing — any
+The authoritative source is the scanner: every completed scan publishes
+fresh counts with its snapshot, so the counts are self-healing — any
 drift from a missed or imperfect transition is corrected on the next scan.
 Between scans, ``move`` applies a transition (decrement old state, increment
 new) so the numbers update the instant an album changes — during a long sync or
@@ -10,7 +10,7 @@ reconcile — without re-walking the library.
 
 Replaces the three competing count sources we'd grown (the scan snapshot's group
 lengths, reconcile's live tallies, and JS marker badges). Thread-safe: scans
-reset from the loop thread; transitions fire from the sync/reconcile/request
+publish from a worker; transitions fire from the sync/reconcile/request
 threads.
 """
 
@@ -29,12 +29,19 @@ _lock = threading.Lock()
 _counts: Counter[AlbumState] = Counter()
 
 
+def prepare(albums: Iterable[Album]) -> Counter[AlbumState]:
+    return Counter(a.state for a in albums)
+
+
+def publish(fresh: Counter[AlbumState]) -> None:
+    global _counts
+    with _lock:
+        _counts = fresh
+
+
 def reset_from(albums: Iterable[Album]) -> None:
     """Authoritatively set the counts from a fresh scan snapshot (self-healing)."""
-    fresh: Counter[AlbumState] = Counter(a.state for a in albums)
-    with _lock:
-        global _counts
-        _counts = fresh
+    publish(prepare(albums))
 
 
 def move(old: AlbumState | None, new: AlbumState | None) -> None:

@@ -239,8 +239,7 @@ def test_completed_refresh_survives_a_scan_publishing_during_its_read(
                 if len(reads) == 1:
                     # Finish the scan after the refresh read the final files,
                     # but before it can publish them. The scan read earlier.
-                    with runner._snapshot_lock:
-                        runner._publish_locked([earlier])
+                    assert runner._try_publish(runner._baseline(), [earlier], notify=True)
                 return publish(fresh, baseline, notify=notify)
 
             monkeypatch.setattr(runner, "_publish_refresh", overtaken)
@@ -279,11 +278,13 @@ def test_repeated_refresh_conflicts_report_incomplete_for_scan_recovery(
             def overtaken(fresh, baseline, *, notify):
                 attempts.append(set(fresh))
                 assert len(attempts) <= 2, "a busy folder must not cause unlimited rereads"
-                with runner._snapshot_lock:
-                    # A distinct reading arrives during every attempt.
-                    runner._publish_locked(
-                        [entry._replace(album=replace(entry.album)) for entry in runner._scanned]
-                    )
+                # A distinct reading arrives during every attempt.
+                current = runner._baseline()
+                assert runner._try_publish(
+                    current,
+                    [entry._replace(album=replace(entry.album)) for entry in current.scanned],
+                    notify=True,
+                )
                 return publish(fresh, baseline, notify=notify)
 
             monkeypatch.setattr(runner, "_publish_refresh", overtaken)

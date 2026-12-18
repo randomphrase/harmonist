@@ -74,6 +74,15 @@ in-memory bookkeeping. Network, filesystem and database waits belong outside
 those critical sections. Loop waiters are notified with `call_soon_threadsafe`
 where a worker may publish the result.
 
+Full scans and album refreshes build the next library view on a bounded worker.
+Published directory and album lists are replaced as a unit, so readers can keep
+using the previous view while the worker merges folders and builds indexes. A
+competing refresh invalidates the prepared view. The worker then incorporates
+the newer folders before publishing. A new assessment changes only observations,
+so the worker can reuse the indexes. Both publication and assessment take the
+snapshot lock before the title lock. Title rechecks and scan callbacks run after
+both locks have been released.
+
 `ContextVar` declarations such as `background._current`, `_stop` and the album
 reservation are module-level keys, but their values follow the current execution
 context. They are not one process-wide "current job". Named background passes

@@ -250,6 +250,8 @@ class Diagnostics:
     def changes(self, inventory: Inventory) -> tuple[Failure, ...]:
         """Observe only accepted snapshots; emitting the result does no scan I/O."""
         with self._lock:
+            if not self._active and not inventory.failures:
+                return ()  # No recoveries to look up across the inventory.
             profiles = {p.path: p for p in inventory.profiles}
             paths = set(inventory.paths)
             failed = {(f.operation, f.path) for f in inventory.failures}

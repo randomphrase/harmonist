@@ -6,7 +6,7 @@ from disk — the library scan already read every ``.harmonist.json``, so a page
 sync should never sweep the disk again per purchase.
 
 **Kept current in ONE place, not sprinkled through the codebase:**
-  - ``reset_from(albums)`` — authoritative full rebuild after each scan
+  - ``prepare`` and ``publish`` — authoritative full rebuild after each scan
     (self-healing: any drift from a missed update is corrected here);
   - ``upsert`` / ``remove`` — hooked into the sidecar **write / delete choke
     point**, so every link, demote, tag, download and reconcile keeps the indexes
@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import library_titles
@@ -28,10 +28,6 @@ from .models import Album, Sidecar
 from .url_recovery import album_slug, store_host
 
 _lock = threading.Lock()
-_sidecars: dict[Path, Sidecar] = {}
-_by_item_id: dict[int, Path] = {}
-_by_url: dict[str, Path] = {}
-_by_slug: dict[str, set[Path]] = {}
 
 
 @dataclass(frozen=True)
@@ -72,77 +68,86 @@ class PurchaseMatches:
         return {self.exact.album_dir} if self.exact else {c.album_dir for c in self.copies}
 
 
-def _index(album_dir: Path, sc: Sidecar) -> None:
-    """Add sc's index entries. Caller holds the lock and has stored the sidecar."""
-    if sc.bandcamp is not None and sc.bandcamp.item_id is not None:
-        _by_item_id[int(sc.bandcamp.item_id)] = album_dir
-    if sc.store_url:
-        _by_url[sc.store_url] = album_dir
-        if slug := album_slug(sc.store_url):
-            _by_slug.setdefault(slug, set()).add(album_dir)
+@dataclass
+class Index:
+    """A detached scan result until published, then mutable under the index lock."""
+
+    sidecars: dict[Path, Sidecar] = field(default_factory=dict)
+    by_item_id: dict[int, Path] = field(default_factory=dict)
+    by_url: dict[str, Path] = field(default_factory=dict)
+    by_slug: dict[str, set[Path]] = field(default_factory=dict)
+
+    def add(self, album_dir: Path, sc: Sidecar) -> None:
+        self.sidecars[album_dir] = sc
+        if sc.bandcamp is not None and sc.bandcamp.item_id is not None:
+            self.by_item_id[int(sc.bandcamp.item_id)] = album_dir
+        if sc.store_url:
+            self.by_url[sc.store_url] = album_dir
+            if slug := album_slug(sc.store_url):
+                self.by_slug.setdefault(slug, set()).add(album_dir)
+
+    def remove(self, album_dir: Path) -> None:
+        sc = self.sidecars.pop(album_dir, None)
+        if sc is None:
+            return
+        if (
+            sc.bandcamp is not None
+            and sc.bandcamp.item_id is not None
+            and self.by_item_id.get(int(sc.bandcamp.item_id)) == album_dir
+        ):
+            self.by_item_id.pop(int(sc.bandcamp.item_id))
+        if sc.store_url:
+            if self.by_url.get(sc.store_url) == album_dir:
+                self.by_url.pop(sc.store_url)
+            if (slug := album_slug(sc.store_url)) and slug in self.by_slug:
+                self.by_slug[slug].discard(album_dir)
+                if not self.by_slug[slug]:
+                    del self.by_slug[slug]
 
 
-def _deindex(album_dir: Path, sc: Sidecar) -> None:
-    """Remove sc's index entries. Caller holds the lock."""
-    if (
-        sc.bandcamp is not None
-        and sc.bandcamp.item_id is not None
-        and _by_item_id.get(int(sc.bandcamp.item_id)) == album_dir
-    ):
-        _by_item_id.pop(int(sc.bandcamp.item_id), None)
-    if sc.store_url:
-        if _by_url.get(sc.store_url) == album_dir:
-            _by_url.pop(sc.store_url, None)
-        if (slug := album_slug(sc.store_url)) and slug in _by_slug:
-            _by_slug[slug].discard(album_dir)
-            if not _by_slug[slug]:
-                del _by_slug[slug]
+_current = Index()
 
 
-def _clear_locked() -> None:
-    _sidecars.clear()
-    _by_item_id.clear()
-    _by_url.clear()
-    _by_slug.clear()
+def prepare(albums: Iterable[Album]) -> Index:
+    """Build without excluding lookups or writes to the current index."""
+    index = Index()
+    for album in albums:
+        if album.sidecar is not None:
+            index.add(album.path, album.sidecar)
+    return index
 
 
-# ----- the single update points -----
+def publish(index: Index) -> Index:
+    """Return the previous tables so the caller can release them outside its lock."""
+    global _current
+    with _lock:
+        previous, _current = _current, index
+        return previous
 
 
 def reset_from(albums: Iterable[Album]) -> None:
     """Rebuild the whole index from a fresh scan — authoritative + self-healing."""
-    with _lock:
-        _clear_locked()
-        for a in albums:
-            if a.sidecar is not None:
-                _sidecars[a.path] = a.sidecar
-                _index(a.path, a.sidecar)
+    publish(prepare(albums))
 
 
 def upsert(album_dir: Path, sc: Sidecar) -> None:
     """Index a written sidecar (hooked at ``sidecar.write`` — the one write point)."""
     with _lock:
-        old = _sidecars.get(album_dir)
-        if old is not None:
-            _deindex(album_dir, old)
-        _sidecars[album_dir] = sc
-        _index(album_dir, sc)
+        _current.remove(album_dir)
+        _current.add(album_dir, sc)
     library_titles.upsert(album_dir, sc)
 
 
 def remove(album_dir: Path) -> None:
     """Drop a deleted sidecar (hooked at the sidecar delete point)."""
     with _lock:
-        old = _sidecars.pop(album_dir, None)
-        if old is not None:
-            _deindex(album_dir, old)
+        _current.remove(album_dir)
     library_titles.upsert(album_dir, None)
 
 
 def clear() -> None:
     """Drop everything (e.g. erase-sidecars before the rescan refills it)."""
-    with _lock:
-        _clear_locked()
+    reset_from(())
     library_titles.reset_from([])
 
 
@@ -152,7 +157,7 @@ def clear() -> None:
 def item_ids() -> set[int]:
     """Every linked purchase id on disk — the dedup seed."""
     with _lock:
-        return set(_by_item_id)
+        return set(_current.by_item_id)
 
 
 def purchase_matches(url: str) -> PurchaseMatches:
@@ -162,9 +167,9 @@ def purchase_matches(url: str) -> PurchaseMatches:
     release during an awaited MusicBrainz lookup.
     """
     with _lock:
-        folder = _by_url.get(url)
+        folder = _current.by_url.get(url)
         if folder is not None:
-            return PurchaseMatches(url, exact=LinkCandidate(folder, _sidecars[folder]))
+            return PurchaseMatches(url, exact=LinkCandidate(folder, _current.sidecars[folder]))
         return PurchaseMatches(url, copies=tuple(_slug_copies(url)))
 
 
@@ -182,7 +187,7 @@ def _slug_copies(url: str) -> list[SlugCopy]:
         return []
     host = store_host(url)
     out: list[SlugCopy] = []
-    for folder in sorted(_by_slug.get(slug, set())):
-        sc = _sidecars[folder]
+    for folder in sorted(_current.by_slug.get(slug, set())):
+        sc = _current.sidecars[folder]
         out.append(SlugCopy(folder, sc, same_host=bool(host and store_host(sc.store_url) == host)))
     return out

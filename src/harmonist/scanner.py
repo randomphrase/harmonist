@@ -699,7 +699,7 @@ def prune_cache(album_cache: AlbumCache, seen: set[Path]) -> None:
     directory in the gap between listing and deleting would otherwise abort the
     whole scan with a KeyError.
     """
-    for stale in [p for p in album_cache if p not in seen]:
+    for stale in album_cache.keys() - seen:
         album_cache.pop(stale, None)
 
 
