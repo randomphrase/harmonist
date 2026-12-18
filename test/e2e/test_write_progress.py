@@ -3,6 +3,7 @@
 import os
 
 import pytest
+from test.e2e.conftest import wait_written
 
 pytestmark = pytest.mark.skipif(os.environ.get("RUN_E2E") != "1", reason="e2e disabled")
 pw = pytest.importorskip("playwright.sync_api")
@@ -39,9 +40,8 @@ def test_busy_album_keeps_the_artwork_choice_for_retry(
         assert page.request.post(f"{base}/test/write/arm/off", headers=headers).ok
         assert page.request.post(f"{base}/test/write/continue", headers=headers).ok
 
-    page.wait_for_function(
-        "async () => !(await (await fetch(location.pathname + '/revision')).json()).writing"
-    )
+    # Releasing the paused track still leaves the tag write owning the album.
+    wait_written(page, aid)
     with page.expect_navigation():
         apply.click()
     pw.expect(page.locator(".album-history")).to_contain_text("Updated artwork on 2 files")
