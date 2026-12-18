@@ -436,9 +436,9 @@ def _new_cards(body: str) -> list[str]:
 
 
 def test_a_large_inbox_section_shows_a_page_at_a_time(client, cfg):
-    """A state's section past the Library's smallest page size shows a page of
-    its cards, with the pager on its heading and the size beneath, so a big
-    library import doesn't render as an endless wall of cards (#1221)."""
+    """A state's section past its page of twenty shows a page of its cards,
+    with the pager on its heading and the size beneath, so a big library
+    import doesn't render as an endless wall of cards (#1221)."""
     from bs4 import BeautifulSoup
 
     for i in range(21):
@@ -452,10 +452,11 @@ def test_a_large_inbox_section_shows_a_page_at_a_time(client, cfg):
     following = head.select_one('[aria-label="Next page"]')
     assert following is not None and following["hx-vals"] == '{"first.new": "21"}'
     sizes = [o["value"] for o in soup.select('[name="show.new"] option')]
-    assert sizes == ["20", "40", "60"]
+    assert sizes == ["10", "20", "40"]
     rest = _new_cards(client.get("/tasks", params={"first.new": "21"}).text)
     assert sorted(first + rest) == [f"New {i:02d}" for i in range(21)]
     assert _new_cards(client.get("/tasks", params={"show.new": "40"}).text) == first + rest
+    assert _new_cards(client.get("/tasks", params={"show.new": "10"}).text) == first[:10]
 
 
 def test_a_section_that_fits_one_page_has_no_pager(client, cfg):

@@ -23,12 +23,13 @@ versions follow [semantic versioning](https://semver.org).
 
 - **Every Inbox section has the same heading**: it folds the section, is
   coloured by what the section waits for, says what the section is for, and
-  pages it 20 at a time, with a choice of 40 or 60, in place of **Show all**;
-  a new page redraws only its own section (#1221).
+  pages it 20 at a time, with a choice of 10 or 40, in place of **Show all**;
+  a new page redraws only its own section, and artwork updates show three to
+  a row, their images larger (#1221).
 - **Artist biographies load on demand**, and `/debug/memory` now reports artist and NFO counts, peak memory, swap, container usage and filesystem cache (#15).
 - **The Inbox's update groups fold from their heading**, and **Apply** stays
   beside **All shown**, ready once something is ticked (#1217).
-- **The Inbox shows tag updates 20 at a time**, with a choice of 40 or 60, so a
+- **The Inbox shows tag updates 20 at a time**, with a choice of 10 or 40, so a
   large group is selected and applied a page at a time (#1201).
 - **A composer's or work's MusicBrainz ID changing is an Enrichment update**,
   not Identity, like their names (#1191).

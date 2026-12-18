@@ -33,9 +33,17 @@ def test_a_page_past_the_end_shows_the_last_one():
     assert (page.number, page.start, page.stop) == (4, 60, 70)
 
 
+def test_a_page_holds_ten_twenty_or_forty_cards_and_twenty_unless_asked():
+    # Forty of the Inbox's cards are as many as can be read at once, a tag
+    # update's included; ten, for working through them closely (#1221).
+    for asked, size in (("10", 10), ("20", 20), ("40", 40), ("60", 20), (None, 20)):
+        query = {} if asked is None else {"show.tags-enrichment": asked}
+        assert Pages(query).of("tags-enrichment", 300).size == size, asked
+
+
 def test_each_group_keeps_its_own_page():
-    pages = Pages({"first.nfo": "21", "show.tags-enrichment": "60"})
-    assert pages.of("tags-enrichment", 300).size == 60
+    pages = Pages({"first.nfo": "21", "show.tags-enrichment": "40"})
+    assert pages.of("tags-enrichment", 300).size == 40
     assert pages.of("tags-enrichment", 300).number == 1
     assert pages.of("nfo", 300).size == 20
     assert pages.of("nfo", 300).number == 2
@@ -44,6 +52,7 @@ def test_each_group_keeps_its_own_page():
 def test_a_size_or_card_it_does_not_offer_shows_the_first_page_of_twenty():
     for query in (
         {"show.nfo": "25"},
+        {"show.nfo": "60"},
         {"show.nfo": "0"},
         {"show.nfo": "-20"},
         {"first.nfo": "x"},
@@ -53,9 +62,14 @@ def test_a_size_or_card_it_does_not_offer_shows_the_first_page_of_twenty():
         assert (page.size, page.number) == (20, 1), query
 
 
-def test_sizes_are_offered_only_once_they_would_change_something():
-    assert Pages({}).of("nfo", SIZES[0]).sizes == ()
-    assert Pages({}).of("nfo", SIZES[0] + 1).sizes == SIZES
+def test_sizes_are_offered_once_a_group_outgrows_its_page():
+    # A group that fits its page of twenty offers no size, though a page of
+    # ten would split it: nobody needs fifteen cards as two pages.
+    assert Pages({}).of("nfo", 15).sizes == ()
+    assert Pages({}).of("nfo", 20).sizes == ()
+    assert Pages({}).of("nfo", 21).sizes == SIZES
+    # A size chosen stays changeable after applying shrinks the group into it.
+    assert Pages({"show.nfo": "10"}).of("nfo", 8).sizes == SIZES
 
 
 def test_a_group_of_lines_holds_sixty_a_page_with_no_size_to_choose():

@@ -17,11 +17,14 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-# The Library's sizes, so the two controls offer the same choice.
-SIZES = (20, 40, 60)
+# Fewer than the Library's tiles: an Inbox card shows a decision, a tag
+# update's every change, and forty are as many as can be read at once. Ten,
+# for working through them closely; twenty unless asked (#1221).
+SIZES = (10, 20, 40)
+DEFAULT = 20
 # A group whose cards are a line each, as the artists without an NFO are: a
-# line is cheap to draw, so a page holds as many as SIZES' largest, and there
-# is no size to choose.
+# line is cheap to draw and read, so a page holds sixty, and there is no size
+# to choose.
 LINES = (60,)
 
 
@@ -34,6 +37,7 @@ class Page:
     size: int
     number: int
     choices: tuple[int, ...]
+    default: int
 
     @property
     def pages(self) -> int:
@@ -64,10 +68,12 @@ class Page:
 
     @property
     def sizes(self) -> tuple[int, ...]:
-        """The sizes worth offering: none at all while every card fits on
-        the smallest page, since choosing one would change nothing, nor for
-        a group with only one."""
-        return self.choices if len(self.choices) > 1 and self.total > self.choices[0] else ()
+        """The sizes worth offering: none while every card fits the page a
+        group shows unless asked, since nobody needs a group that fits as two
+        smaller pages, nor for a group with only one. A size chosen stays
+        changeable, though, once applying shrinks the group into it."""
+        outgrown = self.total > self.size or self.size != self.default
+        return self.choices if len(self.choices) > 1 and outgrown else ()
 
 
 class Pages:
@@ -81,12 +87,12 @@ class Pages:
         `lines`. One the request names no page for, or a page past the end,
         shows the first or last page: a group shrinks as it's applied, and the
         refresh can name a card that's gone."""
-        choices = LINES if lines else SIZES
+        choices, default = (LINES, LINES[0]) if lines else (SIZES, DEFAULT)
         asked = _number(self._query.get(f"show.{group}"))
-        size = asked if asked is not None and asked in choices else choices[0]
+        size = asked if asked is not None and asked in choices else default
         first = _number(self._query.get(f"first.{group}")) or 1
         pages = max(1, -(-total // size))
-        return Page(group, total, size, min((first - 1) // size + 1, pages), choices)
+        return Page(group, total, size, min((first - 1) // size + 1, pages), choices, default)
 
 
 def _number(value: str | None) -> int | None:
