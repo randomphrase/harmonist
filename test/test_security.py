@@ -10,10 +10,14 @@ and that `/healthz` is exempt from Basic auth.
 
 from __future__ import annotations
 
+import asyncio
+
+import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from harmonist.background import Jobs
 from harmonist.config import (
     AuthConfig,
     BandcampConfig,
@@ -22,6 +26,7 @@ from harmonist.config import (
     ServerConfig,
     TestConfig,
 )
+from harmonist.web import security
 from harmonist.web.main import create_app
 from harmonist.web.security import (
     BasicAuthMiddleware,
@@ -29,6 +34,8 @@ from harmonist.web.security import (
     hash_password,
     verify_password,
 )
+from test.test_async_recording import HeldIO
+from test.test_async_shutdown import checkpoint
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -59,6 +66,7 @@ def _auth_app(*, username: str = "alice", password: str = "hunter2") -> FastAPI:
         BasicAuthMiddleware,
         username=username,
         password_hash=hash_password(password),
+        workers=Jobs().passwords,
     )
 
     @app.get("/")
@@ -258,6 +266,77 @@ def test_basic_auth_healthz_exempt():
     client = TestClient(_auth_app())
     r = client.get("/healthz")
     assert r.status_code == 200
+
+
+def test_password_verification_stays_bounded_after_disconnect(tmp_path, monkeypatch):
+    cfg = _full_cfg(
+        tmp_path,
+        auth={"mode": "basic", "username": "owner", "password_hash": hash_password("fixture")},
+    )
+    app = create_app(cfg)
+    jobs = app.state.scan_runner.jobs
+
+    async def run():
+        jobs.attach_loop()
+        checks = [HeldIO(verify_password), HeldIO(verify_password)]
+        calls = []
+
+        def verify(password, stored):
+            calls.append(True)
+            return checks[len(calls) - 1](password, stored)
+
+        monkeypatch.setattr(security, "verify_password", verify)
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1"
+        ) as browser:
+
+            def request():
+                return asyncio.create_task(browser.get("/sync/status", auth=("owner", "fixture")))
+
+            requests = []
+            try:
+                for check in checks:
+                    requests.append(request())
+                    await check.reached()
+                requests[0].cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await requests[0]
+                # Wait for a third request to actually reach verification.
+                submitted = asyncio.Event()
+                submit = jobs.passwords.run
+
+                async def observed(fn):
+                    submitted.set()
+                    return await submit(fn)
+
+                monkeypatch.setattr(jobs.passwords, "run", observed)
+                requests.append(request())
+                await asyncio.wait_for(submitted.wait(), 2)
+                assert len(jobs.passwords._running) == 2
+                assert not requests[-1].done()
+                assert (await asyncio.wait_for(browser.get("/healthz"), 2)).status_code == 200
+                rejected = await asyncio.wait_for(
+                    browser.get("/sync/status", auth=("other", "fixture")), 2
+                )
+                assert rejected.status_code == 401
+                requests[-1].cancel()
+                requests[1].cancel()
+                await asyncio.gather(*requests, return_exceptions=True)
+                closing = asyncio.create_task(jobs.close())
+                await checkpoint()
+                assert not closing.done()
+                for check in checks:
+                    check.release.set()
+                await asyncio.wait_for(closing, 5)
+                assert len(calls) == 2
+                assert not jobs.passwords._running
+            finally:
+                for check in checks:
+                    check.release.set()
+                await asyncio.gather(*requests, return_exceptions=True)
+                await jobs.close()
+
+    asyncio.run(run())
 
 
 # ---------------------------------------------------------------------------

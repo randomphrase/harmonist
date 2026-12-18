@@ -50,6 +50,7 @@ versions follow [semantic versioning](https://semver.org).
 - **Health checks and Bandcamp setup** stay responsive while the music drive is busy (#1235).
 - **Shutdown** no longer hangs on a reserved album if its write is cancelled before it starts (#1234).
 - **Sync and reconciliation** leave albums available for editing while checking existing purchases and looking up missing information (#1226).
+- **Basic authentication** keeps health checks and other requests responsive while checking passwords (#1237).
 - **Bandcamp sync** keeps a correction made while matching an album and retries the link on the next sync (#1233).
 - **A slow server log** no longer stalls requests. If the log fills up, Harmonist reports how many lines it skipped when output resumes (#1236).
 - **Apply artwork** no longer gets blocked by a check that leaves a borrowed cover unchanged, and keeps your choice for retry if the album is busy (#1223).

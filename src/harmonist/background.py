@@ -82,6 +82,9 @@ def reserve(album: Album) -> album_writes.Reservation | None:
 class Jobs:
     def __init__(self, *, workers: int = 4) -> None:
         self.writes = album_writes.Owner()
+        # Basic auth runs before request admission. Limit its CPU work
+        # independently so it cannot occupy the workers serving /healthz.
+        self.passwords = async_workers.Workers(2, "password-check")
         # Coroutines orchestrate work; these pools perform only blocking steps.
         # Music-filesystem reads use io. Admitted mutations use write_io, whose
         # capacity matches admission so writes cannot queue behind those reads.
@@ -419,6 +422,7 @@ class Jobs:
 
     async def _close(self) -> None:
         await self.drain()
+        await self.passwords.close()
         await self.write_io.close()
         await self.local_io.close()
         await self.probe_io.close()

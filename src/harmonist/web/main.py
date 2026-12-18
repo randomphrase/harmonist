@@ -1484,6 +1484,7 @@ def _install_security_middleware(app: FastAPI, cfg: config_mod.Config) -> None:
             BasicAuthMiddleware,
             username=cfg.auth.username,
             password_hash=cfg.auth.password_hash,
+            workers=app.state.scan_runner.jobs.passwords,
         )
 
     app.add_middleware(CSRFMiddleware)

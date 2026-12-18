@@ -25,6 +25,11 @@ The attacks worth defending against follow from that:
 The built-in password is **defence in depth for users without a proxy**, not a
 replacement for one. It's off by default, and meaningless without HTTPS.
 
+Checking a password deliberately costs CPU time. Verification has its own
+bounded capacity so a burst of requests leaves the event loop and health
+checks available. A disconnected request releases its slot only when the
+calculation finishes.
+
 Multi-user access is out of scope: there is one library and one owner.
 
 ## Verified proxy identity

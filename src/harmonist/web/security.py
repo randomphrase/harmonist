@@ -45,6 +45,8 @@ from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp
 
+from harmonist.async_workers import Workers
+
 # Methods that mutate state. GETs / HEADs / OPTIONS are read-only and
 # safe; we don't gate them.
 _STATE_CHANGING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
@@ -248,10 +250,13 @@ class BasicAuthMiddleware(BaseHTTPMiddleware):
     "is the process up", which is acceptable to leak.
     """
 
-    def __init__(self, app: ASGIApp, *, username: str, password_hash: str) -> None:
+    def __init__(
+        self, app: ASGIApp, *, username: str, password_hash: str, workers: Workers
+    ) -> None:
         super().__init__(app)
         self._username = username
         self._password_hash = password_hash
+        self._workers = workers
 
     async def dispatch(
         self,
@@ -268,8 +273,10 @@ class BasicAuthMiddleware(BaseHTTPMiddleware):
                 username, _, password = decoded.partition(":")
             except ValueError, UnicodeDecodeError:
                 return self._challenge()
-            if hmac.compare_digest(username, self._username) and verify_password(
-                password, self._password_hash
+            # Keep credentials out of the executor callback's repr. Only
+            # the expensive derivation needs to leave the request loop.
+            if hmac.compare_digest(username, self._username) and await self._workers.run(
+                lambda: verify_password(password, self._password_hash)
             ):
                 return await call_next(request)
         return self._challenge()
