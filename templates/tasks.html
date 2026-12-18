@@ -319,8 +319,9 @@
 
 {# The tag, artwork and artist update groups' shared behaviour: Show all, the
    selection, and a card folding away once applied. The artists without an NFO
-   share it, counting artists rather than updates. #}
-{% if (updates|default([]) or artwork_cards|default([]) or artist_update_cards|default([]) or nfo_cards|default([])) and not reconciling %}
+   share it, counting artists rather than updates, and the potential
+   downloads, counting purchases, which are drawn while a reconcile runs. #}
+{% if ((updates|default([]) or artwork_cards|default([]) or artist_update_cards|default([]) or nfo_cards|default([])) and not reconciling) or pending %}
 <script>
 (function () {
     // Show all / Show fewer on each update card (#801). Once per page load: the
@@ -349,7 +350,8 @@
     });
 
     // The selection to apply (#814, #859), by each box's `data-pick` (the
-    // kind of update and the album), so a refresh of the list (which draws
+    // kind of update and the album, or a purchase as its card showed it,
+    // #1221), so a refresh of the list (which draws
     // every box unticked) keeps it, and an album with both a tag and an
     // artwork card keeps the two apart. A card the server draws queued has
     // been handed to the pass and leaves the selection: if it comes back, not
@@ -364,12 +366,11 @@
             all.checked = on > 0 && on === boxes.length;
             all.indeterminate = on > 0 && on < boxes.length;
         }
-        const label = group.querySelector('.update-group__count');
         const noun = group.dataset.countNoun || 'update';
-        if (label) label.textContent = on === 0 ? '' : on === 1 ? '1 ' + noun : on + ' ' + noun + 's';
-        // The button stays in place, and can't be pressed with nothing ticked.
-        const apply = group.querySelector('.update-group__apply');
-        if (apply) apply.disabled = on === 0;
+        const said = on === 0 ? '' : on === 1 ? '1 ' + noun : on + ' ' + noun + 's';
+        group.querySelectorAll('.update-group__count').forEach(function (label) { label.textContent = said; });
+        // The buttons stay in place, and can't be pressed with nothing ticked.
+        group.querySelectorAll('.update-group__apply').forEach(function (apply) { apply.disabled = on === 0; });
     }
     function restore() {
         document.querySelectorAll('.update-pick').forEach(function (box) {

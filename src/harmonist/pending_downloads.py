@@ -16,6 +16,7 @@ exist. Keyed by ``item_id`` so the same purchase never appears twice.
 
 from __future__ import annotations
 
+import hashlib
 import threading
 from dataclasses import dataclass
 
@@ -29,6 +30,15 @@ class PendingPurchase:
     title: str
     url: str
     fmt: str  # the format it would download as (alac/flac/…)
+
+    @property
+    def token(self) -> str:
+        """The purchase as its card shows it, sent with the card's selection
+        box (#1221): ticked purchases are decided together, and each only as
+        it was shown, so one a sync has since listed differently is left for
+        another look rather than decided unseen."""
+        shown = "\0".join((str(self.item_id), self.band, self.title, self.url, self.fmt))
+        return hashlib.sha256(shown.encode()).hexdigest()[:16]
 
 
 _lock = threading.Lock()

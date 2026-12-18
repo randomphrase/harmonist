@@ -3,18 +3,31 @@
    search below. The auto-match is just that search having found exactly one album,
    so it's SEEDED into the results rather than shown as a separate mode: type to
    override, Link writes the purchase's item_id onto the chosen album. `p` is a
-   PendingPurchase; `pending_suggestions` maps item_id → the seeded album. #}
+   PendingPurchase; `pending_suggestions` maps item_id → the seeded album.
+
+   Its box ticks it for the heading's Download and Don't download (#1221),
+   sending the purchase as the card shows it, so one a sync has since changed
+   is left alone. A card the search found an album for can't be ticked: it is
+   decided here, beside that album. Its pick names what it showed too, so a
+   card that comes back changed comes back unticked. #}
 {% set sugg = (pending_suggestions | default({})).get(p.item_id) %}
 {% set results = [sugg] if sugg else [] %}
 {% set item_id = p.item_id %}
 {% set q = '' %}
-<div id="pending-{{ p.item_id }}" class="rounded-lg border border-line bg-surface px-4 py-3">
+<div id="pending-{{ p.item_id }}" class="pending-card rounded-lg border border-line bg-surface px-4 py-3">
     <div class="flex items-center justify-between gap-3">
-        <div class="min-w-0">
-            <div class="font-semibold text-ink truncate">{{ p.band }} — {{ p.title }}</div>
-            <div class="text-xs text-muted truncate">
-                <a href="{{ p.url }}" target="_blank" rel="noopener" class="text-mb-purple hover:underline">{{ p.url }}</a>
-                · {{ p.fmt|upper }}
+        <div class="flex items-start gap-2.5 min-w-0">
+            <input type="checkbox" class="update-pick mt-1" name="purchase" value="{{ p.item_id }}:{{ p.token }}"
+                   data-pick="pending:{{ p.item_id }}:{{ p.token }}"
+                   {% if sugg %}disabled title="Looks like an album you have: decide it here"
+                   aria-label="{{ p.band }} — {{ p.title }} looks like an album you have: decide it here"
+                   {% else %}aria-label="Select {{ p.band }} — {{ p.title }}"{% endif %}>
+            <div class="min-w-0">
+                <div class="font-semibold text-ink truncate">{{ p.band }} — {{ p.title }}</div>
+                <div class="text-xs text-muted truncate">
+                    <a href="{{ p.url }}" target="_blank" rel="noopener" class="text-mb-purple hover:underline">{{ p.url }}</a>
+                    · {{ p.fmt|upper }}
+                </div>
             </div>
         </div>
         <div class="flex items-center gap-1.5 shrink-0">

@@ -8,12 +8,27 @@
     {# On a subset library this list can be large ("every Bandcamp album you own
        that isn't on disk"). #}
     {% set page = inbox_pages.of('pending', pending|length) %}
-    {% set line %}Purchases you own but haven't downloaded: link each to the album you already have, download it, or don't.{% endset %}
-    {% call inbox_fold('group-PENDING', 'inbox-pending-head', 'Potential downloads', pending|length, tone='teal',
-                       line=line, page=page, label='potential downloads') %}
-    <div class="mt-3 grid grid-cols-1 gap-3">
-        {% for p in pending[page.start:page.stop] %}{% include 'partials/_pending_card.html' %}{% endfor %}
+    {# Ticked cards are downloaded, or not, together (#1221), as the update
+       groups apply theirs. Not a form: Enter in a card's library search would
+       submit it, by whichever button came first. Each button sends the ticked,
+       enabled boxes, which are the cards nothing in the library resembles. #}
+    <div id="potential-download-group" class="update-group" data-count-noun="purchase">
+        {% set line %}Purchases you own but haven't downloaded: link each to the album you already have, download it, or don't. Ones that look like nothing you have can be ticked and decided together.{% endset %}
+        {% set buttons %}
+        {% for verb, post in [('Download', '/pending/download'), ("Don't download", '/pending/skip')] %}
+        <button type="button" class="album-finding__act update-group__apply" disabled
+                hx-post="{{ post }}" hx-target="#pending-section" hx-swap="morph:outerHTML"
+                hx-include="#potential-download-group .update-pick, [data-inbox-paging]">
+            {{ verb }} <span class="update-group__count"></span>
+        </button>
+        {% endfor %}
+        {% endset %}
+        {% call inbox_fold('group-PENDING', 'inbox-pending-head', 'Potential downloads', pending|length, tone='teal',
+                           line=line, page=page, label='potential downloads', buttons=buttons) %}
+        <div class="mt-3 grid grid-cols-1 gap-3">
+            {% for p in pending[page.start:page.stop] %}{% include 'partials/_pending_card.html' %}{% endfor %}
+        </div>
+        {% endcall %}
     </div>
-    {% endcall %}
     {% endif %}
 </section>

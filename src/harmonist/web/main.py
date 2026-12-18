@@ -6479,6 +6479,106 @@ def _render_pending_section(request: Request, paging: inbox_pages.Pages) -> Resp
     return _templates(request).TemplateResponse(request, "partials/_pending.html", ctx)
 
 
+async def _approve_purchase(jobs: background.Jobs, item_id: int) -> None:
+    """Download a potential download: what its card's Download does, and the
+    heading's for each card ticked (#1221). The next sync fetches it."""
+    p = pending_downloads.get(item_id)
+    label = f"{p.band} — {p.title}" if p else str(item_id)
+    pending_downloads.approve(item_id)
+    await activity.record_async(
+        jobs.store.events, f"Will download {label} on the next sync — click Sync"
+    )
+
+
+async def _decline_purchase(jobs: background.Jobs, ignores_file: Path, item_id: int) -> None:
+    """Don't download a potential download: what its card's Don't download
+    does, and the heading's for each card ticked (#1221). Settings → Won't
+    download takes it back."""
+    p = pending_downloads.get(item_id)
+    label = f"{p.band} — {p.title}" if p else str(item_id)
+    await jobs.local_io.run(partial(_append_ignore, ignores_file, item_id, label))
+    pending_downloads.remove(item_id)
+    await activity.record_async(
+        jobs.store.events, f"Won't download {label} — added to your Bandcamp ignores"
+    )
+
+
+def _declined_ids(ignores_file: Path) -> set[str]:
+    """Every purchase ignores.txt holds, as `_append_ignore` reads it."""
+    try:
+        text = ignores_file.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return set()  # nothing declined yet: a genuinely empty answer
+    return _ignored_ids(text)
+
+
+async def _decide_ticked(
+    request: Request, paging: inbox_pages.Pages, picks: list[str], *, decline: bool
+) -> Response:
+    """Download, or don't, the potential downloads ticked in the Inbox
+    (#1221): for each, what a press on its card does, all as one action.
+
+    Each pick is a purchase and the token of the card it was ticked on, as
+    `item_id:token`. A purchase is decided only as its card showed it, and
+    only while nothing in the library resembles it; such a one is decided on
+    its own card, beside the album. So one a sync has since dropped or listed
+    differently, or whose album has since turned up, is left as it is, and
+    the answer says how many. One decided this way already, as when the same
+    selection is sent twice, is done, and says nothing. The section is drawn
+    again on the page it was on."""
+    request.state.skip_rescan = True  # only decided on purchases; no album changed
+    jobs: background.Jobs = request.app.state.scan_runner.jobs
+    cfg: config_mod.Config = request.app.state.cfg
+    chosen: dict[int, str] = {}
+    for value in picks:
+        item, _, token = value.partition(":")
+        if item.isdigit() and token:
+            chosen[int(item)] = token
+    flash: HTMLResponse | None = None
+    if not chosen:
+        flash = await _flash_response_async(
+            request,
+            "Nothing decided",
+            "no potential downloads were selected",
+            level=Level.WARNING,
+            tasks_changed=False,
+        )
+    else:
+        suggested = await jobs.io.run(partial(_pending_suggestions, request))
+        declined = (
+            await jobs.local_io.run(partial(_declined_ids, cfg.ignores_file)) if decline else set()
+        )
+        left = 0
+        for item_id, token in chosen.items():
+            shown = pending_downloads.get(item_id)
+            if shown is None:
+                # Gone: decided this way already says nothing; otherwise a
+                # sync or another decision took it.
+                if decline:
+                    left += str(item_id) not in declined
+                else:
+                    left += not pending_downloads.is_approved(item_id)
+            elif shown.token != token or item_id in suggested:
+                left += 1
+            elif decline:
+                await _decline_purchase(jobs, cfg.ignores_file, item_id)
+            else:
+                await _approve_purchase(jobs, item_id)
+        if left:
+            flash = await _flash_response_async(
+                request,
+                "Not decided",
+                f"{left} potential download{'s' if left != 1 else ''} changed since "
+                f"{'they were' if left != 1 else 'it was'} shown",
+                level=Level.WARNING,
+                tasks_changed=False,
+            )
+    section = await jobs.io.run(partial(_render_pending_section, request, paging))
+    if flash is not None:
+        section.headers["HX-Trigger"] = flash.headers["HX-Trigger"]
+    return section
+
+
 # A comment line of 10+ '=' splits ignores.txt: user-entered ids above,
 # bandcampsync's "already downloaded" ids below. Mirrors its own detection.
 _IGNORES_SEPARATOR = re.compile(r"^\s*#.*={10,}")
@@ -8721,13 +8821,7 @@ def _register_routes(app: FastAPI) -> None:
     async def pending_skip(request: Request, item_id: int, paging: InboxPaging) -> Response:
         jobs: background.Jobs = request.app.state.scan_runner.jobs
         cfg: config_mod.Config = request.app.state.cfg
-        p = pending_downloads.get(item_id)
-        label = f"{p.band} — {p.title}" if p else str(item_id)
-        await jobs.local_io.run(partial(_append_ignore, cfg.ignores_file, item_id, label))
-        pending_downloads.remove(item_id)
-        await activity.record_async(
-            jobs.store.events, f"Won't download {label} — added to your Bandcamp ignores"
-        )
+        await _decline_purchase(jobs, cfg.ignores_file, item_id)
         request.state.skip_rescan = True  # only removed a pending; no album changed
         return await jobs.io.run(partial(_render_pending_section, request, paging))
 
@@ -8735,14 +8829,25 @@ def _register_routes(app: FastAPI) -> None:
     @_maintenance_action
     async def pending_download(request: Request, item_id: int, paging: InboxPaging) -> Response:
         jobs: background.Jobs = request.app.state.scan_runner.jobs
-        p = pending_downloads.get(item_id)
-        label = f"{p.band} — {p.title}" if p else str(item_id)
-        pending_downloads.approve(item_id)
-        await activity.record_async(
-            jobs.store.events, f"Will download {label} on the next sync — click Sync"
-        )
+        await _approve_purchase(jobs, item_id)
         request.state.skip_rescan = True  # only approved a pending; no album changed
         return await jobs.io.run(partial(_render_pending_section, request, paging))
+
+    @app.post("/pending/skip", response_class=HTMLResponse)
+    @_maintenance_action
+    async def pending_skip_ticked(
+        request: Request, paging: InboxPaging, purchase: list[str] = Form(default=[])
+    ) -> Response:
+        """Don't download the potential downloads ticked in the Inbox (#1221)."""
+        return await _decide_ticked(request, paging, purchase, decline=True)
+
+    @app.post("/pending/download", response_class=HTMLResponse)
+    @_maintenance_action
+    async def pending_download_ticked(
+        request: Request, paging: InboxPaging, purchase: list[str] = Form(default=[])
+    ) -> Response:
+        """Download the potential downloads ticked in the Inbox (#1221)."""
+        return await _decide_ticked(request, paging, purchase, decline=False)
 
     @app.get("/pending/{item_id}/match/results", response_class=HTMLResponse)
     @_file_response

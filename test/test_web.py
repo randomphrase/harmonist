@@ -8,6 +8,7 @@ templates render without crashing for each AlbumState.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import re
@@ -9160,15 +9161,194 @@ def test_every_action_redrawing_potential_downloads_sends_back_the_pages(client,
     )
     soup = BeautifulSoup(client.get("/tasks").text, "html.parser")
     actions = soup.select('[hx-target="#pending-section"]')
-    # Download, Don't download, the card's own Link, and the Needs Linking
-    # card's Link to the purchase it suggests.
+    # Download, Don't download, the card's own Link, the Needs Linking card's
+    # Link to the purchase it suggests, and the heading's Download and Don't
+    # download for the ticked cards (#1221).
     assert {b["hx-post"] for b in actions} == {
         "/pending/90/download",
         "/pending/90/skip",
         "/pending/90/match",
+        "/pending/download",
+        "/pending/skip",
     }
-    assert len(actions) == 4
-    assert all(b.get("hx-include") == "[data-inbox-paging]" for b in actions)
+    assert len(actions) == 6
+    sent = [{part.strip() for part in b["hx-include"].split(",")} for b in actions]
+    assert all("[data-inbox-paging]" in parts for parts in sent)
+
+
+def _picks(body: str) -> dict[int, str | None]:
+    """Each potential download's selection box, by purchase: what it sends
+    once ticked, or None for one that can't be ticked."""
+    from bs4 import BeautifulSoup
+
+    section = BeautifulSoup(body, "html.parser").find(id="pending-section")
+    picks: dict[int, str | None] = {}
+    for box in section.select('input.update-pick[name="purchase"]'):
+        value = str(box["value"])
+        picks[int(value.partition(":")[0])] = None if box.has_attr("disabled") else value
+    return picks
+
+
+def _since(marker: int) -> list[activity_store.StoredEvent]:
+    """Activity written after the event `marker`, oldest first."""
+    return [e for e in reversed(activity_store.recent(1000)) if e.id > marker]
+
+
+def _last_event() -> int:
+    latest = activity_store.recent(1)
+    return latest[0].id if latest else 0
+
+
+@pytest.mark.parametrize("action", ["download", "skip"])
+def test_a_bulk_decision_does_what_a_press_on_each_card_would(client, cfg, monkeypatch, action):
+    """Ticking purchases and pressing the heading's Download or Don't download
+    leaves the purchases, the ignores and Activity as a press on each of their
+    cards would, with no rescan, as one action rather than one per purchase
+    (#1221)."""
+    from harmonist import pending_downloads as pd
+
+    scans: list[int] = []
+    monkeypatch.setattr(client.app.state.scan_runner, "request_scan", lambda: scans.append(1))
+    shown = [_pp(i, band=f"Band {i}", title=f"Title {i}") for i in (1, 2, 3)]
+
+    def outcome(press):
+        pd.reset()
+        pd.replace_all(shown)
+        cfg.ignores_file.unlink(missing_ok=True)
+        picks = _picks(client.get("/tasks").text)
+        marker = _last_event()
+        press(picks)
+        events = _since(marker)
+        ignores = cfg.ignores_file.read_text() if cfg.ignores_file.exists() else ""
+        decided = (
+            [p.item_id for p in pd.all_pending()],
+            [i for i in (1, 2, 3) if pd.is_approved(i)],
+            ignores,
+            [(e.level, e.source, e.message, e.album_id) for e in events],
+        )
+        return decided, {e.action_id for e in events}
+
+    def on_each_card(picks):
+        for item in (1, 2):
+            assert client.post(f"/pending/{item}/{action}").status_code == 200
+
+    def on_the_heading(picks):
+        chosen = [picks[1], picks[2]]
+        assert client.post(f"/pending/{action}", data={"purchase": chosen}).status_code == 200
+
+    each, each_actions = outcome(on_each_card)
+    together, together_actions = outcome(on_the_heading)
+    assert together == each
+    assert len(each[3]) == 2
+    assert len(each_actions) == 2 and len(together_actions) == 1
+    assert scans == []
+
+
+@pytest.mark.parametrize("action", ["download", "skip"])
+def test_a_bulk_decision_taken_twice_changes_nothing_the_second_time(client, cfg, action):
+    from bs4 import BeautifulSoup
+
+    from harmonist import pending_downloads as pd
+
+    pd.replace_all([_pp(i, title=f"P{i}") for i in (1, 2, 3)])
+    picks = _picks(client.get("/tasks").text)
+    chosen = {"purchase": [picks[1], picks[2]]}
+    assert client.post(f"/pending/{action}", data=chosen).status_code == 200
+    ignores = cfg.ignores_file.read_text() if cfg.ignores_file.exists() else ""
+    marker = _last_event()
+    again = client.post(f"/pending/{action}", data=chosen)
+    assert again.status_code == 200
+    assert _since(marker) == []
+    assert (cfg.ignores_file.read_text() if cfg.ignores_file.exists() else "") == ignores
+    assert [p.item_id for p in pd.all_pending()] == [3]
+    assert "harmonist-status" not in again.headers.get("HX-Trigger", "")
+    assert BeautifulSoup(again.text, "html.parser").find(id="pending-section") is not None
+
+
+@pytest.mark.parametrize("action", ["download", "skip"])
+def test_a_bulk_decision_refuses_what_changed_since_it_was_shown(client, cfg, action):
+    """A ticked purchase is decided as its card showed it or not at all. One a
+    sync has since dropped, one it lists differently, and one whose album has
+    since turned up in the library are each left as they are; the rest are
+    decided, and the section is drawn as it now is, with why."""
+    from harmonist import pending_downloads as pd
+
+    found = _make_album(cfg, "Found")
+    artist = next(a for a in scanner.scan(cfg.paths.music_dir) if a.title == "Found").artist
+    away = cfg.paths.music_dir.parent / "away"
+    found.rename(away)
+    pd.replace_all(
+        [
+            _pp(1, title="Dropped"),
+            _pp(2, title="Retitled"),
+            _pp(3, band=artist, title="Found"),
+            _pp(4, title="Kept"),
+        ]
+    )
+    picks = _picks(client.get("/tasks").text)
+    assert all(picks[i] is not None for i in (1, 2, 3, 4))
+    pd.replace_all(
+        [_pp(2, title="Retitled again"), _pp(3, band=artist, title="Found"), _pp(4, title="Kept")]
+    )
+    away.rename(found)
+    marker = _last_event()
+    r = client.post(f"/pending/{action}", data={"purchase": [picks[i] for i in (1, 2, 3, 4)]})
+    assert r.status_code == 200
+    assert sorted(p.item_id for p in pd.all_pending()) == [2, 3]
+    assert [pd.is_approved(i) for i in (1, 2, 3, 4)] == [False, False, False, action == "download"]
+    ignored = cfg.ignores_file.read_text() if cfg.ignores_file.exists() else ""
+    assert [i for i in (1, 2, 3, 4) if f"{i}  #" in ignored] == ([4] if action == "skip" else [])
+    decided = [e.message for e in _since(marker) if e.level != Level.WARNING]
+    assert len(decided) == 1 and "Kept" in decided[0]
+    status = json.loads(r.headers["HX-Trigger"])["harmonist-status"]
+    assert status["level"] == Level.WARNING
+    assert "3" in status["details"]
+    redrawn = _picks(r.text)
+    assert sorted(redrawn) == [2, 3]
+    assert redrawn[2] == f"2:{pd.get(2).token}" and redrawn[2] != picks[2]
+    assert redrawn[3] is None
+
+
+def test_only_a_purchase_nothing_in_the_library_resembles_can_be_ticked(client, cfg):
+    """One whose library search found an album is decided on its own card,
+    where the album is beside it: its box can't be ticked, and a selection
+    naming it anyway leaves it be (#1221)."""
+    from harmonist import pending_downloads as pd
+
+    _make_album(cfg, "Found")
+    artist = next(a for a in scanner.scan(cfg.paths.music_dir) if a.title == "Found").artist
+    pd.replace_all([_pp(1, band=artist, title="Found"), _pp(2, title="Unknown")])
+    picks = _picks(client.get("/tasks").text)
+    assert picks[1] is None and picks[2] is not None
+    token = picks[2].partition(":")[2]
+    forged = f"1:{pd.get(1).token}"
+    assert token and forged != picks[2]
+    r = client.post("/pending/download", data={"purchase": [forged, picks[2]]})
+    assert r.status_code == 200
+    assert [p.item_id for p in pd.all_pending()] == [1]
+    assert not pd.is_approved(1) and pd.is_approved(2)
+
+
+def test_a_bulk_decision_keeps_the_section_on_its_page(client):
+    from harmonist import pending_downloads as pd
+
+    pd.replace_all([_pp(i, title=f"P{i:02d}") for i in range(23)])
+    picks = _picks(client.get("/tasks", params={"first.pending": "21"}).text)
+    assert sorted(picks) == [20, 21, 22]
+    r = client.post("/pending/skip", data={"purchase": [picks[20]], "first.pending": "21"})
+    assert r.status_code == 200
+    assert _pending_titles(r.text) == ["P21", "P22"]
+
+
+def test_a_bulk_decision_with_nothing_ticked_decides_nothing(client, cfg):
+    from harmonist import pending_downloads as pd
+
+    pd.replace_all([_pp(1)])
+    r = client.post("/pending/skip", data={})
+    assert r.status_code == 200
+    assert [p.item_id for p in pd.all_pending()] == [1]
+    assert not cfg.ignores_file.exists()
+    assert json.loads(r.headers["HX-Trigger"])["harmonist-status"]["level"] == Level.WARNING
 
 
 def test_pending_card_has_inline_library_search(client):

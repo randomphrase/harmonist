@@ -135,6 +135,17 @@
 .inbox-fold__tools .album-finding__act { margin-left: 0; }
 .album-finding__act:disabled { opacity: .45; cursor: default; }
 .album-finding__act:disabled:hover { background: color-mix(in srgb, var(--color-mb-purple) 10%, transparent); }
+/* A section's selection is in its band's colour (#1221): a Bandcamp
+   section's in teal, a write from MusicBrainz's in purple as before. */
+.inbox-fold .update-pick, .inbox-fold .update-group__all { accent-color: var(--fold-ink); }
+.inbox-fold__tools .album-finding__act, .inbox-fold__tools .album-finding__act:disabled:hover {
+  border-color: color-mix(in srgb, var(--fold-ink) 30%, transparent);
+  background: color-mix(in srgb, var(--fold-ink) 10%, transparent); color: var(--fold-ink);
+}
+.inbox-fold__tools .album-finding__act:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--fold-ink) 20%, transparent);
+}
+.pending-card:has(.update-pick:checked:enabled) { background: var(--fold-soft); }
 /* A pager on a heading line (#1186): a step either side of which cards these
    are, at the line's far end. */
 .inbox-pager { display: inline-flex; align-items: center; gap: .25rem; margin-left: auto; font-weight: 400; cursor: default; }

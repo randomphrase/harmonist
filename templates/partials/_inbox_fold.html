@@ -26,9 +26,13 @@
    cards are ticked and acted on together. While any section's selection is
    written (`busy`), nothing can be ticked or acted on, since the one pass
    would refuse a second; only the section whose selection it is (`applying`)
-   says so, in its button's place, with the verb's `working` (#1219). #}
+   says so, in its button's place, with the verb's `working` (#1219).
+
+   A section with more than one thing to do with what is ticked draws its own
+   `buttons` in the action's place, each an `update-group__apply` holding an
+   `update-group__count`, and posting the selection itself (#1221). #}
 {% from 'partials/_inbox_pager.html' import pager, page_size %}
-{% macro inbox_fold(fold, head, title, count=none, tone='purple', line=none, page=none, label='', action=none, working='Applying…', busy=false, applying=false) -%}
+{% macro inbox_fold(fold, head, title, count=none, tone='purple', line=none, page=none, label='', action=none, working='Applying…', busy=false, applying=false, buttons=none) -%}
 <details id="{{ fold }}" class="hmt-group inbox-fold inbox-fold--{{ tone }}" open>
     <summary id="{{ head }}" class="inbox-fold__head flex flex-wrap items-center gap-2 min-h-7 px-3 py-2">
         <svg class="inbox-fold__chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"
@@ -41,18 +45,20 @@
         </h2>
         {% if page %}{{ pager(page, label, fold, head) }}{% endif %}
     </summary>
-    {% if line or action or (page and page.sizes) %}
+    {% if line or action or buttons or (page and page.sizes) %}
     <div class="inbox-fold__band">
         {% if line %}<p class="inbox-fold__line">{{ line }}</p>{% endif %}
-        {% if action or (page and page.sizes) %}
+        {% if action or buttons or (page and page.sizes) %}
         <div class="inbox-fold__tools flex flex-wrap items-center gap-3">
-            {% if action %}
+            {% if action or buttons %}
             <label class="inline-flex items-center gap-2 text-xs text-muted cursor-pointer">
                 <input type="checkbox" class="update-group__all"{% if busy %} disabled{% endif %}>
                 All shown
             </label>
             {% if applying %}
             <span class="text-xs text-muted" role="status">{{ working }}</span>
+            {% elif buttons %}
+            {{ buttons }}
             {% else %}
             <button type="submit" class="album-finding__act update-group__apply" disabled>
                 {{ action }} <span class="update-group__count"></span>

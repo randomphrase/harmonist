@@ -18,6 +18,9 @@ versions follow [semantic versioning](https://semver.org).
   turned on in Settings under **Artists**: each starts with the artist's name
   and ID and is filled in from MusicBrainz in the background; **Leave without
   an NFO** on an artist's page takes them out of the list (#1186).
+- **Download or don't download several potential downloads at once** from the
+  Inbox: tick them and choose from the section's heading. One that looks like
+  an album you have is still decided on its own card (#1221).
 
 ### Changed
 
