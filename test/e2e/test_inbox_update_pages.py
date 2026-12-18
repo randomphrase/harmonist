@@ -6,7 +6,9 @@ back; whether a fold survives that refresh, and hides the pager until it's
 unfolded (#1221); whether the count beside the title shows only while it says
 something the pager doesn't; whether Apply, always shown, can be pressed only
 once something is ticked; and whether the page size beneath the pager sends
-the size chosen and the page being looked at.
+the size chosen and the page being looked at, redraws the section in place,
+and keeps a size chosen while the Inbox's refresh is on its way. And whether
+paging, inside the group's form, leaves the console quiet.
 
 The server pages tag updates one at a time (`inbox_update_pages_app`), so the
 Enrichment group's updates fill a page each.
@@ -17,6 +19,7 @@ from __future__ import annotations
 
 import os
 import re
+from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -149,4 +152,120 @@ def test_the_heading_folds_pages_and_applies(browser_factory, update_pages_serve
     pw.expect(shown).to_have_count(0)
     pw.expect(count).to_be_visible()
     pw.expect(group.get_by_label("Show", exact=True)).to_have_value("3")
+    page.context.close()
+
+
+def _paged_inbox(browser_factory, base: str, engine: str):
+    """The Inbox, its Enrichment updates listed a page at a time."""
+    page = browser_factory(engine).new_page(viewport={"width": 1280, "height": 900})
+    page.goto(f"{base}/settings")
+    page.locator(
+        '.update-routing__row[data-level="settings"] label:has(.update-routing__review)'
+    ).click()
+    with page.expect_response(lambda r: r.url.endswith("/settings") and r.request.method == "POST"):
+        page.get_by_role("button", name="Save settings", exact=True).click()
+    for album in ALBUMS:
+        page.request.get(f"{base}/library/{album}/compare", headers={"HX-Request": "true"})
+    return page
+
+
+@pytest.mark.parametrize("engine", ["chromium", "webkit"])
+def test_a_page_size_redraws_the_section_in_place(
+    browser_factory, htmx_ready, update_pages_server: str, engine: str
+) -> None:
+    """The size is chosen on a select the section's swap preserves, and the
+    section is swapped for its new page as Previous and Next swap it: once,
+    its heading first. Not drawn inside the section it replaces, under the
+    browser's own "Details" heading, until a refresh puts it right."""
+    page = _paged_inbox(browser_factory, update_pages_server, engine)
+    page.goto(f"{update_pages_server}/?tab=inbox")
+    group = page.locator("#update-group-enrichment")
+    cards = group.locator(".update-card")
+    shown = group.locator("summary .inbox-pager__range")
+    pw.expect(shown).to_have_text(re.compile(r"^1–1 of \d+$"))
+    total = int(shown.inner_text().rsplit(" ", 1)[1])
+    assert 2 <= total <= 3, total
+    sections = page.locator('[id="group-TAG-UPDATES-ENRICHMENT"]')
+    pw.expect(sections).to_have_count(1)
+
+    with page.expect_request(fetching(**{"show.tags-enrichment": "3"})):
+        htmx_ready(group.get_by_label("Show", exact=True)).select_option("3")
+    # The cards of the bigger page are the swap's own, so it has landed.
+    pw.expect(cards).to_have_count(total)
+    assert sections.count() == 1, "the new section was drawn inside the old one"
+    assert sections.evaluate("d => d.firstElementChild.tagName") == "SUMMARY"
+    page.context.close()
+
+
+@pytest.mark.parametrize("engine", ["chromium", "webkit"])
+def test_a_page_size_chosen_during_a_refresh_is_the_one_sent(
+    browser_factory, htmx_ready, update_pages_server: str, engine: str
+) -> None:
+    """A size chosen while the Inbox's own refresh is on its way waits for it,
+    and is read when it goes. That refresh draws the select at the size it
+    was sent, so the select is preserved: otherwise its answer would put the
+    old size back before the new one was read."""
+    page = _paged_inbox(browser_factory, update_pages_server, engine)
+    page.goto(f"{update_pages_server}/?tab=inbox")
+    group = page.locator("#update-group-enrichment")
+    cards = group.locator(".update-card")
+    size = group.get_by_label("Show", exact=True)
+    shown = group.locator("summary .inbox-pager__range")
+    pw.expect(shown).to_have_text(re.compile(r"^1–1 of \d+$"))
+    total = int(shown.inner_text().rsplit(" ", 1)[1])
+
+    # The Inbox's refresh is the request for the task list; the size's is
+    # for the section.
+    def refresh(request) -> bool:
+        return fetching()(request) and request.headers.get("hx-target") == "task-list"
+
+    held: list[Any] = []
+
+    def hold_the_first_refresh(route) -> None:
+        if held or not refresh(route.request):
+            route.continue_()
+        else:
+            held.append(route)
+
+    page.route(lambda url: urlsplit(url).path == "/tasks", hold_the_first_refresh)
+    with page.expect_request(refresh):
+        page.evaluate("htmx.trigger(document.body, 'inbox-changed')")
+    htmx_ready(size).select_option("3")
+    assert len(held) == 1, "the refresh is still on its way"
+
+    with page.expect_request(fetching(**{"show.tags-enrichment": "3"})):
+        held[0].continue_()
+    pw.expect(cards).to_have_count(total)
+    pw.expect(size).to_have_value("3")
+    page.context.close()
+
+
+def test_paging_leaves_the_console_quiet(
+    browser_factory, htmx_ready, update_pages_server: str
+) -> None:
+    """Previous, Next and the page size are inside the group's form, which
+    disables its Apply while a selection is sent. Paging sends no selection,
+    and htmx reports every request whose requester has no Apply inside it as
+    an error."""
+    page = _paged_inbox(browser_factory, update_pages_server, "chromium")
+    errors: list[str] = []
+
+    def collect(message) -> None:
+        if message.type == "error":
+            errors.append(message.text)
+
+    page.on("console", collect)
+    page.goto(f"{update_pages_server}/?tab=inbox")
+    group = page.locator("#update-group-enrichment")
+    shown = group.locator("summary .inbox-pager__range")
+    pw.expect(shown).to_have_text(re.compile(r"^1–1 of \d+$"))
+    total = int(shown.inner_text().rsplit(" ", 1)[1])
+
+    with page.expect_request(fetching(**{"first.tags-enrichment": "2"})):
+        htmx_ready(group.get_by_role("button", name="Next page")).click()
+    pw.expect(shown).to_have_text(re.compile(r"^2–2 of \d+$"))
+    with page.expect_request(fetching(**{"show.tags-enrichment": "3"})):
+        htmx_ready(group.get_by_label("Show", exact=True)).select_option("3")
+    pw.expect(group.locator(".update-card")).to_have_count(total)
+    assert errors == []
     page.context.close()

@@ -177,9 +177,12 @@
     {# A form, so the selection posts as the platform posts checkboxes: each
        ticked, enabled card's `album`. #}
     {# Its id keeps the morph from turning one level's group into another's
-       when a group empties: each group is matched to itself, or leaves. #}
+       when a group empties: each group is matched to itself, or leaves.
+       Apply is disabled while the selection is sent, and not while a page
+       is fetched: the pager and the size are inside the form, and htmx
+       reports the Apply it can't find inside them as an error. #}
     <form id="update-group-{{ level.value }}" class="update-group" hx-post="/updates/apply" hx-swap="none"
-          hx-disabled-elt="find .update-group__apply">
+          hx-disabled-elt="find .update-group__apply" hx-disinherit="hx-disabled-elt">
         {% set title %}Tag updates {{ severity_chip(level) }}{% endset %}
         {% set line %}{% if not pickable %}The tracklist changed, so each needs its track assignments reviewed on the album's page.
             {%- else %}Their tags differ from {{ 'your tagging settings' if level.value == 'settings' else "MusicBrainz's release" }}. Ticked ones are written as their cards show.{% endif %}{% endset %}
@@ -215,10 +218,10 @@
     {% set group = artwork_cards | selectattr('1.operation', 'equalto', op) | list %}
     {% if group %}
     {% set page = inbox_pages.of('artwork-' ~ op.value, group|length) %}
-    {# Its id keeps the morph matching each group to itself, as the tag
-       groups' do. #}
+    {# Its id keeps the morph matching each group to itself, and its Apply
+       is disabled only while the selection is sent, as the tag groups' are. #}
     <form id="artwork-group-{{ op.value }}" class="update-group" hx-post="/artwork-updates/apply" hx-swap="none"
-          hx-disabled-elt="find .update-group__apply">
+          hx-disabled-elt="find .update-group__apply" hx-disinherit="hx-disabled-elt">
         {% set title %}Artwork updates {{ artwork_chip(op) }}{% endset %}
         {% set line %}Ticked artwork is written as shown{% if op.value == 'replacement' %}; what it replaces is kept first, so History can undo it{% else %}, where these albums have none{% endif %}.{% endset %}
         {% call inbox_fold('group-ARTWORK-' ~ op.value|upper, 'inbox-artwork-' ~ op.value, title, group|length,
@@ -258,10 +261,10 @@
     {% if group %}
     {% set slug = level.value if level else 'merged' %}
     {% set page = inbox_pages.of('artist-updates-' ~ slug, group|length) %}
-    {# Its id keeps the morph matching each group to itself, as the tag
-       groups' do. #}
+    {# Its id keeps the morph matching each group to itself, and its Apply
+       is disabled only while the selection is sent, as the tag groups' are. #}
     <form id="artist-update-group-{{ slug }}" class="update-group" hx-post="/artist-updates/apply" hx-swap="none"
-          hx-disabled-elt="find .update-group__apply">
+          hx-disabled-elt="find .update-group__apply" hx-disinherit="hx-disabled-elt">
         {% set title %}Artist updates
             {% if level %}{{ severity_chip(level) }}{% else %}<span class="text-xs font-semibold">Merged on MusicBrainz</span>{% endif %}{% endset %}
         {% set line %}{% if level %}Their NFOs differ from what MusicBrainz now says. Ticked ones are written as their cards show.
@@ -301,8 +304,10 @@
 {% set busy = applying_updates() %}
 {% set page = inbox_pages.of('nfo', nfo_cards|length, lines=true) %}
 <section id="inbox-artist-nfos" class="mt-6">
+    {# Its Create is disabled only while the selection is sent, as the tag
+       groups' Apply is. #}
     <form id="artist-nfo-group" class="update-group" hx-post="/artist-nfos/create" hx-swap="none"
-          hx-disabled-elt="find .update-group__apply" data-count-noun="artist">
+          hx-disabled-elt="find .update-group__apply" hx-disinherit="hx-disabled-elt" data-count-noun="artist">
         {% set line %}Artists with a folder of their own and no artist.nfo. Ticked ones get one, filled in by the background check.{% endset %}
         {% call inbox_fold('group-ARTIST-NFOS', 'inbox-artist-nfos-head', 'Artists without an NFO', nfo_cards|length,
                            line=line, page=page, label='artists without an NFO', action='Create', working='Creating…',
