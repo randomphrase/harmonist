@@ -211,7 +211,13 @@ class Reservation:
         File steps inherit this reservation through their worker context. A
         native storage/provider wait holds admission but consumes no file worker.
         """
-        task = asyncio.create_task(self._complete(fn, io, prepare))
+        operation = self._complete(fn, io, prepare)
+        try:
+            task = asyncio.create_task(operation)
+        except BaseException:
+            operation.close()
+            self.release()
+            raise
         cancelled = False
         while True:
             try:
@@ -221,6 +227,9 @@ class Reservation:
                 # Acceptance promised completion. Defer the pass's cancellation,
                 # including repeated requests, without cancelling its write.
                 if task.cancelled():
+                    # Forced teardown can cancel the task before _complete's
+                    # finally exists (#1234). Release is idempotent if it ran.
+                    self.release()
                     raise
                 cancelled = True
         if cancelled:

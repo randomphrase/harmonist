@@ -11,6 +11,66 @@ from harmonist.async_workers import Workers
 from test.test_async_shutdown import checkpoint
 
 
+@pytest.mark.parametrize("stage", ["job", "completion"])
+@pytest.mark.parametrize("failure", ["cancel", "submission"])
+def test_album_write_interrupted_before_entry_releases_admission(
+    tmp_path, monkeypatch, stage, failure
+):
+    """Force teardown at either task handoff, before its first instruction (#1234)."""
+
+    async def run():
+        jobs = background.Jobs()
+        jobs.attach_loop()
+        phases = []
+        jobs.writes.on_completed = lambda paths: phases.append("published")
+
+        async def write():
+            phases.append("written")
+
+        create = asyncio.create_task
+        interrupted = []
+
+        def interrupt(coro, **kwargs):
+            name = kwargs.get("name", "")
+            target = (
+                name.startswith("album-write:")
+                if stage == "job"
+                else coro.__qualname__ == "Reservation._complete"
+            )
+            if target:
+                interrupted.append(coro)
+                if failure == "submission":
+                    raise RuntimeError("cannot create write task")
+            task = create(coro, **kwargs)
+            if target:
+                task.cancel()
+            return task
+
+        try:
+            with monkeypatch.context() as patch:
+                patch.setattr(asyncio, "create_task", interrupt)
+                assert await jobs.start_write_async([tmp_path], write) is None
+                await asyncio.wait_for(jobs.wait_idle(), 2)
+            assert len(interrupted) == 1
+            assert interrupted[0].cr_frame is None
+            assert phases == []
+            assert not jobs.writes.writing([tmp_path])
+            assert jobs.writes.ended() == 1
+            assert not jobs._active
+            await asyncio.wait_for(jobs.close(), 2)
+        finally:
+            # Even the broken implementation must not hang pytest's owner drain.
+            for held in list(jobs.writes._reservations):
+                held.release()
+            for future in list(jobs._running):
+                future.cancel()
+            for coro in interrupted:
+                coro.close()
+            await jobs.close()
+
+    asyncio.run(run())
+
+
 def test_reserved_async_completion_keeps_claim_context_and_publication(tmp_path):
     async def run():
         owner = album_writes.Owner(capacity=1)

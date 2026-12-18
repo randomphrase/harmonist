@@ -153,14 +153,16 @@ class Jobs:
         fn: Callable[[], Coroutine[Any, Any, object]],
         *,
         repeat: bool = False,
+        on_unstarted: Callable[[], None] | None = None,
     ) -> bool:
         """Admit on any thread, run and own the pass on the application loop.
 
         One named pass runs at a time; repeat coalesces requests into one
         follow-up using the latest callback. Passes start without request IDs.
         The completion is registered before scheduling, so shutdown also drains
-        work that has not started yet. Passes always enter their cleanup scopes;
-        stopping cancels owned reads, not the pass or an accepted file write.
+        work that has not started yet. Graceful stop cancels owned reads only.
+        A forced stop before the first instruction leaves cleanup to the
+        launcher, including any reservation handed over at admission.
         """
         with self._lock:
             if self._stop.is_set() or self._loop is None:
@@ -177,7 +179,7 @@ class Jobs:
             self._running.add(future)
             try:
                 self._loop.call_soon_threadsafe(
-                    self._launch_async, name, fn, future, context=self._context()
+                    self._launch_async, name, fn, future, on_unstarted, context=self._context()
                 )
             except BaseException:
                 self._active.remove(name)
@@ -187,13 +189,44 @@ class Jobs:
         return True
 
     def _launch_async(
-        self, name: str, fn: Callable[[], Coroutine[Any, Any, object]], future: Future[None]
+        self,
+        name: str,
+        fn: Callable[[], Coroutine[Any, Any, object]],
+        future: Future[None],
+        on_unstarted: Callable[[], None] | None,
     ) -> None:
-        task = asyncio.create_task(self._run_async(name, fn), name=name)
+        started = False
+
+        async def run() -> None:
+            nonlocal started
+            started = True
+            await self._run_async(name, fn)
+
+        def abandon() -> None:
+            # Once started, _run_async releases its own name. Another pass
+            # could already have claimed that name by the time finished runs.
+            with self._lock:
+                self._active.remove(name)
+                self._async_again.pop(name, None)
+            if on_unstarted is not None:
+                on_unstarted()
+
+        operation = run()
+        try:
+            task = asyncio.create_task(operation, name=name)
+        except BaseException as error:
+            operation.close()
+            abandon()
+            future.set_exception(error)
+            if not isinstance(error, Exception):
+                raise
+            return
         self._tasks.add(task)
 
         def finished(done: asyncio.Task[None]) -> None:
             self._tasks.discard(done)
+            if not started:
+                abandon()
             if done.cancelled():
                 future.cancel()
             elif (error := done.exception()) is not None:
@@ -346,6 +379,7 @@ class Jobs:
             accepted = self.start_async(
                 f"album-write:{id(reservation)}",
                 lambda: reservation.run_complete_async(fn, self.write_io),
+                on_unstarted=reservation.release,
             )
             return None if accepted else "Harmonist is stopping or its job queue is full"
         finally:
@@ -358,7 +392,8 @@ class Jobs:
         # Normal job errors are reported at the boundary above. Retrieve any
         # BaseException too, so the future never becomes an unobserved failure.
         if not future.cancelled() and (error := future.exception()) is not None:
-            log.error("background job terminated", exc_info=error)
+            # A failed launch cannot run the pass's async Activity handler.
+            log.error("background job terminated", exc_info=error, extra={"_activity": True})
 
     def stop(self) -> None:
         with self._lock:

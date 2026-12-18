@@ -47,6 +47,7 @@ versions follow [semantic versioning](https://semver.org).
 
 ### Fixed
 
+- **Shutdown** no longer hangs on a reserved album if its write is cancelled before it starts (#1234).
 - **Sync and reconciliation** leave albums available for editing while checking existing purchases and looking up missing information (#1226).
 - **Bandcamp sync** keeps a correction made while matching an album and retries the link on the next sync (#1233).
 - **Apply artwork** no longer gets blocked by a check that leaves a borrowed cover unchanged, and keeps your choice for retry if the album is busy (#1223).
