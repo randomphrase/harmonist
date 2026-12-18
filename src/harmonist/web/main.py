@@ -6362,6 +6362,76 @@ def _norm_artist(s: str) -> str:
     return " ".join(w for w in words if w != "and")
 
 
+def _unlinked_by_artist(albums: list[Album]) -> dict[str, list[tuple[tuple[str, ...], Album]]]:
+    """Unlinked on-disk albums grouped by normalized artist → (title words, album)."""
+    by_artist: dict[str, list[tuple[tuple[str, ...], Album]]] = {}
+    for a in albums:
+        linked = bool(a.sidecar and a.sidecar.bandcamp and a.sidecar.bandcamp.item_id)
+        words = title_words(a.title)
+        if linked or not words:
+            continue
+        by_artist.setdefault(_norm_artist(a.artist), []).append((words, a))
+    return by_artist
+
+
+def _resembling(
+    p: pending_downloads.PendingPurchase,
+    by_artist: dict[str, list[tuple[tuple[str, ...], Album]]],
+) -> list[Album]:
+    """The unlinked albums a purchase's artist and title match."""
+    words = title_words(p.title)
+    return [a for (w, a) in by_artist.get(_norm_artist(p.band), []) if titles_match(words, w)]
+
+
+@dataclass(frozen=True)
+class _Lookalikes:
+    """What on disk a potential download resembles, when there is no one album
+    to suggest beside it (#1221). Either keeps it from being ticked: it is
+    decided on its own card, which says which."""
+
+    #: How many albums its artist and title match, when more than one.
+    albums: int
+    #: The albums whose address on another Bandcamp page ends in the same
+    #: /album/ name (#425), as "Artist — Title".
+    same_address: tuple[str, ...]
+    #: That name, as `album_slug` gives it ("album/…").
+    slug: str
+
+
+def _pending_lookalikes(
+    albums: list[Album], pending: list[pending_downloads.PendingPurchase]
+) -> dict[int, _Lookalikes]:
+    """The potential downloads that look like more than one album on disk, or
+    share their Bandcamp address's /album/ name with one on another Bandcamp
+    page, by item_id.
+
+    The sync puts a purchase of the second kind in the Inbox when MusicBrainz
+    doesn't confirm the two are one release (#425); on the same page, the name
+    is the release, and the sync links it. Whatever the reason a purchase was
+    listed, either resemblance means no one album can be named beside it, so
+    its decision is the user's, card by card."""
+    by_artist = _unlinked_by_artist(albums)
+    by_slug: dict[str, list[tuple[str | None, Album]]] = {}
+    for a in albums:
+        url = a.sidecar.store_url if a.sidecar else None
+        if url and (slug := album_slug(url)):
+            by_slug.setdefault(slug, []).append((url_recovery.store_host(url), a))
+    found: dict[int, _Lookalikes] = {}
+    for p in pending:
+        matched = len(_resembling(p, by_artist))
+        slug = album_slug(p.url) or ""
+        host = url_recovery.store_host(p.url)
+        shared = tuple(
+            f"{a.artist or '?'} — {a.title}"
+            for (other, a) in by_slug.get(slug, [])
+            if other != host
+            and not (a.sidecar and a.sidecar.bandcamp and a.sidecar.bandcamp.item_id == p.item_id)
+        )
+        if matched > 1 or shared:
+            found[p.item_id] = _Lookalikes(matched if matched > 1 else 0, shared, slug)
+    return found
+
+
 def _reconcile_suggestions(
     albums: list[Album],
     pending: list[pending_downloads.PendingPurchase],
@@ -6383,14 +6453,7 @@ def _reconcile_suggestions(
     are offered: exactly one candidate on that side (non-empty title; album side
     not already ``item_id``-linked). Otherwise the manual search box is the
     fallback. Both directions call the same ``/pending/{id}/match`` link."""
-    # Unlinked on-disk albums grouped by normalized artist → (title words, album).
-    albums_by_artist: dict[str, list[tuple[tuple[str, ...], Album]]] = {}
-    for a in albums:
-        linked = bool(a.sidecar and a.sidecar.bandcamp and a.sidecar.bandcamp.item_id)
-        words = title_words(a.title)
-        if linked or not words:
-            continue
-        albums_by_artist.setdefault(_norm_artist(a.artist), []).append((words, a))
+    albums_by_artist = _unlinked_by_artist(albums)
 
     pend_by_artist: dict[str, list[tuple[tuple[str, ...], pending_downloads.PendingPurchase]]] = {}
     for p in pending:
@@ -6401,9 +6464,7 @@ def _reconcile_suggestions(
 
     pending_suggestions: dict[int, dict[str, str]] = {}
     for p in pending:
-        pw = title_words(p.title)
-        cand_albums = albums_by_artist.get(_norm_artist(p.band), [])
-        alb_cands = [a for (w, a) in cand_albums if titles_match(pw, w)]
+        alb_cands = _resembling(p, albums_by_artist)
         if len(alb_cands) == 1:
             a = alb_cands[0]
             pending_suggestions[p.item_id] = {
@@ -6436,14 +6497,16 @@ def _reconcile_suggestions(
     return pending_suggestions, surrender_suggestions
 
 
-def _pending_suggestions(request: Request) -> dict[int, dict[str, str]]:
-    """The potential-download → on-disk-album suggestions for the current state —
-    used when re-rendering the pending section/card outside the full inbox."""
+def _pending_resemblances(
+    request: Request,
+) -> tuple[dict[int, dict[str, str]], dict[int, _Lookalikes]]:
+    """The potential-download → on-disk-album suggestions for the current state,
+    and the lookalikes of those with none to suggest — used when re-rendering
+    the pending section/card outside the full inbox."""
     cfg: config_mod.Config = request.app.state.cfg
-    ps, _ = _reconcile_suggestions(
-        _albums(request), pending_downloads.all_pending(), cfg.paths.music_dir
-    )
-    return ps
+    albums, pending = _albums(request), pending_downloads.all_pending()
+    ps, _ = _reconcile_suggestions(albums, pending, cfg.paths.music_dir)
+    return ps, _pending_lookalikes(albums, pending)
 
 
 def _render_ignored_section(request: Request) -> Response:
@@ -6470,10 +6533,13 @@ InboxPaging = Annotated[inbox_pages.Pages, Depends(_inbox_paging)]
 
 def _render_pending_section(request: Request, paging: inbox_pages.Pages) -> Response:
     """Re-render the #pending-section partial (the target of every action swap)."""
+    suggestions, lookalikes = _pending_resemblances(request)
     ctx = _ctx(
         request,
         pending=pending_downloads.all_pending(),
-        pending_suggestions=_pending_suggestions(request),
+        approved_downloads=pending_downloads.all_approved(),
+        pending_suggestions=suggestions,
+        pending_lookalikes=lookalikes,
         inbox_pages=paging,
     )
     return _templates(request).TemplateResponse(request, "partials/_pending.html", ctx)
@@ -6521,11 +6587,12 @@ async def _decide_ticked(
     Each pick is a purchase and the token of the card it was ticked on, as
     `item_id:token`. A purchase is decided only as its card showed it, and
     only while nothing in the library resembles it; such a one is decided on
-    its own card, beside the album. So one a sync has since dropped or listed
-    differently, or whose album has since turned up, is left as it is, and
-    the answer says how many. One decided this way already, as when the same
-    selection is sent twice, is done, and says nothing. The section is drawn
-    again on the page it was on."""
+    its own card, beside the album or saying what it looks like. So one a
+    sync has since dropped or listed differently, or that now looks like an
+    album on disk, is left as it is, and the answer says how many. One
+    decided this way already, as when the same selection is sent twice, is
+    done, and says nothing. The section is drawn again on the page it was
+    on."""
     request.state.skip_rescan = True  # only decided on purchases; no album changed
     jobs: background.Jobs = request.app.state.scan_runner.jobs
     cfg: config_mod.Config = request.app.state.cfg
@@ -6544,7 +6611,7 @@ async def _decide_ticked(
             tasks_changed=False,
         )
     else:
-        suggested = await jobs.io.run(partial(_pending_suggestions, request))
+        suggested, lookalikes = await jobs.io.run(partial(_pending_resemblances, request))
         declined = (
             await jobs.local_io.run(partial(_declined_ids, cfg.ignores_file)) if decline else set()
         )
@@ -6558,7 +6625,7 @@ async def _decide_ticked(
                     left += str(item_id) not in declined
                 else:
                     left += not pending_downloads.is_approved(item_id)
-            elif shown.token != token or item_id in suggested:
+            elif shown.token != token or item_id in suggested or item_id in lookalikes:
                 left += 1
             elif decline:
                 await _decline_purchase(jobs, cfg.ignores_file, item_id)
@@ -8792,6 +8859,7 @@ def _register_routes(app: FastAPI) -> None:
         pending_suggestions, surrender_suggestions = _reconcile_suggestions(
             albums, pending, request.app.state.cfg.paths.music_dir
         )
+        pending_lookalikes = _pending_lookalikes(albums, pending)
         ctx = _ctx(
             request,
             albums=_inbox_albums(albums, joined=routing.joined),
@@ -8805,8 +8873,10 @@ def _register_routes(app: FastAPI) -> None:
             inbox_pages=paging,
             total_albums=len(albums),
             pending=pending,
+            approved_downloads=pending_downloads.all_approved(),
             redownloading=redownloads.all_pending(),
             pending_suggestions=pending_suggestions,
+            pending_lookalikes=pending_lookalikes,
             surrender_suggestions=surrender_suggestions,
             scan=request.app.state.scan_runner.status(),
             reconcile=reconcile_status,
@@ -8831,6 +8901,22 @@ def _register_routes(app: FastAPI) -> None:
         jobs: background.Jobs = request.app.state.scan_runner.jobs
         await _approve_purchase(jobs, item_id)
         request.state.skip_rescan = True  # only approved a pending; no album changed
+        return await jobs.io.run(partial(_render_pending_section, request, paging))
+
+    @app.post("/pending/{item_id}/undo", response_class=HTMLResponse)
+    @_maintenance_action
+    async def pending_undo(request: Request, item_id: int, paging: InboxPaging) -> Response:
+        """Undo a Download before a sync takes the purchase up (#1221): it is a
+        potential download again. Once undone, or once a sync has taken it,
+        there is nothing to undo, and nothing is said."""
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+        undone = pending_downloads.unapprove(item_id)
+        if undone is not None:
+            await activity.record_async(
+                jobs.store.events,
+                f"Download of {undone.band} — {undone.title} undone — back in Potential downloads",
+            )
+        request.state.skip_rescan = True  # only a purchase's decision; no album changed
         return await jobs.io.run(partial(_render_pending_section, request, paging))
 
     @app.post("/pending/skip", response_class=HTMLResponse)

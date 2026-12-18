@@ -31,8 +31,11 @@ Two more rules keep downloads deliberate:
   it, link it to an album they have, or set it aside. A matching gap costs a
   click, never a duplicate.
 - **Each sync downloads at most a set number of new purchases.** A large backlog
-  arrives over several syncs rather than filling a disk unattended. Purchases the
-  user explicitly approved, and re-downloads, aren't counted.
+  arrives over several syncs rather than filling a disk unattended. The limit is
+  on what arrives unasked, so a purchase the user explicitly approved, or a
+  re-download, is never held back by it. It still counts towards the limit,
+  because it fills the disk just the same: an approved batch leaves less room
+  that sync for purchases nobody has looked at.
 
 ## Linking a purchase to an album
 

@@ -9,10 +9,12 @@ from zipfile import ZipFile
 
 import pytest
 from bandcampsync.bandcamp import BandcampItem
+from bandcampsync.sync import Syncer
 
 from harmonist import activity, library_index, pending_downloads, sidecar
 from harmonist.bandcamp_hook import HarmonistSyncer
 from harmonist.models import BandcampInfo, Sidecar
+from harmonist.pending_downloads import PendingPurchase
 
 
 def _purchase(item_id=202, title="Favourite"):
@@ -310,3 +312,79 @@ def test_cleaned_filename_collision_stays_pending_across_syncs(downloads):
     assert syncer.sync_item(newer) is True
     network.assert_called_once()
     assert _snapshot(moved) == before
+
+
+def _approved(purchase: BandcampItem) -> None:
+    """The purchase as a potential download, then Download pressed on it."""
+    pending_downloads.replace_all(
+        [PendingPurchase(purchase.item_id, "Artist", purchase.item_title, "u", "alac")]
+    )
+    pending_downloads.approve(purchase.item_id)
+
+
+@pytest.mark.parametrize(
+    ("outcome", "still_approved", "pending"),
+    [
+        ("downloaded", False, []),
+        ("owned", False, []),
+        ("ignored", False, []),
+        ("occupied", False, [202]),
+        ("preorder", True, []),
+        ("failed", True, []),
+    ],
+)
+def test_an_approval_lasts_until_a_sync_takes_the_purchase_up(
+    downloads, monkeypatch, outcome, still_approved, pending
+):
+    """A purchase the user chose to download stays listed so, with its Undo,
+    until a sync has done with it (#1221): downloaded it, or found it already
+    on disk, ignored, or its folder taken by other files, which lists it
+    again to be decided once the folder is sorted out. A pre-order Bandcamp
+    won't serve yet, or a download that failed, is still to come."""
+    syncer, network = downloads
+    purchase = _purchase()
+    destination = syncer.local_media.get_path_for_purchase(purchase)
+    if outcome in {"owned", "occupied"}:
+        destination.mkdir(parents=True)
+        (destination / "01 Track.m4a").write_bytes(b"files")
+        owner = "202" if outcome == "owned" else "101"
+        (destination / "bandcamp_item_id.txt").write_text(f"{owner}\n")
+    if outcome == "ignored":
+        syncer.ignores.ids.add(202)
+    if outcome == "preorder":
+        purchase._data["is_preorder"] = True
+    if outcome == "failed":
+        monkeypatch.setattr(Syncer, "sync_item", lambda self, item, encoding=None: False)
+    _approved(purchase)
+    syncer.bandcamp.purchases = [purchase]
+    syncer.bandcamp.collection_items = [purchase]
+
+    asyncio.run(syncer.sync_items())
+
+    assert pending_downloads.is_approved(202) is still_approved
+    assert [p.item_id for p in pending_downloads.all_approved()] == (
+        [202] if still_approved else []
+    )
+    assert [p.item_id for p in pending_downloads.all_pending()] == pending
+    assert network.called is (outcome == "downloaded")
+
+
+def test_an_approval_made_once_the_sync_has_passed_waits_for_the_next(downloads, monkeypatch):
+    """Download pressed while a link-only sync is already deciding on the
+    purchase is for the next sync: this one lists it as it found it, and the
+    approval stands rather than being taken as done."""
+    syncer, network = downloads
+    purchase = _purchase()
+    pending_downloads.replace_all(
+        [PendingPurchase(202, "Artist", purchase.item_title, "u", "alac")]
+    )
+    monkeypatch.setattr(syncer, "_link_only", True)
+    monkeypatch.setattr(syncer, "_progress_callback", lambda label: pending_downloads.approve(202))
+    syncer.bandcamp.purchases = [purchase]
+    syncer.bandcamp.collection_items = [purchase]
+
+    asyncio.run(syncer.sync_items())
+
+    network.assert_not_called()
+    assert [p.item_id for p in pending_downloads.all_approved()] == [202]
+    assert pending_downloads.all_pending() == []

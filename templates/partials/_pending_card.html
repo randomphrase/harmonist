@@ -8,19 +8,35 @@
    Its box ticks it for the heading's Download and Don't download (#1221),
    sending the purchase as the card shows it, so one a sync has since changed
    is left alone. A card the search found an album for can't be ticked: it is
-   decided here, beside that album. Its pick names what it showed too, so a
-   card that comes back changed comes back unticked. #}
-{% set sugg = (pending_suggestions | default({})).get(p.item_id) %}
+   decided here, beside that album. Nor can one that looks like several, or
+   shares its Bandcamp address with an album from another Bandcamp page
+   (#425): it is decided here, and says so. Its pick names what it showed
+   too, so a card that comes back changed comes back unticked.
+
+   One chosen for the next sync to download (in `approved_downloads`) stays,
+   saying so, with an Undo, until a sync takes it up. Its box is drawn ticked
+   and can't be changed, so a selection made before the Download forgets it,
+   and it comes back unticked if undone. #}
+{% set approved = p in (approved_downloads | default([])) %}
+{% set sugg = none if approved else (pending_suggestions | default({})).get(p.item_id) %}
+{% set alike = none if approved else (pending_lookalikes | default({})).get(p.item_id) %}
 {% set results = [sugg] if sugg else [] %}
 {% set item_id = p.item_id %}
 {% set q = '' %}
+{% if alike %}
+{% set why %}{% if alike.albums %}Looks like {{ alike.albums }} albums you have{% else %}Looks like an album you have on another Bandcamp page{% endif %}{% endset %}
+{% endif %}
 <div id="pending-{{ p.item_id }}" class="pending-card rounded-lg border border-line bg-surface px-4 py-3">
     <div class="flex items-center justify-between gap-3">
         <div class="flex items-start gap-2.5 min-w-0">
             <input type="checkbox" class="update-pick mt-1" name="purchase" value="{{ p.item_id }}:{{ p.token }}"
                    data-pick="pending:{{ p.item_id }}:{{ p.token }}"
-                   {% if sugg %}disabled title="Looks like an album you have: decide it here"
+                   {% if approved %}checked disabled title="Will download on the next sync"
+                   aria-label="{{ p.band }} — {{ p.title }} will download on the next sync"
+                   {% elif sugg %}disabled title="Looks like an album you have: decide it here"
                    aria-label="{{ p.band }} — {{ p.title }} looks like an album you have: decide it here"
+                   {% elif alike %}disabled title="{{ why }}: decide it here"
+                   aria-label="{{ p.band }} — {{ p.title }}: {{ why|lower }}, decide it here"
                    {% else %}aria-label="Select {{ p.band }} — {{ p.title }}"{% endif %}>
             <div class="min-w-0">
                 <div class="font-semibold text-ink truncate">{{ p.band }} — {{ p.title }}</div>
@@ -28,23 +44,36 @@
                     <a href="{{ p.url }}" target="_blank" rel="noopener" class="text-mb-purple hover:underline">{{ p.url }}</a>
                     · {{ p.fmt|upper }}
                 </div>
+                {% if approved %}<div class="text-xs text-ink">Will download on the next sync</div>{% endif %}
             </div>
         </div>
         <div class="flex items-center gap-1.5 shrink-0">
             {# Each sends back the page every section is on, so the section comes
                back on its own. #}
+            {% if approved %}
+            <button hx-post="/pending/{{ p.item_id }}/undo" hx-target="#pending-section" hx-swap="morph:outerHTML"
+                    hx-include="[data-inbox-paging]"
+                    class="px-2.5 py-1 text-xs font-bold rounded border border-line text-muted hover:text-ink transition">Undo</button>
+            {% else %}
             <button hx-post="/pending/{{ p.item_id }}/download" hx-target="#pending-section" hx-swap="morph:outerHTML"
                     hx-include="[data-inbox-paging]"
                     class="px-2.5 py-1 text-xs font-bold rounded bg-accent text-white hover:bg-accent-dark transition">Download</button>
             <button hx-post="/pending/{{ p.item_id }}/skip" hx-target="#pending-section" hx-swap="morph:outerHTML"
                     hx-include="[data-inbox-paging]"
                     class="px-2.5 py-1 text-xs font-bold rounded border border-line text-muted hover:text-ink transition">Don't&nbsp;download</button>
+            {% endif %}
         </div>
     </div>
+    {% if not approved %}
     {# Unified "already in your library?" — a live search of the on-disk library,
-       seeded with the auto-match. Highlighted when we found a likely match. #}
+       seeded with the auto-match. Highlighted when we found a likely match, or
+       more than one, which it names rather than shows. #}
     <div class="mt-2 rounded border px-2 py-2 space-y-1.5 transition
-                {% if sugg %}border-accent/40 bg-accent-soft{% else %}border-line bg-white/40{% endif %}">
+                {% if sugg or alike %}border-accent/40 bg-accent-soft{% else %}border-line bg-white/40{% endif %}">
+        {% if alike %}
+        {% if alike.albums %}<p class="text-xs text-ink">Looks like {{ alike.albums }} albums you have: decide it here.</p>{% endif %}
+        {% if alike.same_address %}<p class="text-xs text-ink">Looks like {{ alike.same_address|join(', ') }}, at /{{ alike.slug }} on another Bandcamp page: decide it here.</p>{% endif %}
+        {% endif %}
         <div class="flex items-center gap-2">
             <span class="text-xs text-muted shrink-0">Already in your library?</span>
             <input type="search" name="q" id="search-{{ p.item_id }}"
@@ -58,4 +87,5 @@
             {% include 'partials/_pending_match_results.html' %}
         </div>
     </div>
+    {% endif %}
 </div>

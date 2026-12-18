@@ -392,6 +392,11 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
         # couldn't confidently match and so didn't download). Swapped into the
         # module-level in-memory store at the end of the sync.
         self._pending_this_run: list[PendingPurchase] = []
+        # Approved purchases this run took up (#1221), whose approval ends with
+        # it, and the ones whose download it attempted and didn't get, which
+        # stay approved for the next sync.
+        self._settled: set[int] = set()
+        self._not_downloaded: set[int] = set()
         # Adoption auto-link (link-only): unlinked artist-root albums indexed by
         # (bandcamp host, normalized title), + the ones consumed this run. Built
         # in sync_items; read in sync_item before a purchase is recorded pending.
@@ -495,9 +500,13 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
         # The download limit is enforced per item in sync_item (download up to
         # the cap, defer the rest to the next sync) rather than aborting here.
         await super().sync_items()
+        self._publish_pending()
+
+    def _publish_pending(self) -> None:
         # Swap this run's potential downloads into the in-memory store atomically.
         # Full syncs can also leave purchases pending when a destination is blocked.
-        pending_downloads.replace_all(self._pending_this_run)
+        # The approvals this run took up end in the same swap.
+        pending_downloads.replace_all(self._pending_this_run, settled=self._settled)
 
     async def run_async(self, jobs: background.Jobs) -> None:
         """Bound bandcampsync's blocking hooks without its private event loop.
@@ -561,7 +570,7 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
                     raise asyncio.CancelledError
             finally:
                 self._prepared_urls = None
-        pending_downloads.replace_all(self._pending_this_run)
+        self._publish_pending()
 
         def finish() -> None:
             if self.show_id_file_warning and not self.sync_ignore_file:
@@ -968,14 +977,33 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
         # Upstream's concurrent mode uses run_in_executor, which does not copy
         # contextvars. Bind the app's owner explicitly on that worker too.
         with album_writes.using(self._write_owner):
+            item_id = _item_id(item)
+            # Read once, for the whole of this purchase: a Download pressed
+            # once it is under way is for the next sync (#1221).
+            approved = pending_downloads.is_approved(item_id)
             try:
-                return self._sync_purchase(item, encoding)
+                synced = self._sync_purchase(item, encoding, approved=approved)
             except (album_writes.Busy, _CrossListingChangedError) as error:
-                self._unfinished.add(_item_id(item))
-                log.info("Deferring purchase %s: %s", _item_id(item), error)
+                self._unfinished.add(item_id)
+                log.info("Deferring purchase %s: %s", item_id, error)
                 return False
+            if approved and self._took_up(item_id, synced=synced):
+                self._settled.add(item_id)
+            return synced
 
-    def _sync_purchase(self, item: Any, encoding: str | None) -> bool:
+    def _took_up(self, item_id: int, *, synced: bool) -> bool:
+        """Whether this run is done with an approved purchase, so its approval
+        ends (#1221): it downloaded it, or found there was nothing to download —
+        already on disk, ignored, or its folder taken by other files, which
+        lists it again to be decided. One it deferred (a pre-order, a busy
+        folder, a stop) or failed to download is still to be fetched."""
+        if synced:
+            return True
+        blocked = any(p.item_id == item_id for p in self._pending_this_run)
+        deferred = item_id in self._unfinished and not blocked
+        return not deferred and item_id not in self._not_downloaded
+
+    def _sync_purchase(self, item: Any, encoding: str | None, *, approved: bool) -> bool:
         if background.stopping():
             # Leave the collection checkpoint behind every unaccepted purchase,
             # just as for a download deferred by the cap. The next sync retries.
@@ -1014,7 +1042,7 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
             if existing_dir is not None:
                 return self._sync_existing(existing_dir, item, by_slug=by_slug)
 
-        return self._sync_new(item, encoding, url, this_release, lookalikes)
+        return self._sync_new(item, encoding, url, this_release, lookalikes, approved=approved)
 
     def _sync_existing(self, existing_dir: Path, item: Any, *, by_slug: bool) -> bool:
         # A full sync revisits already-linked purchases. Reserving a folder
@@ -1066,6 +1094,8 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
         url: str | None,
         this_release: list[library_index.SlugCopy],
         lookalikes: list[library_index.SlugCopy],
+        *,
+        approved: bool,
     ) -> bool:
         # Dedup backstop (BOTH modes): this item wasn't matched by the narrow
         # short-circuit (exact-URL, or a unique unlinked copy), but the release may
@@ -1085,7 +1115,6 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
             return False
 
         item_id_int = int(getattr(item, "item_id", 0) or 0)
-        approved = pending_downloads.is_approved(item_id_int)
 
         # Adopt mode: this purchase is genuinely unmatched (none of item_id / exact
         # URL / slug found it on disk). Don't auto-download — that's the duplicate
@@ -1240,6 +1269,7 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
         # the ignore file lists another purchase under its name (#983).
         local_path = self.local_media.get_path_for_purchase(item)
         if not result:
+            self._not_downloaded.add(_item_id(item))
             self._note_preorder_deferral(item, local_path)
         if result:
             self.new_items += 1

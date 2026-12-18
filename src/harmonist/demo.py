@@ -1019,6 +1019,8 @@ async def run_demo_sync_async(
     ]
 
     pending: list[PendingPurchase] = []
+    # The approvals this sync takes up, as the real one does (#1221).
+    settled: set[int] = set()
     for purchase in background.items(unmatched):
         iid = _purchase_item_id(purchase)
         folder = music_dir / _safe(purchase["artist"]) / _safe(purchase["album"])
@@ -1040,10 +1042,13 @@ async def run_demo_sync_async(
                     fmt=download_format,
                 )
             )
+            if approved:
+                settled.add(iid)  # its folder is taken: listed again, to be decided
         elif await download(purchase):
+            settled.add(iid)
             result.new_items_downloaded = True
             result.new_items += 1
-    pending_downloads.replace_all(pending)
+    pending_downloads.replace_all(pending, settled=settled)
 
     for spec in background.items(_archived_redownloads(on_disk)):
         if await download(spec):

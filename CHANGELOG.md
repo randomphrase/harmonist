@@ -20,7 +20,9 @@ versions follow [semantic versioning](https://semver.org).
   an NFO** on an artist's page takes them out of the list (#1186).
 - **Download or don't download several potential downloads at once** from the
   Inbox: tick them and choose from the section's heading. One that looks like
-  an album you have is still decided on its own card (#1221).
+  an album you have, or like more than one, is still decided on its own card.
+  One chosen for download stays listed, with an **Undo**, until the next sync
+  downloads it (#1221).
 
 ### Changed
 

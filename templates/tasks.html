@@ -320,8 +320,10 @@
 {# The tag, artwork and artist update groups' shared behaviour: Show all, the
    selection, and a card folding away once applied. The artists without an NFO
    share it, counting artists rather than updates, and the potential
-   downloads, counting purchases, which are drawn while a reconcile runs. #}
-{% if ((updates|default([]) or artwork_cards|default([]) or artist_update_cards|default([]) or nfo_cards|default([])) and not reconciling) or pending %}
+   downloads, counting purchases, which are drawn while a reconcile runs:
+   while any is listed, as one chosen for download can be undone into one to
+   tick. #}
+{% if ((updates|default([]) or artwork_cards|default([]) or artist_update_cards|default([]) or nfo_cards|default([])) and not reconciling) or pending or approved_downloads|default([]) %}
 <script>
 (function () {
     // Show all / Show fewer on each update card (#801). Once per page load: the

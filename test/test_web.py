@@ -9125,14 +9125,15 @@ def test_potential_downloads_show_a_page_at_a_time(client):
 @pytest.mark.parametrize("action", ["skip", "download"])
 def test_a_potential_download_decision_keeps_the_section_on_its_page(client, action):
     """Deciding on a purchase redraws the section on the page it was on, as
-    the decision sends it back: the second page stays the second page, one
-    purchase shorter, rather than jumping back to the first."""
+    the decision sends it back: the second page stays the second page, rather
+    than jumping back to the first. Not downloading takes the purchase away; one
+    to download moves after those still to decide, until the sync (#1221)."""
     from harmonist import pending_downloads as pd
 
     pd.replace_all([_pp(i, title=f"P{i:02d}") for i in range(22)])
     r = client.post(f"/pending/0/{action}", data={"first.pending": "21"})
     assert r.status_code == 200
-    assert _pending_titles(r.text) == ["P21"]
+    assert _pending_titles(r.text) == (["P21"] if action == "skip" else ["P21", "P00"])
 
 
 def test_a_potential_download_link_keeps_the_section_on_its_page(client, cfg):
@@ -9304,9 +9305,10 @@ def test_a_bulk_decision_refuses_what_changed_since_it_was_shown(client, cfg, ac
     assert status["level"] == Level.WARNING
     assert "3" in status["details"]
     redrawn = _picks(r.text)
-    assert sorted(redrawn) == [2, 3]
+    # The one downloaded stays listed, chosen for the next sync, until it syncs.
+    assert sorted(redrawn) == ([2, 3, 4] if action == "download" else [2, 3])
     assert redrawn[2] == f"2:{pd.get(2).token}" and redrawn[2] != picks[2]
-    assert redrawn[3] is None
+    assert redrawn[3] is None and redrawn.get(4) is None
 
 
 def test_only_a_purchase_nothing_in_the_library_resembles_can_be_ticked(client, cfg):
@@ -9349,6 +9351,132 @@ def test_a_bulk_decision_with_nothing_ticked_decides_nothing(client, cfg):
     assert [p.item_id for p in pd.all_pending()] == [1]
     assert not cfg.ignores_file.exists()
     assert json.loads(r.headers["HX-Trigger"])["harmonist-status"]["level"] == Level.WARNING
+
+
+def _card(body: str, item_id: int):
+    """A potential download's card, as drawn."""
+    from bs4 import BeautifulSoup
+
+    return BeautifulSoup(body, "html.parser").find(id=f"pending-{item_id}")
+
+
+def test_a_purchase_chosen_for_download_stays_listed_until_the_sync(client):
+    """Download keeps the purchase in Potential downloads, saying it downloads
+    on the next sync, with an Undo, and it can't be ticked (#1221)."""
+    from harmonist import pending_downloads as pd
+
+    pd.replace_all([_pp(1, title="Chosen"), _pp(2, title="Other")])
+    r = client.post("/pending/1/download")
+    for body in (r.text, client.get("/tasks").text):
+        card = _card(body, 1)
+        assert "Will download on the next sync" in card.get_text(" ", strip=True)
+        undo = card.find("button", string=re.compile(r"\s*Undo\s*"))
+        assert undo["hx-post"] == "/pending/1/undo"
+        assert undo["hx-include"] == "[data-inbox-paging]"
+        assert not card.find_all("button", string=re.compile(r"\s*Download\s*"))
+        assert _picks(body)[1] is None
+
+
+def test_undo_puts_a_purchase_back_to_be_decided_once(client):
+    from harmonist import pending_downloads as pd
+
+    pd.replace_all([_pp(1, band="Band", title="Chosen")])
+    assert client.post("/pending/1/download").status_code == 200
+    marker = _last_event()
+    r = client.post("/pending/1/undo")
+    assert r.status_code == 200
+    assert not pd.is_approved(1)
+    assert [p.item_id for p in pd.all_pending()] == [1]
+    assert _picks(r.text)[1] is not None
+    said = _since(marker)
+    assert [(e.source, e.level) for e in said] == [(Source.ACTIVITY, Level.INFO)]
+    assert "Band — Chosen" in said[0].message
+    assert len({e.action_id for e in said}) == 1
+
+    marker = _last_event()
+    assert client.post("/pending/1/undo").status_code == 200
+    assert _since(marker) == []
+    assert not pd.is_approved(1)
+    assert [p.item_id for p in pd.all_pending()] == [1]
+
+
+def test_undo_after_the_sync_has_taken_the_purchase_changes_nothing(client):
+    from harmonist import pending_downloads as pd
+
+    pd.replace_all([_pp(1)])
+    assert client.post("/pending/1/download").status_code == 200
+    pd.replace_all([], settled={1})  # the sync downloaded it
+    marker = _last_event()
+    r = client.post("/pending/1/undo")
+    assert r.status_code == 200
+    assert _since(marker) == []
+    assert not pd.is_approved(1)
+    assert pd.all_pending() == []
+    assert _card(r.text, 1) is None
+
+
+def test_undo_keeps_the_section_on_its_page(client):
+    from harmonist import pending_downloads as pd
+
+    pd.replace_all([_pp(i, title=f"P{i:02d}") for i in range(22)])
+    assert client.post("/pending/0/download").status_code == 200
+    r = client.post("/pending/0/undo", data={"first.pending": "21"})
+    assert r.status_code == 200
+    assert _pending_titles(r.text) == ["P20", "P21"]
+
+
+@pytest.mark.parametrize("why", ["albums", "address"])
+def test_a_purchase_that_resembles_more_than_one_album_is_decided_on_its_card(client, cfg, why):
+    """A purchase the library search finds two albums for, or that shares its
+    Bandcamp address with an album from another Bandcamp page (#425), has no
+    one album to show beside it. It can't be ticked, its card says why, and a
+    selection naming it anyway leaves it be (#1221)."""
+    from harmonist import pending_downloads as pd
+
+    if why == "albums":
+        _make_album(cfg, "Found")
+        _make_album(cfg, "Found Again")
+        shown = _pp(1, band="", title="Found")
+    else:
+        other = _make_album(cfg, "Elsewhere")
+        sc.write(other, Sidecar(store_url="https://label.bandcamp.com/album/found"))
+        shown = _pp(1, title="Found", url="https://band.bandcamp.com/album/found")
+    pd.replace_all([shown, _pp(2, title="Unknown")])
+    body = client.get("/tasks").text
+    picks = _picks(body)
+    assert picks[1] is None and picks[2] is not None
+    said = _card(body, 1).get_text(" ", strip=True)
+    if why == "albums":
+        assert "Looks like 2 albums you have: decide it here." in said
+    else:
+        assert (
+            "Looks like ? — Elsewhere, at /album/found on another Bandcamp page: "
+            "decide it here." in said
+        )
+    r = client.post("/pending/download", data={"purchase": [f"1:{shown.token}", picks[2]]})
+    assert r.status_code == 200
+    assert not pd.is_approved(1) and pd.is_approved(2)
+    assert [p.item_id for p in pd.all_pending()] == [1]
+
+
+def test_an_address_shared_on_the_same_bandcamp_page_is_the_same_release(client, cfg):
+    """On one Bandcamp page an /album/ name is the release (#425): a sync
+    downloading the purchase finds it on disk and skips it. So an album there,
+    linked to another purchase, doesn't make the card say it's elsewhere, and
+    it can be ticked (#1221)."""
+    from harmonist import pending_downloads as pd
+
+    other = _make_album(cfg, "Elsewhere")
+    sc.write(
+        other,
+        Sidecar(
+            store_url="https://band.bandcamp.com/album/found", bandcamp=BandcampInfo(item_id=9)
+        ),
+    )
+    pd.replace_all([_pp(1, title="Found", url="https://band.bandcamp.com/album/found")])
+    body = client.get("/tasks").text
+    assert _picks(body)[1] is not None
+    assert "Looks like" not in _card(body, 1).get_text(" ", strip=True)
 
 
 def test_pending_card_has_inline_library_search(client):

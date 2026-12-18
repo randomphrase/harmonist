@@ -4,10 +4,15 @@
    does, so the section comes back on the page it was on. #}
 {% from 'partials/_inbox_fold.html' import inbox_fold %}
 <section id="pending-section" class="space-y-3 mb-6">
-    {% if pending %}
+    {# The ones chosen for the next sync to download stay, after the ones still
+       to decide, until a sync takes them up, so a Download can be undone
+       (#1221). #}
+    {% set approved = approved_downloads | default([]) %}
+    {% set cards = (pending | default([])) + approved %}
+    {% if cards %}
     {# On a subset library this list can be large ("every Bandcamp album you own
        that isn't on disk"). #}
-    {% set page = inbox_pages.of('pending', pending|length) %}
+    {% set page = inbox_pages.of('pending', cards|length) %}
     {# Ticked cards are downloaded, or not, together (#1221), as the update
        groups apply theirs. Not a form: Enter in a card's library search would
        submit it, by whichever button came first. Each button sends the ticked,
@@ -23,10 +28,10 @@
         </button>
         {% endfor %}
         {% endset %}
-        {% call inbox_fold('group-PENDING', 'inbox-pending-head', 'Potential downloads', pending|length, tone='teal',
+        {% call inbox_fold('group-PENDING', 'inbox-pending-head', 'Potential downloads', cards|length, tone='teal',
                            line=line, page=page, label='potential downloads', buttons=buttons) %}
         <div class="mt-3 grid grid-cols-1 gap-3">
-            {% for p in pending[page.start:page.stop] %}{% include 'partials/_pending_card.html' %}{% endfor %}
+            {% for p in cards[page.start:page.stop] %}{% include 'partials/_pending_card.html' %}{% endfor %}
         </div>
         {% endcall %}
     </div>
