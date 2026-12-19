@@ -27,7 +27,9 @@
 {% set why %}{% if alike.albums %}Looks like {{ alike.albums }} albums you have{% else %}Looks like an album you have on another Bandcamp page{% endif %}{% endset %}
 {% endif %}
 <div id="pending-{{ p.item_id }}" class="pending-card rounded-lg border border-line bg-surface px-4 py-3">
-    <div class="flex items-center justify-between gap-3">
+    {# On a phone the buttons go under the title: beside it, they left it a few
+       characters (#1230). #}
+    <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
         <div class="flex items-start gap-2.5 min-w-0">
             <input type="checkbox" class="update-pick mt-1" name="purchase" value="{{ p.item_id }}:{{ p.token }}"
                    data-pick="pending:{{ p.item_id }}:{{ p.token }}"
@@ -49,7 +51,7 @@
                 {% if approved %}<div class="text-xs text-ink">Will download on the next sync</div>{% endif %}
             </div>
         </div>
-        <div class="flex items-center gap-1.5 shrink-0">
+        <div class="flex items-center justify-end gap-1.5 shrink-0">
             {# Each sends back the page every section is on, so the section comes
                back on its own. #}
             {% if approved %}

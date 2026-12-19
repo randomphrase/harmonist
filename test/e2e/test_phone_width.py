@@ -12,6 +12,7 @@ is not what this measures, and a whole-page assertion would be measuring it.
 from __future__ import annotations
 
 import os
+from typing import Any
 
 import pytest
 
@@ -84,3 +85,48 @@ def test_from_sm_up_each_row_stays_on_one_line(browser_factory, demo_server: str
     assert abs(edit - label) < 2, "Show identifiers dropped below the heading"
 
     page.context.close()
+
+
+# Each potential download's title, and the top of its Download button.
+_PENDING_TITLES = """cards => cards.map(card => {
+    const title = card.querySelector('.font-semibold');
+    const button = [...card.querySelectorAll('button')]
+        .find(b => b.textContent.trim() === 'Download');
+    const t = title.getBoundingClientRect(), b = button.getBoundingClientRect();
+    return {text: title.textContent, scroll: title.scrollWidth, client: title.clientWidth,
+            titleMid: t.top + t.height / 2, buttonMid: b.top + b.height / 2};
+})"""
+
+
+def _pending_cards(browser, demo_server: str, width: int) -> list[dict[str, Any]]:
+    page = browser.new_page(viewport={"width": width, "height": 900})
+    page.goto(f"{demo_server}/")
+    cards = page.locator("#potential-download-group .pending-card")
+    if not cards.count():
+        page.get_by_role("button", name="Sync Bandcamp").click()
+    playwright_sync.expect(cards).to_have_count(3, timeout=20_000)
+    found: list[dict[str, Any]] = cards.evaluate_all(_PENDING_TITLES)
+    page.context.close()
+    return found
+
+
+def test_potential_download_titles_are_whole_on_a_phone(browser_factory, demo_server: str) -> None:
+    """At 375px the Download and Don't download buttons shared the title's row
+    and left it a few characters: "Autoba…" (#1230). On a phone they go under
+    the title, which keeps the card's width."""
+    browser = browser_factory("chromium")
+    for card in _pending_cards(browser, demo_server, 375):
+        assert card["scroll"] <= card["client"], f"{card['text']!r} is cut short"
+
+
+def test_from_sm_up_potential_download_buttons_stay_beside_the_title(
+    browser_factory, demo_server: str
+) -> None:
+    """From `sm` up there is room for both, and the buttons stay on the title's
+    row, as before #1230."""
+    browser = browser_factory("chromium")
+    for width in (640, 1280):
+        for card in _pending_cards(browser, demo_server, width):
+            assert abs(card["buttonMid"] - card["titleMid"]) < 12, (
+                f"at {width}px the buttons left {card['text']!r}'s row"
+            )
