@@ -119,17 +119,21 @@
         {%- elif state == AlbumState.NEEDS_MBID %}<span>Needs {{ mbid }}</span>
         {%- elif state == AlbumState.NEEDS_SYNC %}Needs Linking
         {%- elif state == AlbumState.TAGGING %}Tagging{% endif %}{% endset %}
-    {% set line %}{% if state == AlbumState.INCONSISTENT %}Files in one folder disagree on album title or {{ mbid }}. Harmonist won't guess: sort them into separate folders with <a href="https://picard.musicbrainz.org/" target="_blank" rel="noopener" class="text-mb-purple hover:underline">Picard</a>, then refresh.
+    {# Needs Linking's cards stay while a sync links them, and wait for it
+       (#1260): their one action links a purchase, which a running sync owns,
+       and the server refuses it meanwhile. Every other section stays usable:
+       its writes take the album's folders, as they do on the album page. #}
+    {% set held = state == AlbumState.NEEDS_SYNC and sync is defined and sync and sync.state == 'running' %}
+    {% set line %}{% if held %}A sync is linking these to your purchases.
+        {%- elif state == AlbumState.INCONSISTENT %}Files in one folder disagree on album title or {{ mbid }}. Harmonist won't guess: sort them into separate folders with <a href="https://picard.musicbrainz.org/" target="_blank" rel="noopener" class="text-mb-purple hover:underline">Picard</a>, then refresh.
         {%- elif state == AlbumState.NEW %}Harmonist doesn't know which release these are: search MusicBrainz by name, or paste an {{ mbid }}.
         {%- elif state == AlbumState.NEEDS_MBID %}No confirmed release yet. Review a suggestion where there is one; otherwise search by name, barcode or store URL, paste an {{ mbid }}, or seed the release via Harmony.
         {%- elif state == AlbumState.NEEDS_SYNC %}Sync Bandcamp to link these to your purchases. While any remain, a sync links and <span class="font-bold">downloads nothing new</span>.
         {%- elif state == AlbumState.TAGGING %}Files being written…{% endif %}{% endset %}
-    {# Needs Linking's cards stay while a sync links them: the Inbox is locked
-       meanwhile, and its banner says so. #}
     <section>
         {% call inbox_fold('group-' ~ state.name, 'inbox-' ~ slug ~ '-head', title, group|length, tone=tone,
                            line=line, page=page, label=label) %}
-        <div class="mt-3 grid grid-cols-1 gap-3">
+        <div class="mt-3 grid grid-cols-1 gap-3{% if held %} opacity-40{% endif %}"{% if held %} inert{% endif %}>
             {% for album in group[page.start:page.stop] %}
                 {% if state == AlbumState.INCONSISTENT %}{% include 'partials/task_card_inconsistent.html' %}{% endif %}
                 {% if state == AlbumState.NEW %}{% include 'partials/task_card_new.html' %}{% endif %}

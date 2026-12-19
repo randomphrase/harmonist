@@ -32,6 +32,10 @@ class SyncStatus:
     last_error: str | None = None
     new_items: int = 0
     current_item: str = ""  # what's downloading right now, while running
+    # How far through the run's purchases it is (#1260): the one being synced,
+    # of how many. 0 of 0 before the run has its list, and once it is through.
+    done: int = 0
+    total: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -41,6 +45,8 @@ class SyncStatus:
             "last_error": self.last_error,
             "new_items": self.new_items,
             "current_item": self.current_item,
+            "done": self.done,
+            "total": self.total,
         }
 
 
@@ -107,6 +113,12 @@ class SyncRunner:
         with self._lock:
             self._status.current_item = label
 
+    def set_position(self, done: int, total: int) -> None:
+        """Callback for the inner sync impl to report how far along it is."""
+        with self._lock:
+            self._status.done = done
+            self._status.total = total
+
     def start(self) -> SyncStatus:
         """Admit an owned sync job. Raises if already running."""
         with self._lock:
@@ -164,6 +176,7 @@ class SyncRunner:
                 self._status.last_error = error
                 self._status.new_items = new_items
                 self._status.current_item = ""
+                self._status.done = self._status.total = 0
         if error:
             await activity.log_async(
                 self.jobs.store.events, partial(activity.error, f"Bandcamp sync failed — {error}")

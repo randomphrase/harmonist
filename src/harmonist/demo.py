@@ -939,6 +939,7 @@ async def run_demo_sync_async(
     ignores_file: Path | None = None,
     progress_callback: Callable[[str], None] | None = None,
     post_download_callback: Callable[[Path], Awaitable[None]] | None = None,
+    position_callback: Callable[[int, int], None] | None = None,
 ) -> Any:
     """Mirror the real syncer's adoption behaviour:
       1. Link every already-on-disk album whose Bandcamp store_url matches a
@@ -1021,7 +1022,11 @@ async def run_demo_sync_async(
     pending: list[PendingPurchase] = []
     # The approvals this sync takes up, as the real one does (#1221).
     settled: set[int] = set()
-    for purchase in background.items(unmatched):
+    for position, purchase in enumerate(background.items(unmatched), 1):
+        # How far along it is, as the real sync reports it (#1260).
+        if position_callback:
+            with contextlib.suppress(Exception):
+                position_callback(position, len(unmatched))
         iid = _purchase_item_id(purchase)
         folder = music_dir / _safe(purchase["artist"]) / _safe(purchase["album"])
 
@@ -1048,6 +1053,9 @@ async def run_demo_sync_async(
             settled.add(iid)
             result.new_items_downloaded = True
             result.new_items += 1
+    if position_callback:
+        with contextlib.suppress(Exception):
+            position_callback(0, 0)
     # On a worker, as the real sync does: ending an approval writes (#1243).
     await jobs.io.run(partial(pending_downloads.replace_all, pending, settled=settled))
 

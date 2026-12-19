@@ -371,6 +371,7 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
         ign_patterns: str = "",
         notify_url: str | None = None,
         progress_callback: Callable[[str], None] | None = None,
+        position_callback: Callable[[int, int], None] | None = None,
         post_download_callback: Callable[[Path], None] | None = None,
         link_only: bool = False,
         auto_run: bool = True,
@@ -381,6 +382,10 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
         # of an album already on disk; downloads resume next sync (Needs Linking 0).
         self._link_only = link_only
         self._progress_callback = progress_callback
+        # How far along the run is (#1260): the place of the purchase being
+        # synced among this run's, then (0, 0) once they are all through.
+        self._position_callback = position_callback
+        self._position: tuple[int, int] | None = None
         # Called with the album dir after each successful download + sidecar
         # write. Used to auto-resolve the store URL against MusicBrainz so an
         # in-MB release skips NEEDS_MBID. Must never abort the sync.
@@ -566,6 +571,8 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
                         prepared[mbid] = error
                 self._prepared = _PreparedPurchase(matches, prepared)
 
+            self._position = (position + 1, len(items))
+
             async def process(item: Any = item) -> None:
                 await jobs.io.run(partial(self.sync_item, item))
 
@@ -586,6 +593,10 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
                     raise asyncio.CancelledError
             finally:
                 self._prepared = None
+        self._position = None
+        if self._position_callback:
+            with contextlib.suppress(Exception):
+                self._position_callback(0, 0)
         # On a worker: ending an approval writes to activity.db (#1243).
         await jobs.io.run(self._publish_pending)
 
@@ -1045,9 +1056,12 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
             # just as for a download deferred by the cap. The next sync retries.
             self._unfinished.add(_item_id(item))
             return False
+        # Never let a progress callback failure abort the sync.
+        if self._position_callback and self._position:
+            with contextlib.suppress(Exception):
+                self._position_callback(*self._position)
         if self._progress_callback:
             label = f"{getattr(item, 'band_name', '?')} / {getattr(item, 'item_title', '?')}"
-            # Never let a progress callback failure abort the sync.
             with contextlib.suppress(Exception):
                 self._progress_callback(label)
 

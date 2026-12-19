@@ -317,6 +317,15 @@ def redownload_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]
 
 
 @pytest.fixture(scope="module")
+def sync_progress_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
+    """A demo server whose sync a test can hold partway, to see the Inbox and
+    the status bar while it runs (#1260)."""
+    yield from _run_demo_server(
+        tmp_path_factory.mktemp("e2e-sync-progress"), app_module="test.e2e.sync_progress_app:app"
+    )
+
+
+@pytest.fixture(scope="module")
 def pregap_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
     yield from _run_demo_server(
         tmp_path_factory.mktemp("e2e-pregap"), app_module="test.e2e.pregap_app:app"

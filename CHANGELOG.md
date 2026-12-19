@@ -6,6 +6,20 @@ versions follow [semantic versioning](https://semver.org).
 
 ## [Unreleased]
 
+### Changed
+
+- **The Inbox stays usable during a sync, scan or reconcile.** Only
+  **Potential downloads** and **Needs Linking**, which a sync works through,
+  wait for it to finish (#1260).
+- **The status bar says how far along a sync is**, as the purchase it is on
+  out of how many, and keeps saying so while it tags what it downloaded
+  (#1260).
+
+### Fixed
+
+- A card being written said what its Inbox section was for, such as "albums
+  that need an MBID", instead of **Tagging…** (#1260).
+
 ## [1.37.0] - 2026-12-19
 
 ### Added

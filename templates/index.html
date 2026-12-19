@@ -41,27 +41,20 @@
     {% include 'partials/_main_navigation.html' %}
 
     <div id="panel-inbox">
-        {# Busy lock: while a background op runs, the inbox snapshot is frozen
-           (sync) or being rebuilt (reconcile/scan). This banner + the dim/lock on
-           #task-list (toggled in the /status handler) stop a stale card from being
-           acted on, and name the op. #}
-        <div id="inbox-busy"
-             class="hidden mb-3 flex items-center gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800">
-            <svg class="animate-spin h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
-                <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.4 0 0 5.4 0 12h4z"></path>
-            </svg>
-            <span id="inbox-busy-label">Working…</span>
-            <span class="font-normal text-amber-700">— the inbox is locked until this finishes.</span>
-        </div>
+        {# The Inbox stays usable while background work runs (#1260). Every card's
+           write takes its album's folders, and is refused while another write
+           holds them; a card being written says so on the card. What a running
+           sync owns, the purchases, waits at its own sections (tasks.html,
+           _pending.html), which the status bar redraws as the sync starts and
+           ends. #}
         {# Poll on a timer ONLY while reconcile/scan are running — those re-render
            with genuinely changing content (climbing counts / scan progress). A
            SYNC's snapshot is frozen between rescans, so timer-polling /tasks
            during sync just re-swaps identical HTML → the flicker. During sync the
            inbox refreshes on `tasks-changed` instead (fired when a rescan bumps
            the scan seq — i.e. albums actually linked/downloaded), and the status
-           bar carries live progress. When nothing is running, `inbox-changed`
-           follows the badge: tag updates reach the Inbox without a scan (#273). #}
+           bar carries live progress. `inbox-changed` follows the badge: tag
+           updates reach the Inbox without a scan (#273). #}
         {# Share assignment and acceptance requests' lock: morphing a preserved editor
            mid-request can detach its trigger and strand HTMX's response and
            busy styling. Queue the latest refresh until the action finishes.

@@ -17,8 +17,13 @@
        groups apply theirs. Not a form: Enter in a card's library search would
        submit it, by whichever button came first. Each button sends the ticked,
        enabled boxes, which are the cards nothing in the library resembles. #}
+    {# A running sync owns these (#1260): it rewrites the ignores file a Don't
+       download goes into, and takes up approvals as it reaches them. The server
+       refuses a decision meanwhile; the cards wait, and say why. #}
+    {% set syncing = sync is defined and sync and sync.state == 'running' %}
     <div id="potential-download-group" class="update-group" data-count-noun="purchase">
-        {% set line %}Purchases you own but haven't downloaded: link each to the album you already have, download it, or don't. Ones that look like nothing you have can be ticked and decided together.{% endset %}
+        {% set line %}{% if syncing %}A sync is working through your purchases. These can be decided once it finishes.
+            {%- else %}Purchases you own but haven't downloaded: link each to the album you already have, download it, or don't. Ones that look like nothing you have can be ticked and decided together.{% endif %}{% endset %}
         {% set buttons %}
         {% for verb, post in [('Download', '/pending/download'), ("Don't download", '/pending/skip')] %}
         <button type="button" class="album-finding__act update-group__apply" disabled
@@ -30,7 +35,7 @@
         {% endset %}
         {% call inbox_fold('group-PENDING', 'inbox-pending-head', 'Potential downloads', cards|length, tone='teal',
                            line=line, page=page, label='potential downloads', buttons=buttons) %}
-        <div class="mt-3 grid grid-cols-1 gap-3">
+        <div class="mt-3 grid grid-cols-1 gap-3{% if syncing %} opacity-40{% endif %}"{% if syncing %} inert{% endif %}>
             {% for p in cards[page.start:page.stop] %}{% include 'partials/_pending_card.html' %}{% endfor %}
         </div>
         {% endcall %}

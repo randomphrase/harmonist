@@ -227,6 +227,8 @@ def _bare_syncer(max_downloads: int = 5) -> HarmonistSyncer:
     s._write_owner = album_writes.current()
     s._max_downloads_per_sync = max_downloads
     s._progress_callback = None
+    s._position_callback = None
+    s._position = None
     s._post_download_callback = None
     s._link_only = False
     s.new_items = 0
@@ -2202,6 +2204,49 @@ def test_sync_item_invokes_progress_callback(monkeypatch, tmp_path):
     )
     s.sync_item(item)
     assert seen == ["My Band / My Album"]
+
+
+def test_async_sync_reports_each_purchase_position(monkeypatch, tmp_path):
+    """#1260: the status bar says how far along the sync is, "3/120", not only
+    which purchase it is on. Each purchase reports its place among the ones
+    this run goes through, with its label; the place is cleared when the loop
+    ends, so the closing passes don't read as the last purchase."""
+    activity_store.init(tmp_path / "activity.db")
+    items = [
+        _StubItem(item_id=i, band_name="Band", item_title=f"Album {i}", url_hints={})
+        for i in (1, 2, 3)
+    ]
+    seen: list[tuple[str, object]] = []
+    s = _bare_syncer()
+    s._progress_callback = lambda label: seen.append(("label", label))
+    s._position_callback = lambda done, total: seen.append(("position", (done, total)))
+    s.local_media.media_dir = None
+    s.notify = lambda: None
+    monkeypatch.setattr(s, "_select_items_to_sync", lambda: items)
+    monkeypatch.setattr(s, "_log_sync_error_summary", lambda: None)
+    monkeypatch.setattr(s, "_save_collection_checkpoint", lambda: None)
+    monkeypatch.setattr(s, "_sync_new", lambda *args, **kwargs: False)
+
+    async def run():
+        jobs = background.Jobs()
+        jobs.attach_loop()
+        try:
+            with background.using(jobs), album_writes.using(jobs.writes):
+                await asyncio.wait_for(s.run_async(jobs), 5)
+        finally:
+            await jobs.close()
+
+    asyncio.run(run())
+
+    assert seen == [
+        ("position", (1, 3)),
+        ("label", "Band / Album 1"),
+        ("position", (2, 3)),
+        ("label", "Band / Album 2"),
+        ("position", (3, 3)),
+        ("label", "Band / Album 3"),
+        ("position", (0, 0)),
+    ]
 
 
 def test_sync_item_callback_failure_does_not_break_sync(monkeypatch, tmp_path):

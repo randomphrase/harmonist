@@ -23,6 +23,7 @@
 // Display priority (highest wins):
 //   file write  >  page out of date (#975)  >  sync running  >  reconcile running
 //     >  scan  >  background job (#757)  >  most recent action flash  >  idle
+// except that a file write during a sync follows the sync's line (#1260).
 // A background job's closing line, and the end of a sync, take the action
 // flash's slot when they land while the page is open. A report there clears
 // itself after REPORT_MS (it is in the Activity feed for anyone who missed it);
@@ -38,7 +39,7 @@
     if (window.harmonistStatusBar) return;
     window.harmonistStatusBar = true;
     const STATUS_EL_ID = 'harmonist-status';
-    let lastSyncState = 'idle';
+    let lastSyncState;            // undefined until the first poll
     let lastReconcileState = 'idle';
     let lastScanState = 'idle';
     // The last completed-scan counter and artwork revision seen, starting from
@@ -98,7 +99,12 @@
     function renderStatus() {
         const el = document.getElementById(STATUS_EL_ID);
         if (!el) return;
-        const html = writeDisplay || pageDisplay || syncDisplay || reconcileDisplay || scanDisplay || jobDisplay || latestActionMessage || '';
+        // A write while a sync runs, the sync's own tagging of what it fetched
+        // or a card's, follows the sync's line rather than hiding it (#1260):
+        // the sync is still the longer story, and the write is a step in it.
+        const write = writeDisplay && syncDisplay
+            ? `${syncDisplay}<span class="ml-4">${writeDisplay}</span>` : writeDisplay;
+        const html = write || pageDisplay || syncDisplay || reconcileDisplay || scanDisplay || jobDisplay || latestActionMessage || '';
         if (html === lastStatusHtml) return;
         lastStatusHtml = html;
         el.innerHTML = html;
@@ -189,31 +195,15 @@
         el.dataset.reconcile = reconcile.state;
         el.dataset.scan = scan.state;
 
-        // ----- Inbox busy lock -----
-        // While ANY background op runs, the inbox snapshot is frozen (sync) or
-        // being rebuilt (reconcile/scan). Dim + lock #task-list (pointer-events
-        // off) so a stale/frozen card can't be clicked, and show the op banner.
-        // Cleared as soon as the op ends (this poll runs every 1.5s).
-        const inboxBusy = sync.state === 'running'
-            || reconcile.state === 'running'
-            || scan.state === 'scanning';
-        const busyLabel = sync.state === 'running' ? 'Syncing…'
-            : reconcile.state === 'running' ? 'Reconciling…'
-            : 'Scanning…';
-        const taskList = document.getElementById('task-list');
-        if (taskList) {
-            taskList.classList.toggle('opacity-40', inboxBusy);
-            taskList.classList.toggle('pointer-events-none', inboxBusy);
-            taskList.classList.toggle('transition', true);
-        }
-        const busyBanner = document.getElementById('inbox-busy');
-        if (busyBanner) {
-            busyBanner.classList.toggle('hidden', !inboxBusy);
-            if (inboxBusy) {
-                const lbl = document.getElementById('inbox-busy-label');
-                if (lbl) lbl.textContent = busyLabel;
-            }
-        }
+        // The Inbox stays usable while background work runs (#1260): each
+        // card's write holds its own album. What a sync owns, the purchases,
+        // waits at its sections, which the server draws for the sync's state.
+        // So the Inbox is redrawn as a sync starts and as it ends. The first
+        // poll only notes where things stand: the page was drawn for it.
+        const syncEdge = lastSyncState !== undefined && sync.state !== lastSyncState;
+        // Reconcile and the scan keep the list polling (index.html), so a
+        // change to the badge needs no redraw of its own meanwhile.
+        const inboxPolling = reconcile.state === 'running' || scan.state === 'scanning';
 
         // Tab badges from the single source of truth (live_counts): reset from
         // each scan, kept live by transitions during sync/reconcile.
@@ -282,7 +272,12 @@
         if (lastSyncState === 'running' && sync.state === 'idle') refreshLibrary();
         lastSyncState = sync.state;
         if (sync.state === 'running') {
-            const details = sync.current_item ? esc(sync.current_item) : null;
+            // How far through its purchases it is, then which one (#1260), as a
+            // job reads: "3/120 · Band / Album".
+            const prog = sync.total
+                ? `${sync.done.toLocaleString()}/${sync.total.toLocaleString()}` : '';
+            const item = sync.current_item ? esc(sync.current_item) : '';
+            const details = [prog, item].filter(Boolean).join(' · ') || null;
             const pill = `<span class="px-3 py-0.5 bg-amber-500/15 text-amber-300 border border-amber-500/40 rounded-full font-bold text-xs">Syncing</span>`;
             syncDisplay = pill + (details ? `<span class="ml-2 text-slate-300">${details}</span>` : '');
         } else {
@@ -338,12 +333,14 @@
         // the Inbox with no scan behind it — the startup update check flags albums
         // one at a time — and the list would otherwise stay as the page loaded it
         // while the number climbed. Its own event, not `tasks-changed`, which also
-        // re-renders the Library grid. Skipped when the list is already reloading:
-        // after a new snapshot or a write's end, and while reconcile or a scan
-        // keeps it polling.
+        // re-renders the Library grid. So does a sync's start and end (above).
+        // Skipped when the list is already reloading: after a new snapshot or a
+        // write's end, and, for the badge, while reconcile or a scan keeps it
+        // polling.
         const inboxCount = data.counts ? data.counts.inbox : undefined;
-        if (lastInboxCount !== undefined && inboxCount !== lastInboxCount
-                && !snapshotChanged && !writeEnded && !inboxBusy) {
+        const countChanged = lastInboxCount !== undefined && inboxCount !== lastInboxCount
+            && !inboxPolling;
+        if ((syncEdge || countChanged) && !snapshotChanged && !writeEnded) {
             document.body.dispatchEvent(new Event('inbox-changed'));
         }
         lastInboxCount = inboxCount;

@@ -195,18 +195,6 @@ def test_index_renders(client):
     assert "Inbox" in r.text
 
 
-def test_index_has_inbox_busy_lock(client):
-    """The inbox carries a busy banner (hidden until the /status poll toggles it)
-    so a background op dims + locks the inbox."""
-    r = client.get("/").text
-    assert 'id="inbox-busy"' in r
-    assert 'id="inbox-busy-label"' in r
-    # Toggled by the status handler on any running op.
-    for label in ("Syncing…", "Reconciling…", "Scanning…"):
-        assert label in r
-    assert "pointer-events-none" in r  # the lock the JS applies to #task-list
-
-
 def test_tasks_empty_inbox(client):
     r = client.get("/tasks")
     assert r.status_code == 200
@@ -996,8 +984,12 @@ def test_needs_sync_bulk_button_absent_while_reconciling(client, cfg):
 
 def test_needs_linking_keeps_its_cards_while_syncing(client, cfg):
     # While a sync is in flight the Needs Linking section keeps its cards, as
-    # every section does (#1221): the whole Inbox is locked meanwhile, and its
-    # banner says so, so the albums being linked needn't be swapped for a note.
+    # every section does (#1221), and holds them (#1260): their one action
+    # links a purchase, which the sync owns. Every other section stays usable.
+    from harmonist import pending_downloads as pd
+
+    _make_album(cfg, "Fresh")  # a NEW album: its section isn't the sync's
+    pd.replace_all([_pp(42)])
     d = _make_album(cfg, "BulkSyncBusy")
     audio = MP4(d / "01 Track.m4a")
     audio[ATOM_MB_ALBUM_ID] = [b"rel-bulk-3"]
@@ -1011,14 +1003,26 @@ def test_needs_linking_keeps_its_cards_while_syncing(client, cfg):
             tagged_at=datetime.now(UTC),
         ),
     )
+    from bs4 import BeautifulSoup
+
+    def held() -> dict[str, bool]:
+        page = BeautifulSoup(client.get("/tasks").text, "html.parser")
+        return {
+            group: page.find(id=group).select_one(".grid").has_attr("inert")
+            for group in ("group-NEW", "group-NEEDS_SYNC", "group-PENDING")
+        }
+
+    # Nothing is held until a sync runs: the same markup can be drawn without.
+    assert held() == {"group-NEW": False, "group-NEEDS_SYNC": False, "group-PENDING": False}
+
     client.app.state.sync_runner._status.state = "running"
     r = client.get("/tasks")
     assert r.status_code == 200
-    from bs4 import BeautifulSoup
 
     section = BeautifulSoup(r.text, "html.parser").find(id="group-NEEDS_SYNC")
     assert [h.get_text(strip=True) for h in section.select("h3")] == ["BulkSyncBusy"]
     assert "sync-trigger" not in r.text  # no bulk-sync button
+    assert held() == {"group-NEW": False, "group-NEEDS_SYNC": True, "group-PENDING": True}
 
 
 def test_tasks_shows_live_reconcile_counts(client, cfg):
@@ -1827,6 +1831,24 @@ def _needs_mbid_with_store_url(cfg, name: str, store_url: str):
         Sidecar(store_url=store_url),
     )
     return d
+
+
+def test_inbox_card_overlay_says_tagging_in_every_section(client, cfg):
+    """#1260: the Inbox's section loop names each section's cards `label` for
+    its pager, and the card's overlay took that as its own word, so a card the
+    sync was writing read "albums that need an MBID" instead of "Tagging…"."""
+    from bs4 import BeautifulSoup
+
+    new = _id_for(cfg, _make_album(cfg, "Fresh"))
+    needs_mbid = _id_for(
+        cfg, _needs_mbid_with_store_url(cfg, "Linked", "https://x.bandcamp.com/album/y")
+    )
+    page = BeautifulSoup(client.get("/tasks").text, "html.parser")
+
+    for aid in (new, needs_mbid):
+        overlay = page.select_one(f"#tagging-{aid}")
+        assert overlay is not None, aid
+        assert " ".join(overlay.get_text().split()) == "Tagging…"
 
 
 def test_needs_mbid_store_url_offers_both_search_modes(client, cfg):
@@ -9109,6 +9131,41 @@ def test_pending_skip_ignores_and_removes(client, cfg):
     assert r.status_code == 200
     assert pd.get(42) is None  # dropped from the store
     assert "42" in cfg.ignores_file.read_text()  # appended to ignores.txt
+
+
+def test_purchase_decision_waits_for_a_running_sync(client, cfg):
+    """#1260: bandcampsync rewrites ignores.txt from the copy it read when it
+    started, so a Don't download made while it runs would be lost. With the
+    Inbox no longer locked, the decision must be refused, not accepted."""
+    from harmonist import pending_downloads as pd
+
+    pd.replace_all([_pp(42)])
+    client.app.state.sync_runner._status.state = "running"
+
+    r = client.post("/pending/42/skip")
+
+    assert "Not started" in r.text
+    # The section's buttons morph #pending-section with the response; the
+    # refusal's flash body must not take its place.
+    assert r.headers.get("HX-Reswap") == "none"
+    assert pd.get(42) is not None  # still to decide
+    assert not cfg.ignores_file.exists()
+
+
+def test_needs_linking_link_waits_for_a_running_sync(client, cfg):
+    """#1260: linking a purchase also writes ignores.txt, the same way."""
+    from harmonist import pending_downloads as pd
+
+    pd.replace_all([_pp(42)])
+    d = _make_album(cfg, "Mine")
+    aid = _id_for(cfg, d)
+    client.app.state.sync_runner._status.state = "running"
+
+    r = client.post("/pending/42/match", data={"album_id": aid})
+
+    assert "Not started" in r.text
+    assert pd.get(42) is not None
+    assert not cfg.ignores_file.exists()
 
 
 def test_pending_download_approves_and_removes(client):

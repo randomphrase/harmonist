@@ -850,6 +850,7 @@ def create_app(
                 max_downloads_per_sync=cfg.bandcamp.max_downloads_per_sync,
                 ignores_file=cfg.ignores_file,
                 progress_callback=sync_runner.set_current_item,
+                position_callback=sync_runner.set_position,
                 # Use the real matching/tagging path for fresh and replacement downloads.
                 post_download_callback=demo_resolve_after_download,
             )
@@ -935,6 +936,7 @@ def create_app(
                 cfg,
                 scan_runner.jobs,
                 progress_callback=sync_runner.set_current_item,
+                position_callback=sync_runner.set_position,
                 post_download_callback=resolve_after_download,
                 link_only=link_only,
             )
@@ -2052,11 +2054,17 @@ def _maintenance_action(
 
         async def complete() -> Response:
             nonlocal accepted
-            accepted = True
             # Read live config/purchases only after the preceding decision
             # published its file changes and recorded its outcome.
             lock = request.app.state.settings_lock if settings else request.app.state.purchase_lock
             async with lock:
+                # A running sync owns the purchases (#1260): bandcampsync
+                # rewrites ignores.txt from the copy it read at its start, and
+                # takes up approvals and links as it goes. A sync starts under
+                # this lock, so a decision either lands first or sees it here.
+                if not settings and request.app.state.sync_runner.is_running:
+                    raise album_writes.Busy("a sync is running — decide once it finishes")
+                accepted = True
                 return await fn(*args, **kwargs)
 
         try:
@@ -2065,13 +2073,17 @@ def _maintenance_action(
             if accepted:
                 raise
             request.state.skip_rescan = True
-            return _flash_response(
+            refused = _flash_response(
                 "Not started",
                 str(error) or "Harmonist is stopping",
                 level=Level.WARNING,
                 tasks_changed=False,
                 record_activity=False,
             )
+            # Purchase decisions swap their section with the answer; a refusal
+            # changed nothing, so the section stays as it is.
+            refused.headers["HX-Reswap"] = "none"
+            return refused
 
     return action
 
@@ -6591,6 +6603,7 @@ def _render_pending_section(request: Request, paging: inbox_pages.Pages) -> Resp
         pending_suggestions=suggestions,
         pending_lookalikes=lookalikes,
         inbox_pages=paging,
+        sync=request.app.state.sync_runner.status(),
     )
     return _templates(request).TemplateResponse(request, "partials/_pending.html", ctx)
 
@@ -7088,6 +7101,7 @@ async def _run_bandcamp_sync(
     jobs: background.Jobs,
     *,
     progress_callback: Callable[[str], None] | None = None,
+    position_callback: Callable[[int, int], None] | None = None,
     post_download_callback: Callable[[Path], None] | None = None,
     link_only: bool = False,
 ) -> HarmonistSyncer:
@@ -7101,6 +7115,7 @@ async def _run_bandcamp_sync(
             _make_bandcamp_syncer,
             cfg,
             progress_callback=progress_callback,
+            position_callback=position_callback,
             post_download_callback=post_download_callback,
             link_only=link_only,
         )
@@ -7115,6 +7130,7 @@ def _make_bandcamp_syncer(
     progress_callback: Callable[[str], None] | None,
     post_download_callback: Callable[[Path], None] | None,
     link_only: bool,
+    position_callback: Callable[[int, int], None] | None = None,
 ) -> HarmonistSyncer:
     """Blocking upstream initialization: authentication, collection and local index."""
     if not cfg.cookies_file.exists():
@@ -7140,6 +7156,7 @@ def _make_bandcamp_syncer(
         notify_url=None,
         max_downloads_per_sync=cfg.bandcamp.max_downloads_per_sync,
         progress_callback=progress_callback,
+        position_callback=position_callback,
         post_download_callback=post_download_callback,
         link_only=link_only,
         auto_run=False,
@@ -9626,7 +9643,10 @@ def _register_routes(app: FastAPI) -> None:
         # adoption sync from re-downloading a library already on disk.
         runner.link_only_override = bool(link_only) if from_popover else None
         try:
-            runner.start()
+            # Under the purchase lock, so a purchase decision in flight lands
+            # before the sync reads what it decided (#1260).
+            async with request.app.state.purchase_lock:
+                runner.start()
         except AlreadyRunningError:
             return await _flash_response_async(
                 request,
