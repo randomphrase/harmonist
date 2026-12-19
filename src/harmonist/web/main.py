@@ -1322,19 +1322,11 @@ def create_app(
     app.state.settings_lock = asyncio.Lock()
     app.state.purchase_lock = asyncio.Lock()
     sync_runner.app = app  # lets runner_fn read app.state.cfg fresh each sync
+
     # The update check plans what a re-tag would write, so it judges each album
     # under the spelling settings the write would apply (#685) — read off the
     # live config at the moment it looks, since Settings applies without a
     # restart.
-    gardener.configure(
-        lambda: library_titles.choices(app.state.cfg.tagging.choices()), owner=scan_runner
-    )
-    gardener.configure_routing(lambda: app.state.cfg.gardener)
-    artwork_updates.configure(
-        lambda: app.state.cfg.tagging.folder_cover,
-        lambda: app.state.cfg.gardener,
-    )
-
     def titles_changed(before: library_titles.Membership, after: library_titles.Membership) -> None:
         settings = app.state.cfg.tagging.choices()
         if TagTransform.ALBUM_DISAMBIGUATION_IF_NEEDED in settings.transforms:
@@ -1344,7 +1336,24 @@ def create_app(
                 replace(settings, library_releases=after),
             )
 
-    library_titles.configure(titles_changed)
+    def begin_library(*, keep_timer: bool = False) -> None:
+        # The store and scan are being replaced together. A surviving release
+        # ID says nothing about this library's files, refusals or observations.
+        library_index.reset_from(())
+        live_counts.reset_from(())
+        library_titles.configure(titles_changed)
+        auto_apply.reset()
+        gardener.reset_pacing(keep_timer=keep_timer)
+        gardener.configure(
+            lambda: library_titles.choices(app.state.cfg.tagging.choices()), owner=scan_runner
+        )
+        gardener.configure_routing(lambda: app.state.cfg.gardener)
+        artwork_updates.configure(
+            lambda: app.state.cfg.tagging.folder_cover,
+            lambda: app.state.cfg.gardener,
+        )
+
+    begin_library()
     app.state.templates = templates
     app.state.sync_runner = sync_runner
     app.state.reconcile_runner = reconcile_runner
@@ -1408,7 +1417,7 @@ def create_app(
 
     _register_routes(app)
     if cfg.demo_mode:
-        _register_demo_routes(app)
+        _register_demo_routes(app, partial(begin_library, keep_timer=True))
     return app
 
 
@@ -1511,38 +1520,51 @@ def _install_security_middleware(app: FastAPI, cfg: config_mod.Config) -> None:
         )
 
 
-def _register_demo_routes(app: FastAPI) -> None:
+def _register_demo_routes(app: FastAPI, begin_library: Callable[[], None]) -> None:
     from harmonist import demo
 
     @app.post("/demo/reset", response_class=HTMLResponse)
     async def demo_reset(request: Request) -> Response:
         jobs: background.Jobs = request.app.state.scan_runner.jobs
-        return await jobs.complete(lambda: jobs.io.run(lambda: reset_files(request)))
+        return await jobs.complete(lambda: reset_library(request))
 
-    def reset_files(request: Request) -> Response:
-        if (
-            request.app.state.sync_runner.is_running
-            or request.app.state.reconcile_runner.is_running
-            or request.app.state.scan_runner.status()["state"] == "scanning"
-            or request.app.state.scan_runner.jobs.running("update-check")
-            or album_writes.any_writing()
-        ):
-            return _flash_response(
-                "Demo is busy",
-                "Wait for the current operation before resetting.",
-                level=Level.WARNING,
-                tasks_changed=False,
-                status_code=409,
-            )
-        try:
-            demo.reset(request.app.state.cfg.paths.music_dir, persistent_history=True)
+    async def reset_library(request: Request) -> Response:
+        runner: ScanRunner = request.app.state.scan_runner
+        with runner.jobs.pause_passes() as ready:
+            if (
+                not ready
+                or request.app.state.sync_runner.is_running
+                or request.app.state.reconcile_runner.is_running
+                or runner.status()["state"] == "scanning"
+                or album_writes.any_writing()
+            ):
+                return await _flash_response_async(
+                    request,
+                    "Demo is busy",
+                    "Wait for the current operation before resetting.",
+                    level=Level.WARNING,
+                    tasks_changed=False,
+                    status_code=409,
+                )
+            try:
+                await runner.jobs.io.run(
+                    partial(
+                        demo.reset, request.app.state.cfg.paths.music_dir, persistent_history=True
+                    )
+                )
+            except RuntimeError as e:
+                return await _flash_response_async(
+                    request,
+                    "Demo reset failed",
+                    str(e),
+                    level=Level.ERROR,
+                    tasks_changed=False,
+                    status_code=400,
+                )
+            begin_library()
             request.app.state.forgotten_paths.clear()
-            request.app.state.scan_runner.reset_and_rescan()
-        except RuntimeError as e:
-            return _flash_response(
-                "Demo reset failed", str(e), level=Level.ERROR, tasks_changed=False, status_code=400
-            )
-        return _flash_response("Demo data reset", "back to original state")
+            runner.reset_on_loop()
+        return await _flash_response_async(request, "Demo data reset", "back to original state")
 
 
 # ---------------------------------------------------------------------------

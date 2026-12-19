@@ -2023,7 +2023,9 @@ def release_from_row(mbid: str, row: tuple[Any, ...] | sqlite3.Row | None) -> Ca
     return CachedRelease(payload=payload, fetched_at=fetched_at)
 
 
-def store_release(mbid: str, inc: str, payload: Mapping[str, Any]) -> None:
+def store_release(
+    mbid: str, inc: str, payload: Mapping[str, Any], *, generation: int | None = None
+) -> None:
     """Remember a freshly fetched MusicBrainz payload under (mbid, inc).
 
     Best-effort, like every write here: a cache that cannot be written must not
@@ -2046,6 +2048,8 @@ def store_release(mbid: str, inc: str, payload: Mapping[str, Any]) -> None:
         return
     try:
         with _LOCK:
+            if generation is not None and generation != _generation:
+                return
             conn = _ensure()
             conn.execute(RELEASE_UPSERT, (mbid, inc, datetime.now(UTC).isoformat(), blob))
             conn.commit()

@@ -97,12 +97,18 @@ start with their own context; request completions preserve the initiating action
 The fallback album owner is process-wide and exists for standalone synchronous
 callers. Application paths install their lifespan's `Jobs.writes` owner.
 
-Other state really is process-wide: the configured database target/generation,
-library indexes, provider/cache configuration, gardener configuration and artwork
-observations. Application-owned jobs do not make those caches independently
-scoped to each app instance. Tests reset them between scenarios. A snapshot
-prepared before an await may be stale afterwards; publication and final writes
-must validate current identity, generation and evidence at their existing seam.
+Harmonist serves one active library per process. The database target, provider
+configuration and request budgets are shared by the loop and its workers.
+Constructing the next application or resetting the demo library clears the
+library indexes, automatic Apply holds, learned title groups, artwork observations
+and retry history. Demo reset retains the running timer and live settings.
+Running independent libraries concurrently requires separate processes.
+
+Demo reset and named background passes exclude one another until the scanner
+has retired the old snapshot. Reads can still finish. An answer from the old
+database generation can return to its caller, but cannot populate the new
+library's title or artwork caches. Publication and final writes must validate
+current identity, generation and evidence after waiting.
 
 Some synchronous helpers hide a cold read behind a warm cache. For example,
 `derived.originals()` may read SQL or join the loop from a worker when cold.

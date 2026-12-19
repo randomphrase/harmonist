@@ -141,14 +141,13 @@ async def fetch_release_async(
         # another operation published before this task started executing.
         known = await store.cached_release(mbid, inc)
         if known is not None and _fresh(known, age):
-            library_titles.observe(known.payload)
+            library_titles.observe(known.payload, generation=generation)
             return known.payload
         with timing.warn_if_slow("MusicBrainz release fetch", _SLOW_FETCH, mbid=mbid):
             release = await mb_lookup.fetch_release_async(mbid)
         if generation == activity_store.generation():
             await store.store_release(str(release["id"]), inc, release, generation=generation)
-            if generation == activity_store.generation():
-                library_titles.observe(release)
+            library_titles.observe(release, generation=generation)
         return release
 
     if age <= FRESH:
@@ -181,9 +180,10 @@ def fetch_release(mbid: str, *, max_age: timedelta | None = None) -> Release:
             completing=album_writes.executing(),
         )
     inc = _key(mb_lookup.RELEASE_INCLUDES)
+    generation = activity_store.generation()
     cached = activity_store.cached_release(mbid, inc) if age > FRESH else None
     if cached is not None and _fresh(cached, _ttl if max_age is None else max_age):
-        library_titles.observe(cached.payload)
+        library_titles.observe(cached.payload, generation=generation)
         return cached.payload
     with timing.warn_if_slow("MusicBrainz release fetch", _SLOW_FETCH, mbid=mbid):
         release = mb_lookup.fetch_release(mbid)
@@ -191,8 +191,8 @@ def fetch_release(mbid: str, *, max_age: timedelta | None = None) -> Release:
     # the one asked for (#268). Keying the row by the requested id would cache
     # the surviving release under a dead MBID — served to nobody, and leaving
     # the real id uncached.
-    activity_store.store_release(str(release["id"]), inc, release)
-    library_titles.observe(release)
+    activity_store.store_release(str(release["id"]), inc, release, generation=generation)
+    library_titles.observe(release, generation=generation)
     return release
 
 
@@ -241,9 +241,10 @@ def stored_release_snapshot(mbid: str) -> activity_store.CachedRelease | None:
     Contribution warm-up needs both; two separate reads can pair a payload with
     the timestamp of a concurrent refresh, as well as parsing it twice per album.
     """
+    generation = activity_store.generation()
     cached = _stored(mbid, _key(mb_lookup.RELEASE_INCLUDES))
     if cached is not None:
-        library_titles.observe(cached.payload)
+        library_titles.observe(cached.payload, generation=generation)
     return cached
 
 
@@ -251,9 +252,10 @@ async def stored_release_snapshot_async(
     mbid: str, store: JobStore
 ) -> activity_store.CachedRelease | None:
     """Read the payload and the date shown beside it together, without HTTP."""
+    generation = activity_store.generation()
     cached = await store.cached_release(mbid, _key(mb_lookup.RELEASE_INCLUDES))
     if cached is not None:
-        library_titles.observe(cached.payload)
+        library_titles.observe(cached.payload, generation=generation)
     return cached
 
 
@@ -261,8 +263,11 @@ async def stored_releases_async(
     mbids: Iterable[str], store: JobStore
 ) -> dict[str, activity_store.CachedRelease]:
     """One page's selected releases, deduplicated and read in bounded batches."""
+    generation = activity_store.generation()
     found = await store.cached_releases(mbids, _key(mb_lookup.RELEASE_INCLUDES))
-    library_titles.observe_many(cached.payload for cached in found.values())
+    library_titles.observe_many(
+        (cached.payload for cached in found.values()), generation=generation
+    )
     return found
 
 

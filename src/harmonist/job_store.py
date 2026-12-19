@@ -556,10 +556,14 @@ class JobStore:
             log.exception("job_store cached_cover_arts failed", extra=_LOG_ONLY)
             return {}
 
-    async def store_cover_art(self, mbid: str, answer: activity_store.CachedCoverArt) -> None:
+    async def store_cover_art(
+        self, mbid: str, answer: activity_store.CachedCoverArt, *, generation: int | None = None
+    ) -> None:
         parameters = activity_store.cover_art_parameters(mbid, answer)
 
         async def write(conn: aiosqlite.Connection) -> None:
+            if generation is not None and self._db.generation != generation:
+                return
             async with conn.execute(activity_store.COVER_ART_UPSERT, parameters):
                 pass
 

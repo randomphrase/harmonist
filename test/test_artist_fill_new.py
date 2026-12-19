@@ -61,19 +61,12 @@ def answer(mbid, name, **more):
     }
 
 
-def forget() -> None:
-    """What a restart forgets."""
-    gardener._asked.clear()
-    gardener._unanswered.clear()
-    gardener._consecutive_failures = 0
-
-
 @pytest.fixture(autouse=True)
 def _restarted():
-    forget()
+    gardener.reset_pacing(keep_timer=False)
     progress.reset()
     yield
-    forget()
+    gardener.reset_pacing(keep_timer=False)
     progress.reset()
 
 
@@ -125,12 +118,6 @@ class Library:
 
     def run(self, ticks=1, *, level="off") -> None:
         """Start Harmonist, let its ten-minute timer fire, and stop it."""
-        forget()
-        self.carry_on(ticks, level=level)
-
-    def carry_on(self, ticks=1, *, level="off") -> None:
-        """`run`, with what the last one held in memory about MusicBrainz, and
-        having scanned the library again."""
         app = self.app(level)
 
         async def run() -> None:
@@ -649,11 +636,16 @@ def test_five_failures_in_a_row_end_the_filling_in(library):
     ids = some(library, 7)
     for mbid in ids:
         library.answers[mbid] = mb_lookup.MBError("down")
-    library.run()
-    assert library.asked == ids[:5]
+    app = library.app()
 
-    library.asked.clear()
-    library.carry_on()
+    async def run():
+        async with app.router.lifespan_context(app):
+            await tick(app)
+            assert library.asked == ids[:5]
+            library.asked.clear()
+            await tick(app)
+
+    asyncio.run(run())
     assert library.asked == ids[5:6]  # still backing off, so one
     (gave_up,) = [m for m, _artist in said() if "giving up" in m]
     assert "filling in artist NFOs: giving up after 5 MusicBrainz failures" in gave_up
@@ -665,23 +657,30 @@ def test_an_artist_musicbrainz_always_fails_on_holds_nothing_else_up(library):
     own check may wait behind it."""
     stuck, *rest = some(library, 3)
     library.answers[stuck] = mb_lookup.MBError("a 500 for this artist alone")
-    library.run(level="review")
-    assert library.asked[:3] == [stuck, *rest]
-    assert len(library.asked) == 4  # and one of the library's own
+    app = library.app("review")
 
-    # An outage since, over now, with another new NFO.
-    gardener._consecutive_failures = gardener._GIVE_UP_AFTER
-    library.asked.clear()
-    path = library.create()
-    library.carry_on(level="review")
-    assert library.asked[:2] == [CAROL, stuck]
-    assert len(library.asked) == 3
-    assert artist_nfo.read(path).sort_name == "Carol, The"
+    async def run():
+        async with app.router.lifespan_context(app):
+            await tick(app)
+            assert library.asked[:3] == [stuck, *rest]
+            assert len(library.asked) == 4  # and one of the library's own
 
-    # Alone, its failure is what ends the filling in. The check still runs.
-    gardener._consecutive_failures = gardener._GIVE_UP_AFTER
-    library.asked.clear()
-    library.carry_on(level="review")
+            # An outage since, over now, with another new NFO.
+            gardener._consecutive_failures = gardener._GIVE_UP_AFTER
+            library.asked.clear()
+            path = await asyncio.to_thread(library.create)
+            await asyncio.to_thread(app.state.scan_runner.refresh_nfo, path)
+            await tick(app)
+            assert library.asked[:2] == [CAROL, stuck]
+            assert len(library.asked) == 3
+            assert (await asyncio.to_thread(artist_nfo.read, path)).sort_name == "Carol, The"
+
+            # Alone, its failure is what ends the filling in. The check still runs.
+            gardener._consecutive_failures = gardener._GIVE_UP_AFTER
+            library.asked.clear()
+            await tick(app)
+
+    asyncio.run(run())
     assert library.asked[:1] == [stuck]
     assert len(library.asked) == 2
 

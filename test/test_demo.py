@@ -384,19 +384,22 @@ def test_demo_reset_endpoint(demo_client):
     assert "reset" in r.text.lower()
 
 
-def test_demo_reset_waits_for_the_owned_update_check(demo_client):
+@pytest.mark.parametrize("name", ["update-check", "artwork-check", "auto-apply", "bulk-apply"])
+def test_demo_reset_waits_for_the_owned_pass(demo_client, name):
     entered, release = Event(), Event()
     jobs = demo_client.app.state.scan_runner.jobs
+    generation = activity_store.generation()
 
     def held():
         entered.set()
         assert release.wait(5)
 
-    assert jobs.start_async("update-check", lambda: jobs.io.run(held))
+    assert jobs.start_async(name, lambda: jobs.io.run(held))
     try:
         assert entered.wait(5)
         response = demo_client.post("/demo/reset")
         assert response.status_code == 409
+        assert activity_store.generation() == generation
         assert "Demo is busy" in response.text
     finally:
         release.set()

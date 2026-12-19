@@ -973,7 +973,7 @@ class ScanRunner:
         (The rescan itself is cheap now — erasing sidecars leaves the audio
         unchanged, so the cache reuses the tag fields and only re-reads the absent
         sidecars.)"""
-        self._kick_threadsafe(self._reset_and_kick)
+        self._kick_threadsafe(self.reset_on_loop)
 
     def _kick_threadsafe(self, kick: Callable[[], None]) -> None:
         # No-op when not yet engaged OR the loop has since closed (app shutdown).
@@ -987,7 +987,10 @@ class ScanRunner:
         except RuntimeError:
             pass
 
-    def _reset_and_kick(self) -> None:
+    def reset_on_loop(self) -> None:
+        """Retire an engaged runner's snapshot before reopening background work."""
+        if not self.is_engaged():
+            return
         # On the loop thread: clear the snapshot before the scan task starts so a
         # /tasks render in between sees an empty inbox + (imminent) scanning.
         # The retained per-directory entries go with it — leaving them would let

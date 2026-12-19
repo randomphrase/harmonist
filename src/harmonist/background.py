@@ -103,6 +103,7 @@ class Jobs:
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._active: set[str] = set()
+        self._passes_paused = False
         # A marker exists before an off-loop submission reaches the loop, so
         # shutdown also drains accepted passes whose task has not started yet.
         self._running: set[Future[None]] = set()
@@ -153,6 +154,26 @@ class Jobs:
         context.run(_current.set, self)
         return context
 
+    @contextmanager
+    def pause_passes(self) -> Iterator[bool]:
+        """Exclude named passes during demo replacement, or refuse if one owns work.
+
+        The reset itself is an accepted request. Other reads can finish against
+        their captured generation. The admission lock never spans filesystem I/O.
+        """
+        with self._lock:
+            ready = not self._passes_paused and all(
+                name.startswith("request-action:") for name in self._active
+            )
+            if ready:
+                self._passes_paused = True
+        try:
+            yield ready
+        finally:
+            if ready:
+                with self._lock:
+                    self._passes_paused = False
+
     def start_async(
         self,
         name: str,
@@ -171,7 +192,7 @@ class Jobs:
         launcher, including any reservation handed over at admission.
         """
         with self._lock:
-            if self._stop.is_set() or self._loop is None:
+            if self._stop.is_set() or self._loop is None or self._passes_paused:
                 return False
             if name in self._active:
                 if repeat:

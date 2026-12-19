@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 
 from . import (
+    activity_store,
     album_writes,
     artwork,
     caa_async,
@@ -28,6 +30,9 @@ class Image:
     image: formats.EmbeddedArt | None
 
 
+# Fronts and watched alternatives are published and reset together. File
+# readers run outside this lock, including standalone tagging workers.
+observation_lock = threading.Lock()
 _observed: dict[str, tuple[Image, ...]] = {}
 
 
@@ -143,9 +148,13 @@ async def prepare_async(albums: Sequence[Album], archive: caa_async.Archive) -> 
 
 def observe(mbid: str) -> bool:
     """Warm descriptions for pure Library filtering; no network."""
+    generation = activity_store.generation()
     previous = _observed.get(mbid)
     observed = read_observation(mbid)
-    return publish(mbid, observed, previous)
+    with observation_lock:
+        if generation != activity_store.generation():
+            return False
+        return publish(mbid, observed, previous)
 
 
 def read_observation(mbid: str, reads: caa_cache.Reads | None = None) -> tuple[Image, ...]:

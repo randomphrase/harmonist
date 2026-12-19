@@ -14,6 +14,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from . import activity_store
 from .models import Album, Release, Sidecar
 from .transforms import TaggingChoices
 
@@ -154,12 +155,12 @@ def upsert(path: Path, sidecar: Sidecar | None) -> None:
     # of the next scan so they also reach the newly added/rematched Album.
 
 
-def observe(release: Release) -> None:
+def observe(release: Release, *, generation: int | None = None) -> None:
     """Prefer MusicBrainz's current group to a group's older spelling in tags."""
-    observe_many((release,))
+    observe_many((release,), generation=generation)
 
 
-def observe_many(releases: Iterable[Release]) -> None:
+def observe_many(releases: Iterable[Release], *, generation: int | None = None) -> None:
     """Publish one transition for a batch of cached answers, including corrections."""
     global _current, _generation
     answers: dict[str, str | None] = {}
@@ -169,6 +170,10 @@ def observe_many(releases: Iterable[Release]) -> None:
     if not answers:
         return
     with _lock:
+        # Check under the same lock that installs the new library. A read
+        # already in flight may still return to its original caller.
+        if generation is not None and generation != activity_store.generation():
+            return
         changes: set[tuple[str, str]] = set()
         for mbid, group in answers.items():
             if mbid in _observed_groups and _observed_groups[mbid] == group:

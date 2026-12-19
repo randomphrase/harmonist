@@ -186,7 +186,7 @@ def test_reset_during_first_merge_keeps_the_library_empty_until_the_next_walk(
         runner.attach_loop()
         try:
             assert await asyncio.to_thread(entered.wait, 5)
-            runner._reset_and_kick()
+            runner.reset_on_loop()
             resume.set()
             await _await_scan(runner)
             assert seen == [[], []]

@@ -259,6 +259,7 @@ class Archive:
         max_age: timedelta | None = None,
         release_only: bool = False,
     ) -> activity_store.CachedCoverArt:
+        generation = activity_store.generation()
         known = await self.jobs.store.cached_cover_art(mbid)
         query = await self.jobs.io.run(
             partial(
@@ -286,7 +287,7 @@ class Archive:
                 keep_if_wider_than=keep_if_wider_than,
             )
         answer = caa_cache._front_answer(query, answer)
-        await self.jobs.store.store_cover_art(mbid, answer)
+        await self.jobs.store.store_cover_art(mbid, answer, generation=generation)
         return answer
 
     async def listing(

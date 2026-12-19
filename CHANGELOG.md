@@ -51,6 +51,7 @@ versions follow [semantic versioning](https://semver.org).
 - **The Library waits until it is shown to redraw**, where applying updates from the Inbox moved most of its covers in and out of the page at every refresh (#1242).
 - **Large libraries** respond faster when loading saved MusicBrainz releases and checking for tag updates (#1251).
 - **Large libraries** stay more responsive as a scan finishes or an album refreshes (#1238).
+- **Reset Demo** clears held updates and cached title and artwork information from the previous library (#1240).
 - **Health checks and Bandcamp setup** stay responsive while the music drive is busy (#1235).
 - **Shutdown** no longer hangs on a reserved album if its write is cancelled before it starts (#1234).
 - **Sync and reconciliation** leave albums available for editing while checking existing purchases and looking up missing information (#1226).

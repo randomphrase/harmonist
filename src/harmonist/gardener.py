@@ -1078,6 +1078,16 @@ def note_next_pass(at: datetime) -> None:
     _next_pass = at
 
 
+def reset_pacing(*, keep_timer: bool) -> None:
+    """A new library owes no retries from its predecessor. Demo keeps its timer."""
+    global _consecutive_failures, _next_pass
+    _asked.clear()
+    _unanswered.clear()
+    _consecutive_failures = 0
+    if not keep_timer:
+        _next_pass = None
+
+
 @dataclass(frozen=True)
 class SweepStatus:
     """Where the background pass is, for the Settings page (#623)."""

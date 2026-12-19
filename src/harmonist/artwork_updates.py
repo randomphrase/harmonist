@@ -150,11 +150,12 @@ def configure(
     global _policy, _routing, _revision, _failures
     _policy = policy
     _routing = routing
-    _observed.clear()
-    _attempted.clear()
-    _failures = _Failures()
-    _revision = 0
-    artwork_watch.reset()
+    with artwork_watch.observation_lock:
+        _observed.clear()
+        _attempted.clear()
+        _failures = _Failures()
+        _revision = 0
+        artwork_watch.reset()
 
 
 def revision() -> int:
@@ -202,10 +203,11 @@ def observe(mbid: str) -> None:
         previous = _observed.get(mbid)
         watched = artwork_watch._observed.get(mbid)
         observation, watch = _read_observation(mbid)
-        if generation != activity_store.generation() or _publish_observation(
-            mbid, observation, watch, previous, watched
-        ):
-            return
+        with artwork_watch.observation_lock:
+            if generation != activity_store.generation() or _publish_observation(
+                mbid, observation, watch, previous, watched
+            ):
+                return
 
 
 def _read_observation(
@@ -257,10 +259,11 @@ async def observe_async(mbid: str, jobs: background.Jobs, *, completing: bool = 
         watched = artwork_watch._observed.get(mbid)
         reads = await read() if completing else await jobs.read(read)
         observation, watch = await jobs.io.run(partial(_read_observation, mbid, reads))
-        if generation != activity_store.generation() or _publish_observation(
-            mbid, observation, watch, previous, watched
-        ):
-            return
+        with artwork_watch.observation_lock:
+            if generation != activity_store.generation() or _publish_observation(
+                mbid, observation, watch, previous, watched
+            ):
+                return
         # A racing publication may have read older OR newer evidence. Re-read
         # the cache, so whichever finishes last cannot leave an older answer.
 
@@ -296,9 +299,10 @@ async def warm_async(albums: Sequence[Album], jobs: background.Jobs) -> None:
         reads = await jobs.read(partial(caa_cache.read_async, unread, jobs.store))
         for mbid in background.items(unread):
             observation, watch = await jobs.io.run(partial(_read_observation, mbid, reads))
-            if activity_store.generation() != generation:
-                return
-            _publish_observation(mbid, observation, watch, None, watched[mbid])
+            with artwork_watch.observation_lock:
+                if activity_store.generation() != generation:
+                    return
+                _publish_observation(mbid, observation, watch, None, watched[mbid])
             job.advance()
 
 

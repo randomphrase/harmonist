@@ -122,7 +122,7 @@ def is_artwork_held(album: Album) -> bool:
 
 
 def reset() -> None:
-    """Forget every held update, for tests."""
+    """Forget both kinds of refusal when replacing the entire library."""
     with _held_lock:
         _held.clear()
         _artwork_held.clear()

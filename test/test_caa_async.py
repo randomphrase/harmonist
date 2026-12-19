@@ -289,10 +289,10 @@ def test_shutdown_drains_cache_storage_and_activity_before_disposal(tmp_path, mo
     async def run():
         entered, closing, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
 
-        async def store(self, *args):
+        async def store(self, *args, **kwargs):
             entered.set()
             await asyncio.wait_for(release.wait(), 5)
-            return await original(self, *args)
+            return await original(self, *args, **kwargs)
 
         monkeypatch.setattr(job_store.JobStore, "store_cover_art", store)
         data = png_bytes(100, 100)
