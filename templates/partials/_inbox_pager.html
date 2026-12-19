@@ -42,14 +42,14 @@ hx-get="/tasks" hx-include="[data-inbox-paging]" hx-select="#{{ fold }}" hx-targ
 <span class="ml-auto inline-flex items-baseline gap-1.5">
     <label for="show-{{ page.group }}"
            class="text-xs text-muted uppercase tracking-widest font-bold">Show</label>
-    {# Preserved: a refresh already on its way when the size is chosen would
-       otherwise morph the select back to the size it was drawn at, before
-       the request for the new one, queued behind it, reads it. It names the
-       morph itself because htmx looks for a swap's extension from the
-       element that asked, and a preserved one is out of the page while the
-       swap is made, out of reach of the body's: the section would be drawn
-       inside itself. #}
-    <select id="show-{{ page.group }}" name="show.{{ page.group }}" data-inbox-paging hx-preserve="true" hx-ext="morph" {{ _fetch(fold, head) }}
+    {# Left as it is by every morph (`data-morph-ignore`, base.html): a
+       refresh already on its way when the size is chosen would otherwise
+       morph the select back to the size it was drawn at, before the request
+       for the new one, queued behind it, reads it. Not hx-preserve, which
+       keeps it by taking it out of the page and putting it back at each
+       redraw: on iPadOS a picker open on it then stays on the screen, with
+       nothing to close it. #}
+    <select id="show-{{ page.group }}" name="show.{{ page.group }}" data-inbox-paging data-morph-ignore {{ _fetch(fold, head) }}
             class="bg-white border border-line rounded px-1.5 py-0.5 text-xs text-ink focus:border-accent outline-none">
         {% for size in page.sizes %}
         <option value="{{ size }}" {{ 'selected' if size == page.size }}>{{ size }}</option>

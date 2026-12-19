@@ -7,7 +7,8 @@ unfolded (#1221); whether the count beside the title shows only while it says
 something the pager doesn't; whether Apply, always shown, can be pressed only
 once something is ticked; and whether the page size beneath the pager sends
 the size chosen and the page being looked at, redraws the section in place,
-and keeps a size chosen while the Inbox's refresh is on its way. And whether
+keeps a size chosen while the Inbox's refresh is on its way, and stays in the
+page, focused, through that refresh and its own redraw (#1201). And whether
 paging, inside the group's form, leaves the console quiet.
 
 The server pages tag updates one at a time (`inbox_update_pages_app`), so the
@@ -173,8 +174,8 @@ def _paged_inbox(browser_factory, base: str, engine: str):
 def test_a_page_size_redraws_the_section_in_place(
     browser_factory, htmx_ready, update_pages_server: str, engine: str
 ) -> None:
-    """The size is chosen on a select the section's swap preserves, and the
-    section is swapped for its new page as Previous and Next swap it: once,
+    """The size is chosen on a select the section's swap leaves as it is, and
+    the section is swapped for its new page as Previous and Next swap it: once,
     its heading first. Not drawn inside the section it replaces, under the
     browser's own "Details" heading, until a refresh puts it right."""
     page = _paged_inbox(browser_factory, update_pages_server, engine)
@@ -203,8 +204,9 @@ def test_a_page_size_chosen_during_a_refresh_is_the_one_sent(
 ) -> None:
     """A size chosen while the Inbox's own refresh is on its way waits for it,
     and is read when it goes. That refresh draws the select at the size it
-    was sent, so the select is preserved: otherwise its answer would put the
-    old size back before the new one was read."""
+    was sent, so every morph leaves the select as it is: otherwise its answer
+    would put the old size back before the new one was read. Whether or not
+    the select still has the focus by then: a tap elsewhere takes it."""
     page = _paged_inbox(browser_factory, update_pages_server, engine)
     page.goto(f"{update_pages_server}/?tab=inbox")
     group = page.locator("#update-group-enrichment")
@@ -231,12 +233,74 @@ def test_a_page_size_chosen_during_a_refresh_is_the_one_sent(
     with page.expect_request(refresh):
         page.evaluate("htmx.trigger(document.body, 'inbox-changed')")
     htmx_ready(size).select_option("3")
+    size.blur()
     assert len(held) == 1, "the refresh is still on its way"
 
     with page.expect_request(fetching(**{"show.tags-enrichment": "3"})):
         held[0].continue_()
     pw.expect(cards).to_have_count(total)
     pw.expect(size).to_have_value("3")
+    page.context.close()
+
+
+# Records what happens to the size's select from here on: taken out of the
+# page, by itself or with something around it, or the focus taken off it. The
+# label finds whichever select is in the page now, which is a different one if
+# it was replaced.
+WATCH_THE_SIZE = """select => {
+    window.sizeShown = select;
+    window.sizeHappened = [];
+    new MutationObserver(records => {
+        for (const record of records) {
+            for (const node of record.removedNodes) {
+                if (node === select || node.contains(select)) window.sizeHappened.push('removed');
+            }
+        }
+    }).observe(document, {childList: true, subtree: true});
+    select.addEventListener('blur', () => window.sizeHappened.push('blurred'));
+}"""
+
+
+@pytest.mark.parametrize("engine", ["chromium", "webkit"])
+def test_the_page_size_stays_put_while_it_is_used(
+    browser_factory, htmx_ready, update_pages_server: str, engine: str
+) -> None:
+    """iPadOS draws a select's choices in a picker anchored to the select. One
+    taken out of the page while it is open or closing, even to be put straight
+    back, can leave the picker on the screen with nothing to close it. So
+    neither the Inbox's refresh nor the size's own redraw moves the select: it
+    is the same one, in the page throughout, and keeps the focus."""
+    page = _paged_inbox(browser_factory, update_pages_server, engine)
+    page.goto(f"{update_pages_server}/?tab=inbox")
+    group = page.locator("#update-group-enrichment")
+    cards = group.locator(".update-card")
+    size = group.get_by_label("Show", exact=True)
+    shown = group.locator("summary .inbox-pager__range")
+    pw.expect(shown).to_have_text(re.compile(r"^1–1 of \d+$"))
+    total = int(shown.inner_text().rsplit(" ", 1)[1])
+
+    # Focused, as a select is while its picker is open.
+    htmx_ready(size).focus()
+    size.evaluate(WATCH_THE_SIZE)
+
+    def happened() -> dict[str, Any]:
+        return size.evaluate("""select => ({
+            events: window.sizeHappened.splice(0),
+            same: select === window.sizeShown,
+            focused: document.activeElement === select,
+        })""")
+
+    untouched = {"events": [], "same": True, "focused": True}
+    page.evaluate(REFRESH)
+    after_refresh = happened()
+    with page.expect_request(fetching(**{"show.tags-enrichment": "3"})):
+        size.select_option("3")
+    # The cards of the bigger page are the size's own redraw's.
+    pw.expect(cards).to_have_count(total)
+    assert {"refresh": after_refresh, "size": happened()} == {
+        "refresh": untouched,
+        "size": untouched,
+    }
     page.context.close()
 
 
