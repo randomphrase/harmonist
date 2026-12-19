@@ -9,7 +9,7 @@
 {% set _store = store_name(store_url) if store_url else None %}
 {% set _private = store_private if store_private is defined else False %}
 {% if mb_release_id or store_url %}
-<div class="flex gap-2 items-center flex-wrap justify-end">
+<div class="flex gap-2 items-center flex-wrap sm:justify-end">
     {% if mb_release_id %}
     <span class="inline-flex items-center gap-1">
     {% include 'partials/_mb_release_link.html' %}

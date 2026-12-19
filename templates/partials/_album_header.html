@@ -1,12 +1,15 @@
 {# Album header: cover + title/artist/path on the left, MB/store link badges
-   top-right. Badges default to the album's sidecar values; a caller can
-   override by wrapping the include in {% with mb_release_id=..., store_url=... %}
+   top-right (beneath the title on a phone). Badges default to the album's
+   sidecar values; a caller can override by wrapping the include in
+   {% with mb_release_id=..., store_url=... %}
    Candidate release links belong inside the proposal, not this header.
    State identity lives on the inbox section header, not a per-card pill. #}
 {% set _lk_mbid = mb_release_id if mb_release_id is defined else (album.sidecar.mb_release_id if album.sidecar else None) %}
 {% set _lk_store = store_url if store_url is defined else (album.sidecar.store_url if album.sidecar else None) %}
 {% set _lk_private = album.sidecar and album.sidecar.bandcamp and album.sidecar.bandcamp.is_private %}
-<div class="flex items-start justify-between gap-3 mb-3">
+{# Below `sm` the badges go beneath the title: beside it, they never shrink, and
+   at phone width they squeezed the title to nothing (#1229). #}
+<div class="flex flex-col gap-3 mb-3 sm:flex-row sm:items-start sm:justify-between">
     <div class="flex items-center min-w-0 flex-grow">
         {# Only request the cover when one exists (folder cover.* OR embedded
            art) — otherwise /cover 404s, and with hundreds of NEW albums that
@@ -50,7 +53,7 @@
         </div>
     </div>
     {% if _lk_mbid or _lk_store %}
-    <div class="flex-shrink-0">
+    <div class="flex-shrink-0 self-start sm:self-auto">
         {# The card names the album, so the pill names only what tells this
            release from its siblings: its disambiguation (#635). #}
         {% with mb_release_id=_lk_mbid, store_url=_lk_store, store_private=_lk_private, needs_link_actions=(album.state == AlbumState.NEEDS_SYNC), show_disambiguation=true %}
