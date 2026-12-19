@@ -1,12 +1,12 @@
 """The Library's grid behind the Inbox while an update is applied, in a browser.
 
-The Library lists albums newest tagged first, and its page is redrawn on every
-`tasks-changed`, shown or not. So each album a bulk Apply writes jumps to the
-top of a Library nobody is looking at. To move one tile up, the morph takes
-every tile it passes out of the page and puts it back: a new node to anything
-watching the page, a session recorder among them, and a cover drawn again. A
-Safari session that had shown the Library asked for those covers again after
-every redraw. The rung pytest can't reach: which elements a swap keeps.
+The Library lists albums newest tagged first, and its page was redrawn on every
+`tasks-changed`, shown or not (#1242). So each album a bulk Apply writes jumped
+to the top of a Library nobody was looking at. To move one tile up, the morph
+takes every tile it passes out of the page and puts it back: a new node to
+anything watching the page, a session recorder among them, and a cover drawn
+again. A Safari session that had shown the Library asked for those covers again
+after every redraw. The rung pytest can't reach: which elements a swap keeps.
 
 Opt-in: requires playwright and RUN_E2E=1. Run via `make e2e`."""
 
@@ -91,6 +91,13 @@ def test_a_hidden_library_keeps_its_tiles_while_an_update_is_applied(
     pw.expect(card).to_have_count(0, timeout=30_000)
     page.wait_for_function(IDLE)
 
+    reinserted = sorted(page.evaluate("[...window.__reinserted]"))
+    assert reinserted in ([], [album]), f"{len(reinserted)} tiles left the page: {reinserted}"
+
+    # Nor when a sync, a reconcile or the artwork read finishes, which the
+    # status bar announces with `library-refresh`: the Library is still behind.
+    page.evaluate("document.body.dispatchEvent(new Event('library-refresh'))")
+    page.wait_for_function(IDLE)
     reinserted = sorted(page.evaluate("[...window.__reinserted]"))
     assert reinserted in ([], [album]), f"{len(reinserted)} tiles left the page: {reinserted}"
 

@@ -161,6 +161,17 @@ document.body.addEventListener('htmx:confirm', function (event) {
 {% include 'partials/_filter_menus.js' %}
 {% endwith %}
 
+// The Library's background refresh asks this before each redraw, and redraws
+// only while the Library is shown (library_page.html says why, #1242). Hidden,
+// it is marked behind instead, and showing it catches up once: the order and
+// badges it missed arrive a round trip after the tab opens.
+let libraryBehind = false;
+function harmonistLibraryShown() {
+    if (!document.getElementById('panel-library').classList.contains('hidden')) return true;
+    libraryBehind = true;
+    return false;
+}
+
 // Inbox / Library tabs. Both panels stay in the DOM; we only toggle which is
 // shown and restyle the active tab (ink text + accent underline).
 // `persist` is false for a deep link (?album=): it should show the Library
@@ -180,6 +191,10 @@ function harmonistTab(name, persist = true) {
     document.querySelectorAll('[id^="panel-"]').forEach(p => {
         p.classList.toggle('hidden', p.id !== 'panel-' + name);
     });
+    if (name === 'library' && libraryBehind) {
+        libraryBehind = false;
+        document.body.dispatchEvent(new Event('library-refresh'));
+    }
     if (persist) {
         try { localStorage.setItem('harmonist-tab', name); } catch (e) {}
     }

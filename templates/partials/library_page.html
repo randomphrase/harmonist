@@ -47,10 +47,17 @@
    screen, and after a start the artwork read and the tag check send one at every
    status poll for as long as they run, an album at a time. A plain swap tore down
    and redrew every tile and cover each time, and the grid flickered for minutes
-   (#1081). Morphing patches only what changed: a badge, a count. #}
+   (#1081). Morphing patches only what changed: a badge, a count.
+
+   Only while the Library is shown, though; hidden, it notes that it is behind
+   and catches up when next shown (index.html, `harmonistLibraryShown`). The
+   grid is newest tagged first, so each album a bulk Apply writes jumps to the
+   top, and to move a tile up the morph takes out and puts back every tile it
+   passes: most of the page, at every refresh, behind an Inbox nobody had left
+   (#1242). #}
 <div hidden data-library-refresh hx-sync="#library-rows:abort"
      hx-get="/library?{{ library_query(page, limit, filter, q) }}"
-     hx-trigger="library-refresh from:body, tasks-changed from:body"
+     hx-trigger="library-refresh[harmonistLibraryShown()] from:body, tasks-changed[harmonistLibraryShown()] from:body"
      hx-target="#library-rows" hx-swap="morph:innerHTML"></div>
 {# Search (#180). The filters below find albums that are *wrong*, or that have an
    update waiting (#287); this finds the album you have in mind, which at library

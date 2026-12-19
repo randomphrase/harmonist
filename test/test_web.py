@@ -5155,8 +5155,9 @@ def test_library_pager_links_do_not_inherit_a_competing_page_value(client, cfg):
     # the newest page or resize the one they're on. Since #217 this wiring is the
     # WHOLE of the Library's refreshing — the manual button it used to sit beside
     # is gone — so losing it would leave the grid stale with nothing to press.
+    # It waits while the Library is hidden, and catches up when shown (#1242).
     assert 'hx-get="/library?page=2&limit=2"' in fragment
-    assert "tasks-changed from:body" in fragment
+    assert "tasks-changed[harmonistLibraryShown()] from:body" in fragment
 
 
 def test_old_deep_link_redirects_to_the_album_page(client, cfg):

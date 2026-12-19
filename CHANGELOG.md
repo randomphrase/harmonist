@@ -47,6 +47,7 @@ versions follow [semantic versioning](https://semver.org).
 
 ### Fixed
 
+- **The Library waits until it is shown to redraw**, where applying updates from the Inbox moved most of its covers in and out of the page at every refresh (#1242).
 - **Large libraries** respond faster when loading saved MusicBrainz releases and checking for tag updates (#1251).
 - **Large libraries** stay more responsive as a scan finishes or an album refreshes (#1238).
 - **Health checks and Bandcamp setup** stay responsive while the music drive is busy (#1235).
