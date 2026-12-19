@@ -1016,6 +1016,9 @@ def create_app(
             return result
 
     sync_runner._runner_fn = runner_fn
+    # The Downloads chosen before the last stop, from the store opened above,
+    # demo's included (#1243): listed in the Inbox, and fetched by the next sync.
+    pending_downloads.load()
 
     # Paths the user has explicitly Forgot. Exempted from auto-reconcile so
     # the runner doesn't immediately undo the user's intent. In-memory only:
@@ -6594,10 +6597,12 @@ def _render_pending_section(request: Request, paging: inbox_pages.Pages) -> Resp
 
 async def _approve_purchase(jobs: background.Jobs, item_id: int) -> None:
     """Download a potential download: what its card's Download does, and the
-    heading's for each card ticked (#1221). The next sync fetches it."""
+    heading's for each card ticked (#1221). The next sync fetches it, even
+    after a restart (#1243). Raises StoreUnavailableError, changing nothing and
+    saying nothing, where the choice can't be kept."""
     p = pending_downloads.get(item_id)
     label = f"{p.band} — {p.title}" if p else str(item_id)
-    pending_downloads.approve(item_id)
+    await jobs.local_io.run(partial(pending_downloads.approve, item_id))
     await activity.record_async(
         jobs.store.events, f"Will download {label} on the next sync — click Sync"
     )
@@ -6662,7 +6667,7 @@ async def _decide_ticked(
         declined = (
             await jobs.local_io.run(partial(_declined_ids, cfg.ignores_file)) if decline else set()
         )
-        left = 0
+        left = unsaved = 0
         for item_id, token in chosen.items():
             shown = pending_downloads.get(item_id)
             if shown is None:
@@ -6677,8 +6682,20 @@ async def _decide_ticked(
             elif decline:
                 await _decline_purchase(jobs, cfg.ignores_file, item_id)
             else:
-                await _approve_purchase(jobs, item_id)
-        if left:
+                try:
+                    await _approve_purchase(jobs, item_id)
+                except activity_store.StoreUnavailableError:
+                    unsaved += 1  # logged by the store; still undecided
+        if unsaved:
+            flash = await _flash_response_async(
+                request,
+                "Download not chosen",
+                f"{unsaved} potential download{'s' if unsaved != 1 else ''} could not be "
+                "saved; try again",
+                level=Level.ERROR,
+                tasks_changed=False,
+            )
+        elif left:
             flash = await _flash_response_async(
                 request,
                 "Not decided",
@@ -8931,7 +8948,7 @@ def _register_routes(app: FastAPI) -> None:
         )
         return _templates(request).TemplateResponse(request, "tasks.html", ctx)
 
-    # ----- Potential-download actions (in-memory; see pending_downloads) -----
+    # ----- Potential-download actions (see pending_downloads) -----
 
     @app.post("/pending/{item_id}/skip", response_class=HTMLResponse)
     @_maintenance_action
@@ -8946,8 +8963,18 @@ def _register_routes(app: FastAPI) -> None:
     @_maintenance_action
     async def pending_download(request: Request, item_id: int, paging: InboxPaging) -> Response:
         jobs: background.Jobs = request.app.state.scan_runner.jobs
-        await _approve_purchase(jobs, item_id)
         request.state.skip_rescan = True  # only approved a pending; no album changed
+        try:
+            await _approve_purchase(jobs, item_id)
+        except activity_store.StoreUnavailableError:
+            return await _flash_response_async(
+                request,
+                "Download not chosen",
+                "it could not be saved; try again",
+                level=Level.ERROR,
+                status_code=503,
+                tasks_changed=False,
+            )
         return await jobs.io.run(partial(_render_pending_section, request, paging))
 
     @app.post("/pending/{item_id}/undo", response_class=HTMLResponse)
@@ -8955,15 +8982,26 @@ def _register_routes(app: FastAPI) -> None:
     async def pending_undo(request: Request, item_id: int, paging: InboxPaging) -> Response:
         """Undo a Download before a sync takes the purchase up (#1221): it is a
         potential download again. Once undone, or once a sync has taken it,
-        there is nothing to undo, and nothing is said."""
+        there is nothing to undo, and nothing is said. Forgotten durably
+        (#1243), or not at all: a restart mustn't revive what was undone."""
         jobs: background.Jobs = request.app.state.scan_runner.jobs
-        undone = pending_downloads.unapprove(item_id)
+        request.state.skip_rescan = True  # only a purchase's decision; no album changed
+        try:
+            undone = await jobs.local_io.run(partial(pending_downloads.unapprove, item_id))
+        except activity_store.StoreUnavailableError:
+            return await _flash_response_async(
+                request,
+                "Download not undone",
+                "it could not be saved; try again",
+                level=Level.ERROR,
+                status_code=503,
+                tasks_changed=False,
+            )
         if undone is not None:
             await activity.record_async(
                 jobs.store.events,
                 f"Download of {undone.band} — {undone.title} undone — back in Potential downloads",
             )
-        request.state.skip_rescan = True  # only a purchase's decision; no album changed
         return await jobs.io.run(partial(_render_pending_section, request, paging))
 
     @app.post("/pending/skip", response_class=HTMLResponse)
@@ -11396,7 +11434,14 @@ def _register_routes(app: FastAPI) -> None:
             for d in album.folders:
                 library_index.remove(d)
             unignore = _remove_ignore_anywhere(cfg.ignores_file, item_id)
-            pending_downloads.approve(item_id)
+            try:
+                pending_downloads.approve(item_id)
+            except activity_store.StoreUnavailableError:
+                # The files are archived already, so refusing now would leave
+                # nothing to bring them back; the sync started below takes the
+                # purchase up in seconds, so only a restart in them forgets it.
+                log.error("re-download of purchase %s: chosen only until a restart", item_id)
+                pending_downloads.approve(item_id, durable=False)
             _clear_bandcampsync_checkpoint(
                 cfg.paths.music_dir, reason=f"re-download of purchase {item_id}"
             )

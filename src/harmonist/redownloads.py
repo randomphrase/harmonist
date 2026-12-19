@@ -6,19 +6,18 @@ state, no count and no filter. Without this it would simply vanish from the UI
 for the length of a sync, which is not an acceptable thing to do to someone who
 just clicked a button that deleted their files.
 
-**Not persisted**, for the same reasons as `pending_downloads` — a
-`redownloads.json` buys a schema and a migration for something re-derivable, and
-the *decision* already persists through mechanisms that exist: the item_id is out
-of `ignores.txt` and the directory is off disk, which is exactly what makes the
-next sync fetch it, restart or no restart.
+**Not persisted**, for the same reasons as `pending_downloads`' undecided
+purchases — a `redownloads.json` buys a schema and a migration for something
+re-derivable, and the *decision* already persists through mechanisms that exist:
+the item_id is out of `ignores.txt`, the directory is off disk, and the Download
+approval is kept in `activity.db` (#1243), which together make the next sync
+fetch it, restart or no restart, even on a library whose unlinked albums make
+that sync link-only.
 
-What a restart does lose is the in-memory download approval alongside this card.
-On a library with unlinked albums the next sync then runs link-only, and the
-purchase surfaces as an ordinary *potential download* instead — one click to
-fetch, but sitting next to a "Don't download" that would strand it. The window is
-the few seconds between the archive and the sync it kicks, and the recovery
-(Restore in Settings, then unzip) exists, so this is accepted rather than
-engineered around.
+What a restart loses is this card, the album page's wait and the carried
+release, for the few seconds between the archive and the sync it kicks. The
+replacement then lands as a first-time download would, and the zip is the way
+back.
 
 **Cleared by derivation, not by lifecycle.** Nothing here is told when a download
 lands; `prune` is handed the item_ids the library currently holds and drops

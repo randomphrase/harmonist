@@ -246,6 +246,15 @@ lines at exit. Neither overflow nor shutdown discards Activity or audit rows.
   user asks for one to be filled in. Creating an NFO for the artist, from the
   Inbox or their page, ends it, so an Undo that removes the file brings the
   card back.
+- **Downloads waiting for a sync**: the purchases the user chose to Download,
+  each with the listing its card showed, until a sync takes it up (#1243).
+  Download is the one decision about a purchase with no other home: Match goes
+  to the sidecar and `ignores.txt`, Don't download to `ignores.txt`, and a
+  Download held only in memory was forgotten by a restart before the next sync,
+  while Activity went on promising it. Not `ignores.txt`, which is
+  bandcampsync's list of what to skip; a Download asks for the opposite. The
+  listing is what lets the Inbox show it again, with its Undo, before any sync
+  has seen the purchase.
 - **Squished images**: which image each copy squished to fit was made from (see
   [artwork](artwork.md#an-image-over-the-size-limit-is-written-squished)). Keyed
   by image rather than album, since one front squished into every disc of a set
@@ -300,12 +309,14 @@ Some state is deliberately not persisted, because a restart can rebuild it and
 the decisions that matter are already recorded somewhere durable:
 
 - **Potential downloads**, purchases a sync couldn't match. The next sync finds
-  them again; the user's decisions go to the sidecar and `ignores.txt`.
+  them again. The user's decisions don't wait for it: Match goes to the sidecar
+  and `ignores.txt`, Don't download to `ignores.txt`, and Download to
+  `activity.db` until a sync takes it up.
 - **Albums being re-downloaded.** The decision to re-download persists as a
-  missing folder plus a purchase removed from `ignores.txt`, which is exactly
-  what makes any later sync fetch it. A restart in the seconds between the
-  archive and the sync loses only the Inbox card, the album page's wait and the
-  carried release; the purchase then appears as a potential download.
+  missing folder, a purchase removed from `ignores.txt` and its Download kept in
+  `activity.db`, which together make the next sync fetch it, even one that only
+  links. A restart in the seconds between the archive and the sync loses only
+  the Inbox card, the album page's wait and the carried release.
 - **The scan snapshot and its indexes** (albums by purchase, by URL, by slug) and
   **the state counts**. Each full scan rebuilds them, so drift from a missed
   update corrects itself. Between scans they're updated from the one place every

@@ -419,6 +419,64 @@ def test_link_existing_download_new_and_upgrade_mp3_to_flac(client):
     assert demo.pending_downloads.count() == 3
 
 
+def restart(client, loop_jobs):
+    """Harmonist started again: what it held only in memory is gone, while the
+    library and the activity store's file are kept, as on a NAS."""
+    demo.pending_downloads.reset()
+    again = TestClient(create_app(client.app.state.cfg), headers={"HX-Request": "true"})
+    loop_jobs(again.app.state.scan_runner.jobs, client=again)
+    return again
+
+
+def link_only_sync(client):
+    """A sync that only links, as one does while any album Needs Linking."""
+    response = client.post("/sync", data={"link_only": "true", "from_popover": "true"})
+    assert response.status_code == 200
+    wait_sync(client)
+
+
+UNDO_CB4 = 'hx-post="/pending/2001/undo"'
+
+
+def test_a_chosen_download_survives_a_restart_until_a_sync_takes_it_up(client, loop_jobs):
+    """#1243: a Download pressed before a restart is still chosen after it —
+    listed with its Undo, and fetched by the next sync even one that only
+    links — and once that sync has taken it up, a restart doesn't bring it
+    back."""
+    root = client.app.state.cfg.paths.music_dir
+    link_only_sync(client)
+    assert client.post("/pending/2001/download").status_code == 200
+    assert UNDO_CB4 in client.get("/tasks").text
+
+    client = restart(client, loop_jobs)
+
+    assert UNDO_CB4 in client.get("/tasks").text
+    link_only_sync(client)
+    cb4 = albums(root)["Straight Outta Lowcash"]
+    assert {p.suffix for p in audio_files(cb4.path)} == {".flac"}
+    assert demo.pending_downloads.get(2001) is None
+
+    client = restart(client, loop_jobs)
+
+    assert not demo.pending_downloads.is_approved(2001)
+    assert UNDO_CB4 not in client.get("/tasks").text
+
+
+def test_an_undone_download_stays_undone_after_a_restart(client, loop_jobs):
+    """#1243: Undo is as durable as the Download it takes back, so a restart
+    can't revive a download the user changed their mind about."""
+    root = client.app.state.cfg.paths.music_dir
+    link_only_sync(client)
+    assert client.post("/pending/2001/download").status_code == 200
+    assert client.post("/pending/2001/undo").status_code == 200
+
+    client = restart(client, loop_jobs)
+    link_only_sync(client)
+
+    assert demo.pending_downloads.get(2001) is not None
+    assert "Straight Outta Lowcash" not in albums(root)
+
+
 def test_forced_full_sync_does_not_overwrite_an_unlinked_copy(library):
     mouse = albums(library)["The Awesome Album"]
     before = {p.name: p.read_bytes() for p in audio_files(mouse.path)}

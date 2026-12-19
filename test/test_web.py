@@ -9446,6 +9446,66 @@ def test_undo_keeps_the_section_on_its_page(client):
     assert _pending_titles(r.text) == ["P20", "P21"]
 
 
+@pytest.fixture
+def break_kept_downloads(client):
+    """Make the app's store unable to keep or forget a Download (#1243), as a
+    database that can't be written is, through the store's own error path."""
+    yield lambda: activity_store._ensure().execute("DROP TABLE approved_downloads")
+    activity_store.init_memory()
+
+
+def _status(r) -> tuple[str, str, str]:
+    said = json.loads(r.headers["HX-Trigger"])["harmonist-status"]
+    return said["verb"], said["details"], said["level"]
+
+
+def test_a_download_that_cannot_be_kept_says_so_and_stays_undecided(client, break_kept_downloads):
+    from harmonist import pending_downloads as pd
+
+    pd.replace_all([_pp(1)])
+    break_kept_downloads()
+    marker = _last_event()
+    r = client.post("/pending/1/download")
+    assert r.status_code == 503
+    assert _status(r) == ("Download not chosen", "it could not be saved; try again", "error")
+    assert not pd.is_approved(1)
+    assert [p.item_id for p in pd.all_pending()] == [1]
+    assert not [e for e in _since(marker) if e.message.startswith("Will download")]
+
+
+def test_ticked_downloads_that_cannot_be_kept_say_so_and_stay_undecided(
+    client, break_kept_downloads
+):
+    from harmonist import pending_downloads as pd
+
+    pd.replace_all([_pp(1, title="One"), _pp(2, title="Two")])
+    picks = _picks(client.get("/tasks").text)
+    break_kept_downloads()
+    r = client.post("/pending/download", data={"purchase": [picks[1], picks[2]]})
+    assert r.status_code == 200
+    assert _status(r) == (
+        "Download not chosen",
+        "2 potential downloads could not be saved; try again",
+        "error",
+    )
+    assert [p.item_id for p in pd.all_pending()] == [1, 2]
+    assert _picks(r.text) == picks
+
+
+def test_an_undo_that_cannot_be_kept_says_so_and_the_download_stands(client, break_kept_downloads):
+    """A restart would revive an Undo the store didn't take (#1243)."""
+    from harmonist import pending_downloads as pd
+
+    pd.replace_all([_pp(1)])
+    assert client.post("/pending/1/download").status_code == 200
+    break_kept_downloads()
+    r = client.post("/pending/1/undo")
+    assert r.status_code == 503
+    assert _status(r) == ("Download not undone", "it could not be saved; try again", "error")
+    assert pd.is_approved(1)
+    assert pd.all_pending() == []
+
+
 @pytest.mark.parametrize("why", ["albums", "address"])
 def test_a_purchase_that_resembles_more_than_one_album_is_decided_on_its_card(client, cfg, why):
     """A purchase the library search finds two albums for, or that shares its

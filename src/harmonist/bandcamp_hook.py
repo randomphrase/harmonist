@@ -586,7 +586,8 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
                     raise asyncio.CancelledError
             finally:
                 self._prepared = None
-        self._publish_pending()
+        # On a worker: ending an approval writes to activity.db (#1243).
+        await jobs.io.run(self._publish_pending)
 
         def finish() -> None:
             if self.show_id_file_warning and not self.sync_ignore_file:

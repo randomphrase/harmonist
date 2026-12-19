@@ -509,6 +509,29 @@ _MIGRATIONS: tuple[tuple[str, ...], ...] = (
             left_at TEXT NOT NULL
         )""",
     ),
+    # 19 -> 20: the purchases the user chose to Download (#1243), until a sync
+    # takes them up. Download is the one purchase decision with no other home:
+    # Match goes to the sidecar and `ignores.txt`, Don't download to
+    # `ignores.txt`, and a Download held only in memory was forgotten by a
+    # restart before the next sync, while Activity went on promising it.
+    #
+    # The purchase as its card listed it, so after a restart the Inbox lists it
+    # again with its Undo, before any sync has seen it. All four NULL for a
+    # re-download's, which has no card. No date: nothing would read it.
+    #
+    # A row ends when the approval does: undone, or taken up by a sync. No
+    # index; a row per purchase waiting for a sync, not per purchase owned.
+    #
+    # A table an older build never names, so it can still use the database.
+    (
+        """CREATE TABLE approved_downloads (
+            item_id INTEGER PRIMARY KEY,
+            band    TEXT,
+            title   TEXT,
+            url     TEXT,
+            fmt     TEXT
+        )""",
+    ),
 )
 
 SCHEMA_VERSION = len(_MIGRATIONS)  # the version this build expects/creates
@@ -2485,6 +2508,83 @@ def ignored_artist_updates_from_rows(
     return out
 
 
+#: A purchase as its potential-download card listed it: band, title, URL and
+#: the format it downloads as (`pending_downloads.PendingPurchase`).
+Listing = tuple[str, str, str, str]
+
+
+def approve_download(item_id: int, listing: Listing | None) -> None:
+    """Keep the user's Download of a purchase until a sync takes it up (#1243),
+    with the listing its card showed, or None for a re-download's. Choosing it
+    again replaces the listing.
+
+    Raises StoreUnavailableError on failure: the caller must not confirm a
+    Download that a restart would forget.
+    """
+    try:
+        with _LOCK:
+            conn = _ensure()
+            conn.execute(
+                "INSERT OR REPLACE INTO approved_downloads (item_id, band, title, url, fmt) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (item_id, *(listing or (None, None, None, None))),
+            )
+            conn.commit()
+    except sqlite3.Error as exc:
+        log.exception(
+            "activity_store approve_download(%s) failed — it is not chosen to download",
+            item_id,
+            extra=_QUIET_MIRROR,
+        )
+        raise StoreUnavailableError("could not keep the Download") from exc
+
+
+def end_download_approvals(item_ids: Sequence[int]) -> None:
+    """Forget the Downloads of these purchases: undone, or taken up by a sync.
+
+    Raises StoreUnavailableError on failure, leaving them chosen as far as the
+    next start is concerned.
+    """
+    try:
+        with _LOCK:
+            conn = _ensure()
+            conn.execute(
+                "DELETE FROM approved_downloads WHERE item_id IN ("
+                + ",".join("?" for _ in item_ids)
+                + ")",
+                tuple(item_ids),
+            )
+            conn.commit()
+    except sqlite3.Error as exc:
+        log.exception(
+            "activity_store end_download_approvals(%s) failed — still chosen after a restart",
+            list(item_ids),
+            extra=_QUIET_MIRROR,
+        )
+        raise StoreUnavailableError("could not forget the Download") from exc
+
+
+def approved_downloads() -> dict[int, Listing | None]:
+    """Every purchase chosen to download, with its listing, or None for one
+    that had no card. Raises StoreUnavailableError rather than answering that
+    none are, for the reason `ignored_updates` gives."""
+    try:
+        with _LOCK:
+            conn = _ensure()
+            rows = conn.execute(
+                "SELECT item_id, band, title, url, fmt FROM approved_downloads"
+            ).fetchall()
+    except sqlite3.Error as exc:
+        log.exception("activity_store approved_downloads() failed", extra=_QUIET_MIRROR)
+        raise StoreUnavailableError("could not read the purchases chosen to download") from exc
+    out: dict[int, Listing | None] = {}
+    for item_id, band, title, url, fmt in rows:
+        listing = (band, title, url, fmt)
+        # Written whole or not at all, so one NULL means a re-download's.
+        out[int(item_id)] = None if None in listing else listing
+    return out
+
+
 DERIVED_IMAGE_INSERT = "INSERT OR REPLACE INTO derived_images (digest, original) VALUES (?, ?)"
 DERIVED_IMAGE_FAILURE = (
     "record_derived_image failed — %s squished from %s; the copy will read as an image of its own"
@@ -2578,6 +2678,9 @@ def clear() -> None:
     NFO changes and stored artists (#981, #1022) go for the reasons tag changes
     and cached releases do, and ignored artist updates (#1078) for the reason
     ignored album updates do.
+
+    Downloads waiting for a sync (#1243) go too: one left behind would have
+    the next test, or a re-seeded library, fetch a purchase nobody chose there.
     """
     try:
         with _LOCK:
@@ -2591,6 +2694,7 @@ def clear() -> None:
             conn.execute("DELETE FROM gardener_ignores")
             conn.execute("DELETE FROM artist_ignores")
             conn.execute("DELETE FROM derived_images")
+            conn.execute("DELETE FROM approved_downloads")
             conn.commit()
     except sqlite3.Error:
         # Swallowed rather than raised: the callers are teardown paths (test

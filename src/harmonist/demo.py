@@ -1048,7 +1048,8 @@ async def run_demo_sync_async(
             settled.add(iid)
             result.new_items_downloaded = True
             result.new_items += 1
-    pending_downloads.replace_all(pending, settled=settled)
+    # On a worker, as the real sync does: ending an approval writes (#1243).
+    await jobs.io.run(partial(pending_downloads.replace_all, pending, settled=settled))
 
     for spec in background.items(_archived_redownloads(on_disk)):
         if await download(spec):
