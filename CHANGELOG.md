@@ -6,71 +6,64 @@ versions follow [semantic versioning](https://semver.org).
 
 ## [Unreleased]
 
+## [1.37.0] - 2026-12-19
+
 ### Added
 
-- **Tailscale PAM setup** can save the library owner on first sign-in without a separate service (#1193).
-- **Tailscale PAM can sign you in** as the verified library owner and show your name in the footer (#1067).
-- **Settings → Server** shows the active authentication mode, allowed hosts and, for Tailscale PAM, the verified owner and masked subject (#1193).
-- **Create an artist's NFO from their page**, where their albums are in a folder
-  with their name; the **Can create NFO** filter on the Artists page finds them
-  (#1181).
-- **Create several artists' NFOs at once from the Inbox**, a page at a time,
-  turned on in Settings under **Artists**: each starts with the artist's name
-  and ID and is filled in from MusicBrainz in the background; **Leave without
-  an NFO** on an artist's page takes them out of the list (#1186).
-- **Download or don't download several potential downloads at once** from the
-  Inbox: tick them and choose from the section's heading. One that looks like
-  an album you have, or like more than one, is still decided on its own card.
-  One chosen for download stays listed, with an **Undo**, until the next sync
-  downloads it (#1221).
+- **Tailscale PAM can sign you in** as the verified library owner, with your
+  name in the footer; with `mode = "tailscale_pam_setup"` under `[auth]`, the
+  first verified sign-in saves the owner (#1067, #1193).
+- **Settings → Server shows how Harmonist is secured**: the authentication
+  mode, the allowed hosts and, for Tailscale PAM, the verified owner (#1193).
+- **Create an artist's NFO from their page**, where their albums are in a
+  folder with their name; the **Can create NFO** filter on the Artists page
+  finds them (#1181).
+- **Create several artists' NFOs at once from the Inbox**, turned on under
+  **Artists** in Settings; each is filled in from MusicBrainz in the
+  background, and **Leave without an NFO** on an artist's page takes them off
+  the list (#1186).
+- **Decide several potential downloads at once** from the Inbox: tick them and
+  choose from the section's heading. One chosen for download stays listed,
+  with an **Undo**, until the next sync (#1221).
 
 ### Changed
 
-- **Every Inbox section has the same heading**: it folds the section, is
-  coloured by what the section waits for, says what the section is for, and
-  pages it 20 at a time, with a choice of 10 or 40, in place of **Show all**;
-  a new page redraws only its own section, and artwork updates show three to
-  a row, their images larger (#1221).
-- **Artist biographies load on demand**, and `/debug/memory` now reports artist and NFO counts, peak memory, swap, container usage and filesystem cache (#15).
-- **The Inbox's update groups fold from their heading**, and **Apply** stays
-  beside **All shown**, ready once something is ticked (#1217).
-- **The Inbox shows tag updates 20 at a time**, with a choice of 10 or 40, so a
-  large group is selected and applied a page at a time (#1201).
+- **Every Inbox section has the same heading**, which folds the section and
+  pages it 20 at a time, or 10 or 40, in place of **Show all**; artwork
+  updates show three to a row (#1201, #1217, #1221).
+- **Docker queues connections while Harmonist starts**, and reports
+  configuration errors in the container log (#1193).
 - **A composer's or work's MusicBrainz ID changing is an Enrichment update**,
   not Identity, like their names (#1191).
-- **Docker queues early connections** while Harmonist starts and reports configuration errors in the container log (#1193).
-- **An artist's MusicBrainz link always has their name**, where it could show
-  the MusicBrainz ID (#1181).
-- **An artist's update is laid out as an album's is**, in its own section, with
-  each field listed once and a long biography cut short until **Show all**
-  (#1185).
+- **An artist's update is laid out as an album's is**, in its own section,
+  with each field listed once (#1185).
+- **An artist's MusicBrainz link always shows their name**, never their ID
+  (#1181).
+- **Artist biographies load on demand**, and `/debug/memory` reports more,
+  including container memory and filesystem cache (#15).
+- **Harmonist stays responsive while it works**, through a busy music drive, a
+  slow log, password checks and large scans, and sync and cover checks no
+  longer mark an album busy just to look at it (#1091, #1223, #1226).
 
 ### Fixed
 
-- **The server log** again shows when the startup tag update check begins, how far it has got and how long it took (#1258).
-- **A potential download you chose to Download survives a restart**: it's still listed, with its Undo, and the next sync downloads it, where a restart before that sync forgot it while Activity still promised it (#1243).
-- **Activity** no longer reports a failed tag update check when Harmonist shuts down normally (#1255).
-- **The Library waits until it is shown to redraw**, where applying updates from the Inbox moved most of its covers in and out of the page at every refresh (#1242).
-- **Large libraries** respond faster when loading saved MusicBrainz releases and checking for tag updates (#1251).
-- **Large libraries** stay more responsive as a scan finishes or an album refreshes (#1238).
-- **Reset Demo** clears held updates and cached title and artwork information from the previous library (#1240).
-- **Health checks and Bandcamp setup** stay responsive while the music drive is busy (#1235).
-- **Shutdown** no longer hangs on a reserved album if its write is cancelled before it starts (#1234).
-- **Sync and reconciliation** leave albums available for editing while checking existing purchases and looking up missing information (#1226).
-- **Basic authentication** keeps health checks and other requests responsive while checking passwords (#1237).
-- **Bandcamp sync** keeps a correction made while matching an album and retries the link on the next sync (#1233).
-- **A slow server log** no longer stalls requests. If the log fills up, Harmonist reports how many lines it skipped when output resumes (#1236).
-- **Apply artwork** no longer gets blocked by a check that leaves a borrowed cover unchanged, and keeps your choice for retry if the album is busy (#1223).
-- **Only the Inbox group whose selection is being applied says "Applying…"**; the others keep their button, which can't be pressed until it finishes (#1219).
-- **Re-reading MusicBrainz in a review waits for the review's last action**, where a quick click could undo Cancel and lose the artwork panel (#1215).
-- **Re-download** no longer skips the replacement when Bandcamp sync reaches the album immediately after archiving (#1212).
-- **Docker now honours the configured host and port** when starting Harmonist and checking its health (#1199).
+- **A potential download you chose to Download survives a restart** before the
+  next sync (#1243).
+- **Re-download no longer skips downloading the new copy** (#1212).
+- **Bandcamp sync keeps a correction you make while it's matching the album**
+  (#1233).
+- **Shutdown no longer hangs** on a cancelled album write, or records a failed
+  tag update check in Activity (#1234, #1255).
+- **Docker honours the configured host and port**, for listening and for its
+  health check (#1199).
+- **Re-reading MusicBrainz in a review waits for the review's last action**, so
+  a quick click no longer undoes it (#1215).
+- **Only the Inbox group being applied says "Applying…"** (#1219).
 - **An artist's page no longer flickers while Harmonist checks for tag
-  updates** (#1183).
-- **An album without a cover no longer gains an empty frame** when the Library
-  refreshes (#1183).
-- **Potential downloads stays folded once folded**, where the Inbox's next
-  refresh opened it again (#1202).
+  updates**, and a cover that can't load no longer leaves an empty frame in
+  the Library (#1183).
+- **The Library no longer redraws while it's hidden** (#1242).
+- **Potential downloads stays folded once folded** (#1202).
 
 ## [1.36.1] - 2026-12-11
 

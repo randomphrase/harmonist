@@ -493,7 +493,7 @@ wheels = [
 
 [[package]]
 name = "harmonist"
-version = "1.36.1"
+version = "1.37.0"
 source = { editable = "." }
 dependencies = [
     { name = "aiosqlite" },
