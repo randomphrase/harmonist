@@ -359,10 +359,21 @@ def pytest_runtest_teardown(item, nextitem):
         _job_owners.clear()
         drained = Future()
 
+        async def close(owner):
+            # loop_jobs keeps the portal alive through fixture teardown. A
+            # cancelled read can leave a file future on that loop, so even
+            # the first close must run there. Standalone tests may already
+            # have disposed of their loop or never attached one.
+            loop = owner._loop
+            if loop is not None and loop.is_running():
+                await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(owner.close(), loop))
+            else:
+                await owner.close()
+
         async def drain():
             for owner in owners:
                 owner.stop()
-            await asyncio.gather(*(owner.close() for owner in owners))
+            await asyncio.gather(*(close(owner) for owner in owners))
 
         def run():
             try:

@@ -1,7 +1,10 @@
 """The test harness must drain workers before undoing per-test patches."""
 
+import asyncio
 import inspect
+import threading
 
+from harmonist.background import Jobs
 from test import conftest
 
 pytest_plugins = ["pytester"]
@@ -78,6 +81,8 @@ import pytest
 released = []
 
 class Stranded:
+    _loop = None
+
     def stop(self):
         pass
 
@@ -102,3 +107,34 @@ def test_next_on_the_same_worker():
     result = pytester.runpytest_subprocess("-q", timeout=40)
     result.assert_outcomes(passed=2, errors=1)
     result.stdout.fnmatch_lines(["*Background jobs did not drain*"])
+
+
+def test_cancelled_read_drains_on_its_portal_before_fixture_teardown(
+    loop_jobs, monkeypatch, request
+):
+    """Stopping the read cancels its waiter while the file thread is still busy."""
+    jobs = loop_jobs(Jobs(workers=1))
+    entered, release, finished = threading.Event(), threading.Event(), threading.Event()
+
+    def read():
+        entered.set()
+        assert release.wait(5), "shutdown never reached the file pool"
+        finished.set()
+
+    async def discover():
+        await jobs.read(lambda: jobs.io.run(read))
+
+    close = jobs.io._close
+
+    async def close_files():
+        # Keep the portal's future pending until the pool starts draining it.
+        asyncio.get_running_loop().call_soon(release.set)
+        await close()
+
+    def check_drain():
+        assert finished.is_set(), "the worker outlived its fixture"
+
+    monkeypatch.setattr(jobs.io, "_close", close_files)
+    assert jobs.start_async("discovery", discover)
+    assert entered.wait(5), "the file read never started"
+    request.addfinalizer(check_drain)
