@@ -6054,6 +6054,9 @@ def _start_flag_warm_up(scan_runner: ScanRunner) -> None:
             await gardener.warm_from_cache_async(
                 scan_runner.albums(), scan_runner.jobs, ignored=ignored, held=auto_apply.is_held
             )
+        except background.Stopped:
+            # Jobs handles shutdown of a passive read without reporting a failure.
+            raise
         except Exception as error:
             # Boundary catch: one unforeseen failure in a background hint must
             # not take down the thread silently. Loud, because nobody is
@@ -6081,6 +6084,8 @@ def _start_rebuilt_recheck(scan_runner: ScanRunner, albums: list[Album]) -> None
     async def _run() -> None:
         try:
             await gardener.recheck_rebuilt_async(scan_runner.take_rechecks(), scan_runner.jobs)
+        except background.Stopped:
+            raise
         except Exception as error:
             # Boundary catch, as for the warm-up: a background hint must not die
             # silently, and its symptom would be albums quietly missing from the
@@ -6126,6 +6131,8 @@ def _start_settings_recheck(
             await gardener.recheck_for_settings_async(
                 scan_runner.albums(), before, after, scan_runner.jobs
             )
+        except background.Stopped:
+            raise
         except Exception as error:
             # Boundary catch, as for the warm-up: a background hint must not die
             # silently, and the symptom would otherwise be a filter that still
@@ -6139,7 +6146,8 @@ def _start_settings_recheck(
                 ),
             )
             return
-        if then is not None:
+        # A pass stopped between albums can also return normally.
+        if then is not None and not background.stopping():
             then()
 
     # Retain every affected local copy when settings changes overlap. The

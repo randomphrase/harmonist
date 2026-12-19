@@ -1,13 +1,17 @@
 """Owned workers finish accepted albums, not the rest of a stopped pass."""
 
 import asyncio
+import sqlite3
 import threading
+from contextlib import closing
 from functools import partial
+from unittest.mock import Mock
 
 import httpx
 import pytest
 
 from harmonist import (
+    activity,
     activity_store,
     artwork_updates,
     auto_apply,
@@ -15,10 +19,13 @@ from harmonist import (
     gardener,
     mb_client,
     mb_lookup,
+    request_load,
 )
 from harmonist.config import GardenerConfig
 from harmonist.formats import owned
+from harmonist.transforms import TaggingChoices
 from harmonist.web import main as web_main
+from harmonist.web.scan_runner import ScanRunner
 from test.test_auto_apply import _catalogue_number, _catalogued
 from test.test_gardener import _release, _store, _tagged
 from test.test_web import cfg  # noqa: F401 (fixture)
@@ -123,6 +130,87 @@ def test_a_failed_watcher_does_not_prevent_shutdown_draining_jobs(cfg, monkeypat
 
     asyncio.run(run())
     assert "watcher failed before shutdown" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("job", "failure"),
+    [
+        ("warm-up", "update-available warm-up failed"),
+        ("rebuilt", "update-available re-check after a rescan failed"),
+        ("settings", "update-available re-check after a settings change failed"),
+    ],
+)
+@pytest.mark.parametrize("outcome", ["complete", "stop", "failure"])
+def test_gardener_jobs_only_record_real_failures(tmp_path, monkeypatch, job, failure, outcome):
+    db = tmp_path / "activity.db"
+    activity_store.init(db)
+    activity.install_log_handler()
+    root = tmp_path / "music"
+    _tagged(root, _release())
+    _store(_release("Changed title"))
+    runner = ScanRunner(root)
+    runner.refresh_now()
+    gardener.configure(None, owner=runner)
+    apply = Mock()
+
+    async def run():
+        jobs = runner.jobs
+        jobs.attach_loop()
+        entered = asyncio.Event()
+        wait = request_load.wait_for_idle_async
+
+        async def waiting(limit):
+            entered.set()
+            if outcome == "failure":
+                # A genuine error still matters even if shutdown races it.
+                jobs.stop()
+                raise RuntimeError("unexpected failure during shutdown")
+            return await wait(limit)
+
+        monkeypatch.setattr(request_load, "wait_for_idle_async", waiting)
+        try:
+            with request_load.serving():
+                if job == "warm-up":
+                    web_main._start_flag_warm_up(runner)
+                elif job == "rebuilt":
+                    web_main._start_rebuilt_recheck(runner, runner.albums())
+                else:
+                    changed = TaggingChoices(library_releases=frozenset({("rel-aaa", "rg-aaa")}))
+                    web_main._start_settings_recheck(runner, TaggingChoices(), changed, then=apply)
+                await asyncio.wait_for(entered.wait(), 5)
+                if outcome == "stop":
+                    # Keep the request open until shutdown cancels the idle wait.
+                    await asyncio.wait_for(jobs.drain(), 5)
+            await asyncio.wait_for(jobs.wait_idle(), 5)
+        finally:
+            await jobs.close()
+
+    asyncio.run(run())
+    assert runner.albums()[0].update_available == (outcome == "complete")
+    assert apply.call_count == int(job == "settings" and outcome == "complete")
+    with closing(sqlite3.connect(db)) as conn:
+        errors = conn.execute(
+            "SELECT message FROM events WHERE source = 'activity' AND level = 'error'"
+        ).fetchall()
+    assert errors == ([(failure,)] if outcome == "failure" else [])
+
+
+def test_shutdown_before_the_settings_recheck_starts_skips_apply(tmp_path):
+    runner = ScanRunner(tmp_path)
+    runner.refresh_now()
+    apply = Mock()
+
+    async def run():
+        jobs = runner.jobs
+        jobs.attach_loop()
+        web_main._start_settings_recheck(runner, TaggingChoices(), TaggingChoices(), then=apply)
+        assert jobs.running("flag-recheck")
+        # Stop before the admitted job gets its first turn on the loop.
+        jobs.stop()
+        await asyncio.wait_for(jobs.close(), 5)
+
+    asyncio.run(run())
+    apply.assert_not_called()
 
 
 def test_shutdown_drains_an_accepted_album_and_refuses_the_next(monkeypatch):

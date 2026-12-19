@@ -47,6 +47,7 @@ versions follow [semantic versioning](https://semver.org).
 
 ### Fixed
 
+- **Activity** no longer reports a failed tag update check when Harmonist shuts down normally (#1255).
 - **The Library waits until it is shown to redraw**, where applying updates from the Inbox moved most of its covers in and out of the page at every refresh (#1242).
 - **Large libraries** respond faster when loading saved MusicBrainz releases and checking for tag updates (#1251).
 - **Large libraries** stay more responsive as a scan finishes or an album refreshes (#1238).
