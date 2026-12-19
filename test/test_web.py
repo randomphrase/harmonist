@@ -1024,6 +1024,12 @@ def test_needs_linking_keeps_its_cards_while_syncing(client, cfg):
     assert "sync-trigger" not in r.text  # no bulk-sync button
     assert held() == {"group-NEW": False, "group-NEEDS_SYNC": True, "group-PENDING": True}
 
+    # The heading's selection sits outside the held cards: All shown, and the
+    # boxes it ticks, are off too, so neither bulk button can be enabled.
+    pending = BeautifulSoup(client.get("/tasks").text, "html.parser").find(id="group-PENDING")
+    assert pending.select_one(".update-group__all").has_attr("disabled")
+    assert all(box.has_attr("disabled") for box in pending.select(".update-pick"))
+
 
 def test_tasks_shows_live_reconcile_counts(client, cfg):
     """During reconcile the inbox shows the live base+tally counts (need

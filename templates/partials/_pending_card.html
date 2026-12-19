@@ -33,6 +33,8 @@
                    data-pick="pending:{{ p.item_id }}:{{ p.token }}"
                    {% if approved %}checked disabled title="Will download on the next sync"
                    aria-label="{{ p.band }} — {{ p.title }} will download on the next sync"
+                   {% elif syncing|default(false) %}disabled
+                   aria-label="{{ p.band }} — {{ p.title }}: decide it once the sync finishes"
                    {% elif sugg %}disabled title="Looks like an album you have: decide it here"
                    aria-label="{{ p.band }} — {{ p.title }} looks like an album you have: decide it here"
                    {% elif alike %}disabled title="{{ why }}: decide it here"

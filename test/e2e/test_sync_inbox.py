@@ -14,6 +14,7 @@ partway (`sync_progress_app`).
 from __future__ import annotations
 
 import os
+import re
 
 import pytest
 
@@ -66,3 +67,58 @@ def test_a_sync_holds_only_its_own_sections_and_says_how_far_along_it_is(
     # can be acted on again.
     expect(page.locator("#harmonist-status")).not_to_contain_text("Syncing", timeout=15000)
     expect(page.locator("#group-NEEDS_SYNC .grid[inert]")).to_have_count(0)
+
+
+def test_potential_downloads_cannot_be_decided_in_bulk_during_a_sync(
+    browser_factory, sync_progress_server: str
+) -> None:
+    """The heading's All shown and its two buttons sit outside the held cards.
+    They must stay off for the whole sync, whether or not something was ticked
+    before it began, and a selection made before it comes back after it."""
+    base = sync_progress_server
+    page = browser_factory("chromium").new_page()
+    page.goto(base)
+    # A sync lists the demo's potential downloads; the Inbox redraws as it ends.
+    assert page.request.post(f"{base}/sync", headers=HTMX).ok
+    group = page.locator("#potential-download-group")
+    picks = group.locator(".update-pick:enabled")
+    expect(picks.first).to_be_attached(timeout=15000)
+    expect(page.locator("#harmonist-status")).not_to_contain_text("Syncing", timeout=15000)
+
+    all_shown = group.locator(".update-group__all")
+    download = group.locator(".update-group__apply[hx-post='/pending/download']")
+    dont = group.locator(".update-group__apply[hx-post='/pending/skip']")
+    # A selection made before the sync starts.
+    pick = picks.first.get_attribute("data-pick")
+    ticked = group.locator(f'.update-pick[data-pick="{pick}"]')
+    ticked.check()
+    expect(download).to_be_enabled()
+
+    bulk: list[str] = []
+    page.on(
+        "request",
+        lambda request: (
+            bulk.append(request.url)
+            if request.method == "POST" and re.search(r"/pending/(download|skip)$", request.url)
+            else None
+        ),
+    )
+    assert page.request.post(f"{base}/test/sync/hold", headers=HTMX).ok
+    try:
+        assert page.request.post(f"{base}/sync", headers=HTMX).ok
+        expect(page.locator("#harmonist-status")).to_contain_text("2/7")
+        for control in (all_shown, download, dont, ticked):
+            expect(control).to_be_disabled()
+        # Nothing ticked can be ticked, so neither button can be enabled.
+        all_shown.click(force=True)
+        expect(download).to_be_disabled()
+        expect(dont).to_be_disabled()
+    finally:
+        assert page.request.post(f"{base}/test/sync/release", headers=HTMX).ok
+
+    expect(page.locator("#harmonist-status")).not_to_contain_text("Syncing", timeout=15000)
+    # Usable again, with the selection from before the sync.
+    expect(all_shown).to_be_enabled()
+    expect(ticked).to_be_checked()
+    expect(download).to_be_enabled()
+    assert bulk == [], "a bulk decision was sent during the sync"
