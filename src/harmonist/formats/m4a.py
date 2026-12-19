@@ -13,7 +13,7 @@ from typing import Any
 
 from mutagen.mp4 import MP4, MP4Cover
 
-from . import quality
+from . import lyrics, quality
 from .owned import Owned, as_flag
 from .types import EmbeddedArt, ProvenanceTags, ScanFields, TagSet, TrackTags
 
@@ -395,6 +395,7 @@ def read_tags(path: Path) -> TrackTags:
         # per-track delta on an album that matches exactly (#395).
         duration_ms=round(audio.info.length * 1000) if audio.info else None,
         comment=_text_atom(audio, ATOM_COMMENT),
+        lyrics=lyrics.embedded("©lyr", _text_atom_list(audio, "©lyr")),
         release_track_id=_binary_atom_str(audio, ATOM_MB_RELEASE_TRACK_ID),
         # Off the same handle, for the same reason `owned` is: the image is
         # already parsed, and describing it here is what saves the Artwork

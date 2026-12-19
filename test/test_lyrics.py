@@ -1,0 +1,167 @@
+"""Lyrics on disk, independent of the album's MusicBrainz status (#1270)."""
+
+import shutil
+from datetime import UTC, datetime
+
+import pytest
+from bs4 import BeautifulSoup
+from mutagen import File
+from mutagen.id3 import SYLT, USLT
+from mutagen.mp4 import MP4
+
+from harmonist import formats, mb_lookup
+from test.test_formats import FIXTURES_DIR, _tagset
+from test.test_web import _id_for, _make_album, _make_tagged_album, cfg, client  # noqa: F401
+
+LRC = "[ar:Example]\n[00:01.25]Private words\n[00:03.00]Next line"
+ELRC = "[00:01.00]<00:01.00>Private <00:01.65>words"
+
+
+def test_empty_end_cues_do_not_imply_word_sync():
+    from harmonist.formats.lyrics import timing
+
+    assert timing("[00:01.00]One line<00:02.00><00:03.00>") == "Line-synced"
+    assert timing("[00:01.00]<00:02.00><00:03.00>") is None
+
+
+def _page(browser, config, folder):
+    return BeautifulSoup(browser.get(f"/album/{_id_for(config, folder)}").text, "html.parser")
+
+
+def test_unmatched_album_lists_only_tracks_with_lyrics_and_keeps_both_sources(client, cfg):  # noqa: F811
+    folder = _make_album(cfg, "Mixed")
+    first = folder / "01 Track.m4a"
+    shutil.copyfile(first, folder / "02 No lyrics.m4a")
+    audio = MP4(first)
+    audio["©nam"] = ["A <title>"]
+    audio["©lyr"] = ["Private words"]
+    audio.save()
+    first.with_suffix(".lrc").write_text(LRC)
+    page = _page(client, cfg, folder)
+    section = page.select_one("section#album-lyrics")
+    assert section is not None
+    assert section.find("h2").get_text(strip=True) == "Lyrics"
+    text = section.get_text(" ", strip=True)
+    assert "A <title>" in text and "02 No lyrics" not in text
+    assert "Embedded" in text and "©lyr" in text and "Plain text" in text
+    assert "LRC file" in text and "Line-synced" in text
+    assert "Private words" not in page.get_text()
+
+    # A neighbouring file can change without invalidating the audio tag cache.
+    first.with_suffix(".lrc").unlink()
+    updated = _page(client, cfg, folder).select_one("#album-lyrics").get_text()
+    assert "Embedded" in updated and "LRC file" not in updated
+
+
+def test_blank_tags_credits_and_unrelated_files_do_not_create_a_lyrics_section(client, cfg):  # noqa: F811
+    folder = _make_album(cfg, "Empty")
+    path = folder / "01 Track.m4a"
+    audio = MP4(path)
+    audio["©lyr"] = ["  "]
+    audio["----:com.apple.iTunes:LYRICIST"] = [b"Writer"]
+    audio.save()
+    path.with_suffix(".lrc").write_text("[ar:Artist]\n[00:00.00]\n")
+    path.with_suffix(".txt").write_text("Rip log")
+    (folder / "other.lrc").write_text(LRC)
+    assert _page(client, cfg, folder).select_one("section#album-lyrics") is None
+
+
+@pytest.mark.parametrize("outcome", ["matched", "deleted", "offline"])
+def test_matched_album_fills_lyrics_alongside_tracks(client, cfg, monkeypatch, outcome):  # noqa: F811
+    def fetch(mbid):
+        if outcome == "deleted":
+            raise mb_lookup.ReleaseGoneError("deleted")
+        if outcome == "offline":
+            raise mb_lookup.MBError("offline")
+        return {"id": mbid, "title": "Matched", "medium-list": []}
+
+    folder = _make_tagged_album(cfg, "Matched", mbid="rel-lyrics", tagged_at=datetime.now(UTC))
+    (folder / "01 Track.elrc").write_text(ELRC)
+    monkeypatch.setattr(mb_lookup, "fetch_release", fetch)
+    assert _page(client, cfg, folder).select_one("#album-lyrics") is not None
+    result = client.get(f"/library/{_id_for(cfg, folder)}/compare")
+    fragment = BeautifulSoup(result.text, "html.parser")
+    section = fragment.select_one('section#album-lyrics[hx-swap-oob="true"]')
+    assert section is not None
+    assert "Word-synced" in section.text and "ELRC file" in section.text
+    assert "01 Track.m4a" in section.text
+
+
+@pytest.mark.parametrize("fixture", ["sine.flac", "sine.opus", "sine.m4a", "sine-aac.m4a"])
+def test_ordinary_lyric_tags_can_contain_timing(tmp_path, fixture):
+    path = tmp_path / fixture
+    shutil.copyfile(FIXTURES_DIR / fixture, path)
+    audio = File(path)
+    key = "©lyr" if path.suffix == ".m4a" else "LYRICS"
+    audio[key] = ["", LRC]
+    if key == "LYRICS":
+        audio["UNSYNCEDLYRICS"] = ["An ordinary line"]
+    audio.save()
+    entries = formats.read_tags(path).lyrics
+    assert [(e.tag, e.timing) for e in entries] == (
+        [(key, "Line-synced")]
+        if key == "©lyr"
+        else [(key, "Line-synced"), ("UNSYNCEDLYRICS", "Plain text")]
+    )
+    before = formats.write_tags(path, _tagset(), None)
+    formats.write_owned(path, before)
+    assert LRC in File(path)[key]
+
+
+def test_id3_keeps_language_and_description_and_skips_non_lyric_frames(tmp_path):
+    path = tmp_path / "song.mp3"
+    shutil.copyfile(FIXTURES_DIR / "sine.mp3", path)
+    audio = File(path)
+    audio.tags.add(USLT(encoding=3, lang="eng", desc="Original", text=LRC))
+    audio.tags.add(USLT(encoding=3, lang="fra", desc="Translation", text="Des mots"))
+    audio.tags.add(SYLT(encoding=3, lang="eng", desc="", format=2, type=1, text=[("One", 250)]))
+    audio.tags.add(
+        SYLT(encoding=3, lang="eng", desc="Events", format=2, type=4, text=[("Bell", 0)])
+    )
+    audio.save()
+    assert {
+        (e.tag, e.timing, e.language, e.description) for e in formats.read_tags(path).lyrics
+    } == {
+        ("USLT", "Line-synced", "eng", "Original"),
+        ("USLT", "Plain text", "fra", "Translation"),
+        ("SYLT", "Synced", "eng", ""),
+    }
+    before = formats.write_tags(path, _tagset(), None)
+    formats.write_owned(path, before)
+    assert File(path).tags.getall("SYLT::eng")[0].text == [("One", 250)]
+    assert File(path).tags.getall("USLT:Original:eng")[0].text == LRC
+
+
+@pytest.mark.parametrize("problem", ["symlink", "large", "encoding"])
+def test_unreadable_file_does_not_hide_the_embedding(client, cfg, problem):  # noqa: F811
+    folder = _make_album(cfg, "Damaged")
+    path = folder / "01 Track.m4a"
+    audio = MP4(path)
+    audio["©lyr"] = [LRC]
+    audio.save()
+    external = path.with_suffix(".lrc")
+    if problem == "symlink":
+        other = folder.parent / "other.lrc"
+        other.write_text(ELRC)
+        external.symlink_to(other)
+    elif problem == "large":
+        external.write_text(ELRC + " " * 1024**2)
+    else:
+        external.write_bytes(b"\xff\xf0")
+    section = _page(client, cfg, folder).select_one("#album-lyrics")
+    assert "Couldn’t read 01 Track.lrc" in section.text
+    assert "Line-synced" in section.text and "Word-synced" not in section.text
+
+
+def test_same_named_tracks_on_two_discs_have_their_own_lyrics(tmp_path):
+    from harmonist import lyrics
+
+    audio = []
+    for disc in ("CD1", "CD2"):
+        folder = tmp_path / disc
+        folder.mkdir()
+        audio.append((folder / "01 Intro.flac", formats.TrackTags()))
+    (tmp_path / "CD2" / "01 Intro.LRC").write_text(LRC, encoding="utf-16")
+    (row,) = lyrics.tracks(tmp_path / "CD1", audio)
+    assert row.filename == "CD2/01 Intro.flac"
+    assert row.sources[0].timing == "Line-synced"

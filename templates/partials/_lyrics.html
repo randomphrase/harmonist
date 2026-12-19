@@ -1,0 +1,36 @@
+{% if lyric_tracks %}
+<section id="album-lyrics" class="border border-line rounded-lg p-4 space-y-3"
+         {% if oob %}hx-swap-oob="true"{% endif %}>
+    <h2 class="text-sm font-bold text-ink uppercase tracking-widest">Lyrics</h2>
+    <ul class="divide-y divide-line text-sm">
+        {% for track in lyric_tracks %}
+        <li class="grid gap-x-4 gap-y-1 py-2 first:pt-0 last:pb-0 sm:grid-cols-2">
+            <div class="min-w-0 wrap-anywhere" title="{{ track.filename }}">
+                {% if track.title and track.number is not none %}
+                <span class="font-mono text-xs text-muted mr-1">{% if track.disc is not none %}{{ track.disc }}.{% endif %}{{ '%02d' | format(track.number) }}</span>
+                {% endif %}
+                {{ track.title or track.filename }}
+            </div>
+            <div class="min-w-0 space-y-1">
+                {% for source in track.sources %}
+                <div class="flex flex-wrap items-baseline gap-x-2">
+                    <span class="w-24 font-medium">{{ source.timing }}</span>
+                    <span class="text-xs text-muted wrap-anywhere">
+                        {% if source.tag.startswith('.') %}{{ source.tag[1:] | upper }} file
+                        {% else %}Embedded · <span class="font-mono">{{ source.tag }}</span>{% endif %}
+                        {% if source.language %} · {{ source.language }}{% endif %}
+                        {% if source.description %} · {{ source.description }}{% endif %}
+                    </span>
+                </div>
+                {% endfor %}
+                {% for error in track.errors %}
+                <p class="text-xs text-amber-700 wrap-anywhere">{{ error }}</p>
+                {% endfor %}
+            </div>
+        </li>
+        {% endfor %}
+    </ul>
+</section>
+{% elif oob %}
+<div id="album-lyrics" hidden hx-swap-oob="true"></div>
+{% endif %}

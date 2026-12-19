@@ -15,6 +15,7 @@ from typing import Any, NamedTuple
 from mutagen import MutagenError
 
 from ..images import Size, digest, dimensions, mime_of
+from .lyrics import Source as LyricSource
 from .quality import AudioQuality
 
 
@@ -411,6 +412,10 @@ class TrackTags:
     #: PRESENT and nothing more (#226); comparing it field by field would raise
     #: findings against a file no amount of re-tagging can change.
     video: bool = False
+
+    # Embedded only, from the handle already open for comparison. Adjacent
+    # files can change independently and never belong in this cache.
+    lyrics: tuple[LyricSource, ...] = ()
 
 
 class UnsupportedFormatError(Exception):

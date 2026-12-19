@@ -94,6 +94,7 @@ from harmonist import (
     library_index,
     library_titles,
     live_counts,
+    lyrics,
     match,
     mb_cache,
     mb_client,
@@ -1708,8 +1709,8 @@ _FileTags = list[tuple[Path, formats.TrackTags]]
 def _album_file_tags(album_dir: Path, paths: Sequence[Path] | None) -> tuple[_FileTags, _FileTags]:
     """THE pass over the album's files, audio and video kept apart (#485).
 
-    Both things the album page builds out of its files — the tag comparison and
-    the artwork view — come from this one read. They used to make a pass each,
+    The tag comparison, artwork and embedded lyrics share this read. The
+    comparison and artwork used to make a pass each,
     which is the read cost #106 flags and the same problem as #44 / #74: the
     page opened every file twice to answer two questions about the same tags.
 
@@ -10108,7 +10109,9 @@ def _register_routes(app: FastAPI) -> None:
         # Format evidence exists before a release is chosen too. Keep the
         # header's link useful on an unmatched album, using files alone (#720).
         if not (album.sidecar and album.sidecar.mb_release_id):
-            _, ctx["disk_tracks"] = _album_disk_view(album.path, album.folders)
+            reads = _album_file_tags(album.path, album.folders)
+            _, ctx["disk_tracks"] = _album_disk_view(album.path, album.folders, reads=reads)
+            ctx["lyric_tracks"] = lyrics.tracks(album.path, reads[0])
             ctx["mb_names"] = {}
             ctx["mb_credits"] = {}
         return _templates(request).TemplateResponse(request, "album.html", ctx)
@@ -10595,6 +10598,7 @@ def _register_routes(app: FastAPI) -> None:
                     # album, and a deleted release is no reason to stop showing
                     # the user their own artwork — the same argument #228 makes
                     # for still showing them their own tags.
+                    lyric_tracks=lyrics.tracks(album.path, gone_reads[0]),
                     artwork=gone_artwork,
                     # …and the archive is still asked (#436). It is keyed by the
                     # MBID, not by whether MusicBrainz still serves the release —
@@ -10642,8 +10646,9 @@ def _register_routes(app: FastAPI) -> None:
             #
             # Its own pass over the files — this branch made none, and there is
             # no comparison here to share one with.
+            audio, _ = _album_file_tags(album.path, album.folders)
             failed_artwork = _artwork_view(
-                album, folder_cover=_folder_cover_policy(request), reads=caa_reads
+                album, tracks=audio, folder_cover=_folder_cover_policy(request), reads=caa_reads
             )
             return _templates(request).TemplateResponse(
                 request,
@@ -10652,6 +10657,7 @@ def _register_routes(app: FastAPI) -> None:
                     request,
                     album=album,
                     error=str(e),
+                    lyric_tracks=lyrics.tracks(album.path, audio),
                     artwork=failed_artwork,
                     # …and the archive is still asked (#436): a different
                     # service, and MusicBrainz being unreachable is no reason to
@@ -10805,6 +10811,7 @@ def _register_routes(app: FastAPI) -> None:
             contribution=contributions.assess(album),
             comparison=comparison,
             tracklist=tracks,
+            lyric_tracks=lyrics.tracks(album.path, reads[0]),
             assignment_review=assignment_review,
             absent_media=_absent_media_summary(album, release),
             shape_mismatch=_shape_mismatch(album, release),

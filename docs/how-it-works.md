@@ -55,6 +55,10 @@ Harmonist never:
 
 Every change is recorded and can be undone. See [Undo and history](#undo-and-history).
 
+Lyrics can be embedded in a track or kept in a file beside it, such as
+`01 Intro.lrc` or `01 Intro.elrc` beside `01 Intro.flac`. Both can contain
+timestamps. Harmonist checks for them locally and leaves the lyrics untouched.
+
 ## Albums, folders and releases
 
 Harmonist treats **each folder of audio files as belonging to one album**. A

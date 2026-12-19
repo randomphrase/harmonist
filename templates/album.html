@@ -165,6 +165,13 @@
     </section>
     {% endif %}
 
+    {% if album.sidecar and album.sidecar.mb_release_id %}
+    {# The comparison supplies local lyrics from the same read as Tracks. #}
+    <div id="album-lyrics" hidden></div>
+    {% else %}
+    {% include 'partials/_lyrics.html' %}
+    {% endif %}
+
     {% with info = additional_info(album) %}{% include 'partials/_additional_info.html' %}{% endwith %}
 
     {# What artwork the files carry, and what a re-tag would do to it (#155).

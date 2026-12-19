@@ -47,7 +47,7 @@ from mutagen.id3 import (
 )
 from mutagen.mp3 import MP3
 
-from . import quality
+from . import lyrics, quality
 from .owned import FLAG_TRUE, Owned, as_flag
 from .types import EmbeddedArt, ProvenanceTags, ScanFields, TagSet, TrackTags
 
@@ -270,6 +270,21 @@ def read_scan_fields(path: Path) -> ScanFields:
     )
 
 
+def _lyrics(tags: ID3 | None) -> tuple[lyrics.Source, ...]:
+    if tags is None:
+        return ()
+    sources = []
+    for frame in tags.getall("USLT"):
+        if kind := lyrics.timing(frame.text):
+            sources.append(lyrics.Source("USLT", kind, frame.lang, frame.desc))
+    for frame in tags.getall("SYLT"):
+        # A SYLT can also describe events or a transcription. Type 1 is
+        # lyrics, whose timestamps alone don't specify lines versus words.
+        if frame.type == 1 and any(text.strip() for text, _ in frame.text):
+            sources.append(lyrics.Source("SYLT", "Synced", frame.lang, frame.desc))
+    return tuple(sources)
+
+
 def read_tags(path: Path) -> TrackTags:
     """Everything the album comparison needs from one file, in a single open."""
     audio = _open(path)
@@ -298,6 +313,7 @@ def read_tags(path: Path) -> TrackTags:
         disc_num=_first_int(_text(tags, "TPOS")),
         duration_ms=round(audio.info.length * 1000) if audio.info.length else None,
         comment=_comment_text(tags),
+        lyrics=_lyrics(tags),
         release_track_id=_txxx(tags, TXXX_RELEASE_TRACK_ID),
         # Every owned field too, off the tags already read — see the m4a note
         # and #295. The album comparison covers all thirty tags Harmonist
