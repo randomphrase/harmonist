@@ -532,6 +532,19 @@ _MIGRATIONS: tuple[tuple[str, ...], ...] = (
             fmt     TEXT
         )""",
     ),
+    # A fingerprint survives an unsuccessful lookup. Only the observation is
+    # stored, never a judgment about the current MusicBrainz assignment.
+    # Older releases don't read or write this cache.
+    (
+        """CREATE TABLE acoustid_cache (
+            path TEXT PRIMARY KEY,
+            signature TEXT NOT NULL,
+            fingerprint TEXT NOT NULL,
+            duration INTEGER NOT NULL,
+            response TEXT,
+            fetched_at TEXT
+        )""",
+    ),
 )
 
 SCHEMA_VERSION = len(_MIGRATIONS)  # the version this build expects/creates

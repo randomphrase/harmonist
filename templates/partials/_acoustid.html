@@ -1,0 +1,127 @@
+{% from 'partials/_reread_icons.html' import reread_icon, reread_spinner %}
+{% macro recording_link(id, label) -%}
+    <a class="audio-name" href="https://musicbrainz.org/recording/{{ id }}"
+       title="MusicBrainz recording · {{ id }}" target="_blank" rel="noopener">{{ label }}</a>
+{%- endmacro %}
+{% macro identifier(id, service="mb") -%}
+    {% set uuid = id|string %}
+    <a class="audio-uuid mbid font-mono whitespace-nowrap"
+       href="{{ 'https://musicbrainz.org/recording/' if service == 'mb' else 'https://acoustid.org/track/' }}{{ uuid }}"
+       title="{{ uuid }}" target="_blank" rel="noopener">{{ uuid[:8] }}{{ '…' if uuid|length > 8 }}</a>
+{%- endmacro %}
+<header class="flex items-center justify-between flex-wrap gap-3">
+    <h2 class="text-sm font-bold text-ink uppercase tracking-widest">AcoustID</h2>
+    <div class="flex flex-wrap gap-2 items-center text-xs">
+        {% if audio.rows %}
+        <label class="audio-toggle items-center gap-1 cursor-pointer mr-2">
+            <input type="checkbox" class="accent-mb-purple"> Show identifiers
+        </label>
+        {% endif %}
+        <span id="audio-progress" role="status" class="mb-refreshing items-center gap-1 text-muted">
+            {{ reread_spinner() }} Checking audio…
+        </span>
+        {% if audio.checked %}
+        <span class="text-muted" title="Latest successful lookup {{ local_stamp(audio.checked) }}">Last lookup {{ ago(audio.checked) }}</span>
+        {% endif %}
+        {# A user's click takes precedence over an in-flight cache read. #}
+        <button type="button" id="check-audio" hx-post="/album/{{ album.id }}/acoustid"
+                hx-target="#album-acoustid" hx-swap="innerHTML settle:0ms" hx-sync="#album-acoustid:replace"
+                hx-disabled-elt="this" hx-indicator="#audio-progress"
+                {% if audio.checked %}
+                class="inline-flex items-center justify-center w-5 h-5 rounded-full text-muted hover:text-mb-purple hover:bg-mb-purple/10"
+                aria-label="Check audio again with AcoustID" title="Check audio again with AcoustID">{{ reread_icon() }}
+                {% else %}
+                class="px-3 py-1.5 bg-white hover:bg-surface border border-line rounded font-bold">Check audio
+                {% endif %}
+        </button>
+    </div>
+</header>
+{% if audio.warning %}<p role="alert" class="text-xs text-amber-700">{{ audio.warning }}</p>{% endif %}
+{% for row in audio.rows if row.error and row.error != audio.warning %}
+<p role="alert" class="text-xs text-amber-700 break-words">{{ row.file }} · {{ row.error }}{% if row.checked %} Showing the result from {{ ago(row.checked) }}.{% endif %}</p>
+{% endfor %}
+{% if audio.rows %}
+<details>
+    <summary class="cursor-pointer text-xs text-ink">
+        <span class="font-semibold mr-3">{{ audio.rows|length }} file{{ '' if audio.rows|length == 1 else 's' }}</span>
+        {% for label, count in audio.summary.items() %}
+        <span class="inline-block mr-3{% if label == 'Other recordings only' %} font-semibold text-amber-800{% endif %}">{{ label }} · {{ count }}</span>
+        {% endfor %}
+    </summary>
+    <table class="audio-results">
+        <caption class="sr-only">Expected MusicBrainz recordings and recording links returned by AcoustID</caption>
+        <thead><tr>
+            <th scope="col">Expected recording</th>
+            <th scope="col">Detected recordings</th>
+            <th scope="col">Local fingerprint</th>
+            <th scope="col" title="Similarity of the audio fingerprints">AcoustID score</th>
+        </tr></thead>
+        {% for row in audio.rows %}
+        {% set matches = row.answer.results if row.answer else [] %}
+        <tbody data-audio-result="{{ row.description }}"{% if row.different %} class="audio-different"{% endif %}>
+        {% for match in matches or [none] %}
+            <tr>
+            {% if loop.first %}
+                <th scope="rowgroup" rowspan="{{ matches|length or 1 }}" class="audio-track">
+                    <span class="audio-label">Expected</span>
+                    <div class="flex gap-2" title="{{ row.file }}">
+                        {% if row.track.number %}<span class="text-muted font-normal tabular-nums">{{ row.track.number }}</span>{% endif %}
+                        <div>
+                            {% if row.expected %}{{ recording_link(row.expected, row.track.title) }}
+                            {% else %}{{ row.track.title }}{% endif %}
+                            {% if row.track.artist %}<span class="block font-normal text-muted">{{ row.track.artist }}</span>{% endif %}
+                            {% if row.expected %}{{ identifier(row.expected) }}
+                            {% else %}<span class="block font-normal">{{ 'No assigned recording' if row.release_available else 'Unavailable' }}</span>{% endif %}
+                            {% if row.different %}
+                            <a class="text-muted font-normal hover:underline" target="_blank" rel="noopener"
+                               href="https://acoustid.org/mbid/{{ row.expected }}">View fingerprints ↗</a>
+                            {% endif %}
+                            {% if row.checked and (row.error or audio.warning) %}<span class="block text-muted">Checked {{ ago(row.checked) }}</span>{% endif %}
+                        </div>
+                    </div>
+                </th>
+            {% endif %}
+                <td class="audio-detected">
+                    <span class="audio-label">Detected</span>
+                    {% if row.different and match.recordings %}<span class="audio-flag">≠ Different recording</span>{% endif %}
+                    {% if match %}
+                    {% for recording in match.recordings %}
+                    <div>
+                        {% if recording.id|string == row.expected %}
+                        <span class="text-teal-700">✓</span> {{ recording_link(recording.id, 'Same recording') }}
+                        {% else %}
+                        {{ recording_link(recording.id, recording.title or 'Linked recording') }}
+                        {% if recording.artist %}<span class="block text-muted">{{ recording.artist }}</span>{% endif %}
+                        {% endif %}
+                        {{ identifier(recording.id) }}
+                    </div>
+                    {% else %}No recording links{% endfor %}
+                    {% else %}{{ row.description }}{% endif %}
+                </td>
+            {% if loop.first %}
+                <td rowspan="{{ matches|length or 1 }}" class="audio-strip">
+                    {% if row.colours %}
+                    <span class="audio-label">Local fingerprint</span>
+                    <svg role="img" aria-label="Local fingerprint for {{ row.track.title }}"
+                         width="144" height="16" viewBox="0 0 {{ row.colours|length }} 1"
+                         preserveAspectRatio="none" shape-rendering="crispEdges">
+                        {% for colour in row.colours %}<rect x="{{ loop.index0 }}" width="1" height="1" fill="#{{ colour }}"/>{% endfor %}
+                    </svg>
+                    {% endif %}
+                </td>
+            {% endif %}
+                <td class="audio-score">
+                    {% if match %}
+                    <span class="audio-label">AcoustID score</span>
+                    <a href="https://acoustid.org/track/{{ match.id }}" title="AcoustID · {{ match.id }}"
+                       target="_blank" rel="noopener" class="hover:underline">{{ '%.3f'|format(match.score) }} ↗</a>
+                    {{ identifier(match.id, 'acoustid') }}
+                    {% endif %}
+                </td>
+            </tr>
+        {% endfor %}
+        </tbody>
+        {% endfor %}
+    </table>
+</details>
+{% endif %}

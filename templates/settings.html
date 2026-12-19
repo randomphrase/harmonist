@@ -355,6 +355,31 @@
             </div>
         </section>
 
+        {% if not demo_mode %}
+        <section aria-labelledby="acoustid-heading" class="border border-line rounded-lg">
+            <h2 id="acoustid-heading" class="rounded-t-lg px-4 py-2.5 bg-line/50 border-b border-line text-sm font-bold text-ink uppercase tracking-widest">AcoustID</h2>
+            <div class="p-4 space-y-3">
+                <p class="text-xs text-muted">Checking an album sends fingerprints and durations to AcoustID. Audio files and tags stay on this server.</p>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                {% for name, title, configured, url in [
+                    ('app_key', 'Application key', cfg.acoustid.app_key, 'https://acoustid.org/new-application'),
+                    ('user_key', 'Personal key', cfg.acoustid.user_key, 'https://acoustid.org/api-key')] %}
+                    <div>
+                        <label class="block text-xs font-bold text-ink mb-1" for="acoustid-{{ name }}">{{ title }}{% if configured %} · Saved{% endif %}</label>
+                        <input id="acoustid-{{ name }}" type="password" name="acoustid_{{ name }}" autocomplete="new-password" spellcheck="false"
+                               {% if configured %}placeholder="Leave blank to keep"{% endif %}
+                               class="w-full bg-white border border-line rounded px-3 py-2 text-sm font-mono focus:border-accent">
+                        <a href="{{ url }}" target="_blank" rel="noopener" class="text-xs text-accent hover:underline">{{ 'Register an application' if name == 'app_key' else 'Get a personal key' }} ↗</a>
+                    </div>
+                {% endfor %}
+                </div>
+                {% if cfg.acoustid.user_key %}
+                <label class="flex items-center gap-2 text-xs"><input type="checkbox" name="acoustid_disconnect" value="true"> Remove personal key and disable audio checks</label>
+                {% endif %}
+            </div>
+        </section>
+        {% endif %}
+
         {# Whether artists without an NFO wait in the Inbox (#1186), off by
            default. An unticked box posts nothing a route can tell from a form
            without it, so the section says it was there, as fanart.tv's does. #}

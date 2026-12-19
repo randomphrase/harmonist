@@ -202,6 +202,23 @@ class LibraryConfig(BaseModel):
 _WIKIPEDIA_LANGUAGE_RE = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
 
 
+class AcoustIDConfig(BaseModel):
+    app_key: str = Field(default="", repr=False)
+    user_key: str = Field(default="", repr=False)
+
+    @field_validator("app_key", "user_key")
+    @classmethod
+    def _key(cls, value: str) -> str:
+        key = value.strip()
+        if key and (not key.isascii() or not key.isprintable() or " " in key):
+            raise ValueError("Invalid AcoustID key")
+        return key
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.app_key and self.user_key)
+
+
 class ArtistsConfig(BaseModel):
     #: The Wikipedias an artist NFO's biography is taken from, most wanted first
     #: (#1018): the first with an article for the artist wins. Each code becomes
@@ -420,6 +437,7 @@ class Config(BaseModel):
     artwork_store: ArtworkStoreConfig = Field(default_factory=ArtworkStoreConfig)
     library: LibraryConfig = Field(default_factory=LibraryConfig)
     artists: ArtistsConfig = Field(default_factory=ArtistsConfig)
+    acoustid: AcoustIDConfig = Field(default_factory=AcoustIDConfig)
     gardener: GardenerConfig = Field(default_factory=GardenerConfig)
     tagging: TaggingConfig = Field(default_factory=TaggingConfig)
     test: TestConfig = Field(default_factory=TestConfig)
@@ -561,6 +579,9 @@ def _apply_env_overrides(data: dict[str, Any]) -> dict[str, Any]:
         # Pydantic's own bool parsing, so "true"/"false"/"1"/"0" all work and
         # anything else stops startup rather than reading as off.
         tagging["always_standardize_multivalue_artist"] = v.strip()
+    for field in ("app_key", "user_key"):
+        if v := env.get(f"HARMONIST_ACOUSTID_{field.upper()}"):
+            data.setdefault("acoustid", {})[field] = v
     if v := env.get("HARMONIST_ARTISTS_BIOGRAPHY_LANGUAGES"):
         # Comma-separated, like HARMONIST_ALLOWED_HOSTS; validated with the rest.
         artists["biography_languages"] = [c.strip() for c in v.split(",") if c.strip()]

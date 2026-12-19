@@ -1,0 +1,333 @@
+"""Independent AcoustID evidence (#1263). No external requests or user music."""
+
+from __future__ import annotations
+
+import asyncio
+import gzip
+import shutil
+import tomllib
+import wave
+from ctypes.util import find_library
+from datetime import UTC, datetime
+from urllib.parse import parse_qs
+
+import httpx
+import pytest
+from mutagen.mp4 import MP4
+
+from harmonist import acoustid, activity_store, fingerprint_preview, mb_cache, mb_lookup
+from test.test_web import (
+    _make_tagged_album,
+    _post_settings,
+    _release_for_match,
+    cfg,
+    client,
+)
+
+# pytest discovers these two fixtures in this module.
+__all__ = ["cfg", "client"]
+ALBUM = "/album/rel-inspect"
+URL = ALBUM + "/acoustid"
+AID = "02c73fa7-6f37-4c3e-8f3e-86e91c0e391b"
+EXPECTED = "5ab9cc22-0454-44dc-b39a-8d130a2bc737"
+OTHER = "2812ee85-6d7d-457d-9538-680d00a8a338"
+
+
+def _release(*recordings):
+    release = _release_for_match("rel-inspect", n_tracks=len(recordings))
+    for track, recording in zip(release["medium-list"][0]["track-list"], recordings, strict=True):
+        track["recording"]["id"] = recording
+    activity_store.store_release(release["id"], mb_cache._key(mb_lookup.RELEASE_INCLUDES), release)
+
+
+def _enable(client):
+    return _post_settings(client, acoustid_app_key="appABC", acoustid_user_key=" userXYZ ")
+
+
+@pytest.fixture
+def album(client, cfg):
+    folder = _make_tagged_album(cfg, "Inspect", mbid="rel-inspect", tagged_at=datetime.now(UTC))
+    _release(EXPECTED)
+    return folder
+
+
+def _result(*ids):
+    return {
+        "status": "ok",
+        "results": [{"id": AID, "score": 0.984, "recordings": [{"id": i} for i in ids]}],
+    }
+
+
+@pytest.fixture
+def calls(monkeypatch):
+    decoded, requests = [], []
+    responses = [_result(EXPECTED, OTHER)]
+
+    async def calculate(path):
+        decoded.append(path.name)
+        return acoustid.Fingerprint(duration=201, fingerprint="AQAAsecret")
+
+    async def post(self, url, **kwargs):
+        req = self.build_request("POST", url, **kwargs)
+        requests.append(req)
+        response = responses.pop(0)
+        if isinstance(response, Exception):
+            raise response
+        return httpx.Response(200, json=response, request=req)
+
+    monkeypatch.setattr(acoustid, "calculate", calculate)
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    return decoded, requests, responses
+
+
+def test_opt_in_is_required_and_keys_are_write_only(client, cfg, album, calls):
+    assert 'id="album-acoustid"' not in client.get(ALBUM).text
+    assert client.post(URL).status_code == 404
+    assert "Settings saved" in _enable(client).text
+    assert 'id="album-acoustid"' in client.get(ALBUM).text
+    assert "userXYZ" not in client.get("/settings").text
+    _post_settings(client)
+    saved = tomllib.loads((cfg.paths.config_dir / "harmonist.toml").read_text())
+    assert saved["acoustid"] == {"app_key": "appABC", "user_key": "userXYZ"}
+    assert "Check audio" in client.get(URL).text
+    _post_settings(client, acoustid_disconnect="true")
+    assert client.post(URL).status_code == 404
+    assert not calls[0] and not calls[1]
+
+
+def test_inspect_only_on_request_then_reuse_audio_and_rejudge_links(client, album, calls):
+    _enable(client)
+    decoded, requests, responses = calls
+    before = {f: f.read_bytes() for f in album.iterdir()}
+    first = client.post(URL)
+    assert first.status_code == 200
+    assert f"https://acoustid.org/track/{AID}" in first.text
+    assert f"https://musicbrainz.org/recording/{OTHER}" in first.text
+    assert "Expected recording among several" in first.text
+    assert "0.984" in first.text
+    (req,) = requests
+    assert str(req.url) == "https://api.acoustid.org/v2/lookup"
+    assert req.headers["Acoustid-User-Key"] == "userXYZ"
+    assert req.headers["Acoustid-App-Key"] == "appABC"
+    assert parse_qs(gzip.decompress(req.content).decode()) == {
+        "duration": ["201"],
+        "meta": ["recordings"],
+        "fingerprint": ["AQAAsecret"],
+    }
+    assert all(secret not in first.text for secret in ["AQAAsecret", "userXYZ", "appABC"])
+    assert "Expected recording among several" in client.get(URL).text
+    _release(AID)
+    assert "Other recordings only" in client.get(URL).text
+    assert len(requests) == 1
+    responses.append({"status": "ok", "results": []})
+    assert "No match" in client.post(URL).text
+    assert len(requests) == 2 and decoded == ["01 Track.m4a"]
+    assert {f: f.read_bytes() for f in album.iterdir()} == before
+    (album / "01 Track.m4a").touch()
+    assert "No match" not in client.get(URL).text
+    responses.append(_result())
+    assert "No recording links" in client.post(URL).text
+    assert len(decoded) == 2
+
+
+def test_independent_results_repeated_recordings_and_retry(client, album, calls):
+    _enable(client)
+    second = album / "02 Track.m4a"
+    shutil.copy(album / "01 Track.m4a", second)
+    audio = MP4(second)
+    audio["----:com.apple.iTunes:MusicBrainz Release Track Id"] = [b"rt-2"]
+    audio.save()
+    _release(EXPECTED, EXPECTED)
+    decoded, _, responses = calls
+    responses[:] = [httpx.ReadTimeout("offline"), _result(EXPECTED)]
+    result = client.post(URL).text
+    assert "Lookup failed" in result
+    assert "Expected recording only" in result
+    responses.extend([_result(EXPECTED), _result(EXPECTED)])
+    result = client.post(URL).text
+    assert "Lookup failed" not in result
+    assert result.count('data-audio-result="Expected recording only"') == 2
+    assert len(decoded) == 2
+
+
+@pytest.mark.skipif(not shutil.which("fpcalc"), reason="optional Chromaprint CLI")
+def test_real_fpcalc_reads_a_local_file(tmp_path):
+    path = tmp_path / "audio sample.wav"
+    with wave.open(str(path), "wb") as f:
+        f.setparams((1, 2, 11025, 0, "NONE", ""))
+        f.writeframes(b"\x00\x04\x55\x14\xab\x80" * 3675 * 16)
+    answer = asyncio.run(acoustid.calculate(path))
+    assert answer.duration == 16 and answer.fingerprint
+    if find_library("chromaprint"):
+        stripes = fingerprint_preview.colours(answer.fingerprint)
+        assert len(stripes) == 24 and all(len(bytes.fromhex(s)) == 3 for s in stripes)
+        assert stripes == fingerprint_preview.colours(answer.fingerprint)
+
+
+def test_async_fingerprint_yields_to_health_and_reaps_child_on_cancel(client, album, monkeypatch):
+    """The child is held inside communicate on the very loop serving health."""
+    _enable(client)
+
+    async def exercise():
+        entered = asyncio.Event()
+        killed = asyncio.Event()
+        reaped = asyncio.Event()
+
+        class Child:
+            returncode = None
+
+            async def communicate(self):
+                entered.set()
+                await asyncio.Event().wait()
+
+            def kill(self):
+                killed.set()
+
+            async def wait(self):
+                reaped.set()
+
+        async def spawn(*args, **kwargs):
+            assert args[0] == "fpcalc"
+            return Child()
+
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=client.app),
+            base_url="http://127.0.0.1",
+            headers={"HX-Request": "true"},
+        ) as browser:
+            pending = asyncio.create_task(browser.post(URL))
+            try:
+                await asyncio.wait_for(entered.wait(), 3)
+                assert (await asyncio.wait_for(browser.get("/healthz"), 2)).status_code == 200
+                assert "Another audio check" in (await asyncio.wait_for(browser.post(URL), 2)).text
+            finally:
+                pending.cancel()
+                await asyncio.gather(pending, return_exceptions=True)
+            assert killed.is_set() and reaped.is_set()
+
+    client.portal.call(exercise)
+
+
+def test_busy_service_backs_off_across_requests(client, album, monkeypatch):
+    _enable(client)
+    clock = [100.0]
+    attempts = []
+
+    async def calculate(path):
+        return acoustid.Fingerprint(duration=42, fingerprint="AQAB")
+
+    async def busy(self, url, **kwargs):
+        attempts.append(clock[0])
+        return httpx.Response(
+            429, headers={"Retry-After": "7"}, request=self.build_request("POST", url)
+        )
+
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(acoustid, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(acoustid, "calculate", calculate)
+    monkeypatch.setattr(httpx.AsyncClient, "post", busy)
+    for now in [100, 106, 108, 116, 120]:
+        clock[0] = now
+        assert "AcoustID is busy" in client.post(URL).text
+    assert attempts == [100, 108, 120]
+
+
+def test_failed_refresh_keeps_evidence_and_reports_failure(client, album, calls):
+    _enable(client)
+    _, _, responses = calls
+    assert AID in client.post(URL).text
+    responses.append([])
+    retry = client.post(URL)
+    assert "Lookup failed" in retry.text and AID in retry.text
+    assert "Showing the result from" in retry.text
+
+
+def test_no_assignment_does_not_guess_by_position(client, album, calls):
+    _enable(client)
+    _release(EXPECTED, OTHER)
+    track = MP4(album / "01 Track.m4a")
+    del track["----:com.apple.iTunes:MusicBrainz Release Track Id"]
+    track.save()
+    result = client.post(URL)
+    assert "No assigned recording" in result.text
+    assert AID in result.text
+
+
+def test_invalid_key_does_not_leak(client):
+    result = _post_settings(client, acoustid_user_key="bad secret")
+    assert "Invalid AcoustID key" in result.text
+    assert "bad secret" not in result.text
+
+
+def test_replaced_file_during_decode_is_not_sent(client, album, calls, monkeypatch):
+    _enable(client)
+
+    async def replaced(path):
+        # Simulate a concurrent edit by another tool between the two stat reads.
+        path.touch()
+        return acoustid.Fingerprint(duration=40, fingerprint="AQAA")
+
+    monkeypatch.setattr(acoustid, "calculate", replaced)
+    assert "File changed during the check" in client.post(URL).text
+    assert not calls[1]
+
+
+def test_unknown_release_distinct_from_unassigned_file(client, album, calls, monkeypatch):
+    _enable(client)
+
+    async def missing(mbid, store):
+        return None
+
+    monkeypatch.setattr(mb_cache, "stored_release_async", missing)
+    result = client.post(URL).text
+    assert "No saved MusicBrainz release" in result
+    assert "No assigned recording" not in result
+    assert AID in result and OTHER in result
+
+
+def test_key_error_stops_remaining_files_and_hides_provider_text(client, album, calls):
+    _enable(client)
+    shutil.copy(album / "01 Track.m4a", album / "02 Track.m4a")
+    decoded, requests, responses = calls
+    responses[:] = [{"status": "error", "error": {"code": 21, "message": "userXYZ"}}]
+    result = client.post(URL).text
+    assert "Check both keys" in result and "userXYZ" not in result
+    assert len(decoded) == len(requests) == 1
+
+
+def test_table_highlights_only_exclusive_differences_and_retains_all_links(client, album, calls):
+    from bs4 import BeautifulSoup
+
+    _enable(client)
+    _, _, responses = calls
+    response = _result(OTHER)
+    response["results"][0]["recordings"][0].update(
+        title="The other track", artists=[{"name": "Other artist"}]
+    )
+    multiple = _result(OTHER)
+    multiple["results"].append({"id": OTHER, "score": 0.927, "recordings": [{"id": EXPECTED}]})
+    responses[:] = [response, multiple, {"status": "ok", "results": []}]
+
+    def table():
+        return BeautifulSoup(client.post(URL).text, "html.parser").find("table")
+
+    first = table()
+    assert "Track 1" in first.text and "Artist" in first.text
+    assert "The other track" in first.text and "Other artist" in first.text
+    assert first.select_one("tbody.audio-different")
+    assert first.select_one(f'a[href="https://acoustid.org/mbid/{EXPECTED}"]')
+    for mbid, name in [(EXPECTED, "Track 1"), (OTHER, "The other track")]:
+        href = f'[href="https://musicbrainz.org/recording/{mbid}"]'
+        assert first.select_one(f"a{href}").get_text(strip=True) == name
+        anchor = first.select_one(f"a.audio-uuid{href}")
+        assert anchor.text.strip() == mbid[:8] + "…" and mbid in anchor["title"]
+    assert AID[:8] + "…" in first.text
+    assert first.select_one('a[href^="https://acoustid.org/track/"]')
+    second = table()
+    assert not second.select_one(".audio-different") and OTHER[:8] in second.text
+    assert len(second.select("tbody tr")) == 2 and second.select_one("tbody th")["rowspan"] == "2"
+    assert "0.927" in second.select("tbody tr")[1].text
+    third = table()
+    assert not third.select_one(".audio-different") and "No match" in third.text

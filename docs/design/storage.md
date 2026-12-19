@@ -6,7 +6,7 @@ readers put it:
 | What | Where | Why there |
 |---|---|---|
 | What the user decided about an album, and its link to a release and a purchase | The **sidecar**, `.harmonist.json`, in the album's folder | It travels with the music. Move, copy or back up the folder and the decisions go with it. |
-| What Harmonist did, and what it has heard from MusicBrainz and the Cover Art Archive | **`activity.db`**, SQLite in the config folder | Append-only history and caches, polled constantly, and nothing a user would want inside their music folders. |
+| What Harmonist did and what it learned from external services | **`activity.db`**, SQLite in the config folder | Append-only history and caches, polled constantly, and nothing a user would want inside their music folders. |
 | What has been downloaded from Bandcamp | **`ignores.txt`** in the config folder | It's bandcampsync's own record, and bandcampsync is what downloads. |
 
 Everything else is either derived or held in memory and rebuilt.
@@ -225,6 +225,10 @@ lines at exit. Neither overflow nor shutdown discards Activity or audit rows.
   filled in as new (see [history](history.md#undoing-an-nfo-write)).
 - **Album aliases**: old ID to new ID, recorded when an album is re-identified
   (see [the model](model.md#identity)).
+- **Audio fingerprints and the last successful AcoustID answers** for
+  [audio inspection](external-services.md#acoustid). Keeping these against the
+  local file lets two copies of a release give different answers. Whether a
+  link agrees with the current assignment is always derived.
 - **The MusicBrainz and Cover Art Archive caches** (see
   [external services](external-services.md)).
 - **Artists as MusicBrainz last answered**, with when, and what the last

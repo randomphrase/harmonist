@@ -52,6 +52,15 @@ class AlbumHistory:
     detail: dict[int, activity_store.TagChanges]
 
 
+@dataclass(frozen=True)
+class AudioObservation:
+    signature: str
+    fingerprint: str
+    duration: int
+    response: str | None = None
+    fetched_at: str | None = None
+
+
 class JobStore:
     """One lazy connection, owned by Jobs alongside its bounded file workers."""
 
@@ -83,6 +92,41 @@ class JobStore:
                 await self.provenance_reads.close()
             finally:
                 await self._db.close()
+
+    async def audio_observations(self, paths: list[str]) -> dict[str, AudioObservation]:
+        async def read(conn: aiosqlite.Connection) -> dict[str, AudioObservation]:
+            found: dict[str, AudioObservation] = {}
+            for start in range(0, len(paths), 500):
+                chunk = paths[start : start + 500]
+                async with conn.execute(
+                    "SELECT path, signature, fingerprint, duration, response, fetched_at "
+                    f"FROM acoustid_cache WHERE path IN ({','.join('?' * len(chunk))})",
+                    chunk,
+                ) as cursor:
+                    async for path, *row in cursor:
+                        found[path] = AudioObservation(*row)
+            return found
+
+        return await self._db.run(read, write=False)
+
+    async def remember_audio(self, path: str, value: AudioObservation) -> None:
+        async def save(conn: aiosqlite.Connection) -> None:
+            async with conn.execute(
+                "INSERT OR REPLACE INTO acoustid_cache "
+                "(path, signature, fingerprint, duration, response, fetched_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    path,
+                    value.signature,
+                    value.fingerprint,
+                    value.duration,
+                    value.response,
+                    value.fetched_at,
+                ),
+            ):
+                pass
+
+        await self._db.run(save, write=True)
 
     async def derived_images(self) -> dict[str, str]:
         """Read copy/original pairs; a failure is distinct from an empty cache."""

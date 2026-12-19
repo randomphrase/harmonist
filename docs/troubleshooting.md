@@ -38,6 +38,7 @@ what to do. For the ideas behind the answers, see
   [everything has an update](#almost-every-album-shows-update-available) ·
   [composer disappeared](#a-composer-disappeared-after-an-update) ·
   [artwork in Plex/Navidrome](#plex-or-navidrome-shows-no-cover-or-the-wrong-one) ·
+  [audio checks](#acoustid-cant-check-an-album) ·
   [track lengths](#track-lengths-dont-match-musicbrainz) ·
   [Mixed formats](#an-album-is-listed-under-mixed-formats-only) ·
   [artist listed twice](#an-artist-is-listed-twice-once-as-not-identified) ·
@@ -408,6 +409,17 @@ Re-download only appears for albums linked to a single Bandcamp purchase, and
 not while a sync is running.
 
 ## Library
+
+### AcoustID can't check an album
+
+Checks are available on matched albums with [both keys configured](configuration.md#acoustid).
+If AcoustID rejects a lookup, check that the application key and personal key
+are in the right fields. If the service is busy, wait before trying again.
+
+A fingerprinting failure happens locally. Check that the server has Chromaprint's
+`fpcalc` on its PATH and can read the file. Very short clips may not produce
+a usable fingerprint. A [missing match](how-it-works.md#checking-audio-with-acoustid)
+means the lookup succeeded.
 
 ### An album's Origin is wrong
 

@@ -28,9 +28,9 @@ authoritative state of an album (see [storage](storage.md)).
 this well, from a store URL or a barcode. Harmonist links to it, then searches
 again.
 
-**Identifying albums by their audio.** No AcoustID or other fingerprinting:
-albums are identified by store URL, barcode or MBID. Fingerprinting would be a
-guess dressed as an identity, and a large new dependency.
+**Identifying albums by their audio.** The same recording can appear on
+many releases. [AcoustID](external-services.md#acoustid) can help an owner
+inspect a file but cannot establish which release they own.
 
 **Scraping store pages for matches.** No fetching a Bandcamp artist page to find
 an album on it, and no constructing URLs from titles. The evidence is what the

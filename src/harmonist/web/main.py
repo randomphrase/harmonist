@@ -13,6 +13,7 @@ import os
 # Demo mode is conditionally imported in create_app() — keeps demo-only code
 # out of the production import path entirely.
 import re
+import sqlite3
 import sys
 import unicodedata
 import zoneinfo
@@ -59,6 +60,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from harmonist import (
+    acoustid,
     activity,
     activity_store,
     album_files,
@@ -1324,6 +1326,7 @@ def create_app(
 
     app = FastAPI(title="Harmonist", lifespan=lifespan)
     app.state.cfg = cfg
+    app.state.acoustid = None if cfg.demo_mode else acoustid.Inspector()
     app.state.settings_lock = asyncio.Lock()
     app.state.purchase_lock = asyncio.Lock()
     sync_runner.app = app  # lets runner_fn read app.state.cfg fresh each sync
@@ -9303,6 +9306,9 @@ def _register_routes(app: FastAPI) -> None:
         # the update grid does; a form that predates the section keeps the key.
         fanart_tv: str | None = Form(None),
         fanart_tv_personal_key: str | None = Form(None),
+        acoustid_user_key: str = Form(""),
+        acoustid_app_key: str = Form(""),
+        acoustid_disconnect: bool = Form(False),
         # Whether artists without an NFO wait in the Inbox (#1186): a checkbox
         # behind a marker, for the reason the fanart.tv key has one.
         artists_inbox: str | None = Form(None),
@@ -9354,6 +9360,24 @@ def _register_routes(app: FastAPI) -> None:
                     "always_standardize_multivalue_artist": always_standardize_multivalue_artist,
                 }
             )
+            # Password inputs are always empty. Leave unchanged keys (including
+            # ones provided via the environment) out of the settings file.
+            key_changes = {
+                name: value.strip()
+                for name, value in {
+                    "app_key": acoustid_app_key,
+                    "user_key": acoustid_user_key,
+                }.items()
+                if value.strip()
+            }
+            if acoustid_disconnect:
+                key_changes["user_key"] = ""
+            new_audio = config_mod.AcoustIDConfig.model_validate(
+                {
+                    **cfg.acoustid.model_dump(),
+                    **key_changes,
+                }
+            )
             new_artists = config_mod.ArtistsConfig.model_validate(
                 {
                     **cfg.artists.model_dump(),
@@ -9376,11 +9400,16 @@ def _register_routes(app: FastAPI) -> None:
                     "gardener": new_gardener,
                     "tagging": new_tagging,
                     "artists": new_artists,
+                    "acoustid": new_audio,
                     "log_level": log_level.strip().lower(),
                 }
             )
         except (PydanticValidationError, ValueError) as e:
-            error = str(e)
+            error = (
+                "Invalid AcoustID key. Check for spaces or unexpected characters."
+                if isinstance(e, PydanticValidationError) and e.title == "AcoustIDConfig"
+                else str(e)
+            )
             return await jobs.io.run(
                 lambda: _templates(request).TemplateResponse(
                     request,
@@ -9425,6 +9454,7 @@ def _register_routes(app: FastAPI) -> None:
                     # Always written, so emptying the field rewrites the key
                     # rather than leaving the old one to be read back at startup.
                     "artists.fanart_tv_personal_key": new_artists.fanart_tv_personal_key,
+                    **{f"acoustid.{name}": value for name, value in key_changes.items()},
                     # Always written, so unticking rewrites the key.
                     "artists.inbox_without_nfo": new_artists.inbox_without_nfo,
                     "log_level": new_cfg.log_level,
@@ -9780,6 +9810,36 @@ def _register_routes(app: FastAPI) -> None:
                 vars_["page"], vars_["limit"], vars_["filter"], vars_["q"]
             )
         return response
+
+    @app.get("/album/{album_id}/acoustid", response_class=HTMLResponse)
+    @app.post("/album/{album_id}/acoustid", response_class=HTMLResponse)
+    async def album_acoustid(request: Request, album_id: AlbumRouteId) -> Response:
+        """GET only reads evidence. Only an explicit POST can send fingerprints."""
+        request.state.skip_rescan = True
+        cfg: config_mod.Config = request.app.state.cfg
+        if not cfg.acoustid.enabled or request.app.state.acoustid is None:
+            raise HTTPException(404)
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+        album = await jobs.io.run(partial(_find_album, request, album_id))
+        if not album.sidecar or not album.sidecar.mb_release_id:
+            raise HTTPException(404)
+        inspector: acoustid.Inspector = request.app.state.acoustid
+        try:
+            report = await inspector.report(
+                jobs, album, cfg.acoustid, refresh=request.method == "POST"
+            )
+        except OSError, sqlite3.Error, activity_store.StoreUnavailableError:
+            log.exception(
+                "Could not read AcoustID evidence for %s", album.id, extra={"_activity": True}
+            )
+            report = acoustid.Report(
+                [], "Couldn’t read the audio files or AcoustID cache. Try again."
+            )
+        return await jobs.io.run(
+            lambda: _templates(request).TemplateResponse(
+                request, "partials/_acoustid.html", _ctx(request, album=album, audio=report)
+            )
+        )
 
     @app.get("/album/{album_id}/revision")
     @_file_response

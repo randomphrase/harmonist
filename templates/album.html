@@ -196,6 +196,17 @@
         <p class="text-2xs text-muted italic">Reading the album's artwork…</p>
     </section>
 
+    {% if cfg.acoustid.enabled and request.app.state.acoustid and album.sidecar and album.sidecar.mb_release_id %}
+    {# GET only reads cached observations. The MB comparison can supply
+       a new expected recording even when the files haven't changed. #}
+    <section id="album-acoustid" class="hx-poll border border-line rounded-lg p-4 space-y-3"
+             hx-get="/album/{{ album.id }}/acoustid" hx-sync="this:drop"
+             hx-trigger="load, htmx:afterSwap[event.detail.target.id.startsWith('compare-')] from:body"
+             hx-swap="morph:innerHTML settle:0ms">
+        <h2 class="text-sm font-bold text-ink uppercase tracking-widest">AcoustID</h2>
+    </section>
+    {% endif %}
+
     {# Everything Harmonist has recorded about THIS album — activity and audit
        together, newest first. Unioned across the album's alias chain, so records
        written before it was tagged (under its old id) are here too; without that

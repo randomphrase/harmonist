@@ -16,6 +16,7 @@ the configured MusicBrainz User-Agent, including its contact address.
 | --- | --- | --- | --- |
 | [MusicBrainz](#musicbrainz) WS/2 JSON | Public lookup by ID, store URL or search terms | One request per second including retries and redirects | Release and artist snapshots stay fresh for an hour. Searches stay live. |
 | [Cover Art Archive](#the-cover-art-archive) and Internet Archive | Public listings by release or group ID and image downloads | Two connections on the shared async client. Background checks back off on failure. | Listings and cover checks for a week, including misses. 1 GB image cache. |
+| [AcoustID](#acoustid) fingerprint lookup | Fingerprint, duration, application and personal keys | One explicit album check at a time, up to three requests per second with backoff | File fingerprints and dated recording links |
 | [Bandcamp](#bandcamp) via bandcampsync | Login cookies, fan ID, paging token and purchase requests | One purchase at a time, up to five automatic downloads per sync | Collection checkpoint and purchase decisions |
 | [Wikidata](#wikidata-and-wikipedia) Action API | Public lookup by item ID | One query for all preferred languages, a separate one for the fallback picture | Biography lookup outcome by item and language preferences |
 | [Wikipedia](#wikidata-and-wikipedia) Action API | Public lookup by article title and language | One request for introduction and revision | Text with the artist until applied, then in the NFO |
@@ -40,6 +41,7 @@ December 2026. Each provider publishes its own terms.
 | --- | --- |
 | MusicBrainz | The [public service](https://musicbrainz.org/doc/MusicBrainz_API) is free for non-commercial use. The [database licences](https://musicbrainz.org/doc/About/Data_License) are CC0 for core data and CC BY-NC-SA 3.0 for supplementary data. |
 | Cover Art Archive | The [images](https://coverartarchive.org/) remain under their owners' copyright, independently of the release metadata. |
+| AcoustID | The [free service](https://acoustid.org/webservice) is for non-commercial use. The [database](https://acoustid.org/database) is CC BY-SA 3.0 with the MusicBrainz mapping released under CC0. |
 | Bandcamp | The [terms for fans](https://bandcamp.com/terms_of_use) cover personal, non-commercial use. The [acceptable use policy](https://get.bandcamp.help/en/articles/15263124-bandcamp-s-acceptable-use-and-moderation-policy) separately restricts scraping. |
 | Wikidata and Wikipedia | [Structured data](https://www.wikidata.org/wiki/Wikidata:Licensing) is CC0. [Article text](https://foundation.wikimedia.org/wiki/Policy:Terms_of_Use#7._Licensing_of_Content) generally carries CC BY-SA 4.0. A biography keeps its source and revision in History. |
 | fanart.tv | The [project conditions](https://github.com/randomphrase/harmonist/issues/1020) call for credit and exclude bulk downloads. [Image owners retain copyright](https://fanart.tv/terms-and-conditions/). |
@@ -281,6 +283,34 @@ are copies the archive still has, so the cache makes no promises and needs no
 protected set. A newer answer from the archive discards the older image rather
 than risk showing it as the new one, and an evicted image is fetched again the
 next time its album is opened.
+
+## AcoustID
+
+A fingerprint can find similar audio independently of what the tags say.
+The [lookup API](https://acoustid.org/webservice) returns the AcoustIDs,
+their similarity scores and the recordings linked to each. Asking for
+`meta=recordings` lets an owner recognise alternatives by title and artist
+without a MusicBrainz request per result. The assigned track on the saved
+release supplies the expected recording. Several plausible links can share
+a single score, so inspection reports all the links and leaves the assignment
+alone.
+
+The service doesn't supply reference fingerprints with those results.
+A colour strip summarises the cached local fingerprint, keeping the album
+page independent of the provider's website and avoiding another audio read.
+
+Calculating fingerprints costs a NAS disk reads and decoding time. A lookup
+also tells a third party something about the collection. Both are reserved
+for an explicit check on one album, with both keys configured. A compressed
+POST keeps the fingerprint and duration in the body and the keys in headers.
+A lookup makes no public submission.
+
+One check at a time shares the [service budget](https://acoustid.org/webservice)
+across browsers. A busy service stops the pass and delays the next attempt.
+An unchanged file can reuse its local fingerprint even after a failed lookup.
+A saved reply keeps its original date until a successful refresh. A changed
+file invalidates the evidence conservatively, even after a tag edit, since
+the same write might have replaced the audio.
 
 ## Bandcamp
 

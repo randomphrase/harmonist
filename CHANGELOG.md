@@ -6,6 +6,10 @@ versions follow [semantic versioning](https://semver.org).
 
 ## [Unreleased]
 
+### Added
+
+- **Check audio with AcoustID** on a matched album to see which recordings each file’s fingerprint links to (#1263).
+
 ### Changed
 
 - **The Inbox stays usable during a sync, scan or reconcile.** Only

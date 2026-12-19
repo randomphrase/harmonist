@@ -158,7 +158,7 @@ a library tagged by Picard with composers and performers keeps them.
 | Original album and original artist | Leaning no | Needs a second lookup per release group; the original date already covers what users sort on. |
 | Lyrics | Out of scope | MusicBrainz has none. Another source is a question about what Harmonist is. |
 | BPM, key | No source | Would need audio analysis, which Harmonist doesn't do. |
-| AcoustID, MusicIP fingerprints | Never | Albums are identified by URL, barcode or MBID, never by analysing audio. |
+| AcoustID, MusicIP fingerprints | Never | [Audio inspection](external-services.md#acoustid) is independent of tagging. Existing fingerprint tags belong to the owner. |
 | Disc ID | Never | Comes from a physical CD's table of contents. |
 | Album and title sort | Nothing to write | MusicBrainz has sort names for artists only, which are written. |
 | Copyright, encoder, original filename | Never | Facts about the file, not the release. |

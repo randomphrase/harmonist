@@ -394,6 +394,32 @@ take a while to be accepted; meanwhile, **Ignore until MusicBrainz changes** on
 the album's page takes it off the list. It comes back the next time the release
 changes on MusicBrainz, which is usually when the edit lands.
 
+## Checking audio with AcoustID
+
+A file can have the right tags for track three and play a different song.
+With [AcoustID configured](configuration.md#acoustid), **Check audio** on a
+matched album asks which recordings people have linked to similar audio.
+
+Harmonist calculates a fingerprint locally for each file and sends AcoustID
+the fingerprint and duration. The audio, filenames and tags stay on the server.
+Opening the album uses saved results. Only an explicit check contacts AcoustID.
+
+The expected recording comes from the assigned track on the MusicBrainz
+release. AcoustID supplies titles and artist credits for the recordings it
+links to the audio when available. The comparison uses MusicBrainz recording
+IDs, so differences in spelling alone don't matter.
+
+The coloured strip summarises the local fingerprint from start to finish.
+Each score measures the fingerprint match. Several recordings can share
+even a very close match. **Other recordings only** means the expected
+recording is absent from the links returned. A link could be missing or wrong,
+or two versions could sound alike. The [MusicBrainz guide](https://musicbrainz.org/doc/Guides/AcoustID)
+explains some common cases.
+
+**No match** means AcoustID found no matching fingerprint. **No recording
+links** means it found a match with no MusicBrainz recording linked to it.
+None of these observations affects tagging, assignments or the Inbox.
+
 ## Artwork
 
 **Check MusicBrainz for updates → In the background** also checks the Cover Art Archive

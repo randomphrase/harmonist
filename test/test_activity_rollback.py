@@ -95,6 +95,34 @@ def test_upgrading_again_after_going_back_keeps_everything(db):
     assert list(activity_store.ignored_artist_updates()) == ["art-1"]
 
 
+def test_upgrading_from_1_37_keeps_history_and_the_new_audio_cache(db):
+    # v1.37.0 knew 20 migrations and kept the compatibility floor separately.
+    with sqlite3.connect(db) as conn:
+        for step in activity_store._MIGRATIONS[:20]:
+            for statement in step:
+                conn.execute(statement)
+        conn.execute("CREATE TABLE schema_version (applied INTEGER NOT NULL)")
+        conn.execute("INSERT INTO schema_version VALUES (20)")
+        conn.execute("PRAGMA user_version = 15")
+    _record_as_released(db, V1_35, "before")
+    activity_store.init(db)
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT applied FROM schema_version").fetchone() == (
+            activity_store.SCHEMA_VERSION,
+        )
+        conn.execute(
+            "INSERT INTO acoustid_cache (path, signature, fingerprint, duration) VALUES ('a','s','AQAB',182)"
+        )
+    _record_as_released(db, V1_35, "older reader")
+    activity_store.init(db)
+    assert _messages() == ["before", "older reader"]
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT fingerprint, response FROM acoustid_cache").fetchone() == (
+            "AQAB",
+            None,
+        )
+
+
 def test_a_database_1_36_0_opened_can_go_back_to_1_35_0(db):
     _record_as_released(db, V1_36, "on 1.36.0")
     with pytest.raises(RuntimeError):

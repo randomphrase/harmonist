@@ -6,6 +6,8 @@ FROM mcr.microsoft.com/devcontainers/python:dev-3.15-trixie
 COPY --from=uv /uv /uvx /usr/local/bin/
 
 USER root
+RUN apt-get update && apt-get install -y --no-install-recommends libchromaprint-tools \
+    && rm -rf /var/lib/apt/lists/*
 RUN uv venv --seed --python /usr/local/bin/python3 /opt/venv \
     && chown -R vscode:vscode /opt/venv \
     && install -d -o vscode -g vscode /home/vscode/.cache /home/vscode/.cache/uv

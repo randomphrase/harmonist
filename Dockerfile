@@ -28,6 +28,8 @@ COPY src ./src
 RUN uv sync --locked --no-dev
 
 FROM python:3.15-slim
+RUN apt-get update && apt-get install -y --no-install-recommends libchromaprint-tools \
+    && rm -rf /var/lib/apt/lists/*
 
 ENV HARMONIST_MUSIC_DIR=/music \
     HARMONIST_CONFIG_DIR=/config \

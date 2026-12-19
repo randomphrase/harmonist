@@ -104,6 +104,24 @@ release's own comment; missing or identical comments can leave titles identical.
 | `fanart_tv_personal_key` | `HARMONIST_ARTISTS_FANART_TV_PERSONAL_KEY` | `""` | Your own [fanart.tv API key](https://fanart.tv/get-an-api-key/), optional. Without it, a picture reaches Harmonist a week after fanart.tv approves it; with it, after two days, and at once for a fanart.tv VIP member. It's sent only to fanart.tv. On the Settings page under **fanart.tv**. |
 | `inbox_without_nfo` | `HARMONIST_ARTISTS_INBOX_WITHOUT_NFO` | `false` | Lists in the Inbox each artist who has no NFO and a folder of their own name, so their NFOs can be created several at once. An artist left out with **Leave without an NFO** on their page stays out until it's unticked there. On the Settings page under **Artists**. |
 
+## `[acoustid]`
+
+[Audio inspection](how-it-works.md#checking-audio-with-acoustid) is optional.
+It needs both keys. Each key can be supplied through Settings, the file or
+the environment. Settings leaves a saved key in place when its field is blank.
+Removing the personal key disables checks. A key supplied by the environment
+takes effect again on restart.
+
+| Key | Env | Default | |
+|---|---|---|---|
+| `app_key` | `HARMONIST_ACOUSTID_APP_KEY` | `""` | The [application key](https://acoustid.org/new-application) for this installation. |
+| `user_key` | `HARMONIST_ACOUSTID_USER_KEY` | `""` | The owner's [personal key](https://acoustid.org/api-key). |
+
+The Docker image includes Chromaprint's `fpcalc`. A standalone installation
+needs `fpcalc` on the server's PATH for this feature. The colour strips also
+use the shared library `libchromaprint`, included in the image. Audio checks
+still work without the shared library if the standalone `fpcalc` runs.
+
 ## `[server]`
 
 | Key | Env | Default | |
