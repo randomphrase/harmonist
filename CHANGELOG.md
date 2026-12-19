@@ -27,6 +27,7 @@ versions follow [semantic versioning](https://semver.org).
 
 ### Fixed
 
+- A background refresh no longer swallows a click on **Next** or **Previous** in the Inbox (#1266).
 - On a narrow screen, the artwork an album would get no longer covers its own
   caption (#1283).
 - A card being written said what its Inbox section was for, such as "albums

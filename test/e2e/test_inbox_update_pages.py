@@ -171,6 +171,59 @@ def _paged_inbox(browser_factory, base: str, engine: str):
 
 
 @pytest.mark.parametrize("engine", ["chromium", "webkit"])
+@pytest.mark.parametrize("refresh_first", [True, False], ids=["refresh-first", "next-first"])
+def test_next_survives_background_refreshes(
+    browser_factory,
+    htmx_ready,
+    htmx_complete,
+    update_pages_server: str,
+    engine: str,
+    refresh_first: bool,
+) -> None:
+    """A burst of refreshes must leave Next in the queue, then read the page
+    it drew (#1266). Exercise a click both waiting behind a refresh and
+    already on its way when the burst arrives."""
+    page = _paged_inbox(browser_factory, update_pages_server, engine)
+    # Supply the refreshes ourselves, independently of the demo's startup work.
+    page.route("**/status", lambda route: route.fulfill(status=204))
+    page.goto(f"{update_pages_server}/?tab=inbox")
+    group = page.locator("#update-group-enrichment")
+    shown = group.locator("summary .inbox-pager__range")
+    pw.expect(shown).to_have_text(re.compile(r"^1–1 of \d+$"))
+    next_page = htmx_ready(group.get_by_role("button", name="Next page"))
+    pw.expect(next_page).to_be_enabled()
+
+    held: list[Any] = []
+    page.route(lambda url: urlsplit(url).path == "/tasks", held.append, times=1)
+    refresh = "htmx.trigger(document.body, 'inbox-changed')"
+    with page.expect_request(fetching()):
+        if refresh_first:
+            page.evaluate(refresh)
+        else:
+            next_page.click()
+
+    # Observe the next *full* refresh through its swap. Seeing the new range
+    # immediately after the section swap alone would miss a stale redraw.
+    refreshes: list[str] = []
+
+    def record(request) -> None:
+        if request.headers.get("hx-target") == "task-list":
+            refreshes.append(request.url)
+
+    page.on("request", record)
+    with htmx_complete(page, "task-list"):
+        if refresh_first:
+            next_page.click()
+        page.evaluate(refresh)
+        page.evaluate(refresh)
+        held[0].continue_()
+    assert len(refreshes) == 1
+    assert parse_qs(urlsplit(refreshes[0]).query).get("first.tags-enrichment") == ["2"]
+    pw.expect(shown).to_have_text(re.compile(r"^2–2 of \d+$"))
+    page.context.close()
+
+
+@pytest.mark.parametrize("engine", ["chromium", "webkit"])
 def test_a_page_size_redraws_the_section_in_place(
     browser_factory, htmx_ready, update_pages_server: str, engine: str
 ) -> None:
