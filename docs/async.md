@@ -83,6 +83,13 @@ so the worker can reuse the indexes. Both publication and assessment take the
 snapshot lock before the title lock. Title rechecks and scan callbacks run after
 both locks have been released.
 
+Gardener reads the same immutable title membership when planning and validating
+an album until the evidence changes. A page of cached MusicBrainz releases
+updates membership as one batch. Even a first answer that agrees with the tags
+invalidates a scan prepared with older evidence. Sidecar edits affect the next
+tagging plan immediately, while rechecks use the albums already published by
+the scanner.
+
 `ContextVar` declarations such as `background._current`, `_stop` and the album
 reservation are module-level keys, but their values follow the current execution
 context. They are not one process-wide "current job". Named background passes

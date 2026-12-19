@@ -5,13 +5,15 @@ import logging
 import sqlite3
 import threading
 from datetime import UTC, datetime, timedelta
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from harmonist import activity_store, background, gardener, library_titles, mb_cache, mb_lookup
 from harmonist.job_store import JobStore
+from harmonist.models import Album
 from harmonist.transforms import TaggingChoices
+from harmonist.web.scan_runner import ScanRunner
 from test.test_gardener import _forget_what_was_asked, _inc, _release, _store, _tagged
 
 __all__ = ["_forget_what_was_asked"]
@@ -232,6 +234,112 @@ def test_stored_baseline_observes_release_groups_without_fetching_expired_or_mis
     assert library_titles.choices(TaggingChoices()).library_releases == members
     assert changes == [(frozenset({("rel-aaa", "rg-aaa"), ("rel-bbb", "rg-aaa")}), members)]
     assert fetch.await_count == 0
+
+
+def test_cached_page_observes_one_membership_transition_for_the_whole_batch(tmp_path, monkeypatch):
+    activity_store.init(tmp_path / "activity.db")
+    albums = [_tagged(tmp_path, _release(mbid=key), name=key) for key in ("one", "two", "three")]
+    changes = Mock()
+    library_titles.configure(changes)
+    library_titles.reset_from(albums)
+    changes.reset_mock()
+    original = library_titles.choices(TaggingChoices()).library_releases
+    assert original == {(key, "rg-aaa") for key in ("one", "two", "three")}
+    for key in ("one", "two"):
+        _store({**_release(mbid=key), "release-group": {"id": "corrected"}})
+    _store({"id": "three"})  # missing group overrides the tag too
+    fetch = AsyncMock(side_effect=AssertionError("a stored batch must stay offline"))
+    monkeypatch.setattr(mb_lookup, "fetch_release_async", fetch)
+
+    async def run():
+        store = JobStore()
+        try:
+            for _ in range(2):
+                found = await mb_cache.stored_releases_async(
+                    ["one", "two", "three", "one", "absent"], store
+                )
+                assert set(found) == {"one", "two", "three"}
+        finally:
+            await store.close()
+
+    asyncio.run(run())
+    expected = frozenset({("one", "corrected"), ("two", "corrected")})
+    assert library_titles.choices(TaggingChoices()).library_releases == expected
+    changes.assert_called_once_with(original, expected)
+    fetch.assert_not_awaited()
+
+
+def test_cached_page_and_gardener_reuse_matching_tag_membership(tmp_path, monkeypatch):
+    activity_store.init(tmp_path / "activity.db")
+    root = tmp_path / "music"
+    for key in ("one", "two"):
+        _tagged(root, _release(mbid=key), name=key)
+    runner = ScanRunner(root)
+    runner.refresh_now()
+    for key in ("one", "two"):
+        _store(_release("Changed", mbid=key))
+    settings = TaggingChoices()
+    gardener.configure(lambda: library_titles.choices(settings), owner=runner)
+    snapshot = library_titles.choices(settings).library_releases
+    assert snapshot == {("one", "rg-aaa"), ("two", "rg-aaa")}
+    build = Mock(wraps=library_titles._membership)
+    monkeypatch.setattr(library_titles, "_membership", build)
+    fetch = AsyncMock(side_effect=AssertionError("rechecking must stay offline"))
+    monkeypatch.setattr(mb_lookup, "fetch_release_async", fetch)
+
+    async def run():
+        jobs = runner.jobs
+        jobs.attach_loop()
+        try:
+            with background.using(jobs):
+                found = await mb_cache.stored_releases_async(["one", "two"], jobs.store)
+                assert set(found) == {"one", "two"}
+                result = await gardener.recheck_rebuilt_async(runner.albums(), jobs)
+            assert result.flagged == 2
+            assert all(a.update_available for a in runner.albums())
+        finally:
+            await jobs.close()
+
+    asyncio.run(run())
+    assert library_titles.choices(settings).library_releases is snapshot
+    assert build.call_count == 0
+    fetch.assert_not_awaited()
+
+
+def test_gardener_rejects_membership_changed_during_final_cache_read(tmp_path, monkeypatch):
+    activity_store.init(tmp_path / "activity.db")
+    root = tmp_path / "music"
+    _tagged(root, _release(), name="First")
+    other = _tagged(root, _release(mbid="other"), name="Other")
+    runner = ScanRunner(root)
+    runner.refresh_now()
+    reading = next(a for a in runner.albums() if a.path != other.path)
+    _store(_release("Changed"))
+    gardener.configure(lambda: library_titles.choices(TaggingChoices()), owner=runner)
+    rechecks: list[Album] = []
+    runner.set_on_rebuilt(rechecks.extend)
+    read = mb_cache.stored_release_async
+
+    async def changed(mbid, store):
+        payload = await read(mbid, store)
+        library_titles.upsert(other.path, None)
+        return payload
+
+    monkeypatch.setattr(mb_cache, "stored_release_async", changed)
+
+    async def run():
+        jobs = runner.jobs
+        jobs.attach_loop()
+        try:
+            with background.using(jobs):
+                result = await gardener.recheck_rebuilt_async([reading], jobs)
+            assert result.flagged == 0
+            assert runner.current(reading) is reading
+            assert rechecks == [reading]
+        finally:
+            await jobs.close()
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("hold_at", ["opening", "query"])

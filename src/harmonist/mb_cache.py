@@ -262,8 +262,7 @@ async def stored_releases_async(
 ) -> dict[str, activity_store.CachedRelease]:
     """One page's selected releases, deduplicated and read in bounded batches."""
     found = await store.cached_releases(mbids, _key(mb_lookup.RELEASE_INCLUDES))
-    for cached in found.values():
-        library_titles.observe(cached.payload)
+    library_titles.observe_many(cached.payload for cached in found.values())
     return found
 
 

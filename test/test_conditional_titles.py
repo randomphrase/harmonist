@@ -181,6 +181,59 @@ def test_a_split_album_is_one_release_and_excludes_all_its_parts(tmp_path):
     ).library_releases
 
 
+def test_first_answer_matching_current_tags_still_invalidates_a_prepared_scan(tmp_path):
+    album = _tagged(tmp_path, _release())
+    library_titles.configure(None)
+    library_titles.reset_from([album])
+    prepared = library_titles.prepare([replace(album, tagged_release_group=("rel-aaa", "old"))])
+    library_titles.observe(_release())
+    assert library_titles.publish(prepared) is None
+    assert library_titles.publish(prepared.refreshed()) is not None
+    assert library_titles.choices(TaggingChoices()).library_releases == {("rel-aaa", "rg-aaa")}
+
+
+def test_sidecar_rematch_changes_plans_before_rechecking_published_albums(tmp_path):
+    first = _tagged(tmp_path, _release(mbid="first"), name="First")
+    second = _tagged(tmp_path, _release(mbid="second"), name="Second")
+    settings = TaggingChoices()
+    changes = Mock()
+    library_titles.configure(changes)
+    library_titles.reset_from([first, second])
+    changes.reset_mock()
+    before = library_titles.choices(settings).library_releases
+    library_titles.upsert(second.path, Sidecar(mb_release_id="replacement"))
+    assert library_titles.choices(settings).library_releases == {("first", "rg-aaa")}
+    library_titles.observe(_release(mbid="replacement"))
+    live = library_titles.choices(settings).library_releases
+    assert live == {("first", "rg-aaa"), ("replacement", "rg-aaa")}
+    assert library_titles.choices(settings).library_releases is live
+    assert library_titles.choices(settings, excluding=second.folders).library_releases == {
+        ("first", "rg-aaa")
+    }
+    changes.assert_not_called()
+    library_titles.reset_from(
+        [first, replace(second, sidecar=Sidecar(mb_release_id="replacement"))]
+    )
+    changes.assert_called_once_with(before, live)
+    library_titles.upsert(second.path, None)
+    assert library_titles.choices(settings).library_releases == {("first", "rg-aaa")}
+    assert before == {("first", "rg-aaa"), ("second", "rg-aaa")}
+
+
+def test_excluding_a_folder_tracks_other_live_copies_between_scans(tmp_path):
+    album = _tagged(tmp_path, _release())
+    library_titles.reset_from([album])
+    settings = TaggingChoices()
+    copy = tmp_path / "Another copy"
+    library_titles.upsert(copy, album.sidecar)
+    excluding = [album.path, album.path]
+    assert library_titles.choices(settings, excluding=excluding).library_releases == {
+        ("rel-aaa", "rg-aaa")
+    }
+    library_titles.upsert(copy, None)
+    assert not library_titles.choices(settings, excluding=excluding).library_releases
+
+
 def test_disambiguation_options_are_mutually_exclusive():
     from harmonist.config import TaggingConfig
 

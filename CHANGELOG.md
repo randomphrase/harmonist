@@ -47,6 +47,7 @@ versions follow [semantic versioning](https://semver.org).
 
 ### Fixed
 
+- **Large libraries** respond faster when loading saved MusicBrainz releases and checking for tag updates (#1251).
 - **Large libraries** stay more responsive as a scan finishes or an album refreshes (#1238).
 - **Health checks and Bandcamp setup** stay responsive while the music drive is busy (#1235).
 - **Shutdown** no longer hangs on a reserved album if its write is cancelled before it starts (#1234).

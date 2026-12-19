@@ -9,6 +9,7 @@ all receive the same spelling even if the library changes during the write.
 from __future__ import annotations
 
 import threading
+from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -26,12 +27,15 @@ _on_change: ChangeReader | None = None
 
 @dataclass(frozen=True)
 class Titles:
-    # Sidecar writes update paths immediately. Rechecks only see the paths
-    # that already have an Album in the published snapshot.
+    # Sidecar writes update paths and folder counts under the title lock.
+    # Plans share the scan's membership until the live release IDs change.
+    # Rechecks use only IDs with an Album in the published snapshot.
     paths: dict[Path, str] = field(default_factory=dict)
-    published_paths: dict[Path, str] = field(default_factory=dict)
+    folders: Counter[str] = field(default_factory=Counter)
+    published_ids: frozenset[str] = frozenset()
     tag_groups: dict[str, str | None] = field(default_factory=dict)
     members: Membership = frozenset()
+    live_members: Membership | None = None
     generation: int = 0
 
     def refreshed(self) -> Titles:
@@ -39,9 +43,8 @@ class Titles:
         # observations at publication, without copying the entire release cache.
         with _lock:
             generation = _generation
-        return replace(
-            self, generation=generation, members=_membership(self.paths, self.tag_groups)
-        )
+        members = _membership(self.published_ids, self.tag_groups)
+        return replace(self, generation=generation, members=members, live_members=members)
 
     def report_changes(self, previous: Titles) -> None:
         _changed(previous.members, self.members)
@@ -60,23 +63,22 @@ def configure(on_change: ChangeReader | None) -> None:
         _on_change = on_change
 
 
-def _membership(
-    paths: dict[Path, str], tag_groups: dict[str, str | None], excluding: Iterable[Path] = ()
-) -> Membership:
-    excluded = set(excluding)
+def _membership(ids: Iterable[str], tag_groups: dict[str, str | None]) -> Membership:
     return frozenset(
-        (mbid, group)
-        for path, mbid in paths.items()
-        if path not in excluded
-        if (group := _observed_groups.get(mbid, tag_groups.get(mbid)))
+        (mbid, group) for mbid in ids if (group := _observed_groups.get(mbid, tag_groups.get(mbid)))
     )
 
 
-def _multiple(members: Membership) -> frozenset[str]:
-    groups: dict[str, set[str]] = {}
-    for mbid, group in members:
-        groups.setdefault(group, set()).add(mbid)
-    return frozenset(group for group, releases in groups.items() if len(releases) > 1)
+def _has_siblings(members: Membership, affected: set[str]) -> bool:
+    # Each pair occurs once, so a second occurrence of the group is a
+    # distinct release. No need to index every unaffected group.
+    seen = set()
+    for _, group in members:
+        if group in affected:
+            if group in seen:
+                return True
+            seen.add(group)
+    return False
 
 
 def _changed(before: Membership, after: Membership) -> None:
@@ -86,7 +88,7 @@ def _changed(before: Membership, after: Membership) -> None:
     if callback is None or before == after:
         return
     affected = {group for _, group in before ^ after}
-    if affected & (_multiple(before) | _multiple(after)):
+    if _has_siblings(before, affected) or _has_siblings(after, affected):
         callback(before, after)
 
 
@@ -104,7 +106,10 @@ def prepare(albums: Iterable[Album]) -> Titles:
         if mbid:
             for path in album.folders:
                 paths[path] = mbid
-    return Titles(paths, paths.copy(), groups).refreshed()
+    folders = Counter(paths.values())
+    return Titles(
+        paths=paths, folders=folders, published_ids=frozenset(folders), tag_groups=groups
+    ).refreshed()
 
 
 def publish(titles: Titles) -> Titles | None:
@@ -127,31 +132,74 @@ def reset_from(albums: Iterable[Album]) -> None:
 
 def upsert(path: Path, sidecar: Sidecar | None) -> None:
     """Follow confirmed identity changes at the existing sidecar index hook."""
+    global _current
+    mbid = sidecar.mb_release_id if sidecar else None
     with _lock:
-        if sidecar is not None and sidecar.mb_release_id:
-            _current.paths[path] = sidecar.mb_release_id
-        else:
-            _current.paths.pop(path, None)
+        old = _current.paths.get(path)
+        if old == mbid:
+            return
+        folders = _current.folders
+        if old:
+            del _current.paths[path]
+            folders[old] -= 1
+            if not folders[old]:
+                del folders[old]
+        if mbid:
+            _current.paths[path] = mbid
+            folders[mbid] += 1
+        # Rebuild once on the next read, even after several sidecar writes.
+        if (old and old not in folders) or (mbid and folders[mbid] == 1):
+            _current = replace(_current, live_members=None)
     # Writes need the new identity immediately. Rechecks wait for publication
     # of the next scan so they also reach the newly added/rematched Album.
 
 
 def observe(release: Release) -> None:
     """Prefer MusicBrainz's current group to a group's older spelling in tags."""
+    observe_many((release,))
+
+
+def observe_many(releases: Iterable[Release]) -> None:
+    """Publish one transition for a batch of cached answers, including corrections."""
     global _current, _generation
-    mbid = str(release["id"])
-    group = (release.get("release-group") or {}).get("id")
+    answers: dict[str, str | None] = {}
+    for release in releases:
+        group = (release.get("release-group") or {}).get("id")
+        answers[str(release["id"])] = str(group) if group else None
+    if not answers:
+        return
     with _lock:
-        if mbid in _observed_groups and _observed_groups[mbid] == group:
+        changes: set[tuple[str, str]] = set()
+        for mbid, group in answers.items():
+            if mbid in _observed_groups and _observed_groups[mbid] == group:
+                continue
+            old = _observed_groups.get(mbid, _current.tag_groups.get(mbid))
+            # Even agreement with today's tags supersedes a concurrent scan's
+            # potentially different tags. An absent group is also evidence.
+            _observed_groups[mbid] = group
+            _generation += 1
+            if old != group:
+                # One final answer per ID. Remove its previous pair, if any,
+                # and add the new one in a single symmetric difference.
+                if old:
+                    changes.add((mbid, old))
+                if group:
+                    changes.add((mbid, group))
+        if not changes:
             return
         before = _current.members
-        _observed_groups[mbid] = str(group) if group else None
-        _generation += 1
-        # Only recheck albums the scanner has already published. A sidecar
-        # write can precede that scan; reset_from will recheck its new album.
-        after = _membership(_current.published_paths, _current.tag_groups)
-        _current = replace(_current, members=after, generation=_generation)
-    _changed(before, after)
+        published = {pair for pair in changes if pair[0] in _current.published_ids}
+        after = before ^ published if published else before
+        live = _current.live_members
+        if live is not None:
+            pending = {pair for pair in changes if pair[0] in _current.folders}
+            if live is before and pending == published:
+                live = after
+            elif pending:
+                live = live ^ pending
+        _current = replace(_current, members=after, live_members=live, generation=_generation)
+    if published:
+        _changed(before, after)
 
 
 def choices(settings: TaggingChoices, *, excluding: Iterable[Path] = ()) -> TaggingChoices:
@@ -161,7 +209,19 @@ def choices(settings: TaggingChoices, *, excluding: Iterable[Path] = ()) -> Tagg
     album's paths keeps other copies visible without counting its old match as
     another release alongside the new one.
     """
+    global _current
+    excluded = set(excluding)
+    removed: Membership = frozenset()
     with _lock:
-        return replace(
-            settings, library_releases=_membership(_current.paths, _current.tag_groups, excluding)
-        )
+        members = _current.live_members
+        if members is None:
+            members = _membership(_current.folders, _current.tag_groups)
+            _current = replace(_current, live_members=members)
+        if excluded:
+            # A release disappears only when all its folders are excluded.
+            counts = Counter(mbid for path in excluded if (mbid := _current.paths.get(path)))
+            absent = (mbid for mbid, n in counts.items() if n == _current.folders[mbid])
+            removed = _membership(absent, _current.tag_groups)
+    if removed:
+        members = members - removed
+    return replace(settings, library_releases=members)
