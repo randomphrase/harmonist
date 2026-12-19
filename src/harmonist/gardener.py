@@ -707,7 +707,12 @@ async def warm_from_cache_async(
         return f"{found}, {review} for review" if review else found
 
     return await _refresh_from_cache_async(
-        albums, jobs, wanted=lambda _: True, label="Checking for tag updates", closing=closing
+        albums,
+        jobs,
+        wanted=lambda _: True,
+        label="Checking for tag updates",
+        closing=closing,
+        log_warm_up=True,
     )
 
 
@@ -742,8 +747,12 @@ async def _refresh_from_cache_async(
     wanted: Callable[[Release], bool],
     label: str | None,
     closing: Callable[[int, int, Sequence[Album]], str] | None = None,
+    log_warm_up: bool = False,
 ) -> CachedResult:
     """Await stored evidence; only one album's file assessment occupies a worker."""
+    if log_warm_up:
+        started = reported = time.monotonic()
+        log.info("update-available warm-up: checking %d albums", len(albums))
     flagged = looked = 0
     assessed: list[Album] = []
     shown = (
@@ -768,8 +777,22 @@ async def _refresh_from_cache_async(
                     flagged += 1
             assessed.append(album)
             job.advance()
+            if log_warm_up and time.monotonic() - reported >= _PROGRESS_EVERY.total_seconds():
+                reported = time.monotonic()
+                log.info(
+                    "update-available warm-up: %d albums looked at, %d with an update",
+                    looked,
+                    flagged,
+                )
         result = CachedResult(tuple(assessed), flagged)
         job.closing = closing(looked, flagged, result.albums) if closing is not None else None
+    if log_warm_up and not background.stopping():
+        log.info(
+            "update-available warm-up: done in %.0fs — %d of %d albums with a stored release have an update",
+            time.monotonic() - started,
+            flagged,
+            looked,
+        )
     return result
 
 

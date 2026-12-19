@@ -47,6 +47,7 @@ versions follow [semantic versioning](https://semver.org).
 
 ### Fixed
 
+- **The server log** again shows when the startup tag update check begins, how far it has got and how long it took (#1258).
 - **A potential download you chose to Download survives a restart**: it's still listed, with its Undo, and the next sync downloads it, where a restart before that sync forgot it while Activity still promised it (#1243).
 - **Activity** no longer reports a failed tag update check when Harmonist shuts down normally (#1255).
 - **The Library waits until it is shown to redraw**, where applying updates from the Inbox moved most of its covers in and out of the page at every refresh (#1242).

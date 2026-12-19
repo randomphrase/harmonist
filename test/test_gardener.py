@@ -1339,23 +1339,67 @@ def test_an_album_with_nothing_waiting_says_nothing(engaged, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_the_warm_up_says_it_started_and_says_it_finished(tmp_path, caplog):
+@pytest.mark.parametrize("stop", [False, True])
+def test_the_warm_up_reports_progress_and_only_finishes_a_full_pass(
+    tmp_path, caplog, monkeypatch, stop
+):
     """It shipped logging one line, at the end. On a NAS that made a pass taking
     minutes indistinguishable from no pass at all — and from a hang, which is
     exactly the ambiguity that left #299 with two competing explanations and no
     way to choose between them."""
     import logging
 
+    from harmonist.web.main import _start_flag_warm_up
+
     activity_store.init(tmp_path / "activity.db")
-    album = _tagged(tmp_path, _release())
+    root = tmp_path / "music"
+    for mbid in ("a", "b", "c", "d"):
+        _tagged(root, _release(mbid=mbid), name=mbid)
+    runner = ScanRunner(root)
+    runner.refresh_now()
+    gardener.configure(None, owner=runner)
+    for album in runner.albums()[:3]:
+        assert album.sidecar and album.sidecar.mb_release_id
+        _store(_release("New title", mbid=album.sidecar.mb_release_id))
+
+    # Only the second assessment crosses the reporting interval. The fourth
+    # album has no stored release and does not count towards the verdicts.
+    times = iter((15, 30, 31))
+    elapsed = 0
+    monkeypatch.setattr(gardener, "time", SimpleNamespace(monotonic=lambda: elapsed))
+    assess = gardener._refresh_cached_album
+
+    async def timed(*args):
+        nonlocal elapsed
+        result = await assess(*args)
+        elapsed = next(times)
+        if stop:
+            runner.jobs.stop()
+        return result
+
+    monkeypatch.setattr(gardener, "_refresh_cached_album", timed)
+
+    async def run():
+        runner.jobs.attach_loop()
+        try:
+            _start_flag_warm_up(runner)
+            await asyncio.wait_for(runner.jobs.wait_idle(), 5)
+        finally:
+            await runner.jobs.close()
 
     with caplog.at_level(logging.INFO, logger="harmonist.gardener"):
-        checked = gardener.warm_from_cache([album], ignored={})
-        album = _observed(checked, album)
+        asyncio.run(run())
 
-    lines = [r.getMessage() for r in caplog.records]
-    assert any("checking 1 albums" in m for m in lines)
-    assert any("done in" in m for m in lines)
+    lines = [m for m in caplog.messages if m.startswith("update-available warm-up:")]
+    assert lines and lines[0] == "update-available warm-up: checking 4 albums"
+    assert sum(a.update_available for a in runner.albums()) == (1 if stop else 3)
+    if stop:
+        assert len(lines) == 1
+    else:
+        assert lines[1:] == [
+            "update-available warm-up: 2 albums looked at, 2 with an update",
+            "update-available warm-up: done in 31s — 3 of 3 albums with a stored release have an update",
+        ]
 
 
 def _slowed(monkeypatch, seconds: float) -> None:
