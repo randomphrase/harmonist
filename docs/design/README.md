@@ -20,9 +20,8 @@ and the [user docs](../how-it-works.md).
   which track.
 - [Bandcamp](bandcamp.md): linking purchases to albums already on disk, and the
   sync's safety rules.
-- [MusicBrainz and the Cover Art Archive](external-services.md): the request
-  budget, caching, merges and deletions, and the Wikipedia biographies and
-  artist pictures reached through MusicBrainz's identity.
+- [External services](external-services.md) covers which APIs Harmonist uses
+  and why, what it sends, authentication, throttling, caching and content rights.
 - [Tagging](tagging.md): what Harmonist writes, what it leaves alone, and how it
   judges a change.
 - [Artwork](artwork.md): how an album's images are chosen and written.

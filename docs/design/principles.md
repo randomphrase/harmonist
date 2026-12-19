@@ -38,9 +38,9 @@ user rather than being made for them.
 ## No guessing
 
 Identity comes only from authoritative sources: a MusicBrainz ID in the files, a
-store URL, a barcode, or the user's own choice. Harmonist never scrapes a page,
-invents a URL (constructing an `/album/` slug from a title, say), or ranks fuzzy
-candidates and takes the best one.
+store URL, a barcode, or the user's own choice. Harmonist never scrapes a page
+for metadata, invents a URL (constructing an `/album/` slug from a title, say),
+or ranks fuzzy candidates and takes the best one.
 
 Where matching can't be avoided, it must be all three of:
 

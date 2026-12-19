@@ -1,32 +1,90 @@
-# MusicBrainz and the Cover Art Archive
+# External services
 
-Harmonist asks two services about a release. Their costs are different in kind,
-and the caching in front of each follows from that difference. For an artist's
-biography it also asks [Wikidata and Wikipedia](#wikidata-and-wikipedia), and
-for their picture [fanart.tv and Wikimedia Commons](#fanarttv-and-wikimedia-commons),
-only when the user identifies the artist or reads it again.
+## Which services does Harmonist contact?
+
+MusicBrainz supplies the identities that connect the other catalogues. A
+release ID leads to a cover, an artist ID to a picture, and an artist's
+Wikidata link to a biography. Bandcamp supplies the owner's purchase history.
+Tailscale PAM is the only authentication mode in which Harmonist itself
+needs an outbound request.
+
+The table includes optional integrations and gives the [default limits](../configuration.md).
+Public reads need no login or API key. Wikimedia and fanart.tv also receive
+the configured MusicBrainz User-Agent, including its contact address.
+
+| Service and interface | Request and credentials | How Harmonist limits work | What it reuses |
+| --- | --- | --- | --- |
+| [MusicBrainz](#musicbrainz) WS/2 JSON | Public lookup by ID, store URL or search terms | One request per second including retries and redirects | Release and artist snapshots stay fresh for an hour. Searches stay live. |
+| [Cover Art Archive](#the-cover-art-archive) and Internet Archive | Public listings by release or group ID and image downloads | Two connections on the shared async client. Background checks back off on failure. | Listings and cover checks for a week, including misses. 1 GB image cache. |
+| [Bandcamp](#bandcamp) via bandcampsync | Login cookies, fan ID, paging token and purchase requests | One purchase at a time, up to five automatic downloads per sync | Collection checkpoint and purchase decisions |
+| [Wikidata](#wikidata-and-wikipedia) Action API | Public lookup by item ID | One query for all preferred languages, a separate one for the fallback picture | Biography lookup outcome by item and language preferences |
+| [Wikipedia](#wikidata-and-wikipedia) Action API | Public lookup by article title and language | One request for introduction and revision | Text with the artist until applied, then in the NFO |
+| [fanart.tv](#fanarttv-and-wikimedia-commons) music API v3.2 | Artist MBID, project key and optional personal key | Only on request for one artist missing a picture | Local picture and a record of the lookup |
+| [Wikimedia Commons](#fanarttv-and-wikimedia-commons) Action API | Public file lookup and image download | Only on a fanart.tv miss | Local picture and a record of the lookup |
+| [Tailscale PAM](#tailscale-pam) signing keys | Public request for the whole key set | At most one refresh every 30 seconds | Keys in memory for up to five minutes |
+
+**Links the owner follows.** The browser opens
+[Harmony](https://harmony.pulsewidth.org.uk/) with a store URL or barcode,
+and opens MusicBrainz for [edits](contributions.md). Neither action gives
+Harmonist the owner's credentials for those sites. A Qobuz or Deezer lookup
+through Harmony runs outside Harmonist. Players such as Plex and Navidrome
+read the resulting files independently.
+
+### Access and content rights
+
+Permission to call an API and permission to redistribute its results are
+separate questions. These are the distinctions that affect the design, as of
+December 2026. Each provider publishes its own terms.
+
+| Source | What matters for reuse |
+| --- | --- |
+| MusicBrainz | The [public service](https://musicbrainz.org/doc/MusicBrainz_API) is free for non-commercial use. The [database licences](https://musicbrainz.org/doc/About/Data_License) are CC0 for core data and CC BY-NC-SA 3.0 for supplementary data. |
+| Cover Art Archive | The [images](https://coverartarchive.org/) remain under their owners' copyright, independently of the release metadata. |
+| Bandcamp | The [terms for fans](https://bandcamp.com/terms_of_use) cover personal, non-commercial use. The [acceptable use policy](https://get.bandcamp.help/en/articles/15263124-bandcamp-s-acceptable-use-and-moderation-policy) separately restricts scraping. |
+| Wikidata and Wikipedia | [Structured data](https://www.wikidata.org/wiki/Wikidata:Licensing) is CC0. [Article text](https://foundation.wikimedia.org/wiki/Policy:Terms_of_Use#7._Licensing_of_Content) generally carries CC BY-SA 4.0. A biography keeps its source and revision in History. |
+| fanart.tv | The [project conditions](https://github.com/randomphrase/harmonist/issues/1020) call for credit and exclude bulk downloads. [Image owners retain copyright](https://fanart.tv/terms-and-conditions/). |
+| Wikimedia Commons | [Terms vary by file](https://commons.wikimedia.org/wiki/Commons:Reusing_content_outside_Wikimedia). History keeps the file page and any author and licence supplied. |
+
+Credits for artist text and pictures live in [Harmonist's history](history.md#what-an-artist-nfo-write-records).
+Copying the NFO and picture alone leaves those credits behind.
+
+### Adding a service
+
+The starting question is what the service can establish. For example, a
+recording can appear on several releases. Even a perfect recording lookup
+would leave the edition undecided.
+
+The choice of API determines what leaves the library and whose credentials
+it needs. The cost of a lookup determines which actions can trigger one,
+how to pace retries and when to reuse an answer. An empty result, a stale
+result and a failed request can each call for a different decision. A new
+source of text or images also needs a place to keep its credit. Sending a
+contribution needs a separate decision from looking something up, especially
+if it becomes public or cannot be undone.
 
 ## MusicBrainz
 
-### One request per second, per request
+The [MusicBrainz API](https://musicbrainz.org/doc/MusicBrainz_API) supports
+exact lookups, searches and browsing related entities through one public
+interface. Harmonist uses JSON through [musicbrainzpy](https://github.com/zas/musicbrainzpy).
+The configured User-Agent identifies the application, version and contact.
+No MusicBrainz login is needed, and the client ignores credentials from
+the environment.
 
-MusicBrainz allows one request per second, and the limit counts **requests, not
-bytes**. That settles several things at once:
+### One request per second
 
-- **A bigger payload is free and a second request isn't.** So a release is
-  fetched once with everything any part of Harmonist needs, rather than in
-  several targeted calls.
-- **A conditional request saves nothing.** A `304 Not Modified` still uses a
-  request, and MusicBrainz's ETags don't identify content anyway: three identical
-  requests return three different ETags. The only saving is **not asking**.
-- **Every request made on the user's behalf is bounded** by a constant or by
-  what they selected, never by library size
-  ([principles](principles.md#spend-musicbrainzs-budget-carefully)).
+MusicBrainz counts requests, so fetching more fields together costs one
+slot. Even a `304 Not Modified` would cost another slot, and identical
+responses have returned different ETags. That makes a local cache worth
+more than conditional requests. Each action has a [request budget](principles.md#spend-musicbrainzs-budget-carefully)
+bounded by a constant or by the size of the user's selection.
 
-The budget belongs to the application, shared by interactive lookups and
-background album jobs. Native async HTTP makes a cancelled interactive lookup stop
-waiting without keeping a network worker alive; it does not increase the
-service's throughput. Redirects and retries spend that same budget. The client
+Interactive lookups, sync and background checks for albums and artists share
+one budget. Redirects and retries each spend a slot. Transport failures and
+HTTP 429 or 503 can cost up to two retries, using a numeric `Retry-After`
+or exponential backoff. A 60-second deadline includes queueing and retries,
+and artist lookups have a shorter deadline. Native async HTTP lets a cancelled
+interactive lookup stop waiting without keeping a network worker alive. The client
 outlives accepted writes so shutting down cannot strand a write waiting for
 its metadata. Album and artist workflows await provider and cache evidence before
 entering bounded file work; waiting for a service must not consume the capacity
@@ -40,8 +98,8 @@ semantics, including richer alias evidence, remain a separate migration (#690).
 
 ### The cache
 
-Releases fetched by ID are stored in `activity.db` and reused for an hour. The
-cache is a layer above the MusicBrainz client, not inside it. That keeps the
+Releases fetched by ID are stored in `activity.db` and reused for an hour by
+default. The cache sits above the MusicBrainz client. That keeps the
 client a plain API wrapper, and lets demo mode replace the client's functions
 while everything above it still works.
 
@@ -143,8 +201,9 @@ row missing a list reads as an empty list.
 "MusicBrainz doesn't have this yet" is the answer most likely to be wrong
 tomorrow. It's the state a user is actively trying to leave, by adding the
 release through Harmony, and a cached negative would hide their own edit from
-them. So URL lookups and searches aren't cached at all, and a by-ID fetch is
-stored only when it succeeds.
+them. So searches by name, barcode, disc ID or store URL stay live. Looking
+up the URLs *of a known release* is a different question and has its own
+by-ID cache entry. Only successful by-ID answers are stored.
 
 The one exception is the stored list of a release group's releases, used to
 place albums in the Possible mismatch and MB contributions filters without a
@@ -180,31 +239,40 @@ as a network error would hide a fact the user needs to act on.
 
 ## The Cover Art Archive
 
-The archive's costs are the opposite of MusicBrainz's. There's no request budget,
-but a check is up to three requests through a redirect to the Internet Archive,
-and one has been measured at sixteen seconds. Its ETags do identify content, so
-a conditional request genuinely saves the transfer.
+The [archive API](https://musicbrainz.org/doc/Cover_Art_Archive/API) can
+return a front cover directly. Its JSON listings also identify individual
+uploads and their roles, which lets the [artwork picker](artwork.md#which-image-wins)
+distinguish a release's own cover from one borrowed from another edition.
 
-So the same caching shape is tuned differently:
+The archive can throttle requests with HTTP 503. Archive traffic doesn't
+spend MusicBrainz's allowance. Harmonist limits concurrent transfers on the shared client
+and [paces background checks](artwork.md#finding-changes-without-opening-an-album).
+A failure pauses the whole pass, starting at ten minutes and doubling up to
+an hour. An explicit check remains available. A [watch](artwork.md#watching-for-alternatives)
+can request background checks even when general checks are off.
 
-- **The TTL is a week**, not an hour. Cover art changes far less often than tags.
-- **A stale answer is sent back with the question**, and unchanged art costs one
-  request and no transfer.
+Transfer time matters here. A check can follow redirects to the Internet
+Archive, try the release and its group and measure an image. One such check
+took sixteen seconds.
+
+- **The default TTL is a week.** Cover art changes far less often than tags.
+- **A stale front-cover check can reuse its listing's ETag.** A `304` saves
+  the listing transfer and remeasurement. An uncached original may still be
+  needed.
 - **A check never delays a page.** The Artwork section is drawn from the stored
   answer, and the check runs afterwards. A failed check leaves the old answer and
   its date, and doesn't retry by itself, or a page would ask forever.
-- **"No cover" is stored**, which MusicBrainz's rule forbids. It's the commonest
-  answer for a private Bandcamp release, and it's safe here only because it
-  expires: art uploaded today is found within a week, and the refresh control is
-  there for not waiting.
-- **Only the original image is fetched.** The largest image is the one Harmonist
-  prefers, and it's the one the album page measures, so a preview and the
-  tagging after it compare the same picture.
+- **"No cover" is stored.** This common answer for private Bandcamp releases
+  expires, so the next check can find newly uploaded art. An explicit refresh
+  can find it sooner.
+- **Thumbnails are for browsing.** A range request for the first 64 KiB of the
+  original usually suffices to measure it. The full original is fetched when
+  needed for inspection or as a candidate to write.
 
 ### The image cache
 
-The archive's winning images are kept on disk so the album page can show them and
-a later tagging can write them without downloading again. Once the page checks
+Originals and thumbnails share a disk cache. That lets the album page show an
+image and a later tagging use the same original. Once the page checks
 the archive by itself, browsing alone fills this cache, so it's capped (1 GB by
 default) and evicts the images viewed least recently.
 
@@ -213,6 +281,30 @@ are copies the archive still has, so the cache makes no promises and needs no
 protected set. A newer answer from the archive discards the older image rather
 than risk showing it as the new one, and an evicted image is fetched again the
 next time its album is opened.
+
+## Bandcamp
+
+Harmonist needs the purchases on one fan account and the download offered
+for each in the chosen format. Bandcamp's [developer API](https://bandcamp.com/developer)
+serves labels and fulfilment partners. [bandcampsync](https://github.com/meeb/bandcampsync)
+uses the owner's exported session cookies, reads account and download data
+embedded in web pages and requests successive pages of purchases from
+`/api/fancollection/1/collection_items`.
+This ties sync to the website's login flow and page format. No artist page
+is searched to identify an album.
+
+A [sync](bandcamp.md) processes purchases serially. The client allows up to
+three attempts per download, five seconds apart. The configurable download
+cap protects disk space. An explicitly approved purchase can go over the cap.
+There is no fixed request rate or limit on collection pages. A
+[checkpoint](bandcamp.md#a-full-sync-and-surrender)
+lets a later sync stop at known purchases without skipping unfinished ones.
+Linking a library may need the whole collection again. The checkpoint cannot
+answer a question about what the account owns today.
+
+Whether Bandcamp's [restriction on scraping](#access-and-content-rights)
+applies to the client's use of account and download pages is an open
+question. Access to a purchased download alone does not settle it.
 
 ## Wikidata and Wikipedia
 
@@ -223,15 +315,26 @@ page takes to the extract it shows, and an endpoint there serves that extract,
 but it is part of MusicBrainz's website rather than its API and sits behind a
 browser check, so Harmonist asks Wikimedia itself.
 
-- **Two requests, once per item:** the item's sitelinks, then the article.
-  Identifying an artist and the artist page's ↻ (#1022) ask whenever the file
-  has no biography, since they are the user asking. The read behind an artist
-  page and the background update check ask where a file has none, or holds
+Wikidata, Wikipedia and Commons share the [Wikimedia API limits](https://www.mediawiki.org/wiki/Wikimedia_APIs/Rate_limits).
+These public [Action API](https://www.mediawiki.org/wiki/API:Main_page)
+reads use the configured MusicBrainz User-Agent,
+including its [contact details](https://foundation.wikimedia.org/wiki/Policy:User-Agent_policy).
+Wikimedia currently lists 200 requests per minute for an unauthenticated bot
+with a compliant User-Agent and recommends at most three concurrent requests
+and observing `Retry-After`. Harmonist bounds work per artist and reports
+throttling as a failed lookup. It has no shared Wikimedia rate limiter or
+automatic HTTP retry loop.
+
+- **At most two API calls per biography lookup.** Wikidata's `wbgetentities`
+  returns the sitelinks. Wikipedia's `query` supplies the introduction and
+  revision together. Identification and explicit refresh (#1022) ask whenever
+  the file has no biography. The read behind an artist page and the
+  background update check ask where a file has none, or holds
   Harmonist's from an item MusicBrainz no longer links (#1074), unless the last
   lookup answered already for that item in those languages, with an article or
   without one. So Wikimedia's load follows how often MusicBrainz's links move,
-  not how often Harmonist looks. Drawing a page asks nothing, so neither
-  service is in the way of browsing.
+  not how often Harmonist looks. [Filling in newly created NFOs](staying-current.md#filling-in-a-new-artist-nfo)
+  can also request a biography while general background checks are off.
 - **The text is kept until it's written.** Identify and ↻ write it into the
   file at once, which is then where it lives. A read writes nothing, so it
   keeps the text beside the stored artist, where the update shows it and
@@ -248,9 +351,6 @@ browser check, so Harmonist asks Wikimedia itself.
 - **Only a Wikipedia is asked for the article.** Its address comes from
   Wikidata's answer, so a host that isn't one is refused rather than sent a
   request.
-- **Wikimedia asks every client to identify itself** with a way to reach its
-  operator, which the MusicBrainz user agent already does, so the same one is
-  sent.
 
 ## fanart.tv and Wikimedia Commons
 
@@ -261,10 +361,11 @@ from the archive alone. A missing album cover is put right there, where it
 reaches everyone, and fanart.tv's album covers aren't used, since they are
 images the archive could hold (#909).
 
-- **Found by identity, never by name.** fanart.tv files its artist thumbnails
-  under the artist's MBID, and the first of them is the picture. Without one,
-  the picture is the image Wikidata gives the item MusicBrainz links the artist
-  to (P18), the best-ranked claim, and only when there is exactly one.
+- **Found by identity, never by name.** The [fanart.tv music API](https://api.fanart.tv/)
+  files artist thumbnails under the artist's MBID. The first thumbnail is the
+  picture. Without one, Wikidata's `wbgetclaims` supplies the linked item's
+  image (P18), only when there is a single best-ranked claim. Commons'
+  `imageinfo` supplies a rendition URL and the credit together.
   MusicBrainz's own "image" links aren't used, since an artist often has
   several and choosing one would be a guess.
 - **fanart.tv first**, because its thumbnails are made for players: square, and
@@ -272,10 +373,9 @@ images the archive could hold (#909).
   a rendition 960 pixels wide, since an original can be forty megapixels.
   Commons renders only standard widths and gives the next one up for any
   other, so 960 is the widest within fanart.tv's 1000.
-- **A failure at fanart.tv takes nothing from Commons.** A picture is filled in
-  only where there is none, so Commons' picture in fanart.tv's place would stand
-  for good. The identification is written all the same, the answer warns, and
-  reading the artist again retries.
+- **Only a confirmed miss leads to Commons.** If fanart.tv is down, a fallback
+  would fill the empty spot permanently. Instead the identification goes
+  ahead with a warning and an explicit refresh can try fanart.tv again.
 - **fanart.tv is asked while MusicBrainz is.** It needs only the artist's ID, so
   it doesn't wait for MusicBrainz's answer; the biography and the Commons
   picture follow that answer, and are asked side by side. MusicBrainz is still
@@ -298,19 +398,33 @@ images the archive could hold (#909).
   gets them newer images: two days after approval rather than seven. Both go in
   headers rather than the address, so neither appears where an address is
   logged.
-- **fanart.tv's terms.** A program that is publicly available has to tell its
-  users about fanart.tv and the images it uses, so the docs name it and the
-  artist page credits it under its picture. Bulk downloading isn't allowed, so
-  each lookup is one the user asked for, and nothing looks for pictures in the
-  background.
-- **Commons' pictures carry their own terms**: CC BY or CC BY-SA, or free of
-  copyright. The first two ask for the author and the licence, so the write
-  records both with the file's page, and the artist page shows them under the
-  picture while the file is still the one written.
-- **Nothing is cached.** The picture is written beside the NFO, which is then
-  where it lives. What the lookup found is kept with the stored artist, so the
-  page can say why an identified artist has no picture.
+- **fanart.tv can throttle individual keys.** Its API signals this with
+  HTTP 429 and `Retry-After`. Harmonist reports a failed lookup and leaves a
+  retry to the owner. There is no per-key timer.
+- **Pictures are fetched only on individual requests.** Neither the background
+  check nor bulk NFO creation fetches them. The artist page shows the
+  [source credit](#access-and-content-rights) while the file is still the one
+  written.
+- **The picture lives beside the NFO.** There is no separate image cache for
+  either source. The stored artist keeps the lookup outcome so the page can
+  explain a missing picture. The write's History keeps the credit separately
+  from the image.
 - **Every address a service gives is checked before it is asked.** A picture
   must be on fanart.tv's or Wikimedia's own image host, and a redirect isn't
   followed. A licence's address is linked only when it is a web address, since
   whoever wrote the file's page on Commons wrote it.
+
+## Tailscale PAM
+
+In both [PAM modes](../security.md#tailscale-pam) Harmonist verifies signed
+requests locally against the [public key set](https://signing.border0.io/keys)
+published for [HTTP identity verification](https://tailscale.com/docs/privileged-access-management/how-to/access-http-service#verify-identity-headers).
+The lookup sends no user identity or library data. The key set serves many
+requests, so verifying each request need not make the signing service part
+of every page load.
+
+The cached keys expire after five minutes. An unknown key ID can prompt an earlier
+refresh for rotation. All callers share a 30-second interval between attempts,
+including failures, so a stream of unknown IDs cannot force a fetch per
+request. During an outage only unexpired keys can justify
+[granting access](security.md#verified-proxy-identity).

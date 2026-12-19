@@ -32,13 +32,13 @@ again.
 albums are identified by store URL, barcode or MBID. Fingerprinting would be a
 guess dressed as an identity, and a large new dependency.
 
-**Scraping store pages.** No fetching a Bandcamp artist page to find an album on
-it, and no constructing URLs from titles. The evidence is what the files, the
-purchase and MusicBrainz say.
+**Scraping store pages for matches.** No fetching a Bandcamp artist page to find
+an album on it, and no constructing URLs from titles. The evidence is what the
+files, the purchase and MusicBrainz say.
 
 **First-class support for other stores.** Any store Harmony understands can be an
-album's store URL. Downloading purchases is Bandcamp-only because bandcampsync
-exists and works within Bandcamp's terms. Beatport, for example, has an API that
+album's store URL. Only [Bandcamp](external-services.md#bandcamp) has a purchase
+sync integration, through bandcampsync. Beatport, for example, has an API that
 isn't open to new applications; working around that means scraping credentials
 from its documentation pages, which is fragile and against the spirit of its
 terms.
