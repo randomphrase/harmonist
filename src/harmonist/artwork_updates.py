@@ -16,7 +16,7 @@ import contextlib
 import logging
 import math
 import time
-from collections.abc import AsyncIterator, Callable, Iterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -196,22 +196,8 @@ def read_local(
     )
 
 
-def observe(mbid: str) -> None:
-    """Publish one durable CAA answer and its cached original; no network."""
-    generation = activity_store.generation()
-    while generation == activity_store.generation():
-        previous = _observed.get(mbid)
-        watched = artwork_watch._observed.get(mbid)
-        observation, watch = _read_observation(mbid)
-        with artwork_watch.observation_lock:
-            if generation != activity_store.generation() or _publish_observation(
-                mbid, observation, watch, previous, watched
-            ):
-                return
-
-
 def _read_observation(
-    mbid: str, reads: caa_cache.Reads | None = None
+    mbid: str, reads: caa_cache.Reads
 ) -> tuple[Observation, tuple[artwork_watch.Image, ...]]:
     answer = caa_cache.stored(mbid, reads=reads)
     front = cover_art.cached_front(mbid)
@@ -268,24 +254,8 @@ async def observe_async(mbid: str, jobs: background.Jobs, *, completing: bool = 
         # the cache, so whichever finishes last cannot leave an older answer.
 
 
-def warm(albums: Sequence[Album]) -> None:
-    """Read every release not yet observed, shown in the status bar while there
-    are any (#757): the first pass after a start reads the whole library, and
-    every later one is usually nothing at all."""
-    unread = [
-        mbid
-        for mbid in dict.fromkeys(a.sidecar.mb_release_id for a in albums if a.sidecar)
-        if mbid and mbid not in _observed
-    ]
-    if not unread:
-        return
-    with progress.job("Reading artwork", total=len(unread)) as job:
-        for mbid in background.items(unread):
-            observe(mbid)
-            job.advance()
-
-
 async def warm_async(albums: Sequence[Album], jobs: background.Jobs) -> None:
+    """Read each unseen release once. Only show progress when there is work."""
     unread = [
         mbid
         for mbid in dict.fromkeys(a.sidecar.mb_release_id for a in albums if a.sidecar)
@@ -834,26 +804,11 @@ async def sweep(
     return checked
 
 
-@contextlib.contextmanager
-def recording(mbid: str, albums: Sequence[Album]) -> Iterator[None]:
-    """Record in Activity the artwork updates that the archive check of `mbid`
-    run inside finds for `albums` (#1024): the album page's, by the background
-    check's rules. The check must leave the answer observed, as the page's does.
-
-    Nothing is recorded if the check raises. An answer served from the store
-    changes no plan, so only a check that reached the archive and heard
-    something new can record anything, however often the page is opened.
-    """
-    routing = _routing()
-    before = _before(mbid, albums, routing)
-    yield
-    _record_digest(_found(albums, routing, before))
-
-
 @contextlib.asynccontextmanager
 async def recording_async(
     mbid: str, albums: Sequence[Album], jobs: background.Jobs
 ) -> AsyncIterator[None]:
+    """Record only new findings from a successful album-page archive check."""
     routing = _routing()
     reads = await jobs.read(lambda: caa_cache.read_async([mbid], jobs.store))
     before = await _before_async(mbid, albums, routing, reads, jobs)
@@ -881,19 +836,10 @@ async def _before_async(
     jobs: background.Jobs,
 ) -> _Before:
     with derived.using(await jobs.read(lambda: derived.originals_async(jobs.store))):
-        return _before(mbid, albums, routing, reads)
-
-
-def _before(
-    mbid: str,
-    albums: Sequence[Album],
-    routing: GardenerConfig,
-    reads: caa_cache.Reads | None = None,
-) -> _Before:
-    return _Before(
-        frozenset(id(a) for a in albums if _recorded(a, routing)),
-        caa_cache.stored(mbid, reads=reads) is None,
-    )
+        return _Before(
+            frozenset(id(a) for a in albums if _recorded(a, routing)),
+            caa_cache.stored(mbid, reads=reads) is None,
+        )
 
 
 def _found(

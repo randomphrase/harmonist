@@ -217,7 +217,8 @@ class Archive:
                 continue
             if not listing.is_success:
                 raise cover_art.CoverArtError(f"CAA returned {listing.status_code} for {key}")
-            url = await self.jobs.io.run(partial(cover_art._front_url, listing))
+            # The HTTP response is already in memory, as in fetch_listing.
+            url = cover_art._front_url(listing)
             if url is None:
                 continue
             # Only a 304 validates old bytes, including when a URL stays the

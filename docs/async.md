@@ -34,6 +34,18 @@ awaited evidence and bounded file steps. The web
 [`_flash_response_async` and `_render_flash_response`](../src/harmonist/web/main.py)
 show why identity lookup and Activity recording precede pure response rendering.
 
+Gardener's startup check and the rescan and settings rechecks share one async
+cache pass. It waits for idle requests on the loop before each assessment,
+leaving file workers available. Only startup logs the initial library size,
+periodic progress and elapsed time. The status bar separately counts the
+updates visible after ignores and holds.
+
+Artwork warm-up reads stored evidence in batches before dispatching image
+inspection. The archive client can select a front URL from an HTTP response
+already in memory. Decoding image bytes and reading or removing cached files
+still need a worker. Standalone Apply keeps its bounded synchronous adapter,
+and tagging workers can still read watched artwork from the cache.
+
 ## Choosing who owns completion
 
 Cancellation of a caller, stopping admission, and disposing of resources are

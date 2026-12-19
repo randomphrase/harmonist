@@ -15,7 +15,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -40,8 +40,10 @@ from harmonist.config import TestConfig as _TestConfig
 from harmonist.models import Album, ArtworkWatch
 from harmonist.tagger import PicardCompatibleTagger
 from test import test_web
+from test.async_sweep import run_pass
 from test.helpers import run_album_pass
 from test.test_artwork import png_bytes
+from test.test_auto_apply import _apply_due
 from test.test_gardener import _release, _tagged
 from test.test_update_routing import _FORM
 
@@ -108,7 +110,7 @@ def _library(root: Path, routing: GardenerConfig, **albums: bytes | None) -> dic
             (album.path / "cover.png").write_bytes(cover)
     artwork_updates.configure(lambda: artwork.FolderCoverPolicy.NEVER, lambda: routing)
     scanned = {a.path.name: a for a in scanner.scan(root)}
-    artwork_updates.warm(list(scanned.values()))
+    run_pass(artwork_updates.warm_async, list(scanned.values()))
     return scanned
 
 
@@ -135,9 +137,7 @@ def _no_requests(monkeypatch) -> None:
 
 
 def _pass(root: Path, routing: GardenerConfig, albums) -> auto_apply.PassResult:
-    return run_album_pass(
-        auto_apply.apply_due, list(albums), _config(root, routing), PicardCompatibleTagger(), {}
-    )
+    return _apply_due(list(albums), _config(root, routing), PicardCompatibleTagger(), {})
 
 
 # ---- the threshold --------------------------------------------------------
@@ -181,13 +181,21 @@ def test_the_status_bar_says_what_the_pass_did(applied, held, added, line):
 # ---- the pass -------------------------------------------------------------
 
 
-def test_an_addition_is_written_from_the_cache_as_its_own_undoable_action(tmp_path, monkeypatch):
+@pytest.mark.parametrize("standalone", [False, True])
+def test_an_addition_is_written_from_the_cache_as_its_own_undoable_action(
+    tmp_path, monkeypatch, standalone
+):
     _archive()
     routing = _routing()
     bare = _library(tmp_path, routing, Bare=None)["Bare"]
     _no_requests(monkeypatch)
 
-    result = _pass(tmp_path, routing, [bare])
+    if standalone:
+        result = run_album_pass(
+            auto_apply.apply_due, [bare], _config(tmp_path, routing), PicardCompatibleTagger(), {}
+        )
+    else:
+        result = _pass(tmp_path, routing, [bare])
 
     assert result.artwork == 1
     assert _art(bare) == images.digest(ARCHIVE)
@@ -312,7 +320,7 @@ def test_a_failed_write_is_held_with_its_reason_until_the_plan_moves(tmp_path, m
 
     # …and retried once the archive's answer changes what it would write.
     _archive(png_bytes(700, 700))
-    artwork_updates.observe(MBID)
+    run_pass(artwork_updates.observe_async, MBID)
     assert auto_apply.artwork_held_reason(bare) is None
     _pass(tmp_path, routing, [bare])
     assert len(attempts) == 2
@@ -323,7 +331,7 @@ def test_an_album_whose_tags_the_pass_writes_waits_for_the_next_pass(tmp_path, m
     routing = _routing()
     bare = _library(tmp_path, routing, Bare=None)["Bare"]
     monkeypatch.setattr(auto_apply, "due", lambda albums, ignored, apply_up_to: list(albums))
-    monkeypatch.setattr(auto_apply, "_apply_one", lambda album, cfg, tagger: (True, album))
+    monkeypatch.setattr(auto_apply, "_apply_one_async", AsyncMock(return_value=(True, bare)))
 
     result = _pass(tmp_path, routing, [bare])
 

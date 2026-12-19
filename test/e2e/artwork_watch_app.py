@@ -29,11 +29,12 @@ cover_art.fetch_listing = fetch_listing
 caa_async.create = StubArchive
 
 
-def upload(image_id: str):
+async def upload(image_id: str):
     _new.append(image_id)
-    artwork_watch.check("demo-rel-barryjive", fresh=True)
-    artwork_watch.prepare(app.state.scan_runner.albums())
-    artwork_updates.observe("demo-rel-barryjive")
+    archive = app.state.cover_archive
+    await artwork_watch.check_async("demo-rel-barryjive", archive, fresh=True)
+    await artwork_watch.prepare_async(app.state.scan_runner.albums(), archive)
+    await artwork_updates.observe_async("demo-rel-barryjive", archive.jobs)
     return {"uploaded": image_id}
 
 

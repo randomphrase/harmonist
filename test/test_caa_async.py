@@ -1,6 +1,7 @@
 """Real async archive transport with offline responses and deterministic barriers."""
 
 import asyncio
+import threading
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -124,6 +125,39 @@ def test_group_etag_ttl_eviction_and_changed_front_share_the_sync_cache():
     asyncio.run(run())
 
 
+def test_a_loaded_listing_can_fall_back_to_the_group_while_the_file_worker_is_busy():
+    async def run():
+        loop = asyncio.get_running_loop()
+        busy, group = asyncio.Event(), asyncio.Event()
+        free = threading.Event()
+        calls = []
+
+        def hold():
+            loop.call_soon_threadsafe(busy.set)
+            assert free.wait(10)
+
+        def serve(request):
+            calls.append(request.url.path)
+            if request.url.path == f"/release-group/{GROUP}":
+                group.set()
+            return httpx.Response(200, json={"images": []})
+
+        async with archive_for(serve) as archive:
+            worker = asyncio.create_task(archive.jobs.io.run(hold))
+            await asyncio.wait_for(busy.wait(), 5)
+            checking = asyncio.create_task(archive.check_front(MBID, release_group_mbid=GROUP))
+            try:
+                await asyncio.wait_for(group.wait(), 2)
+            finally:
+                free.set()
+                await asyncio.wait_for(worker, 5)
+                result = await asyncio.wait_for(checking, 5)
+            assert result.image_url is None
+            assert calls == [f"/release/{MBID}", f"/release-group/{GROUP}"]
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("failure_at", ["listing", "range", "download"])
 def test_errors_and_interrupted_streams_never_publish_partial_images(failure_at):
     prior = activity_store.CachedCoverArt(fetched_at=datetime.now(UTC) - timedelta(days=30))
@@ -210,7 +244,6 @@ def test_discovery_uses_current_local_evidence_and_records_once(tmp_path, change
     activity_store.store_cover_art(
         MBID, activity_store.CachedCoverArt(fetched_at=datetime.now(UTC) - timedelta(days=30))
     )
-    artwork_updates.warm([album])
     policy = artwork.FolderCoverPolicy.NEVER
     routing = GardenerConfig(artwork_activity_from=artwork.Operation.ADDITION)
     artwork_updates.configure(lambda: policy, lambda: routing)
@@ -229,6 +262,7 @@ def test_discovery_uses_current_local_evidence_and_records_once(tmp_path, change
             return httpx.Response(200, content=data, headers={"content-type": "image/png"})
 
         async with archive_for(serve) as archive:
+            await artwork_updates.warm_async([album], archive.jobs)
 
             def latest(a):
                 return current if a.revision is current.revision else None

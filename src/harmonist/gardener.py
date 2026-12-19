@@ -6,7 +6,7 @@ re-tag against the release MusicBrainz currently holds change any owned tag?* �
 and records the answer on the in-memory `Album`.
 
 Three callers ask it, and they differ only in where the release comes from: the
-album page, from the cache as it renders; `warm_from_cache`, from every stored
+album page, from the cache as it renders; `warm_from_cache_async`, from every stored
 payload after a restart, spending no requests; and `sweep` (#270), from a fresh
 fetch on a timer, which is the only one that can find an update nobody has gone
 looking for. `sweep` writes nothing to anybody's files — see its docstring.
@@ -42,7 +42,7 @@ not what the answer is.
 
 No sidecar field, no table. The flag, its significance and the version they were
 reached against are all hints that can be rebuilt from durable state at any time
-(`warm_from_cache`), so there is nothing to migrate and nothing for review-gate
+(`warm_from_cache_async`), so there is nothing to migrate and nothing for review-gate
 item 3 to object to. The album's state stays derived.
 
 The one thing that IS stored is the one thing nothing can recompute: that the
@@ -333,7 +333,7 @@ def refresh_flag(album: Album, release: Release) -> Assessment:
     Setting them apart is how the Library would come to show a verdict from one
     release beside a version from another.
 
-    The tolerant wrapper every caller uses. A file that cannot be read leaves
+    Standalone Apply uses this synchronous path. An unreadable file leaves
     them **as they were** rather than clearing them: the album page's comparison
     and the warm-up both run against libraries on network mounts, and a blinking
     mount must not quietly empty the filter. Under-reporting is the direction
@@ -352,56 +352,8 @@ def refresh_flag(album: Album, release: Release) -> Assessment:
     Neither case changes the input that another reader may still hold.
 
     Planning runs independently of other albums. Publication checks the local
-    reading, settings and cache again, and claims any announcement atomically.
+    reading, settings and cache again. Only a fetch can announce an update.
     """
-    return _refresh(album, release, before=None)
-
-
-def refresh_after_fetch(
-    album: Album, release: Release, *, before: Release | None, announce: bool = True
-) -> Assessment:
-    """`refresh_flag` for a release the album page has just fetched, recording
-    the album's update in Activity if it is news (#1024), as the background
-    check does.
-
-    `before` is the payload stored before the fetch. Only one that moved can
-    be news: a fetch the cache answered returns `before` itself, and one
-    MusicBrainz answered with nothing new says nothing either, so opening an
-    album records nothing however often it is opened. And only a transition
-    (`_is_news`) is recorded, so an update the user hasn't taken is recorded
-    once, however often MusicBrainz moves after it.
-
-    An album already judged against the fetched payload isn't news here (see
-    `_earlier_verdict`), so this and the background check, fetching the same
-    release at once, don't record the same update twice.
-    """
-    assessment = _refresh(album, release, before=before)
-    if assessment.news and announce:
-        _record_updates([assessment.album])
-    return assessment
-
-
-async def refresh_flag_async(album: Album, release: Release, jobs: background.Jobs) -> Assessment:
-    """Assess local tags while awaiting cache validation on the application loop."""
-    return await _refresh_async(album, release, jobs, before=None)
-
-
-async def refresh_after_fetch_async(
-    album: Album,
-    release: Release,
-    jobs: background.Jobs,
-    *,
-    before: Release | None,
-    announce: bool = True,
-) -> Assessment:
-    """Publish and record the same transition as the synchronous compatibility API."""
-    assessment = await _refresh_async(album, release, jobs, before=before)
-    if assessment.news and announce:
-        await activity.log_async(jobs.store.events, partial(_record_updates, [assessment.album]))
-    return assessment
-
-
-def _refresh(album: Album, release: Release, *, before: Release | None) -> Assessment:
     owner = _owner
 
     def rejected() -> Assessment:
@@ -412,12 +364,8 @@ def _refresh(album: Album, release: Release, *, before: Release | None) -> Asses
     current = owner.current(album) if owner is not None else album
     if current is None:
         return rejected()
-    reading = current
     choices = _choices()
-    moved = before is not None and not _same_release(before, release)
-    earlier = _earlier_verdict(current, before, release, tagging=choices) if moved else _UNKNOWN
     version = release_version(release)
-    prior_version = release_version(before) if before is not None else None
     observed = contributions.observe(current, release, mb_cache.fetched_at(str(release["id"])))
     result = _assess(observed, release, tagging=choices)
 
@@ -434,38 +382,42 @@ def _refresh(album: Album, release: Release, *, before: Release | None) -> Asses
             if stored is not None and release_version(stored) != version:
                 return rejected()
 
-        previous = earlier
-        if version is not None and current.mb_version == version:
-            previous = _UNKNOWN
-        elif current.mb_version is not None and (
-            current.mb_version == prior_version or current.mb_version != reading.mb_version
-        ):
-            # Use the published baseline, or a verdict accepted during planning
-            # and validation. An intervening update must not be announced twice.
-            previous = (
-                owned.Significance(current.update_significance)
-                if current.update_significance
-                else None
-            )
         candidate = result.album
         if result.plan is None and result.verdict is None:
             # A failed read preserves the LATEST verdict, including one another
             # assessment published while we were trying to read the files.
             candidate = replace(current, contribution_observation=observed.contribution_observation)
-        news = (
-            moved
-            and result.verdict is not None
-            and _is_news(previous, candidate.update_significance)
-        )
         if owner is None:
-            return replace(result, album=candidate, news=news)
+            return replace(result, album=candidate)
         published = owner.publish_assessment(
             current, candidate, valid=lambda: _choices() == choices
         )
         if published is not None:
-            # Accepting exactly `current` also claims its transition once.
-            # Activity writes happen only after releasing the publication lock.
-            return replace(result, album=published, news=news)
+            return replace(result, album=published)
+
+
+async def refresh_flag_async(album: Album, release: Release, jobs: background.Jobs) -> Assessment:
+    """Assess local tags while awaiting cache validation on the application loop."""
+    return await _refresh_async(album, release, jobs, before=None)
+
+
+async def refresh_after_fetch_async(
+    album: Album,
+    release: Release,
+    jobs: background.Jobs,
+    *,
+    before: Release | None,
+    announce: bool = True,
+) -> Assessment:
+    """Announce a newly discovered update once, even if the sweep saw it too.
+
+    Only a change from the stored payload can be news. Publication claims
+    the transition before the Activity write can yield to another assessment.
+    """
+    assessment = await _refresh_async(album, release, jobs, before=before)
+    if assessment.news and announce:
+        await activity.log_async(jobs.store.events, partial(_record_updates, [assessment.album]))
+    return assessment
 
 
 def _assess(album: Album, release: Release, *, tagging: TaggingChoices) -> Assessment:
@@ -569,128 +521,8 @@ class CachedResult:
     flagged: int
 
 
-def warm_from_cache(
-    albums: Sequence[Album],
-    *,
-    ignored: Mapping[str, activity_store.IgnoredUpdate],
-    held: Callable[[Album], bool] = lambda _: False,
-) -> CachedResult:
-    """Rebuild update flags from stored releases and return the assessed values.
-
-    The flag lives in process memory, so a restart blanks it and the filter
-    would read zero until the background pass next came round — potentially a
-    whole sweep interval on a NAS, which reads as a broken control rather than
-    an empty one.
-
-    It does not have to. Both inputs to the verdict survive a restart: the
-    release payload is in `mb_release_cache` and the tags are on disk. So this
-    reaches the *same* answer the pass would, with **zero MusicBrainz
-    requests** — the pass's fetch exists only to refresh the payload this is
-    already reading. The half being skipped is the rate-limited one: a full pass
-    is bounded by 1 req/s (~35 minutes for 2,000 albums), this is bounded by
-    disk.
-
-    An album MusicBrainz was never asked about has no row and simply keeps its
-    False — see the under-reporting note on `Album.update_available`.
-
-    Blocking I/O (one read per file, per `plan_album`), so call it from a worker
-    thread, never the event loop.
-
-    **Out of the way of requests, and audible while it runs** (#299). It shipped
-    doing neither, and the two failures compounded: on a NAS it took the CPU for
-    however long a whole library takes to parse, while saying nothing at all
-    until it finished — so an album page that crawled during that window looked
-    identical to one that had hung, with no way to tell which from the log.
-
-    **It closes with the counts the page shows** (#818): the albums the
-    Library's Tag updates filter lists and how many of them the Inbox holds,
-    which is what `ignored` and `held` are for. It counted every flag it set,
-    ignored updates included, and so named a number nothing on screen did.
-    """
-
-    def closing(looked: int, flagged: int, assessed: Sequence[Album]) -> str:
-        waiting = sum(waiting_by_level(assessed, ignored).values())
-        review = len(for_review(assessed, ignored, _routing_now(), held))
-        found = _albums(waiting, "has a tag update", "have a tag update")
-        return f"{found}, {review} for review" if review else found
-
-    return _refresh_from_cache(
-        albums,
-        wanted=lambda _: True,
-        what="warm-up",
-        label="Checking for tag updates",
-        closing=closing,
-    )
-
-
 def _albums(n: int, one: str, many: str) -> str:
     return f"{n} album {one}" if n == 1 else f"{n} albums {many}"
-
-
-def recheck_rebuilt(albums: Sequence[Album]) -> CachedResult:
-    """Re-judge albums a rescan rebuilt (#758); return their values and count.
-
-    A rebuilt album starts with no flag. That is right when the edit that
-    rebuilt it took the update, and wrong in every other case — a genre set in
-    another tool, a Picard re-tag that kept a title of its own — where the
-    album would leave the filter with the update still outstanding, and stay
-    out until it was opened or Harmonist restarted. `sweep` would not put it
-    back either: it re-judges only when MusicBrainz's payload has moved.
-
-    The warm-up's loop over just those albums, so it reads only their files
-    and, like the warm-up, spends no MusicBrainz requests.
-    """
-    # Out of the status bar: it follows every rescan, usually over a handful of
-    # albums, and the bar has just said "Scanning" (#757).
-    return _refresh_from_cache(albums, wanted=lambda _: True, what="rescan re-check", label=None)
-
-
-def recheck_for_settings(
-    albums: Sequence[Album], before: TaggingChoices, after: TaggingChoices
-) -> CachedResult:
-    """Re-judge the albums a change to the user's spelling settings can move
-    (#685, #678), returning the assessed values and their flagged count.
-
-    The warm-up's loop, from the same stored releases and so for the same zero
-    MusicBrainz requests, narrowed to albums whose release a tagging would write
-    differently under `after` than under `before`. That is decided from the
-    release alone — no file is read to decide it — and exactly: whatever a new
-    setting touches, an album it cannot move is one whose tags come out the
-    same. The rest cannot have moved, and re-reading them would be a
-    whole-library pass over a network mount for a click in Settings.
-
-    Records nothing in the Activity feed, even for a user logging Settings
-    updates (#1024): the user caused these a moment ago, and only a change
-    MusicBrainz made can be news.
-    """
-    changed_groups = {group for _, group in before.library_releases ^ after.library_releases}
-    return _refresh_from_cache(
-        albums,
-        wanted=lambda release: (
-            (release.get("release-group") or {}).get("id") in changed_groups
-            or tagger.tagsets_for(release, before) != tagger.tagsets_for(release, after)
-        ),
-        what="settings re-check",
-        label="Re-checking tags",
-        # Only the albums the setting can move are looked at, so the count is of
-        # those, not of the library: a library-wide "0 albums have a tag update"
-        # would be false of every album with an update from MusicBrainz.
-        closing=lambda looked, flagged, assessed: (
-            f"{_albums(looked, 'affected', 'affected')}, {flagged} with a tag update"
-            if looked
-            else "no albums affected"
-        ),
-    )
-
-
-def _stored_release_of(album: Album) -> Release | None:
-    """The stored payload of the album's release, or None when there is nothing
-    to compare against: no release yet, or one never fetched (or fetched under a
-    different `inc`). Neither is an error."""
-    sc = album.sidecar
-    if sc is None or not sc.mb_release_id:
-        return None
-    return mb_cache.stored_release(sc.mb_release_id)
 
 
 async def warm_from_cache_async(
@@ -700,6 +532,12 @@ async def warm_from_cache_async(
     ignored: Mapping[str, activity_store.IgnoredUpdate],
     held: Callable[[Album], bool] = lambda _: False,
 ) -> CachedResult:
+    """Restore flags from local files and cached releases, however old.
+
+    Startup spends no MusicBrainz requests. The closing message counts the
+    updates shown in the Library and Inbox, accounting for ignores and holds.
+    """
+
     def closing(looked: int, flagged: int, assessed: Sequence[Album]) -> str:
         waiting = sum(waiting_by_level(assessed, ignored).values())
         review = len(for_review(assessed, ignored, _routing_now(), held))
@@ -717,12 +555,20 @@ async def warm_from_cache_async(
 
 
 async def recheck_rebuilt_async(albums: Sequence[Album], jobs: background.Jobs) -> CachedResult:
+    """Restore outstanding flags lost when a scan rebuilt just these albums.
+
+    The scan already appeared in the status bar, so this check stays quiet.
+    """
     return await _refresh_from_cache_async(albums, jobs, wanted=lambda _: True, label=None)
 
 
 async def recheck_for_settings_async(
     albums: Sequence[Album], before: TaggingChoices, after: TaggingChoices, jobs: background.Jobs
 ) -> CachedResult:
+    """Use stored releases to skip file reads for albums the edit cannot affect.
+
+    Changes caused by the user's settings do not announce MusicBrainz news.
+    """
     changed_groups = {group for _, group in before.library_releases ^ after.library_releases}
     return await _refresh_from_cache_async(
         albums,
@@ -873,89 +719,6 @@ async def _refresh_async(
         )
         if published is not None:
             return replace(result, album=published, news=news)
-
-
-def _refresh_from_cache(
-    albums: Sequence[Album],
-    *,
-    wanted: Callable[[Release], bool],
-    what: str,
-    label: str | None,
-    closing: Callable[[int, int, Sequence[Album]], str] | None = None,
-) -> CachedResult:
-    """The paced loop `warm_from_cache` and the re-checks share.
-
-    Shown in the status bar as `label` while it runs (#757): the warm-up and the
-    Settings re-check are minutes of file reads on a large library, and a person
-    may be waiting on either. None keeps it out of the bar. A shown job ends with
-    `closing(looked, flagged, assessed)`.
-    """
-    started = time.monotonic()
-    log.info("update-available %s: checking %d albums", what, len(albums))
-    flagged = 0
-    looked = 0
-    assessed: list[Album] = []
-    reported = started
-    shown = (
-        progress.job(label, total=len(albums))
-        if label is not None
-        else contextlib.nullcontext(progress.Job("", len(albums)))
-    )
-    with shown as job:
-        for album in background.items(albums):
-            release = _stored_release_of(album)
-            if release is not None and wanted(release):
-                looked += 1
-                _yield_to_requests()
-                if background.stopping():
-                    break
-                assessment = refresh_flag(album, release)
-                album = assessment.album
-                # The verdict is the flag, not the return value — a None comes
-                # back both for an unreadable album (not flagged) and for one
-                # whose tracklist no longer fits (flagged), so counting the
-                # return would undercount.
-                if assessment.accepted and album.update_available:
-                    flagged += 1
-            assessed.append(album)
-            job.advance()
-            if time.monotonic() - reported >= _PROGRESS_EVERY.total_seconds():
-                reported = time.monotonic()
-                log.info(
-                    "update-available %s: %d albums looked at, %d with an update",
-                    what,
-                    looked,
-                    flagged,
-                )
-        result = CachedResult(tuple(assessed), flagged)
-        job.closing = (
-            closing(looked, result.flagged, result.albums) if closing is not None else None
-        )
-    log.info(
-        "update-available %s: done in %.0fs — %d of %d albums with a stored release have an update",
-        what,
-        time.monotonic() - started,
-        flagged,
-        looked,
-    )
-    return result
-
-
-def _yield_to_requests() -> None:
-    """Before each album, wait until no web request is being served (#793).
-
-    The work is pure Python — mutagen parsing, the plan's diff — so it holds the
-    GIL, and a request served alongside it gets a fraction of the machine. That
-    was #299, an album page that crawled after every restart. The answer then
-    was to rest three times as long as each album took, always: on a NAS, five
-    minutes of work became twenty, with or without anyone to be in the way of.
-
-    Only a request in flight needs the machine, so that is what this waits on.
-    A request arriving mid-album shares it for the rest of that one album and
-    then has it to itself, which beats the duty cycle: under that, a slow album
-    page competed with the pass for its whole length.
-    """
-    request_load.wait_for_idle(_LONGEST_WAIT)
 
 
 # --- The background pass (#270) ---------------------------------------------
@@ -1762,7 +1525,7 @@ def _record_digest(result: PassResult) -> None:
 def record_artist_update(news: artist_updates.News) -> None:
     """Record an artist update a read outside the pass found new (#1072): the
     artist page's read behind itself, or its ↻. As an album page's read does
-    (`refresh_after_fetch`), by the rules the digest follows, and like the
+    (`refresh_after_fetch_async`), by the rules the digest follows, and like the
     digest in no action: ↻ runs in one, and what it read isn't what it wrote."""
     with activity_store.outside_action():
         _record_updates((), (news,))

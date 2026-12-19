@@ -18,6 +18,7 @@ from harmonist.config import BandcampConfig, Config, PathsConfig, ServerConfig
 from harmonist.config import TestConfig as _TestConfig
 from harmonist.transforms import TaggingChoices, TagTransform
 from harmonist.web.main import create_app
+from test.async_sweep import run_pass
 from test.test_gardener import _release, _tagged
 
 
@@ -153,14 +154,14 @@ def _stored_moved_release(tmp_path):
 def test_the_startup_update_check_reports_progress_and_what_it_found(tmp_path, monkeypatch):
     album = _stored_moved_release(tmp_path)
     seen: list[list[tuple[str, int, int]]] = []
-    real = gardener.refresh_flag
+    real = gardener._refresh_cached_album
 
-    def _watching(*args, **kwargs):
+    async def _watching(*args, **kwargs):
         seen.append(_running())
-        return real(*args, **kwargs)
+        return await real(*args, **kwargs)
 
-    monkeypatch.setattr(gardener, "refresh_flag", _watching)
-    gardener.warm_from_cache([album], ignored={})
+    monkeypatch.setattr(gardener, "_refresh_cached_album", _watching)
+    run_pass(gardener.warm_from_cache_async, [album], ignored={})
 
     assert seen == [[("Checking for tag updates", 0, 1)]]
     finished = progress.status()["finished"]
@@ -168,7 +169,7 @@ def test_the_startup_update_check_reports_progress_and_what_it_found(tmp_path, m
     assert finished["message"] == "1 album has a tag update"
 
 
-def test_the_startup_check_counts_what_the_library_and_inbox_show(tmp_path):
+def test_the_startup_check_counts_what_the_library_and_inbox_show(tmp_path, loop_jobs):
     """#818 through the app's own startup hook, so it fails if the ignored
     updates or the held ones are not handed to the check, not only if the check
     miscounts them. Two albums with an update: one the user ignored, which the
@@ -198,25 +199,22 @@ def test_the_startup_check_counts_what_the_library_and_inbox_show(tmp_path):
         )
     runner = client.app.state.scan_runner
     runner.refresh_now()
+    jobs = loop_jobs(runner.jobs, client=client)
+
+    def warm():
+        main._start_flag_warm_up(runner)
+        jobs.sync(lambda: asyncio.wait_for(jobs.wait_idle(), 5))
+
+    warm()
     albums = {a.path.name: a for a in runner.albums()}
-    checked = gardener.warm_from_cache(list(albums.values()), ignored={})
-    albums = {a.path.name: a for a in checked.albums}
     activity_store.ignore_update(
         albums["Ignored"].id, release_version=albums["Ignored"].mb_version or ""
     )
     auto_apply._hold(albums["Held"], "Track assignments need review")
     progress.reset()
 
-    async def run():
-        runner.jobs.attach_loop()
-        try:
-            main._start_flag_warm_up(runner)
-            await asyncio.wait_for(runner.jobs.wait_idle(), 5)
-        finally:
-            await runner.jobs.close()
-
     try:
-        asyncio.run(run())
+        warm()
     finally:
         auto_apply.reset()
 
@@ -230,7 +228,7 @@ def test_the_settings_recheck_reports_what_it_found(tmp_path):
     before = TaggingChoices()
     after = TaggingChoices(transforms=frozenset({TagTransform.ALBUM_DISAMBIGUATION}))
 
-    gardener.recheck_for_settings([album], before, after)
+    run_pass(gardener.recheck_for_settings_async, [album], before, after)
 
     finished = progress.status()["finished"]
     assert finished is not None
@@ -250,7 +248,7 @@ def test_the_settings_recheck_counts_only_the_albums_the_setting_moves(tmp_path)
     # As the app has it by the time the re-check runs: the new setting is live.
     gardener.configure(lambda: after)
 
-    gardener.recheck_for_settings([album], before, after)
+    run_pass(gardener.recheck_for_settings_async, [album], before, after)
 
     finished = progress.status()["finished"]
     assert finished is not None
@@ -265,18 +263,21 @@ def test_the_artwork_warm_up_shows_only_while_it_has_releases_to_read(monkeypatc
     seen: list[list[tuple[str, int, int]]] = []
     read: set[str] = set()
 
-    def _observe(mbid):
+    observe = artwork_updates._read_observation
+
+    def _observe(mbid, reads):
         seen.append(_running())
         read.add(mbid)
+        return observe(mbid, reads)
 
-    monkeypatch.setattr(artwork_updates, "observe", _observe)
+    monkeypatch.setattr(artwork_updates, "_read_observation", _observe)
     monkeypatch.setattr(artwork_updates, "_observed", {"rel-known": ()})
     albums = [
         SimpleNamespace(sidecar=SimpleNamespace(mb_release_id=mbid))
         for mbid in ("rel-a", "rel-known", "rel-b")
     ]
 
-    artwork_updates.warm(albums)  # type: ignore[arg-type]
+    run_pass(artwork_updates.warm_async, albums)
 
     assert seen == [[("Reading artwork", 0, 2)], [("Reading artwork", 1, 2)]]
     assert read == {"rel-a", "rel-b"}
@@ -297,7 +298,10 @@ def test_an_artwork_warm_up_with_nothing_to_read_is_not_shown(monkeypatch):
     monkeypatch.setattr(progress, "job", _job)
     monkeypatch.setattr(artwork_updates, "_observed", {"rel-known": ()})
 
-    artwork_updates.warm([SimpleNamespace(sidecar=SimpleNamespace(mb_release_id="rel-known"))])  # type: ignore[list-item]
+    run_pass(
+        artwork_updates.warm_async,
+        [SimpleNamespace(sidecar=SimpleNamespace(mb_release_id="rel-known"))],
+    )
 
     assert started == []
 

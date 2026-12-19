@@ -1,8 +1,9 @@
 """Library readers keep one coherent view while assessments finish elsewhere."""
 
+import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from threading import Event, current_thread
+from threading import Event
 
 import pytest
 
@@ -10,6 +11,7 @@ from harmonist import contributions, gardener, mb_cache, sidecar
 from harmonist.models import Album
 from harmonist.transforms import TaggingChoices, TagTransform
 from harmonist.web.scan_runner import ScanRunner
+from test.async_sweep import run_pass
 from test.test_gardener import _named_updates, _release, _store, _tagged
 
 
@@ -238,31 +240,40 @@ def test_newer_assessment_wins_the_gap_after_cache_validation(tmp_path, monkeypa
     if already_current:
         _store(newer)
         checked_at = mb_cache.fetched_at(str(newer["id"]))
-        monkeypatch.setattr(mb_cache, "fetched_at", lambda _: checked_at)
+        assert checked_at is not None
+        snapshot = mb_cache.stored_release_snapshot_async
+
+        async def same_time(*args):
+            cached = await snapshot(*args)
+            assert cached is not None
+            return replace(cached, fetched_at=checked_at)
+
+        monkeypatch.setattr(mb_cache, "stored_release_snapshot_async", same_time)
         reading = gardener.refresh_flag(reading, newer).album
         _store(older)
     sequence = runner.seq
-    entered, release = Event(), Event()
-    stored = mb_cache.stored_release
+    entered, release = asyncio.Event(), asyncio.Event()
+    stored = mb_cache.stored_release_async
     rechecks: list[Album] = []
     runner.set_on_rebuilt(rechecks.extend)
 
-    def held(mbid):
-        cached = stored(mbid)
+    async def held(mbid, store):
+        cached = await stored(mbid, store)
         if cached == older and not entered.is_set():
             entered.set()
-            assert release.wait(10)
+            await asyncio.wait_for(release.wait(), 10)
         return cached
 
-    monkeypatch.setattr(mb_cache, "stored_release", held)
-    with ThreadPoolExecutor(max_workers=2) as workers:
-        pending = workers.submit(gardener.refresh_after_fetch, reading, older, before=baseline)
+    monkeypatch.setattr(mb_cache, "stored_release_async", held)
+
+    async def race(*, jobs):
+        pending = asyncio.create_task(
+            gardener.refresh_after_fetch_async(reading, older, jobs, before=baseline)
+        )
         try:
-            assert entered.wait(5)
-            _store(newer)
-            winner = workers.submit(
-                gardener.refresh_after_fetch, reading, newer, before=baseline
-            ).result(5)
+            await asyncio.wait_for(entered.wait(), 5)
+            await jobs.io.run(lambda: _store(newer))
+            winner = await gardener.refresh_after_fetch_async(reading, newer, jobs, before=baseline)
             assert winner.accepted
             assert winner.news is not already_current
             if already_current:
@@ -270,8 +281,9 @@ def test_newer_assessment_wins_the_gap_after_cache_validation(tmp_path, monkeypa
             current = runner.albums()[0]
         finally:
             release.set()
-        loser = pending.result(5)
+        return await pending, current
 
+    loser, current = run_pass(race)
     assert loser.accepted is (case == "same")
     assert not loser.news
     assert runner.albums()[0] == current
@@ -303,47 +315,49 @@ def test_publication_retry_uses_the_accepted_verdict_without_replanning(
     runner.refresh_now()
     gardener.configure(None, owner=runner)
     reading = runner.albums()[0]
-    old_checked, new_checked, finish_old, finish_new = Event(), Event(), Event(), Event()
-    stored = mb_cache.stored_release
+    old_checked, new_checked = asyncio.Event(), asyncio.Event()
+    finish_old, finish_new = asyncio.Event(), asyncio.Event()
+    stored = mb_cache.stored_release_async
     plan = gardener.plan_for
     newer_plans: list[str] = []
 
-    def held(mbid):
-        cached = stored(mbid)
-        if current_thread().name.startswith("older"):
+    async def held(mbid, store):
+        cached = await stored(mbid, store)
+        if not old_checked.is_set():
             old_checked.set()
-            assert finish_old.wait(10)
+            await asyncio.wait_for(finish_old.wait(), 10)
         elif not new_checked.is_set():
             new_checked.set()
-            assert finish_new.wait(10)
+            await asyncio.wait_for(finish_new.wait(), 10)
         return cached
 
     def counted(album, release, **kwargs):
-        if current_thread().name.startswith("newer"):
+        if old_checked.is_set():
             newer_plans.append(release["title"])
         return plan(album, release, **kwargs)
 
-    monkeypatch.setattr(mb_cache, "stored_release", held)
+    monkeypatch.setattr(mb_cache, "stored_release_async", held)
     monkeypatch.setattr(gardener, "plan_for", counted)
-    with (
-        ThreadPoolExecutor(max_workers=1, thread_name_prefix="older") as old_worker,
-        ThreadPoolExecutor(max_workers=1, thread_name_prefix="newer") as new_worker,
-    ):
-        first = old_worker.submit(gardener.refresh_after_fetch, reading, older, before=baseline)
+
+    async def race(*, jobs):
+        first = asyncio.create_task(
+            gardener.refresh_after_fetch_async(reading, older, jobs, before=baseline)
+        )
         try:
-            assert old_checked.wait(5)
-            _store(newer)
-            second = new_worker.submit(
-                gardener.refresh_after_fetch, reading, newer, before=baseline
+            await asyncio.wait_for(old_checked.wait(), 5)
+            await jobs.io.run(lambda: _store(newer))
+            second = asyncio.create_task(
+                gardener.refresh_after_fetch_async(reading, newer, jobs, before=baseline)
             )
-            assert new_checked.wait(5)
+            await asyncio.wait_for(new_checked.wait(), 5)
             finish_old.set()
-            assert first.result(5).accepted
+            assert (await first).accepted
         finally:
             finish_old.set()
             finish_new.set()
-        result = second.result(5)
+        return await second
 
+    result = run_pass(race)
     assert result.accepted
     assert result.news is news
     assert result.album.update_available is flagged
@@ -361,27 +375,30 @@ def test_acceptance_claims_news_before_activity_io(tmp_path, monkeypatch):
     runner.refresh_now()
     gardener.configure(None, owner=runner)
     reading = runner.albums()[0]
-    entered, release = Event(), Event()
-    record = gardener._record_updates
 
-    def held(albums):
-        entered.set()
-        assert release.wait(10)
-        record(albums)
+    async def race(*, jobs):
+        entered, release = asyncio.Event(), asyncio.Event()
+        append = jobs.store.events.append_many
 
-    monkeypatch.setattr(gardener, "_record_updates", held)
-    with ThreadPoolExecutor(max_workers=2) as workers:
-        first = workers.submit(gardener.refresh_after_fetch, reading, newer, before=baseline)
+        async def held(events):
+            if events:
+                entered.set()
+                await asyncio.wait_for(release.wait(), 10)
+            return await append(events)
+
+        monkeypatch.setattr(jobs.store.events, "append_many", held)
+        first = asyncio.create_task(
+            gardener.refresh_after_fetch_async(reading, newer, jobs, before=baseline)
+        )
         try:
-            assert entered.wait(5)
-            second = workers.submit(
-                gardener.refresh_after_fetch, reading, newer, before=baseline
-            ).result(5)
+            await asyncio.wait_for(entered.wait(), 5)
+            second = await gardener.refresh_after_fetch_async(reading, newer, jobs, before=baseline)
             assert second.accepted and not second.news
         finally:
             release.set()
-        assert first.result(5).news
+        assert (await first).news
 
+    run_pass(race)
     assert len(_named_updates()) == 1
 
 
@@ -393,27 +410,36 @@ def test_failed_read_preserves_a_concurrently_accepted_verdict(tmp_path, monkeyp
     runner.refresh_now()
     gardener.configure(None, owner=runner)
     reading = runner.albums()[0]
-    entered, release = Event(), Event()
-    plan = gardener.plan_for
 
-    def unreadable(album, payload, **kwargs):
-        if current_thread().name.startswith("unreadable") and payload == newer:
-            entered.set()
-            assert release.wait(10)
-            raise OSError("NAS unavailable")
-        return plan(album, payload, **kwargs)
+    async def race(*, jobs):
+        loop = asyncio.get_running_loop()
+        entered, release = asyncio.Event(), Event()
+        attempts = 0
+        plan = gardener.plan_for
 
-    monkeypatch.setattr(gardener, "plan_for", unreadable)
-    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="unreadable") as worker:
-        pending = worker.submit(gardener.refresh_after_fetch, reading, newer, before=baseline)
+        def unreadable(album, payload, **kwargs):
+            nonlocal attempts
+            if payload == newer:
+                attempts += 1
+                if attempts == 1:
+                    loop.call_soon_threadsafe(entered.set)
+                    assert release.wait(10)
+                    raise OSError("NAS unavailable")
+            return plan(album, payload, **kwargs)
+
+        monkeypatch.setattr(gardener, "plan_for", unreadable)
+        pending = asyncio.create_task(
+            gardener.refresh_after_fetch_async(reading, newer, jobs, before=baseline)
+        )
         try:
-            assert entered.wait(5)
-            winner = gardener.refresh_after_fetch(reading, newer, before=baseline)
+            await asyncio.wait_for(entered.wait(), 5)
+            winner = await gardener.refresh_after_fetch_async(reading, newer, jobs, before=baseline)
             assert winner.accepted and winner.news
         finally:
             release.set()
-        result = pending.result(5)
+        return await pending, winner
 
+    result, winner = run_pass(race)
     assert result.accepted and not result.news
     assert result.plan is None and result.verdict is None
     assert result.album == winner.album

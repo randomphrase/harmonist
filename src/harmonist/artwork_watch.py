@@ -64,15 +64,6 @@ def due(mbid: str, *, reads: caa_cache.Reads | None = None) -> bool:
     )
 
 
-def check(mbid: str, *, fresh: bool = False) -> None:
-    if len(sources(mbid)) < 2:
-        release = mb_cache.fetch_release(mbid, max_age=mb_cache.FRESH)
-        if release.get("id") != mbid or len(sources(mbid)) < 2:
-            raise mb_lookup.MBError("The watched release or its group changed; refresh its match.")
-    for kind, key in sources(mbid):
-        caa_cache.listing(kind, key, max_age=caa_cache.FRESH if fresh else None)
-
-
 async def check_async(mbid: str, archive: caa_async.Archive, *, fresh: bool = False) -> None:
     scope = _sources(mbid, await mb_cache.stored_release_async(mbid, archive.jobs.store))
     if len(scope) < 2:
@@ -94,23 +85,8 @@ def _listed(mbid: str, reads: caa_cache.Reads | None = None) -> tuple[cover_art.
     return tuple(found.values())
 
 
-def prepare(albums: Sequence[Album]) -> None:
-    """Fetch only as far as the first eligible alternative for each copy.
-
-    Explicit watches allow smaller originals. Cached uploads are shared; no
-    sibling browse, measurements, or music writes are needed here.
-    """
-    for album in albums:
-        candidates, carried = _alternatives(album)
-        for candidate in candidates:
-            original = cover_art.candidate_image(candidate)
-            image = formats.EmbeddedArt.of(original.data, original.mime)
-            if image.digest not in carried:
-                break
-
-
 def _alternatives(
-    album: Album, reads: caa_cache.Reads | None = None
+    album: Album, reads: caa_cache.Reads
 ) -> tuple[tuple[cover_art.Candidate, ...], set[str]]:
     watch = active(album.sidecar)
     local = album.artwork_local
@@ -130,6 +106,7 @@ def _alternatives(
 
 
 async def prepare_async(albums: Sequence[Album], archive: caa_async.Archive) -> None:
+    """Fetch only as far as the first eligible alternative for each watched copy."""
     reads = await archive.jobs.read(
         lambda: caa_cache.read_async(
             (watch.release for a in albums if (watch := active(a.sidecar))), archive.jobs.store

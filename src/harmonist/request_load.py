@@ -30,10 +30,6 @@ from datetime import timedelta
 
 _lock = threading.Lock()
 _in_flight = 0
-# Set exactly while nothing is in flight, so a waiter wakes the moment the last
-# request ends rather than on its next poll.
-_idle = threading.Event()
-_idle.set()
 # Request accounting is shared with synchronous callers. The lock protects the
 # counter and registrations; each future is completed only on its own loop.
 _waiters: set[asyncio.Future[None]] = set()
@@ -45,14 +41,12 @@ def serving() -> Iterator[None]:
     global _in_flight
     with _lock:
         _in_flight += 1
-        _idle.clear()
     try:
         yield
     finally:
         with _lock:
             _in_flight -= 1
             if _in_flight == 0:
-                _idle.set()
                 for waiter in _waiters:
                     waiter.get_loop().call_soon_threadsafe(_wake, waiter)
 
@@ -84,13 +78,3 @@ async def wait_for_idle_async(limit: timedelta) -> bool:
     finally:
         with _lock:
             _waiters.discard(waiter)
-
-
-def wait_for_idle(limit: timedelta) -> bool:
-    """Blocking adapter for synchronous passes; return whether idle was reached.
-
-    Bounded, so one request that never finishes — a client that stopped
-    reading, a handler stuck on a dead mount — slows a pass to one album per
-    `limit` rather than parking it for good.
-    """
-    return _idle.wait(limit.total_seconds())

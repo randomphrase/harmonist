@@ -8,6 +8,7 @@ from harmonist import album_files, formats, tagger, track_assignment
 from harmonist.formats import owned
 from harmonist.transforms import TaggingChoices
 from test import test_web
+from test.async_sweep import run_pass
 from test.helpers import write_track_totals
 from test.test_tagger import _release_2_tracks
 
@@ -221,7 +222,7 @@ def test_restart_and_repeated_checks_rederive_structural_review(
     for _ in range(2):
         albums = scanner.scan(tmp_path)
         album = next(a for a in albums if a.path == root)
-        [album] = gardener.warm_from_cache([album], ignored={}).albums
+        [album] = run_pass(gardener.warm_from_cache_async, [album], ignored={}).albums
         assert album.update_available
         assert album.update_significance == owned.Significance.STRUCTURE
     assert [f.read_bytes() for f in album_files.audio_files(root)] == before

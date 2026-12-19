@@ -33,6 +33,7 @@ from harmonist.config import GardenerConfig
 from harmonist.models import Album, AlbumState, ArtworkWatch
 from test import test_web
 from test.artwork_helpers import sweep
+from test.async_sweep import run_pass
 from test.test_artwork import png_bytes
 from test.test_gardener import _release, _tagged
 from test.test_update_routing import _FORM
@@ -110,7 +111,9 @@ def library(client, cfg):
     _album(root, "Bare")
     _album(root, "Small Cover", cover=png_bytes(100, 100))
     albums = {a.path.name: a for a in scanner.scan(root)}
-    artwork_updates.warm(list(albums.values()))
+    client.portal.call(
+        artwork_updates.warm_async, list(albums.values()), client.app.state.scan_runner.jobs
+    )
     assert artwork_updates.operation(albums["Bare"]) is A.ADDITION
     assert artwork_updates.operation(albums["Small Cover"]) is A.REPLACEMENT
     return albums, images.digest(big)
@@ -250,7 +253,7 @@ def test_a_card_counts_the_tracks_it_writes_against_the_whole_album(client, cfg)
     album = _tagged(cfg.paths.music_dir, _release(mbid=MBID, tracks=3), name="Gaps", tracks=3)
     formats.write_cover(min(album.path.glob("*.m4a")), image)
     album = next(a for a in scanner.scan(cfg.paths.music_dir) if a.path == album.path)
-    artwork_updates.warm([album])
+    client.portal.call(artwork_updates.warm_async, [album], client.app.state.scan_runner.jobs)
 
     proposal = artwork_updates.proposal(album)
 
@@ -384,7 +387,7 @@ def unchecked(client, cfg, monkeypatch):
     and an archive that answers with a front."""
     root = cfg.paths.music_dir
     album = _album(root, "Bare")
-    artwork_updates.warm([album])
+    client.portal.call(artwork_updates.warm_async, [album], client.app.state.scan_runner.jobs)
     assert artwork_updates.operation(album) is None
     monkeypatch.setattr(cover_art, "check_front", lambda mbid, **kw: _archive(png_bytes(600, 600)))
     activity_store.clear()
@@ -401,7 +404,7 @@ def asked(unchecked):
             fetched_at=datetime.now(UTC) - timedelta(days=30), source="release"
         ),
     )
-    artwork_updates.warm([unchecked])
+    run_pass(artwork_updates.warm_async, [unchecked])
     assert artwork_updates.operation(unchecked) is None
     return unchecked
 
@@ -412,7 +415,7 @@ def _announced(album: Album) -> list[str]:
 
 def _check_under(album: Album, routing: GardenerConfig) -> list[str]:
     artwork_updates.configure(lambda: artwork.FolderCoverPolicy.NEVER, lambda: routing)
-    artwork_updates.warm([album])
+    run_pass(artwork_updates.warm_async, [album])
     assert sweep([album], limit=5) == 1
     assert artwork_updates.operation(album) is A.ADDITION
     return _announced(album)

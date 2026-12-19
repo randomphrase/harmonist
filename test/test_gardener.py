@@ -40,7 +40,7 @@ from harmonist.formats import owned
 from harmonist.models import Album, AlbumState, Sidecar
 from harmonist.transforms import ArtistNames, TaggingChoices, TagTransform
 from harmonist.web.scan_runner import ScanRunner
-from test.async_sweep import async_release_stubs, sweep
+from test.async_sweep import async_release_stubs, run_pass, sweep
 from test.helpers import finish_writes, write_picard_video
 
 pytestmark = pytest.mark.usefixtures("async_release_stubs")
@@ -234,7 +234,7 @@ def test_the_warm_up_rebuilds_flags_without_asking_musicbrainz(tmp_path, monkeyp
 
     monkeypatch.setattr(mb_lookup, "fetch_release", _no_requests)
 
-    checked = gardener.warm_from_cache([album], ignored={})
+    checked = run_pass(gardener.warm_from_cache_async, [album], ignored={})
     assert checked.flagged == 1
     album = _observed(checked, album)
     assert album.update_available is True
@@ -256,11 +256,13 @@ def test_a_second_warm_up_changes_nothing(tmp_path, monkeypatch):
         mb_lookup, "fetch_release", lambda *a, **k: pytest.fail("warm-up went to MusicBrainz")
     )
 
-    first = gardener.warm_from_cache([album], ignored={})
+    first = run_pass(gardener.warm_from_cache_async, [album], ignored={})
     album = _observed(first, album)
     events_after_first = len(activity_store.recent(50))
 
-    assert gardener.warm_from_cache([album], ignored={}).flagged == first.flagged == 1
+    assert (
+        run_pass(gardener.warm_from_cache_async, [album], ignored={}).flagged == first.flagged == 1
+    )
     assert album.update_available is True
     assert len(activity_store.recent(50)) == events_after_first
 
@@ -271,7 +273,7 @@ def test_the_warm_up_leaves_an_album_musicbrainz_was_never_asked_about(tmp_path)
     activity_store.init(tmp_path / "activity.db")
     album = _tagged(tmp_path, _release())
 
-    assert gardener.warm_from_cache([album], ignored={}).flagged == 0
+    assert run_pass(gardener.warm_from_cache_async, [album], ignored={}).flagged == 0
     assert album.update_available is False
 
 
@@ -283,7 +285,7 @@ def test_the_warm_up_skips_an_album_with_no_release_of_its_own(tmp_path):
     album = next(a for a in scanner.scan(tmp_path) if a.path == d)
     assert album.sidecar is None
 
-    assert gardener.warm_from_cache([album], ignored={}).flagged == 0
+    assert run_pass(gardener.warm_from_cache_async, [album], ignored={}).flagged == 0
 
 
 def test_the_warm_up_closes_with_the_counts_the_page_shows(tmp_path):
@@ -309,8 +311,11 @@ def test_the_warm_up_closes_with_the_counts_the_page_shows(tmp_path):
 
     gardener.configure_routing(lambda: GardenerConfig(apply_up_to=owned.Significance.IDENTITY))
 
-    checked = gardener.warm_from_cache(
-        list(albums.values()), ignored=ignored, held=lambda album: album.id == albums["Held"].id
+    checked = run_pass(
+        gardener.warm_from_cache_async,
+        list(albums.values()),
+        ignored=ignored,
+        held=lambda album: album.id == albums["Held"].id,
     )
 
     assert all(a.update_significance == owned.Significance.IDENTITY for a in checked.albums)
@@ -604,7 +609,9 @@ def test_the_re_check_reads_only_albums_the_change_can_move(tmp_path, monkeypatc
 
     monkeypatch.setattr(gardener, "plan_for", _counting)
 
-    checked = gardener.recheck_for_settings([plain, moved], TaggingChoices(), _disambiguating())
+    checked = run_pass(
+        gardener.recheck_for_settings_async, [plain, moved], TaggingChoices(), _disambiguating()
+    )
     plain = _observed(checked, plain)
     moved = _observed(checked, moved)
 
@@ -1424,53 +1431,58 @@ def test_with_no_request_in_flight_the_check_runs_at_the_speed_of_its_work(tmp_p
     _slowed(monkeypatch, 0.05)
 
     started = time.monotonic()
-    gardener.warm_from_cache([album] * 4, ignored={})
+    run_pass(gardener.warm_from_cache_async, [album] * 4, ignored={})
 
     # 0.2 s of work. Resting at the old quarter duty made it 0.8 s.
     assert time.monotonic() - started < 0.5
 
 
-def test_the_check_waits_while_a_request_is_being_served(engaged, tmp_path, monkeypatch):
+def test_the_check_waits_while_a_request_is_being_served(engaged, monkeypatch):
     """#299's guarantee, at the web rung: an album page is served without the
     check competing for the GIL, because the check does not start an album
     while any request is in flight. Through the app's real middleware stack, so
     this fails if the counting is not wired in, not only if the loop ignores it."""
-    _, engage = engaged
-    client, _ = engage()
-    release = _release()
-    album = _tagged(tmp_path / "elsewhere", release)
-    _store(release)
-    looked: list[Album] = []
-    real = gardener.refresh_flag
+    from harmonist.web.main import _start_flag_warm_up
 
-    def recorded(album: Album, release: dict) -> gardener.Assessment:
-        looked.append(album)
-        return real(album, release)
+    cfg, engage = engaged
+    for name in ("first", "second"):
+        _tagged(cfg.paths.music_dir, _release(mbid=name), name=name)
+    client, runner = engage()
+    for name in ("first", "second"):
+        _store(_release("Changed", mbid=name))
+    entered, leave, waiting = threading.Event(), threading.Event(), threading.Event()
+    wait = request_load.wait_for_idle_async
+    resumed = threading.Event()
 
-    monkeypatch.setattr(gardener, "refresh_flag", recorded)
-    entered, leave = threading.Event(), threading.Event()
+    async def idle(limit):
+        # Run the marker after the wait has either suspended or returned.
+        asyncio.get_running_loop().call_soon(waiting.set)
+        result = await wait(limit)
+        resumed.set()
+        return result
+
+    monkeypatch.setattr(request_load, "wait_for_idle_async", idle)
 
     def hold() -> dict[str, str]:
         entered.set()
-        leave.wait(10)
+        assert leave.wait(15)
         return {}
 
     client.app.add_api_route("/test-hold", hold)
     request = threading.Thread(target=client.get, args=("/test-hold",))
     request.start()
-    assert entered.wait(5)
-    check = threading.Thread(
-        target=gardener.warm_from_cache, args=([album, album],), kwargs={"ignored": {}}
-    )
-    check.start()
-    time.sleep(0.3)  # several times what both albums take unhindered
-    while_served = len(looked)
-    leave.set()
-    request.join(5)
-    check.join(5)
-
-    assert while_served == 0
-    assert len(looked) == 2, "and it carries on once the request is done"
+    try:
+        assert entered.wait(5)
+        client.portal.call(_start_flag_warm_up, runner)
+        assert waiting.wait(5)
+        assert not resumed.is_set()
+        assert not any(a.update_available for a in runner.albums())
+    finally:
+        leave.set()
+        request.join(5)
+    runner.jobs.sync(lambda: asyncio.wait_for(runner.jobs.wait_idle(), 5))
+    assert resumed.is_set()
+    assert sum(a.update_available for a in runner.albums()) == 2
 
 
 def test_a_request_that_never_ends_cannot_park_the_check(tmp_path, monkeypatch):
@@ -1482,17 +1494,14 @@ def test_a_request_that_never_ends_cannot_park_the_check(tmp_path, monkeypatch):
     album = _tagged(tmp_path, release)
     _store(release)
     monkeypatch.setattr(gardener, "_LONGEST_WAIT", timedelta(milliseconds=50))
-    results = []
-    check = threading.Thread(
-        target=lambda: results.append(gardener.warm_from_cache([album], ignored={})), daemon=True
-    )
+
+    async def check(*, jobs):
+        return await asyncio.wait_for(gardener.warm_from_cache_async([album], jobs, ignored={}), 5)
 
     with request_load.serving():
-        check.start()
-        check.join(5)
+        checked = run_pass(check)
 
-    assert not check.is_alive(), "the check is still waiting on a request that never ends"
-    assert results[0].albums[0].mb_version is not None, "and it looked at the album"
+    assert checked.albums[0].mb_version is not None, "and it looked at the album"
 
 
 def test_judging_an_album_parses_each_file_once(tmp_path, monkeypatch):
@@ -1834,7 +1843,9 @@ def test_the_settings_re_check_logs_nothing_even_when_settings_is_logged(tmp_pat
     gardener.configure(_disambiguating)  # the setting just saved
     gardener.configure_routing(lambda: GardenerConfig(activity_from=owned.Significance.SETTINGS))
 
-    checked = gardener.recheck_for_settings([album], TaggingChoices(), _disambiguating())
+    checked = run_pass(
+        gardener.recheck_for_settings_async, [album], TaggingChoices(), _disambiguating()
+    )
     assert checked.flagged == 1
     album = _observed(checked, album)
 
@@ -1850,8 +1861,8 @@ def test_a_payload_already_judged_is_not_news_a_second_time(tmp_path):
     album = _tagged(tmp_path, _release())
     moved = _release("Test Album (remastered)")
 
-    album = gardener.refresh_after_fetch(album, moved, before=_release()).album
-    album = gardener.refresh_after_fetch(album, moved, before=_release()).album
+    for _ in range(2):
+        album = run_pass(gardener.refresh_after_fetch_async, album, moved, before=_release()).album
 
     assert _named_updates() == [
         (album.id, album.label, "Update available from MusicBrainz (identity)")

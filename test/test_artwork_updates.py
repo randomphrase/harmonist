@@ -27,6 +27,7 @@ from harmonist import (
 from harmonist.models import BorrowedArtwork
 from harmonist.web.main import _library_filter, _library_filters, _library_page_vars
 from test.artwork_helpers import sweep
+from test.async_sweep import run_pass
 from test.test_artwork import png_bytes
 from test.test_gardener import _release, _stub_app, _stub_runner, _tagged
 
@@ -172,7 +173,7 @@ def test_observations_intersect_updates_and_clear_independently(tmp_path, monkey
     album.update_available = True
     album.update_significance = "structure"
     _archive(png_bytes(120, 120))
-    artwork_updates.warm([album])
+    run_pass(artwork_updates.warm_async, [album])
     other = replace(album, id="other", title="Other", update_available=False)
 
     def forbidden(*args, **kwargs):
@@ -214,7 +215,7 @@ def test_scan_measures_the_same_first_image_as_the_review(tmp_path, suffix):
 def test_cached_addition_is_offline_and_not_a_tag_update(tmp_path, monkeypatch):
     album = _tagged(tmp_path / "music", _release(mbid=MBID))
     _archive(png_bytes(120, 120))
-    artwork_updates.warm([album])
+    run_pass(artwork_updates.warm_async, [album])
 
     def forbidden(*args, **kwargs):
         pytest.fail("Filtering read disk or used the network")
@@ -258,7 +259,7 @@ def test_compilation_is_preserved_and_larger_archive_only_improves_folder(tmp_pa
     formats.write_cover(paths[0], png_bytes(60, 60))
     formats.write_cover(paths[1], png_bytes(61, 61))
     _archive(png_bytes(120, 120))
-    artwork_updates.warm([album])
+    run_pass(artwork_updates.warm_async, [album])
     album = scanner.scan(root)[0]
     assert artwork_updates.operation(album) is None
     formats.write_cover(paths[1], png_bytes(60, 60))
@@ -279,7 +280,7 @@ def test_a_lossless_album_without_a_folder_cover_is_embiggened(tmp_path):
     for path in album.path.glob("*.m4a"):
         formats.write_cover(path, png_bytes(60, 60))
     _archive(png_bytes(120, 120))
-    artwork_updates.warm([album])
+    run_pass(artwork_updates.warm_async, [album])
     album = scanner.scan(root)[0]
     assert album.artwork_local is not None and album.artwork_local.lossless
 
@@ -308,7 +309,7 @@ def test_a_lossy_album_is_embiggened_only_while_it_grows_little(tmp_path):
 
     # A small front grows two ~16 KB tracks by under 10%…
     _archive(png_bytes(120, 120))
-    artwork_updates.observe(MBID)
+    run_pass(artwork_updates.observe_async, MBID)
     assert artwork_updates.operation(album) is artwork.Operation.REPLACEMENT
     plan = artwork_updates._plan(album)
     assert plan is not None
@@ -316,7 +317,7 @@ def test_a_lossy_album_is_embiggened_only_while_it_grows_little(tmp_path):
 
     # …and a large one by far more, so they keep their own image.
     _archive(png_bytes(1200, 1200))
-    artwork_updates.observe(MBID)
+    run_pass(artwork_updates.observe_async, MBID)
     assert artwork_updates.operation(album) is None
 
 
@@ -339,10 +340,10 @@ def test_stand_in_yields_to_smaller_own_cover_but_not_group_or_rematch(tmp_path)
         ),
     )
     _archive(png_bytes(60, 60), source="release-group")
-    artwork_updates.observe(MBID)
+    run_pass(artwork_updates.observe_async, MBID)
     assert artwork_updates.operation(album) is None
     _archive(png_bytes(60, 60))
-    artwork_updates.observe(MBID)
+    run_pass(artwork_updates.observe_async, MBID)
     assert artwork_updates.threshold(album) == -1
     assert artwork_updates.operation(album) is artwork.Operation.REPLACEMENT
     assert album.sidecar is not None
@@ -372,7 +373,7 @@ def test_sweep_asks_once_for_copies_even_when_musicbrainz_is_fresh(tmp_path, mon
     assert len(calls) == 1
     # A restart uses durable evidence, without asking CAA or relying on an attempt timestamp.
     artwork_updates.configure(lambda: artwork.FolderCoverPolicy.NEVER)
-    artwork_updates.warm(albums)
+    run_pass(artwork_updates.warm_async, albums)
     assert sweep(albums, limit=20) == 0
     assert artwork_updates.operation(albums[0]) is artwork.Operation.ADDITION
     assert len(calls) == 1
@@ -649,7 +650,7 @@ def _replaced_by(new: bytes, replaced: activity_store.ReplacedFront, *, source="
     """The archive's front is now `new`, smaller than anything the album has,
     and the check that found it remembered the front it replaced."""
     activity_store.store_cover_art(MBID, replace(_archive(new, source=source), replaced=replaced))
-    artwork_updates.observe(MBID)
+    run_pass(artwork_updates.observe_async, MBID)
 
 
 def test_a_replaced_front_the_album_carries_gives_way_to_a_smaller_one(tmp_path):
@@ -658,7 +659,7 @@ def test_a_replaced_front_the_album_carries_gives_way_to_a_smaller_one(tmp_path)
     old = png_bytes(120, 120)
     album = _carrying(tmp_path, old)
     _archive(png_bytes(60, 60))
-    artwork_updates.observe(MBID)
+    run_pass(artwork_updates.observe_async, MBID)
     assert artwork_updates.operation(album) is None
 
     _replaced_by(

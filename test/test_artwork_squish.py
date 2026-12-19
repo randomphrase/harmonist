@@ -22,6 +22,7 @@ from harmonist import (
     tag_history,
     tagger,
 )
+from test.async_sweep import run_pass
 from test.helpers import start_file_write
 from test.test_async_shutdown import checkpoint
 from test.test_history_recording import HeldHistory
@@ -314,7 +315,7 @@ def test_nothing_is_left_to_apply_after_a_squished_write(tmp_path, monkeypatch, 
 
     again = tagger.decide_artwork(album.path, files, cover, archive=archive)
     rescanned = scanner.scan(tmp_path / "music")[0]
-    artwork_updates.warm([rescanned])
+    run_pass(artwork_updates.warm_async, [rescanned])
     try:
         assert bool(again.changes) is not mapped
         assert (artwork_updates.operation(rescanned) is None) is mapped

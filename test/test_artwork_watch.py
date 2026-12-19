@@ -100,7 +100,7 @@ def test_watch_uses_replacement_and_rejection_is_reversible(client, cfg, setup, 
     client.post(url, data={"rejected": "true"})
     assert sc.sidecar_path(album.path).stat().st_mtime_ns == stamp
     artwork_updates.configure(lambda: client.app.state.cfg.tagging.folder_cover)
-    artwork_updates.warm([album])
+    client.portal.call(artwork_updates.warm_async, [album], client.app.state.scan_runner.jobs)
     assert artwork_updates.operation(album) is None
     assert client.post(url, data={"rejected": "false"}).status_code == 200
     album = scanner.scan(cfg.paths.music_dir)[0]
@@ -146,7 +146,7 @@ def test_rejected_default_is_not_suggested_but_manual_use_still_works(client, cf
     cover_art.cache_image("image-200", png_bytes(4000, 4000), "image/png")
     large = cover_art.cached_candidate_image("200")
     assert large is not None
-    artwork_updates.observe("rel-aaa")
+    client.portal.call(artwork_updates.observe_async, "rel-aaa", client.app.state.scan_runner.jobs)
     files = list(album.path.glob("*.m4a"))
     plan = tagger.decide_artwork(album.path, files, album.cover_path, archive=large)
     assert not plan.changes
@@ -172,7 +172,7 @@ def test_restart_rematch_and_per_track_protection(client, cfg, setup):
     start(client, album)
     album = scanner.scan(cfg.paths.music_dir)[0]
     artwork_updates.configure(lambda: artwork.FolderCoverPolicy.NEVER)
-    artwork_updates.warm([album])
+    client.portal.call(artwork_updates.warm_async, [album], client.app.state.scan_runner.jobs)
     assert artwork_updates.operation(album) == artwork.Operation.REPLACEMENT
     assert album.sidecar is not None
     rematched = replace(album, sidecar=replace(album.sidecar, mb_release_id="another"))
@@ -329,7 +329,8 @@ def test_explicit_watch_runs_with_general_background_checks_off(client, cfg, set
 def test_watch_refills_lost_group_evidence_once(client, cfg, setup):
     _, _, listed, _, fetch = setup
     activity_store.init(cfg.paths.config_dir / "cold.db")
-    artwork_watch.check("rel-aaa")
+    archive = client.app.state.cover_archive
+    client.portal.call(artwork_watch.check_async, "rel-aaa", archive)
     assert fetch.call_count == 2 and listed.call_count == 2
-    artwork_watch.check("rel-aaa")
+    client.portal.call(artwork_watch.check_async, "rel-aaa", archive)
     assert fetch.call_count == 2 and listed.call_count == 2
