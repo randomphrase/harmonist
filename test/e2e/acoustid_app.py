@@ -44,11 +44,17 @@ async def calculate(path):
 
 
 class Simulated(acoustid.Inspector):
+    checked_live_track = False
+
     async def lookup(self, client, keys, audio):
         i = _SAMPLES.index(audio.fingerprint) + 1
         release = "demo-rel-dingoes"
         recordings = [{"id": demo._demo_mbid("rec", release, i)}]
         if i == 2:
+            # Exercise the running server’s Activity log mirror on a failed refresh.
+            if self.checked_live_track:
+                raise acoustid.InspectionError("Lookup failed. Try checking the audio again.")
+            self.checked_live_track = True
             recordings = [
                 {"id": demo._demo_mbid("rec", release, 4), "title": "Hellmouth Lullaby (live)"}
             ]

@@ -12,7 +12,6 @@ import gzip
 import logging
 import os
 import time
-from collections import Counter
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from functools import partial
@@ -25,6 +24,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import (
+    activity,
     album_files,
     fingerprint_preview,
     formats,
@@ -135,32 +135,12 @@ class Evidence:
         return self.track.recording
 
     @property
-    def linked(self) -> set[str]:
-        if self.answer is None:
-            return set()
-        return {str(r.id) for m in self.answer.results for r in m.recordings}
-
-    @property
-    def different(self) -> bool:
-        ids = self.linked
-        return bool(ids and self.expected and self.expected not in ids)
-
-    @property
-    def description(self) -> str:
-        if self.answer is None:
-            return "Not checked"
-        if not self.answer.results:
-            return "No match"
-        ids = self.linked
-        if not ids:
-            return "No recording links"
-        if not self.release_available:
-            return "Recording links"
-        if not self.expected:
-            return "No assigned recording"
-        if self.expected not in ids:
-            return "Other recordings only"
-        return "Expected recording only" if len(ids) == 1 else "Expected recording among several"
+    def lists_assigned(self) -> bool | None:
+        """Only compare an assigned recording against a nonempty set of links."""
+        if not self.expected or not self.answer:
+            return None
+        linked = {str(r.id) for m in self.answer.results for r in m.recordings}
+        return self.expected in linked if linked else None
 
 
 @dataclass(frozen=True)
@@ -169,8 +149,17 @@ class Report:
     warning: str | None = None
 
     @property
-    def summary(self) -> Counter[str]:
-        return Counter(row.description for row in self.rows)
+    def summary(self) -> str:
+        total = len(self.rows)
+        if total < 2:
+            return ""
+        comparisons = [row.lists_assigned for row in self.rows]
+        compared = total - comparisons.count(None)
+        if compared < total:
+            return f"{compared} of {total} files could be compared."
+        return (
+            f"AcoustID lists the assigned recording for {comparisons.count(True)} of {total} files."
+        )
 
     @property
     def checked(self) -> datetime | None:
@@ -294,13 +283,21 @@ class Inspector:
                     await jobs.store.remember_audio(str(path), updated)
                     saved[str(path)] = updated
                 except ServiceUnavailable as exc:
-                    log.warning("Audio check stopped: %s", exc)
+                    await activity.log_async(
+                        jobs.store.events, partial(log.warning, "Audio check stopped: %s", exc)
+                    )
                     return str(exc)
                 except InspectionError as exc:
-                    log.warning("Audio inspection failed for %s: %s", path, exc)
+                    await activity.log_async(
+                        jobs.store.events,
+                        partial(log.warning, "Audio inspection failed for %s: %s", path, exc),
+                    )
                     errors[path] = str(exc)
                 except OSError, httpx.HTTPError, ValueError:
-                    log.exception("AcoustID check failed for %s", path)
+                    await activity.log_async(
+                        jobs.store.events,
+                        partial(log.exception, "AcoustID check failed for %s", path),
+                    )
                     errors[path] = "Lookup failed. Try checking the audio again."
         return None
 
@@ -348,7 +345,10 @@ class Inspector:
                     answer = Answer.model_validate_json(audio.response)
                     checked = stamp
                 except ValueError:
-                    log.exception("Invalid stored AcoustID observation for %s", path)
+                    await activity.log_async(
+                        jobs.store.events,
+                        partial(log.exception, "Invalid stored AcoustID observation for %s", path),
+                    )
                     errors[path] = "Couldn’t read this result. Check audio again."
             elif refresh and audio and signature != audio.signature:
                 errors[path] = "File changed during the check. Try again."

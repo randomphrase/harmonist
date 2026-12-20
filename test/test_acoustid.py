@@ -103,7 +103,7 @@ def test_inspect_only_on_request_then_reuse_audio_and_rejudge_links(client, albu
     assert first.status_code == 200
     assert f"https://acoustid.org/track/{AID}" in first.text
     assert f"https://musicbrainz.org/recording/{OTHER}" in first.text
-    assert "Expected recording among several" in first.text
+    assert "Same recording" in first.text and "Also linked" in first.text
     assert "0.984" in first.text
     (req,) = requests
     assert str(req.url) == "https://api.acoustid.org/v2/lookup"
@@ -115,18 +115,18 @@ def test_inspect_only_on_request_then_reuse_audio_and_rejudge_links(client, albu
         "fingerprint": ["AQAAsecret"],
     }
     assert all(secret not in first.text for secret in ["AQAAsecret", "userXYZ", "appABC"])
-    assert "Expected recording among several" in client.get(URL).text
+    assert "Also linked" in client.get(URL).text
     _release(AID)
-    assert "Other recordings only" in client.get(URL).text
+    assert "Different recording" in client.get(URL).text
     assert len(requests) == 1
     responses.append({"status": "ok", "results": []})
-    assert "No match" in client.post(URL).text
+    assert "No matching fingerprint" in client.post(URL).text
     assert len(requests) == 2 and decoded == ["01 Track.m4a"]
     assert {f: f.read_bytes() for f in album.iterdir()} == before
     (album / "01 Track.m4a").touch()
-    assert "No match" not in client.get(URL).text
+    assert "No matching fingerprint" not in client.get(URL).text
     responses.append(_result())
-    assert "No recording links" in client.post(URL).text
+    assert "Audio matched, no recording linked" in client.post(URL).text
     assert len(decoded) == 2
 
 
@@ -141,12 +141,14 @@ def test_independent_results_repeated_recordings_and_retry(client, album, calls)
     decoded, _, responses = calls
     responses[:] = [httpx.ReadTimeout("offline"), _result(EXPECTED)]
     result = client.post(URL).text
-    assert "Lookup failed" in result
-    assert "Expected recording only" in result
+    assert "Lookup failed" in result and "Check failed" in result
+    assert "Same recording" in result and "1 of 2 files could be compared" in result
+    assert "Different recording" not in result
     responses.extend([_result(EXPECTED), _result(EXPECTED)])
     result = client.post(URL).text
     assert "Lookup failed" not in result
-    assert result.count('data-audio-result="Expected recording only"') == 2
+    assert result.count("Same recording") == 2
+    assert "AcoustID lists the assigned recording for 2 of 2 files." in result
     assert len(decoded) == 2
 
 
@@ -330,4 +332,4 @@ def test_table_highlights_only_exclusive_differences_and_retains_all_links(clien
     assert len(second.select("tbody tr")) == 2 and second.select_one("tbody th")["rowspan"] == "2"
     assert "0.927" in second.select("tbody tr")[1].text
     third = table()
-    assert not third.select_one(".audio-different") and "No match" in third.text
+    assert not third.select_one(".audio-different") and "No matching fingerprint" in third.text

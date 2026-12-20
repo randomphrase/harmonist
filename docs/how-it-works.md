@@ -404,20 +404,20 @@ Harmonist calculates a fingerprint locally for each file and sends AcoustID
 the fingerprint and duration. The audio, filenames and tags stay on the server.
 Opening the album uses saved results. Only an explicit check contacts AcoustID.
 
-The expected recording comes from the assigned track on the MusicBrainz
-release. AcoustID supplies titles and artist credits for the recordings it
-links to the audio when available. The comparison uses MusicBrainz recording
-IDs, so differences in spelling alone don't matter.
+Each track on a MusicBrainz release has an assigned recording. AcoustID
+can link similar audio to that recording alone, to it and others, or to
+different recordings altogether. Harmonist compares recording IDs, so
+differences in spelling alone don't matter.
 
 The coloured strip summarises the local fingerprint from start to finish.
-Each score measures the fingerprint match. Several recordings can share
-even a very close match. **Other recordings only** means the expected
-recording is absent from the links returned. A link could be missing or wrong,
-or two versions could sound alike. The [MusicBrainz guide](https://musicbrainz.org/doc/Guides/AcoustID)
+The similarity score measures how closely two fingerprints match. Even a
+high score can go with a different recording. A link could be missing or
+wrong, or two versions could sound alike. The [MusicBrainz guide](https://musicbrainz.org/doc/Guides/AcoustID)
 explains some common cases.
 
-**No match** means AcoustID found no matching fingerprint. **No recording
-links** means it found a match with no MusicBrainz recording linked to it.
+A comparison needs both an assigned recording and at least one recording
+linked to the audio. AcoustID can find a matching fingerprint without any
+recording links, or it can find no matching fingerprint at all.
 None of these observations affects tagging, assignments or the Inbox.
 
 ## Artwork

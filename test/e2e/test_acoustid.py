@@ -34,8 +34,19 @@ def test_only_explicit_checks_send_fingerprints(browser_factory, audio_server, h
     page.locator("#album-tracks .tracklist").wait_for()
     check = section.get_by_role("button", name="Check audio", exact=True)
     htmx_ready(check).click()
-    htmx_ready(section.locator("summary")).click()
     expect = playwright_sync.expect
+    table = section.get_by_role("table")
+    expect(table).to_be_visible()
+    expect(section.locator("summary")).to_have_count(0)
+    expect(section).to_contain_text("AcoustID lists the assigned recording for 2 of 3 files.")
+    expect(table.get_by_role("columnheader")).to_have_text(
+        [
+            "Track on MusicBrainz",
+            "Recordings linked by AcoustID",
+            "Local fingerprint",
+            "Audio similarity",
+        ]
+    )
     expect(section.locator("tbody")).to_have_count(3)
     expect(section.locator(".audio-score").first).to_contain_text("0.983")
     changed = section.locator(".audio-different")
@@ -60,6 +71,7 @@ def test_only_explicit_checks_send_fingerprints(browser_factory, audio_server, h
     page.locator("#album-tracks .tracklist").wait_for()
     refresh = section.get_by_role("button", name="Check audio again with AcoustID")
     htmx_ready(refresh).wait_for()
+    expect(table).to_be_visible()
     # Hold a passive read after the MB refresh. A real click should take
     # precedence even if a slow file server hasn't returned the cache yet.
     held = []
@@ -75,9 +87,14 @@ def test_only_explicit_checks_send_fingerprints(browser_factory, audio_server, h
         htmx_ready(page.locator(".mb-reread").first).click()
     playwright_sync.expect(refresh).to_be_visible()
     assert len(posts) == 1
-    with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/acoustid")):
+    with page.expect_response(
+        lambda r: r.request.method == "POST" and r.url.endswith("/acoustid")
+    ) as refresh_response:
         htmx_ready(refresh).click()
-    playwright_sync.expect(section.locator("summary")).to_be_visible()
+    assert refresh_response.value.ok
+    expect(section.get_by_role("alert")).to_contain_text("Showing the result from")
+    expect(changed.get_by_role("link", name="Hellmouth Lullaby (live)")).to_be_visible()
+    expect(table).to_be_visible()
     assert len(held) == 1
     held.pop().continue_()
     assert len(posts) == 2
