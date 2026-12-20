@@ -286,7 +286,12 @@
 /* Each file has one expected recording. Its lookup may return several
    AcoustIDs, each with a score and its own set of recording links. */
 #album-acoustid { container-type: inline-size; }
-#album-acoustid:not(:has(.audio-results)) :is(.track-display-toggle, .audio-toggle) { display: none; }
+/* Keep one table in track order. Only a confirmed agreement can disappear,
+   and an entirely consistent album has no column controls until expanded. */
+#album-acoustid:has(#audio-show-all:not(:checked)) .audio-consistent,
+#album-acoustid:not(:has(.audio-results:not(.audio-consistent), #audio-show-all:checked)) .audio-toggle {
+  display: none;
+}
 .audio-results {
   width: 100%; table-layout: fixed; border-collapse: collapse;
   text-align: left; font-size: var(--text-xs);
@@ -296,6 +301,7 @@
   color: var(--color-muted); font-size: var(--text-2xs); font-weight: 600;
   text-transform: uppercase; letter-spacing: .07em;
 }
+.audio-results thead th { vertical-align: middle; }
 .audio-results thead .audio-fingerprint { width: 16%; }
 .audio-results thead .audio-score { width: 7.75rem; }
 .audio-results thead th:nth-last-child(2) { width: 26%; }
@@ -314,10 +320,11 @@
 .audio-label { display: none; }
 
 @container (max-width: 46rem) {
-  #album-acoustid:has(.audio-results) .audio-heading { width: 100%; }
+  #album-acoustid:has(.audio-results:not(.audio-consistent), #audio-show-all:checked) .audio-heading { width: 100%; }
   .audio-toggle { margin-left: 0; }
-  .audio-results, .audio-results tbody { display: block; }
-  .audio-results thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  .audio-results, .audio-results thead, .audio-results tbody { display: block; }
+  .audio-results thead th { padding: 0 .65rem .4rem; }
+  .audio-results thead th:not(:first-child) { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; padding: 0; }
   .audio-results tbody tr {
     display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
     padding: .65rem; gap: .6rem;

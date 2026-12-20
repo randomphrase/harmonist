@@ -13,11 +13,12 @@ playwright_sync = pytest.importorskip("playwright.sync_api")
 
 
 @pytest.fixture
-def audio_server(tmp_path):
+def audio_server(tmp_path, request):
+    scenario = getattr(request, "param", "simulated")
     yield from _run_demo_server(
         tmp_path,
         app_module="test.e2e.acoustid_app:app",
-        config_toml='[acoustid]\nuser_key="simulated"\n',
+        config_toml=f'[acoustid]\nuser_key="{scenario}"\n',
     )
 
 
@@ -76,10 +77,12 @@ def test_audio_title_filename_switch_survives_refresh(
     expect = playwright_sync.expect
     expect(tracks.get_by_role("radio", name="Title")).to_be_checked()
     htmx_ready(section.get_by_role("button", name="Check audio", exact=True)).click()
-    section.locator("tbody").first.wait_for()
+    section.locator("tbody.audio-different").wait_for()
 
-    titles = section.get_by_role("radio", name="Title", exact=True)
-    filenames = section.get_by_role("radio", name="Filename", exact=True)
+    header = section.locator("thead th").first
+    expect(header.get_by_role("radiogroup")).to_be_visible()
+    titles = header.get_by_role("radio", name="Title", exact=True)
+    filenames = header.get_by_role("radio", name="Filename", exact=True)
     local = section.locator(".audio-different .audio-track")
     local_title = local.get_by_text("Hellmouth Lullaby", exact=True)
     expect(titles).to_be_checked()
@@ -88,6 +91,8 @@ def test_audio_title_filename_switch_survives_refresh(
     filenames.press("Space")
     identifiers = section.get_by_label("Show identifiers")
     identifiers.check()
+    show_all = section.get_by_label("Show all tracks")
+    show_all.check()
     expect(local.locator(".track-filename")).to_be_visible()
     expect(local.locator(".track-filename")).to_have_text("02 Hellmouth Lullaby.m4a")
     expect(local_title).to_be_hidden()
@@ -105,10 +110,54 @@ def test_audio_title_filename_switch_survives_refresh(
     expect(section.get_by_role("alert")).to_contain_text("Showing the result from")
     expect(filenames).to_be_checked()
     expect(identifiers).to_be_checked()
+    expect(show_all).to_be_checked()
+    expect(section.locator("tbody:visible")).to_have_count(3)
     expect(local.locator(".track-filename")).to_be_visible()
     titles.press("Space")
     expect(local_title).to_be_visible()
     expect(local.locator(".track-filename")).to_be_hidden()
+    page.context.close()
+
+
+@pytest.mark.parametrize("engine", ["chromium", "webkit"])
+@pytest.mark.parametrize("audio_server", ["agreement"], indirect=True)
+def test_consistent_album_starts_with_just_the_summary(
+    browser_factory, audio_server, htmx_ready, engine
+):
+    page = browser_factory(engine).new_page()
+    page.goto(f"{audio_server}/album/demo-rel-dingoes")
+    section = page.locator("#album-acoustid")
+    expect = playwright_sync.expect
+    htmx_ready(section.get_by_role("button", name="Check audio", exact=True)).click()
+    section.locator("tbody").first.wait_for(state="attached")
+    table = section.locator("table")
+    expect(table).to_be_hidden()
+    expect(section).to_contain_text(
+        "All 3 tracks are consistent with their MusicBrainz recordings."
+    )
+    identifiers = section.get_by_label("Show identifiers")
+    expect(identifiers).to_be_hidden()
+    details = section.get_by_label("Show fingerprint details")
+    details.press("Space")
+    expect(identifiers).to_be_visible()
+    expect(table.locator("tbody:visible")).to_have_count(3)
+    expect(table.get_by_text("Cordelia’s Theme (demo)")).to_be_visible()
+    details.uncheck()
+    expect(table).to_be_hidden()
+    page.context.close()
+
+
+@pytest.mark.parametrize("audio_server", ["unlinked"], indirect=True)
+def test_missing_recording_links_stay_visible(browser_factory, audio_server, htmx_ready):
+    page = browser_factory("chromium").new_page()
+    page.goto(f"{audio_server}/album/demo-rel-dingoes")
+    section = page.locator("#album-acoustid")
+    expect = playwright_sync.expect
+    htmx_ready(section.get_by_role("button", name="Check audio", exact=True)).click()
+    expect(section.get_by_text("Audio matched, no recording linked")).to_be_visible()
+    expect(section).to_contain_text("1 track couldn’t be compared.")
+    expect(section.locator("tbody:visible")).to_have_count(1)
+    expect(section.locator(".audio-different")).to_have_count(0)
     page.context.close()
 
 
@@ -129,17 +178,20 @@ def test_only_explicit_checks_send_fingerprints(browser_factory, audio_server, h
     expect = playwright_sync.expect
     table = section.get_by_role("table")
     expect(table).to_be_visible()
-    expect(section.locator("summary")).to_have_count(0)
-    expect(section).to_contain_text("AcoustID lists the assigned recording for 2 of 3 files.")
-    headers = ["Local track", "AcoustID match", "Linked by AcoustID", "Expected on MusicBrainz"]
+    expect(table.locator("tbody:visible")).to_have_count(1)
+    expect(section).to_contain_text("2 of 3 tracks agree with MusicBrainz.")
+    expect(section).to_contain_text("1 possible mismatch.")
+    headers = ["Title Filename", "AcoustID match", "Linked by AcoustID", "Expected on MusicBrainz"]
     previews = find_library("chromaprint")
     if previews:
         headers.insert(1, "File fingerprint")
     expect(table.get_by_role("columnheader")).to_have_text(headers)
-    expect(section.locator("tbody")).to_have_count(3)
-    expect(table.locator("tbody .audio-score").first).to_contain_text("0.983")
     changed = section.locator(".audio-different")
-    expect(changed).to_have_count(1)
+    expect(changed).to_be_visible()
+    show_all = section.get_by_label("Show all tracks")
+    show_all.check()
+    expect(table.locator("tbody:visible")).to_have_count(3)
+    expect(table.locator("tbody .audio-score").first).to_contain_text("0.983")
     local = changed.locator(".audio-track")
     linked = changed.locator(".audio-detected")
     expected = changed.locator(".audio-expected")
@@ -152,6 +204,8 @@ def test_only_explicit_checks_send_fingerprints(browser_factory, audio_server, h
     if previews:
         expect(section.get_by_role("img", name=re.compile("Local fingerprint"))).to_have_count(3)
         cells.insert(1, changed.get_by_role("img"))
+    show_all.uncheck()
+    expect(table.locator("tbody:visible")).to_have_count(1)
     for width in (1536, 1000, 815):
         page.set_viewport_size({"width": width, "height": 900})
         boxes = [cell.bounding_box() for cell in cells]

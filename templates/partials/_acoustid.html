@@ -18,7 +18,7 @@
     {% endif %}
     {# A user's click takes precedence over an in-flight cache read. #}
     <button type="button" id="check-audio" hx-post="/album/{{ album.id }}/acoustid"
-            hx-target="#acoustid-results" hx-swap="innerHTML settle:0ms" hx-sync="#acoustid-results:replace"
+            hx-target="#acoustid-results" hx-swap="morph:innerHTML settle:0ms" hx-sync="#acoustid-results:replace"
             hx-disabled-elt="this" hx-indicator="#audio-progress"
             {% if audio.checked %}
             class="inline-flex items-center justify-center w-5 h-5 rounded-full text-muted hover:text-mb-purple hover:bg-mb-purple/10"
@@ -33,13 +33,29 @@
 <p role="alert" class="w-full text-xs text-amber-700 break-words">{{ row.file }} · {{ row.error }}{% if row.checked %} Showing the result from {{ ago(row.checked) }}.{% endif %}</p>
 {% endfor %}
 {% if audio.rows %}
+{% set agreed = audio.agreements %}
+{% set all_agree = agreed == audio.rows|length %}
 {% set summary = audio.summary %}
-{% if summary %}<p class="w-full text-xs text-ink">{{ summary }}</p>{% endif %}
+{% if summary %}
+<div class="w-full flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
+    <p role="status" class="text-ink">
+        {% if all_agree %}<span aria-hidden="true" class="text-teal-700">✓</span> {% endif %}{{ summary }}
+    </p>
+    {% if agreed %}
+    <label class="inline-flex items-center gap-1 cursor-pointer text-muted">
+        <input type="checkbox" class="accent-mb-purple" id="audio-show-all" data-morph-ignore aria-controls="audio-table">
+        {{ "Show fingerprint details" if all_agree else "Show all tracks" }}
+    </label>
+    {% endif %}
+</div>
+{% endif %}
 {% set previews = audio.rows|selectattr("colours")|first is defined %}
-<table class="audio-results">
+<table id="audio-table" class="audio-results{% if all_agree %} audio-consistent{% endif %}">
     <caption class="sr-only">Local files, recordings linked by AcoustID and recordings assigned on the MusicBrainz release</caption>
     <thead><tr>
-        <th scope="col">Local track</th>
+        <th scope="col" data-morph-ignore>
+            {% with display_prefix = 'acoustid' %}{% include 'partials/_track_display_toggle.html' %}{% endwith %}
+        </th>
         {% if previews %}<th scope="col" class="audio-fingerprint">File fingerprint</th>{% endif %}
         <th scope="col" class="audio-score">AcoustID match</th>
         <th scope="col">Linked by AcoustID</th>
@@ -49,7 +65,7 @@
     {% set matches = row.answer.results if row.answer else [] %}
     {% set expected = row.track.expected %}
     {% set listed = row.lists_assigned %}
-    <tbody{% if listed is false %} class="audio-different"{% endif %}>
+    <tbody{% if listed is false %} class="audio-different"{% elif audio.agrees(row) %} class="audio-consistent"{% endif %}>
     {% for match in matches or [none] %}
         <tr>
         {% if loop.first %}

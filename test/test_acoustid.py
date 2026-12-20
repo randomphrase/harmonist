@@ -195,13 +195,13 @@ def test_independent_results_repeated_recordings_and_retry(client, album, calls)
     responses[:] = [httpx.ReadTimeout("offline"), _result(EXPECTED)]
     result = client.post(URL).text
     assert "Lookup failed" in result and "Check failed" in result
-    assert "Same recording" in result and "1 of 2 files could be compared" in result
+    assert "Same recording" in result and "1 track couldn’t be compared." in result
     assert "Different recording" not in result
     responses.extend([_result(EXPECTED), _result(EXPECTED)])
     result = client.post(URL).text
     assert "Lookup failed" not in result
     assert result.count('title="Same recording"') == 2
-    assert "AcoustID lists the assigned recording for 2 of 2 files." in result
+    assert "Both tracks are consistent with their MusicBrainz recordings." in result
     assert len(decoded) == 2
 
 
@@ -297,6 +297,8 @@ def test_failed_refresh_keeps_evidence_and_reports_failure(client, album, calls)
     retry = client.post(URL)
     assert "Lookup failed" in retry.text and AID in retry.text
     assert "Showing the result from" in retry.text
+    assert "Show fingerprint details" not in retry.text
+    assert "1 track couldn’t be compared." in retry.text
 
 
 def test_no_assignment_does_not_guess_by_position(client, album, calls):
@@ -385,6 +387,7 @@ def test_audio_columns_keep_local_tags_lookup_and_assigned_recording_separate(
     assert assigned.select_one(f'a[href$="/{EXPECTED}"]').text == "Recording on the release"
     assert "Artist" in assigned.text and "My artist" not in assigned.text
     assert not table.select_one(".audio-different")
+    assert "This track is consistent with its MusicBrainz recording." in client.get(URL).text
 
 
 def test_table_highlights_only_exclusive_differences_and_retains_all_links(
@@ -411,6 +414,7 @@ def test_table_highlights_only_exclusive_differences_and_retains_all_links(
     assert "Track 1" in first.text and "Artist" in first.text
     assert "The other track" in first.text and "Other artist" in first.text
     assert first.select_one("tbody.audio-different")
+    assert "1 possible mismatch." in client.get(URL).text
     assert first.select_one(f'a[href="https://acoustid.org/mbid/{EXPECTED}"]')
     for mbid, name in [(EXPECTED, "Track 1"), (OTHER, "The other track")]:
         href = f'[href="https://musicbrainz.org/recording/{mbid}"]'

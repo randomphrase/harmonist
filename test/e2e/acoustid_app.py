@@ -50,7 +50,9 @@ class Simulated(acoustid.Inspector):
         i = _SAMPLES.index(audio.fingerprint) + 1
         release = "demo-rel-dingoes"
         recordings = [{"id": demo._demo_mbid("rec", release, i)}]
-        if i == 2:
+        if i == 2 and keys.user_key == "unlinked":
+            recordings = []
+        elif i == 2 and keys.user_key != "agreement":
             # Exercise the running server’s Activity log mirror on a failed refresh.
             if self.checked_live_track:
                 raise acoustid.InspectionError("Lookup failed. Try checking the audio again.")

@@ -156,18 +156,41 @@ class Report:
     rows: list[Evidence]
     warning: str | None = None
 
+    def agrees(self, row: Evidence) -> bool:
+        # A failed refresh can leave an earlier answer on screen. Keep that
+        # evidence visible with its date, even if it agreed at the time.
+        return not self.warning and not row.error and row.lists_assigned is True
+
+    @property
+    def agreements(self) -> int:
+        return sum(self.agrees(row) for row in self.rows)
+
     @property
     def summary(self) -> str:
         total = len(self.rows)
-        if total < 2:
+        if not total or self.warning:
             return ""
-        comparisons = [row.lists_assigned for row in self.rows]
-        compared = total - comparisons.count(None)
-        if compared < total:
-            return f"{compared} of {total} files could be compared."
-        return (
-            f"AcoustID lists the assigned recording for {comparisons.count(True)} of {total} files."
-        )
+        agreed = self.agreements
+        if agreed == total:
+            if total == 1:
+                return "This track is consistent with its MusicBrainz recording."
+            count = "Both" if total == 2 else f"All {total}"
+            return f"{count} tracks are consistent with their MusicBrainz recordings."
+
+        different = sum(row.lists_assigned is False for row in self.rows if not row.error)
+        unknown = total - agreed - different
+        parts = []
+        if agreed:
+            verb = "agrees" if agreed == 1 else "agree"
+            parts.append(f"{agreed} of {total} tracks {verb} with MusicBrainz.")
+        if different:
+            parts.append(
+                "1 possible mismatch." if different == 1 else f"{different} possible mismatches."
+            )
+        if unknown:
+            subject = "1 track" if unknown == 1 else f"{unknown} tracks"
+            parts.append(f"{subject} couldn’t be compared.")
+        return " ".join(parts)
 
     @property
     def checked(self) -> datetime | None:

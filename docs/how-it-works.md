@@ -413,6 +413,11 @@ can link similar audio to that recording alone, to it and others, or to
 different recordings altogether. Harmonist compares recording IDs, so
 differences in spelling alone don't matter.
 
+A track agrees when any of the linked recordings is the expected one.
+An extra link to another mix can coexist with that agreement. A possible
+mismatch means AcoustID linked the audio only to other recordings. Neither
+outcome establishes which edition or mastering you have.
+
 The coloured strip summarises the local fingerprint from start to finish.
 AcoustID scores how closely the file’s fingerprint matches fingerprints in
 its database. Each result has one score, even when it links to several
