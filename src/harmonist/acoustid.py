@@ -16,7 +16,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
-from typing import Literal
+from typing import Final, Literal
 from urllib.parse import urlencode
 from uuid import UUID
 
@@ -40,6 +40,11 @@ from .models import Album, Release
 from .transforms import TaggingChoices
 
 log = logging.getLogger(__name__)
+
+#: AcoustID asks developers to ship their public application key with the
+#: client (https://acoustid.org/webservice). Each owner supplies a personal key.
+APPLICATION_KEY: Final = "IgJ23KtctP"
+_KEY_ERROR = "AcoustID rejected the lookup. Check your personal key in Settings."
 
 
 class Fingerprint(BaseModel):
@@ -224,7 +229,7 @@ class Inspector:
         response = await client.post(
             "https://api.acoustid.org/v2/lookup",
             headers={
-                "Acoustid-App-Key": keys.app_key,
+                "Acoustid-App-Key": keys.app_key or APPLICATION_KEY,
                 "Acoustid-User-Key": keys.user_key,
                 "Content-Type": "application/x-www-form-urlencoded",
                 "Content-Encoding": "gzip",
@@ -239,14 +244,12 @@ class Inspector:
             )
             raise ServiceUnavailable("AcoustID is busy. Try again later.")
         if response.status_code in (401, 403):
-            raise ServiceUnavailable("AcoustID rejected the lookup. Check both keys in Settings.")
+            raise ServiceUnavailable(_KEY_ERROR)
         payload = response.json()
         if isinstance(payload, dict) and payload.get("status") == "error":
             detail = payload.get("error")
             if isinstance(detail, dict) and detail.get("code") in (4, 5, 21):
-                raise ServiceUnavailable(
-                    "AcoustID rejected the lookup. Check both keys in Settings."
-                )
+                raise ServiceUnavailable(_KEY_ERROR)
             raise InspectionError("AcoustID couldn't look up this fingerprint. Try again.")
         response.raise_for_status()
         answer = Answer.model_validate(payload)

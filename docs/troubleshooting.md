@@ -412,9 +412,10 @@ not while a sync is running.
 
 ### AcoustID can't check an album
 
-Checks are available on matched albums with [both keys configured](configuration.md#acoustid).
-If AcoustID rejects a lookup, check that the application key and personal key
-are in the right fields. If the service is busy, wait before trying again.
+Checks are available on matched albums with a [personal key](configuration.md#acoustid).
+If AcoustID rejects a lookup, check your personal key in Settings. If the
+server overrides Harmonist's application key, check that override too.
+If the service is busy, wait before trying again.
 
 A fingerprinting failure happens locally. Check that the server has Chromaprint's
 `fpcalc` on its PATH and can read the file. Very short clips may not produce

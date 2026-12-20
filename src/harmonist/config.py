@@ -203,6 +203,7 @@ _WIKIPEDIA_LANGUAGE_RE = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
 
 
 class AcoustIDConfig(BaseModel):
+    # Optional override for forks. The client ships Harmonist’s application key.
     app_key: str = Field(default="", repr=False)
     user_key: str = Field(default="", repr=False)
 
@@ -216,7 +217,7 @@ class AcoustIDConfig(BaseModel):
 
     @property
     def enabled(self) -> bool:
-        return bool(self.app_key and self.user_key)
+        return bool(self.user_key)
 
 
 class ArtistsConfig(BaseModel):

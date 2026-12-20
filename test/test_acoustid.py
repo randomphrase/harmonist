@@ -15,7 +15,7 @@ import httpx
 import pytest
 from mutagen.mp4 import MP4
 
-from harmonist import acoustid, activity_store, fingerprint_preview, mb_cache, mb_lookup
+from harmonist import acoustid, activity_store, config, fingerprint_preview, mb_cache, mb_lookup
 from test.test_web import (
     _make_tagged_album,
     _post_settings,
@@ -41,7 +41,7 @@ def _release(*recordings):
 
 
 def _enable(client):
-    return _post_settings(client, acoustid_app_key="appABC", acoustid_user_key=" userXYZ ")
+    return _post_settings(client, acoustid_user_key=" userXYZ ")
 
 
 @pytest.fixture
@@ -80,7 +80,13 @@ def calls(monkeypatch):
     return decoded, requests, responses
 
 
-def test_opt_in_is_required_and_keys_are_write_only(client, cfg, album, calls):
+def test_only_the_personal_key_is_needed_and_it_is_write_only(client, cfg, album, calls):
+    from bs4 import BeautifulSoup
+
+    settings = BeautifulSoup(client.get("/settings").text, "html.parser")
+    section = settings.select_one('section[aria-labelledby="acoustid-heading"]')
+    assert [field["name"] for field in section.select("input")] == ["acoustid_user_key"]
+    assert section.select_one('a[href="https://acoustid.org/api-key"]')
     assert 'id="album-acoustid"' not in client.get(ALBUM).text
     assert client.post(URL).status_code == 404
     assert "Settings saved" in _enable(client).text
@@ -88,11 +94,33 @@ def test_opt_in_is_required_and_keys_are_write_only(client, cfg, album, calls):
     assert "userXYZ" not in client.get("/settings").text
     _post_settings(client)
     saved = tomllib.loads((cfg.paths.config_dir / "harmonist.toml").read_text())
-    assert saved["acoustid"] == {"app_key": "appABC", "user_key": "userXYZ"}
+    assert saved["acoustid"] == {"user_key": "userXYZ"}
     assert "Check audio" in client.get(URL).text
     _post_settings(client, acoustid_disconnect="true")
     assert client.post(URL).status_code == 404
     assert not calls[0] and not calls[1]
+
+
+@pytest.mark.parametrize("override", [None, "envApp"])
+def test_settings_preserve_the_server_application_key(
+    client, cfg, album, calls, monkeypatch, override
+):
+    path = cfg.paths.config_dir / "harmonist.toml"
+    path.write_text('[acoustid]\napp_key = "fileApp"\n')
+    monkeypatch.delenv("HARMONIST_ACOUSTID_USER_KEY", raising=False)
+    monkeypatch.setenv("HARMONIST_ACOUSTID_APP_KEY", override or "")
+    cfg.acoustid = config.load(
+        data={"paths": cfg.paths.model_dump(), **tomllib.loads(path.read_text())}
+    ).acoustid
+    assert not cfg.acoustid.enabled
+    # An old Settings tab must not be able to overwrite the server's key.
+    _post_settings(client, acoustid_app_key="staleForm", acoustid_user_key="userXYZ")
+    assert tomllib.loads(path.read_text())["acoustid"] == {
+        "app_key": "fileApp",
+        "user_key": "userXYZ",
+    }
+    assert client.post(URL).status_code == 200
+    assert calls[1][0].headers["Acoustid-App-Key"] == (override or "fileApp")
 
 
 def test_inspect_only_on_request_then_reuse_audio_and_rejudge_links(client, album, calls):
@@ -108,13 +136,15 @@ def test_inspect_only_on_request_then_reuse_audio_and_rejudge_links(client, albu
     (req,) = requests
     assert str(req.url) == "https://api.acoustid.org/v2/lookup"
     assert req.headers["Acoustid-User-Key"] == "userXYZ"
-    assert req.headers["Acoustid-App-Key"] == "appABC"
+    assert req.headers["Acoustid-App-Key"] == acoustid.APPLICATION_KEY
     assert parse_qs(gzip.decompress(req.content).decode()) == {
         "duration": ["201"],
         "meta": ["recordings"],
         "fingerprint": ["AQAAsecret"],
     }
-    assert all(secret not in first.text for secret in ["AQAAsecret", "userXYZ", "appABC"])
+    assert all(
+        secret not in first.text for secret in ["AQAAsecret", "userXYZ", acoustid.APPLICATION_KEY]
+    )
     assert "Also linked" in client.get(URL).text
     _release(AID)
     assert "Different recording" in client.get(URL).text
@@ -295,7 +325,7 @@ def test_key_error_stops_remaining_files_and_hides_provider_text(client, album, 
     decoded, requests, responses = calls
     responses[:] = [{"status": "error", "error": {"code": 21, "message": "userXYZ"}}]
     result = client.post(URL).text
-    assert "Check both keys" in result and "userXYZ" not in result
+    assert "Check your personal key in Settings" in result and "userXYZ" not in result
     assert len(decoded) == len(requests) == 1
 
 

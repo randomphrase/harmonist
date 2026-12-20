@@ -107,15 +107,16 @@ release's own comment; missing or identical comments can leave titles identical.
 ## `[acoustid]`
 
 [Audio inspection](how-it-works.md#checking-audio-with-acoustid) is optional.
-It needs both keys. Each key can be supplied through Settings, the file or
-the environment. Settings leaves a saved key in place when its field is blank.
-Removing the personal key disables checks. A key supplied by the environment
-takes effect again on restart.
+Harmonist includes its application key. The owner's personal key enables
+checks and can be supplied through Settings, the file or the environment.
+A blank field in Settings keeps the saved key. Removing the personal key
+disables checks. A key supplied by the environment takes effect again on
+restart.
 
 | Key | Env | Default | |
 |---|---|---|---|
-| `app_key` | `HARMONIST_ACOUSTID_APP_KEY` | `""` | The [application key](https://acoustid.org/new-application) for this installation. |
 | `user_key` | `HARMONIST_ACOUSTID_USER_KEY` | `""` | The owner's [personal key](https://acoustid.org/api-key). |
+| `app_key` | `HARMONIST_ACOUSTID_APP_KEY` | `""` | Optional [application key](https://acoustid.org/new-application) for forks. An empty value uses Harmonist's built-in key. |
 
 The Docker image includes Chromaprint's `fpcalc`. A standalone installation
 needs `fpcalc` on the server's PATH for this feature. The colour strips also

@@ -9308,7 +9308,6 @@ def _register_routes(app: FastAPI) -> None:
         fanart_tv: str | None = Form(None),
         fanart_tv_personal_key: str | None = Form(None),
         acoustid_user_key: str = Form(""),
-        acoustid_app_key: str = Form(""),
         acoustid_disconnect: bool = Form(False),
         # Whether artists without an NFO wait in the Inbox (#1186): a checkbox
         # behind a marker, for the reason the fanart.tv key has one.
@@ -9361,24 +9360,16 @@ def _register_routes(app: FastAPI) -> None:
                     "always_standardize_multivalue_artist": always_standardize_multivalue_artist,
                 }
             )
-            # Password inputs are always empty. Leave unchanged keys (including
-            # ones provided via the environment) out of the settings file.
-            key_changes = {
-                name: value.strip()
-                for name, value in {
-                    "app_key": acoustid_app_key,
-                    "user_key": acoustid_user_key,
-                }.items()
-                if value.strip()
-            }
-            if acoustid_disconnect:
-                key_changes["user_key"] = ""
-            new_audio = config_mod.AcoustIDConfig.model_validate(
-                {
-                    **cfg.acoustid.model_dump(),
-                    **key_changes,
-                }
-            )
+            # A blank password field keeps the current personal key without
+            # copying a key supplied through the environment into the file.
+            new_audio = cfg.acoustid
+            audio_changes = {}
+            if acoustid_disconnect or acoustid_user_key.strip():
+                new_audio = config_mod.AcoustIDConfig(
+                    app_key=cfg.acoustid.app_key,
+                    user_key="" if acoustid_disconnect else acoustid_user_key,
+                )
+                audio_changes["acoustid.user_key"] = new_audio.user_key
             new_artists = config_mod.ArtistsConfig.model_validate(
                 {
                     **cfg.artists.model_dump(),
@@ -9455,7 +9446,7 @@ def _register_routes(app: FastAPI) -> None:
                     # Always written, so emptying the field rewrites the key
                     # rather than leaving the old one to be read back at startup.
                     "artists.fanart_tv_personal_key": new_artists.fanart_tv_personal_key,
-                    **{f"acoustid.{name}": value for name, value in key_changes.items()},
+                    **audio_changes,
                     # Always written, so unticking rewrites the key.
                     "artists.inbox_without_nfo": new_artists.inbox_without_nfo,
                     "log_level": new_cfg.log_level,

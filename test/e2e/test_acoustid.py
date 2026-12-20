@@ -17,8 +17,34 @@ def audio_server(tmp_path):
     yield from _run_demo_server(
         tmp_path,
         app_module="test.e2e.acoustid_app:app",
-        config_toml='[acoustid]\nuser_key="simulated"\napp_key="simulated"\n',
+        config_toml='[acoustid]\nuser_key="simulated"\n',
     )
+
+
+def test_personal_key_alone_controls_album_checks(browser_factory, audio_server, htmx_ready):
+    page = browser_factory("chromium").new_page()
+    expect = playwright_sync.expect
+    album = f"{audio_server}/album/demo-rel-dingoes"
+    settings = f"{audio_server}/settings"
+    section = page.get_by_role("region", name="AcoustID")
+    save = page.get_by_role("button", name="Save settings")
+    page.goto(settings)
+    expect(section.locator("input[type=password]")).to_have_count(1)
+    section.get_by_role("checkbox", name="Remove personal key").check()
+    htmx_ready(save).click()
+    expect(page.get_by_text("Settings saved", exact=True)).to_be_visible()
+    page.goto(album)
+    expect(page.locator("#album-acoustid")).to_have_count(0)
+
+    page.goto(settings)
+    field = section.get_by_label("Personal key", exact=True)
+    field.fill("newPersonalKey")
+    htmx_ready(save).click()
+    expect(page.get_by_text("Settings saved", exact=True)).to_be_visible()
+    expect(section.get_by_label("Personal key · Saved")).to_have_value("")
+    page.goto(album)
+    expect(page.get_by_role("button", name="Check audio", exact=True)).to_be_visible()
+    page.context.close()
 
 
 @pytest.mark.parametrize("engine", ["chromium", "webkit"])

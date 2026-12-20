@@ -299,11 +299,16 @@ The service doesn't supply reference fingerprints with those results.
 A colour strip summarises the cached local fingerprint, keeping the album
 page independent of the provider's website and avoiding another audio read.
 
+[AcoustID asks developers](https://acoustid.org/webservice) to ship the
+application key with their software. It identifies Harmonist, so one key
+serves all installations. The personal key identifies the owner and gives
+them a way to opt in. Removing it disables checks.
+
 Calculating fingerprints costs a NAS disk reads and decoding time. A lookup
 also tells a third party something about the collection. Both are reserved
-for an explicit check on one album, with both keys configured. A compressed
-POST keeps the fingerprint and duration in the body and the keys in headers.
-A lookup makes no public submission.
+for an explicit check on one album. A compressed POST keeps the fingerprint
+and duration in the body and the keys in headers. A lookup makes no public
+submission.
 
 One check at a time shares the [service budget](https://acoustid.org/webservice)
 across browsers. A busy service stops the pass and delays the next attempt.
