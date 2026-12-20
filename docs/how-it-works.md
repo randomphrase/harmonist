@@ -59,6 +59,14 @@ Lyrics can be embedded in a track or kept in a file beside it, such as
 `01 Intro.lrc` or `01 Intro.elrc` beside `01 Intro.flac`. Both can contain
 timestamps. Harmonist checks for them locally and leaves the lyrics untouched.
 
+An optional [LRCLIB search](design/external-services.md#lrclib) sends the
+title and track artist of each selected song. Tracks with no lyrics or only
+plain text start selected. Opening an album or choosing tracks stays local.
+Only a preview fetches the words. A song can have several recordings of
+similar length, and a different intro can put every line out of time.
+Harmonist shows the album and the difference in duration so you can compare
+versions. It never saves the results to your library.
+
 ## Albums, folders and releases
 
 Harmonist treats **each folder of audio files as belonging to one album**. A

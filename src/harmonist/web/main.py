@@ -94,6 +94,7 @@ from harmonist import (
     library_index,
     library_titles,
     live_counts,
+    lrclib,
     lyrics,
     match,
     mb_cache,
@@ -1328,6 +1329,9 @@ def create_app(
     app = FastAPI(title="Harmonist", lifespan=lifespan)
     app.state.cfg = cfg
     app.state.acoustid = None if cfg.demo_mode else acoustid.Inspector()
+    app.state.lrclib = lrclib.Client(
+        _app_version(), transport=demo.lyrics_transport() if cfg.demo_mode else None
+    )
     app.state.settings_lock = asyncio.Lock()
     app.state.purchase_lock = asyncio.Lock()
     sync_runner.app = app  # lets runner_fn read app.state.cfg fresh each sync
@@ -9802,6 +9806,87 @@ def _register_routes(app: FastAPI) -> None:
                 vars_["page"], vars_["limit"], vars_["filter"], vars_["q"]
             )
         return response
+
+    @app.get("/album/{album_id}/lyrics", response_class=HTMLResponse)
+    @app.post("/album/{album_id}/lyrics", response_class=HTMLResponse)
+    async def find_lyrics(
+        request: Request, album_id: AlbumRouteId, track: list[str] = Form(default=[])
+    ) -> Response:
+        """Opening the chooser is local. Only selected, still-current tags leave it."""
+        request.state.skip_rescan = True
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+        provider: lrclib.Client = request.app.state.lrclib
+
+        album = await jobs.io.run(partial(_find_album, request, album_id))
+
+        def read() -> list[lyrics.Track]:
+            audio = album_files.for_paths(album.folders)
+            return lyrics.tracks(
+                album.path, [(p, formats.read_tags(p)) for p in audio], include_empty=True
+            )
+
+        chosen = set(track)
+        results = []
+        warning = ""
+        try:
+            tracks = await jobs.io.run(read)
+        except OSError:
+            log.exception("Cannot read tracks for lyrics search", extra=_LOG_ONLY)
+            tracks = []
+            warning = "Couldn’t read the album’s files."
+        if tracks and request.method == "GET":
+            chosen = {
+                t.key
+                for t in tracks
+                if t.searchable and not t.errors and t.timing in ("", "Plain text")
+            }
+        elif tracks:
+            selected = [t for t in tracks if t.searchable and t.key in chosen]
+            if not chosen:
+                warning = "Select at least one track."
+            elif len(selected) != len(chosen):
+                warning = "The tracks have changed. Check the selection and search again."
+            else:
+                results = await provider.search(jobs, selected)
+        return await jobs.io.run(
+            lambda: _templates(request).TemplateResponse(
+                request,
+                "partials/_lyrics_search.html",
+                _ctx(
+                    request,
+                    album=album,
+                    tracks=tracks,
+                    chosen=chosen,
+                    results=results,
+                    warning=warning,
+                ),
+                headers={"Cache-Control": "no-store"},
+            )
+        )
+
+    @app.post("/album/{album_id}/lyrics/{record_id}", response_class=HTMLResponse)
+    async def preview_lyrics(request: Request, album_id: AlbumRouteId, record_id: int) -> Response:
+        request.state.skip_rescan = True
+        if record_id <= 0:
+            raise HTTPException(404)
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+        album = await jobs.io.run(partial(_find_album, request, album_id))
+        provider: lrclib.Client = request.app.state.lrclib
+        warning = ""
+        source = None
+        try:
+            source = await provider.preview(jobs, record_id)
+        except lrclib.Unavailable as error:
+            log.error("LRCLIB preview failed. %s", error, extra=_LOG_ONLY)
+            warning = str(error)
+        return await jobs.io.run(
+            lambda: _templates(request).TemplateResponse(
+                request,
+                "partials/_lyrics_preview.html",
+                _ctx(request, album=album, record_id=record_id, source=source, warning=warning),
+                headers={"Cache-Control": "no-store"},
+            )
+        )
 
     @app.get("/album/{album_id}/acoustid", response_class=HTMLResponse)
     @app.post("/album/{album_id}/acoustid", response_class=HTMLResponse)

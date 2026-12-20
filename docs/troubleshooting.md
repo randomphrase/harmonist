@@ -422,6 +422,17 @@ A fingerprinting failure happens locally. Check that the server has Chromaprint'
 a usable fingerprint. A [missing match](how-it-works.md#checking-audio-with-acoustid)
 means the lookup succeeded.
 
+### A song has no lyrics results
+
+Check the title and track artist in the file’s tags. Both are needed for an
+[LRCLIB search](design/external-services.md#lrclib). A successful search
+can return no results, or only a plain-text version. A song marked
+instrumental has no words to preview in that record.
+
+If LRCLIB is busy or unavailable, wait before searching again. Tracks
+marked **Not searched** were skipped after an error. You can select just
+those tracks and the one that failed.
+
 ### An album's Origin is wrong
 
 Tags can outlive the audio they described. A CD rip may carry an Amazon purchase

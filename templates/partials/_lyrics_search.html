@@ -1,0 +1,95 @@
+{% from 'partials/_reread_icons.html' import reread_spinner %}
+{% macro duration(seconds) -%}
+    {% set secs = seconds | round | int %}
+    {{ secs // 60 }}:{{ '%02d' | format(secs % 60) }}
+{%- endmacro %}
+{% macro track_name(track) -%}
+    {% if track.number is not none %}
+    <span class="font-mono text-muted">{% if track.disc is not none %}{{ track.disc }}.{% endif %}{{ '%02d' | format(track.number) }}</span>
+    {% endif %}
+    <span class="font-medium">{{ track.title or track.filename }}</span>
+    {% if track.artist %}<span class="text-muted"> · {{ track.artist }}</span>{% endif %}
+{%- endmacro %}
+{% set url = '/album/' ~ album.id ~ '/lyrics' %}
+{% if warning %}<p role="alert" class="text-amber-700">{{ warning }}</p>{% endif %}
+{% if tracks %}
+<details {% if not results %}open{% endif %} class="border-t border-line pt-3">
+    <summary class="cursor-pointer font-semibold text-ink">{% if results %}Change tracks{% else %}Choose tracks{% endif %}</summary>
+    <form hx-post="{{ url }}" hx-target="#lyrics-choices" hx-swap="innerHTML settle:0ms"
+          hx-disabled-elt="find button" hx-indicator="#lyrics-search-progress"
+          class="mt-2 space-y-3">
+        <div class="divide-y divide-line">
+            {% for track in tracks %}
+            <label class="grid grid-cols-[auto_minmax(0,1fr)_auto] sm:grid-cols-[auto_minmax(0,1fr)_auto_9rem] gap-x-2 items-baseline py-2 has-disabled:text-muted has-enabled:cursor-pointer hover:bg-surface">
+                <input type="checkbox" name="track" value="{{ track.key }}" class="accent-mb-purple"
+                       {% if not track.searchable %}disabled{% elif track.key in chosen %}checked{% endif %}>
+                <span class="wrap-anywhere">{{ track_name(track) }}</span>
+                <span class="tabular-nums text-muted">{% if track.duration_ms is not none %}{{ duration(track.duration_ms / 1000) }}{% endif %}</span>
+                <span class="col-start-2 text-muted sm:row-start-1 sm:col-start-4 sm:text-right">
+                    {% if not track.searchable %}{{ "Unreadable" if track.errors else "Needs title and artist" }}
+                    {% elif track.errors %}Couldn’t check local lyrics
+                    {% else %}{{ track.timing or "No lyrics" }}{% endif %}
+                </span>
+            </label>
+            {% endfor %}
+        </div>
+        <div class="flex flex-wrap gap-3 items-center">
+            <button type="submit" {% if not tracks|selectattr('searchable')|first %}disabled{% endif %}
+                    class="rounded bg-accent px-3 py-1.5 text-white font-bold hover:brightness-95">Search LRCLIB</button>
+            <span id="lyrics-search-progress" role="status" class="mb-refreshing items-center gap-1 text-muted">{{ reread_spinner() }} Searching…</span>
+            {% if demo_mode %}<span class="text-muted">Demo results</span>{% endif %}
+        </div>
+    </form>
+</details>
+{% elif warning %}
+<button type="button" class="rounded border border-line px-3 py-1.5 font-semibold hover:bg-surface"
+        hx-get="{{ url }}" hx-target="#lyrics-choices" hx-swap="innerHTML settle:0ms">Try again</button>
+{% else %}
+<p class="text-muted">No audio tracks found.</p>
+{% endif %}
+{% if results %}
+<div class="space-y-2">
+    <h3 class="font-semibold text-ink">Results from <a class="mbid" href="https://lrclib.net/" target="_blank" rel="noopener noreferrer">LRCLIB ↗</a>{% if demo_mode %} · Demo{% endif %}</h3>
+    {% for result in results %}
+    {% set track = result.track %}
+    {% set found = result.candidates %}
+    {% if found %}
+    <details class="rounded border border-line" {% if results|length == 1 %}open{% endif %}>
+        <summary class="cursor-pointer p-3 hover:bg-surface wrap-anywhere">
+            {{ track_name(track) }}
+            <span class="text-muted"> · {{ found|length }} {{ 'result' if found|length == 1 else 'results' }}</span>
+            <span class="font-semibold text-mb-purple"> · {{ found[0].timing }}</span>
+        </summary>
+        <div class="px-3 pb-2">
+            <p class="pb-2 text-muted wrap-anywhere">Local{% if track.album %} · {{ track.album }}{% endif %}{% if track.duration_ms is not none %} · {{ duration(track.duration_ms / 1000) }}{% endif %} · {{ "Couldn’t check local lyrics" if track.errors else track.timing or "No lyrics" }}</p>
+            <ul class="divide-y divide-line border-t border-line">
+            {% for item in found %}
+                <li class="grid gap-2 py-3 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,3fr)]">
+                    <div class="min-w-0 wrap-anywhere">
+                        <p class="font-semibold">{{ item.track_name }} · {{ item.artist_name }}</p>
+                        <p class="text-muted">{{ item.album_name }} · #{{ item.id }}</p>
+                    </div>
+                    <div>
+                        <p class="font-medium">{{ item.timing }}</p>
+                        <p class="text-muted tabular-nums">{{ duration(item.duration) }}{% if track.duration_ms is not none %} · {{ item.difference(track.duration_ms) }}{% endif %}</p>
+                    </div>
+                    {% if not item.instrumental and (item.has_synced_lyrics or item.has_plain_lyrics) %}
+                    <div class="lyrics-preview min-w-0">
+                        {% with record_id = item.id %}{% include 'partials/_lyrics_preview.html' %}{% endwith %}
+                    </div>
+                    {% endif %}
+                </li>
+            {% endfor %}
+            </ul>
+        </div>
+    </details>
+    {% else %}
+    <div class="flex flex-wrap justify-between gap-2 border-t border-line py-2 wrap-anywhere">
+        <span>{{ track_name(track) }}</span>
+        {% if result.error %}<span role="alert" class="text-amber-700">{{ result.error }}</span>
+        {% else %}<span class="text-muted">No results</span>{% endif %}
+    </div>
+    {% endif %}
+    {% endfor %}
+</div>
+{% endif %}

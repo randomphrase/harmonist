@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import stat
 from collections import defaultdict
@@ -20,6 +21,28 @@ class Track(NamedTuple):
     number: int | None
     sources: tuple[Source, ...]
     errors: tuple[str, ...]
+    artist: str
+    album: str
+    duration_ms: int | None
+
+    @property
+    def key(self) -> str:
+        # Reordering files or editing tags between opening the chooser and
+        # submitting it must never send another track's details.
+        fields = (self.filename, self.title, self.artist, self.album, self.duration_ms)
+        return hashlib.sha256(repr(fields).encode()).hexdigest()
+
+    @property
+    def searchable(self) -> bool:
+        return bool(self.title and self.title.strip() and self.artist)
+
+    @property
+    def timing(self) -> str:
+        found = {source.timing for source in self.sources}
+        for timing in ("Word-synced", "Line-synced", "Plain text"):
+            if timing in found:
+                return timing
+        return ""
 
 
 # Navidrome's limit. A neighbouring file may also be a symlink or a pipe.
@@ -40,7 +63,9 @@ def _read(path: Path) -> str:
     return data.decode("utf-16" if data.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig")
 
 
-def tracks(folder: Path, audio: Sequence[tuple[Path, formats.TrackTags]]) -> list[Track]:
+def tracks(
+    folder: Path, audio: Sequence[tuple[Path, formats.TrackTags]], *, include_empty: bool = False
+) -> list[Track]:
     """Keep external lyrics independent of the audio tag cache. One directory
     listing per folder avoids two failed file opens per track on a NAS."""
     names = album_files.Naming(folder, [path for path, _ in audio])
@@ -70,7 +95,7 @@ def tracks(folder: Path, audio: Sequence[tuple[Path, formats.TrackTags]]) -> lis
                 continue
             if source:
                 sources.append(source)
-        if sources or errors:
+        if include_empty or sources or errors:
             rows.append(
                 Track(
                     names.name_of(path),
@@ -79,6 +104,9 @@ def tracks(folder: Path, audio: Sequence[tuple[Path, formats.TrackTags]]) -> lis
                     tags.track_num,
                     tuple(sources),
                     tuple(errors),
+                    (tags.artist or "").strip(),
+                    (tags.album or "").strip(),
+                    tags.duration_ms,
                 )
             )
     return rows

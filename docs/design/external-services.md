@@ -17,6 +17,7 @@ the configured MusicBrainz User-Agent, including its contact address.
 | [MusicBrainz](#musicbrainz) WS/2 JSON | Public lookup by ID, store URL or search terms | One request per second including retries and redirects | Release and artist snapshots stay fresh for an hour. Searches stay live. |
 | [Cover Art Archive](#the-cover-art-archive) and Internet Archive | Public listings by release or group ID and image downloads | Two connections on the shared async client. Background checks back off on failure. | Listings and cover checks for a week, including misses. 1 GB image cache. |
 | [AcoustID](#acoustid) fingerprint lookup | Fingerprint, duration, application and personal keys | One explicit album check at a time, up to three requests per second with backoff | File fingerprints and dated recording links |
+| [LRCLIB](#lrclib) search and preview | Title and track artist for a search, record ID for a preview. No key. | Explicit selection only, one request at a time with at least 750 ms between requests | Identical queries within one selection |
 | [Bandcamp](#bandcamp) via bandcampsync | Login cookies, fan ID, paging token and purchase requests | One purchase at a time, up to five automatic downloads per sync | Collection checkpoint and purchase decisions |
 | [Wikidata](#wikidata-and-wikipedia) Action API | Public lookup by item ID | One query for all preferred languages, a separate one for the fallback picture | Biography lookup outcome by item and language preferences |
 | [Wikipedia](#wikidata-and-wikipedia) Action API | Public lookup by article title and language | One request for introduction and revision | Text with the artist until applied, then in the NFO |
@@ -42,6 +43,7 @@ December 2026. Each provider publishes its own terms.
 | MusicBrainz | The [public service](https://musicbrainz.org/doc/MusicBrainz_API) is free for non-commercial use. The [database licences](https://musicbrainz.org/doc/About/Data_License) are CC0 for core data and CC BY-NC-SA 3.0 for supplementary data. |
 | Cover Art Archive | The [images](https://coverartarchive.org/) remain under their owners' copyright, independently of the release metadata. |
 | AcoustID | The [free service](https://acoustid.org/webservice) is for non-commercial use. The [database](https://acoustid.org/database) is CC BY-SA 3.0 with the MusicBrainz mapping released under CC0. |
+| LRCLIB | The [API](https://lrclib.net/docs) permits anonymous lookups. Its [terms](https://lrclib.net/terms) recognise third-party rights in lyrics. The preview credits LRCLIB and identifies the record. |
 | Bandcamp | The [terms for fans](https://bandcamp.com/terms_of_use) cover personal, non-commercial use. The [acceptable use policy](https://get.bandcamp.help/en/articles/15263124-bandcamp-s-acceptable-use-and-moderation-policy) separately restricts scraping. |
 | Wikidata and Wikipedia | [Structured data](https://www.wikidata.org/wiki/Wikidata:Licensing) is CC0. [Article text](https://foundation.wikimedia.org/wiki/Policy:Terms_of_Use#7._Licensing_of_Content) generally carries CC BY-SA 4.0. A biography keeps its source and revision in History. |
 | fanart.tv | The [project conditions](https://github.com/randomphrase/harmonist/issues/1020) call for credit and exclude bulk downloads. [Image owners retain copyright](https://fanart.tv/terms-and-conditions/). |
@@ -316,6 +318,33 @@ An unchanged file can reuse its local fingerprint even after a failed lookup.
 A saved reply keeps its original date until a successful refresh. A changed
 file invalidates the evidence conservatively, even after a tag edit, since
 the same write might have replaced the audio.
+
+## LRCLIB
+
+Different recordings of a song can have the same title, credit and running
+time. Even an exact match on those three could put the words a verse ahead
+of the music. [LRCLIB](https://lrclib.net/docs) supplies candidates for a
+listener to compare. A search cannot change a MusicBrainz match or establish
+ownership of a tag.
+
+The beta summary search keeps the words out of a search response. It sends
+the title and track artist from the files, since the album artist on a
+compilation might be Various Artists. Using the album as a filter would
+hide versions on other releases. The album name and duration stay local,
+along with paths, audio and existing lyrics. LRCLIB reports whether plain,
+line-synced or word-synced lyrics are available. A preview asks for one
+record by ID and displays the words from its LRC or plain text. Word-level
+timing in LRCLIB’s separate [Lyricsfile format](https://lrclib.net/lyricsfile)
+remains with the provider.
+
+The client identifies Harmonist by version and project URL. Searches and
+previews share a request budget across tabs. A failed lookup stops further
+requests in that selection, preserving earlier results and distinguishing
+unsearched tracks from misses. Rate limits and overload responses also
+hold subsequent requests for the provider’s retry interval, or a minute
+if none was supplied. There are no automatic retries or background checks.
+Results last only on the page. A new search asks again, including after
+a miss. Demo mode uses fictional results without contacting LRCLIB.
 
 ## Bandcamp
 

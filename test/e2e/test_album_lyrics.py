@@ -104,3 +104,55 @@ def test_local_lyrics_land_in_their_own_section(browser_factory, public_demo_ser
         second_toggle.press("Space")
         pw.expect(second_toggle).to_contain_text("Show more", use_inner_text=True)
     page.context.close()
+
+
+@pytest.mark.parametrize("engine", ["chromium", "webkit"])
+def test_lyrics_search_and_preview_require_separate_actions(
+    browser_factory, public_demo_server, engine
+):
+    base, root = public_demo_server
+    folder = root / "Barry Jive and the Uptown Five" / "After Hours"
+    first, second, _ = sorted(folder.glob("*.flac"))
+    first.with_suffix(".lrc").write_text("[00:12]Local words")
+    second.with_suffix(".lrc").write_text("Just words")
+    page = browser_factory(engine).new_page(viewport={"width": 375, "height": 800})
+    calls = []
+    page.on(
+        "request",
+        lambda r: calls.append(r.url) if "/lyrics" in r.url and r.method == "POST" else None,
+    )
+    page.goto(f"{base}/album/demo-rel-barryjive")
+    finder = page.locator("#lyrics-finder")
+    toggle = finder.locator(":scope > summary")
+    toggle.press("Enter")
+    boxes = finder.get_by_role("checkbox")
+    pw.expect(boxes).to_have_count(3)
+    pw.expect(boxes.first).not_to_be_checked()
+    pw.expect(boxes.nth(1)).to_be_checked()
+    pw.expect(boxes.last).to_be_checked()
+    boxes.last.uncheck()
+    assert not calls
+    finder.get_by_role("button", name="Search LRCLIB").click()
+    preview = finder.get_by_role("button", name="Preview LRCLIB #1")
+    pw.expect(preview).to_be_visible()
+    assert len(calls) == 1
+    assert "Wednesday Night" in finder.inner_text()
+    assert "Last Orders" not in finder.inner_text()
+    assert "The house lights dim" not in finder.inner_text()
+    preview.press("Enter")
+    words = finder.locator("blockquote")
+    pw.expect(words).to_contain_text("The house lights dim")
+    assert len(calls) == 2
+    assert "crowd" not in words.inner_text()
+    words.locator("summary").press("Space")
+    assert "crowd" in words.inner_text()
+    for width in (375, 640, 1280):
+        page.set_viewport_size({"width": width, "height": 860})
+        assert finder.evaluate("el => el.scrollWidth <= el.clientWidth")
+    toggle.click()
+    pw.expect(words).to_be_hidden()
+    toggle.click()
+    pw.expect(words).to_be_visible()
+    assert len(calls) == 2
+    pw.expect(page.locator("#album-lyrics")).to_contain_text("Local words")
+    page.context.close()

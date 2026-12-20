@@ -1,3 +1,4 @@
+{% from 'partials/_lyric_words.html' import words %}
 {% macro label(source) -%}
 <span class="font-medium">{{ source.timing }}</span>
 <span class="text-xs text-muted wrap-anywhere">
@@ -24,28 +25,12 @@
             </div>
             <div class="min-w-0 space-y-3">
                 {% for source in track.sources %}
-                {% set preview = source.preview %}
-                {% set truncated = preview != source.text %}
                 {% set label_id = 'lyric-source-' ~ track_index ~ '-' ~ loop.index %}
                 <div class="grid gap-x-4 gap-y-1.5 md:grid-cols-[1fr_3fr] md:items-start">
                     <div id="{{ label_id }}" class="flex min-w-0 flex-wrap items-baseline gap-x-2 md:flex-col md:pt-1.5">
                         {{ label(source) }}
                     </div>
-                    <blockquote dir="auto"
-                                class="group/words min-w-0 border-s-3 border-muted/40 rounded-e bg-surface px-3 py-1.5">
-                        <p class="whitespace-pre-wrap wrap-anywhere group-has-open/words:hidden">{{ preview }}{% if truncated %}…{% endif %}</p>
-                        {% if truncated %}
-                        <details class="group/lyric flex flex-col">
-                            <summary aria-describedby="{{ label_id }}"
-                                     class="order-last mt-1 flex w-fit cursor-pointer text-xs font-semibold text-accent hover:underline">
-                                <span class="group-open/lyric:hidden">Show more</span>
-                                <span class="hidden group-open/lyric:inline">Show less</span>
-                                <span class="sr-only"> lyrics for {{ track.title or track.filename }}</span>
-                            </summary>
-                            <p class="whitespace-pre-wrap wrap-anywhere">{{ source.text }}</p>
-                        </details>
-                        {% endif %}
-                    </blockquote>
+                    {{ words(source, track.title or track.filename, label_id) }}
                 </div>
                 {% endfor %}
                 {% for error in track.errors %}

@@ -1,0 +1,19 @@
+{% macro words(source, title, label_id=none) -%}
+    {% set preview = source.preview %}
+    {% set truncated = preview != source.text %}
+    <blockquote dir="auto"
+                class="group/words min-w-0 border-s-3 border-muted/40 rounded-e bg-surface px-3 py-1.5">
+        <p class="whitespace-pre-wrap wrap-anywhere group-has-open/words:hidden">{{ preview }}{% if truncated %}…{% endif %}</p>
+        {% if truncated %}
+        <details class="group/lyric flex flex-col">
+            <summary {% if label_id %}aria-describedby="{{ label_id }}"{% endif %}
+                     class="order-last mt-1 flex w-fit cursor-pointer text-xs font-semibold text-accent hover:underline">
+                <span class="group-open/lyric:hidden">Show more</span>
+                <span class="hidden group-open/lyric:inline">Show less</span>
+                <span class="sr-only"> lyrics for {{ title }}</span>
+            </summary>
+            <p class="whitespace-pre-wrap wrap-anywhere">{{ source.text }}</p>
+        </details>
+        {% endif %}
+    </blockquote>
+{%- endmacro %}

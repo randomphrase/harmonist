@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree as ET
 
+import httpx
 from mutagen.flac import FLAC
 from mutagen.id3 import COMM, ID3, TCON, TXXX
 from mutagen.mp4 import MP4
@@ -1677,6 +1678,53 @@ async def search_barcode_async(evidence: barcodes.Evidence) -> tuple[list[dict[s
 
 async def search_disc_id_async(disc_id: str) -> tuple[list[dict[str, Any]], int]:
     return [], 0
+
+
+def lyrics_transport() -> httpx.MockTransport:
+    """Fictional search results and words. Even a direct preview stays offline."""
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v2/search":
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "id": index,
+                        "trackName": request.url.params["track_name"],
+                        "artistName": request.url.params["artist_name"],
+                        "albumName": album,
+                        "duration": length,
+                        "instrumental": False,
+                        "hasWordSync": False,
+                        "hasSyncedLyrics": index == 1,
+                        "hasPlainLyrics": True,
+                    }
+                    for index, album, length in [
+                        (1, "Demo sessions", 183),
+                        (2, "Live at dusk", 207),
+                    ]
+                ],
+            )
+        record = int(request.url.path.rsplit("/", 1)[-1])
+        lines = [
+            "The house lights dim",
+            "The bassist counts to four",
+            "A snare drum wakes the neighbours",
+            "And the crowd calls out for more",
+        ]
+        return httpx.Response(
+            200,
+            json={
+                "id": record,
+                "instrumental": False,
+                "plainLyrics": "\n".join(lines),
+                "syncedLyrics": "\n".join(f"[00:0{i * 2}]{line}" for i, line in enumerate(lines))
+                if record == 1
+                else None,
+            },
+        )
+
+    return httpx.MockTransport(respond)
 
 
 def install() -> None:
