@@ -14,7 +14,7 @@ import os
 import time
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from functools import partial
+from functools import cached_property, partial
 from pathlib import Path
 from typing import Final, Literal
 from urllib.parse import urlencode
@@ -142,13 +142,40 @@ class Evidence:
     checked: datetime | None
     error: str | None
 
+    @cached_property
+    def assigned_match(self) -> Match | None:
+        """The strongest fingerprint result that actually links to the assignment."""
+        if not self.track.expected or not self.answer:
+            return None
+        expected = self.track.expected.id
+        return max(
+            (m for m in self.answer.results if any(str(r.id) == expected for r in m.recordings)),
+            key=lambda m: m.score,
+            default=None,
+        )
+
     @property
     def lists_assigned(self) -> bool | None:
         """Only compare an assigned recording against a nonempty set of links."""
-        if not self.track.expected or not self.answer:
+        if (
+            not self.track.expected
+            or not self.answer
+            or not any(m.recordings for m in self.answer.results)
+        ):
             return None
-        linked = {str(r.id) for m in self.answer.results for r in m.recordings}
-        return self.track.expected.id in linked if linked else None
+        return self.assigned_match is not None
+
+    @property
+    def display_matches(self) -> list[Match]:
+        """Lead with the agreement, keeping other links with their original scores."""
+        matches = self.answer.results if self.answer else []
+        best = self.assigned_match
+        if best is None or not self.track.expected:
+            return matches
+        expected = self.track.expected.id
+        links = sorted(best.recordings, key=lambda r: str(r.id) != expected)
+        first = best.model_copy(update={"recordings": links})
+        return [first, *(m for m in matches if m is not best)]
 
 
 @dataclass(frozen=True)

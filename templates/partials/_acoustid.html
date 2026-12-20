@@ -62,10 +62,11 @@
         <th scope="col">Expected on MusicBrainz</th>
     </tr></thead>
     {% for row in audio.rows %}
-    {% set matches = row.answer.results if row.answer else [] %}
+    {% set matches = row.display_matches %}
     {% set expected = row.track.expected %}
     {% set listed = row.lists_assigned %}
-    <tbody{% if listed is false %} class="audio-different"{% elif audio.agrees(row) %} class="audio-consistent"{% endif %}>
+    {% set agrees = audio.agrees(row) %}
+    <tbody{% if listed is false %} class="audio-different"{% elif agrees %} class="audio-consistent"{% endif %}>
     {% for match in matches or [none] %}
         <tr>
         {% if loop.first %}
@@ -112,6 +113,7 @@
             <td class="audio-detected">
                 <span class="audio-label">Linked by AcoustID</span>
                 {% if match %}
+                {% set alternatives = loop.first and agrees and (matches|length > 1 or match.recordings|length > 1) %}
                 {% for recording in match.recordings %}
                 <div class="audio-recording">
                     {% if expected and recording.id|string == expected.id %}
@@ -123,6 +125,11 @@
                     {% endif %}
                     {% if recording.artist %}<span class="block text-muted">{{ recording.artist }}</span>{% endif %}
                     {{ identifier(recording.id) }}
+                    {% if loop.first and alternatives %}
+                    <details class="audio-more mt-1">
+                        <summary class="w-fit cursor-pointer select-none text-muted hover:text-ink">Other results<span class="sr-only"> for {{ row.file }}</span></summary>
+                    </details>
+                    {% endif %}
                 </div>
                 {% else %}Audio matched, no recording linked{% endfor %}
                 {% if listed is false and match.recordings %}<span class="audio-flag">≠ Different recording</span>{% endif %}

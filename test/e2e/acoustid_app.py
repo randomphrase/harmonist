@@ -49,33 +49,45 @@ class Simulated(acoustid.Inspector):
     async def lookup(self, client, keys, audio):
         i = _SAMPLES.index(audio.fingerprint) + 1
         release = "demo-rel-dingoes"
-        recordings = [{"id": demo._demo_mbid("rec", release, i)}]
-        if i == 2 and keys.user_key == "unlinked":
-            recordings = []
-        elif i == 2 and keys.user_key != "agreement":
-            # Exercise the running server’s Activity log mirror on a failed refresh.
-            if self.checked_live_track:
-                raise acoustid.InspectionError("Lookup failed. Try checking the audio again.")
-            self.checked_live_track = True
-            recordings = [
-                {"id": demo._demo_mbid("rec", release, 4), "title": "Hellmouth Lullaby (live)"}
-            ]
-        if i == 3:
-            recordings.append(
-                {"id": demo._demo_mbid("rec", release, 5), "title": "Cordelia’s Theme (demo)"}
-            )
-        return acoustid.Answer.model_validate(
-            {
-                "status": "ok",
-                "results": [
-                    {
-                        "id": demo._demo_mbid("acoustid", release, i),
-                        "score": (0.983, 0.951, 0.976)[i - 1],
-                        "recordings": recordings,
-                    }
-                ],
+
+        def recording(n, title=None):
+            return {
+                "id": demo._demo_mbid("rec", release, n),
+                "title": title,
+                "artists": [{"name": "Dingoes Ate My Baby"}],
             }
-        )
+
+        def result(n, score, links):
+            return {
+                "id": demo._demo_mbid("acoustid", release, n),
+                "score": score,
+                "recordings": links,
+            }
+
+        recordings = [recording(i)]
+        if i == 2:
+            live = recording(4, "Hellmouth Lullaby (live)")
+            if keys.user_key == "unlinked":
+                recordings = []
+            elif keys.user_key == "agreement":
+                recordings.append(live)
+            else:
+                # Exercise the running server’s Activity log mirror on a failed refresh.
+                if self.checked_live_track:
+                    raise acoustid.InspectionError("Lookup failed. Try checking the audio again.")
+                self.checked_live_track = True
+                recordings = [live]
+
+        if i == 3:
+            # The first result and the first recording need not be the ones to show.
+            results = [
+                result(4, 0.913, recordings),
+                result(i, 0.976, [recording(5, "Cordelia’s Theme (demo)"), *recordings]),
+                result(5, 0.908, []),
+            ]
+        else:
+            results = [result(i, 0.983 if i == 1 else 0.951, recordings)]
+        return acoustid.Answer.model_validate({"status": "ok", "results": results})
 
 
 acoustid.calculate = calculate

@@ -155,6 +155,7 @@ def test_inspect_only_on_request_then_reuse_audio_and_rejudge_links(client, albu
     assert f"https://acoustid.org/track/{AID}" in first.text
     assert f"https://musicbrainz.org/recording/{OTHER}" in first.text
     assert "Same recording" in first.text and "Also linked" in first.text
+    assert "Other results" in first.text
     assert "0.984" in first.text
     (req,) = requests
     assert str(req.url) == "https://api.acoustid.org/v2/lookup"
@@ -402,6 +403,7 @@ def test_table_highlights_only_exclusive_differences_and_retains_all_links(
     response["results"][0]["recordings"][0].update(
         title="The other track", artists=[{"name": "Other artist"}]
     )
+    response["results"].append({"id": OTHER, "score": 0.927, "recordings": [{"id": AID}]})
     multiple = _result(OTHER)
     multiple["results"].append({"id": OTHER, "score": 0.927, "recordings": [{"id": EXPECTED}]})
     responses[:] = [response, multiple, {"status": "ok", "results": []}]
@@ -414,6 +416,8 @@ def test_table_highlights_only_exclusive_differences_and_retains_all_links(
     assert "Track 1" in first.text and "Artist" in first.text
     assert "The other track" in first.text and "Other artist" in first.text
     assert first.select_one("tbody.audio-different")
+    assert len(first.select("tbody tr")) == 2
+    assert not first.select_one("summary")
     assert "1 possible mismatch." in client.get(URL).text
     assert first.select_one(f'a[href="https://acoustid.org/mbid/{EXPECTED}"]')
     for mbid, name in [(EXPECTED, "Track 1"), (OTHER, "The other track")]:
@@ -431,8 +435,8 @@ def test_table_highlights_only_exclusive_differences_and_retains_all_links(
     assert second.select_one("tbody .audio-fingerprint")["rowspan"] == "2"
     scores = second.select(".audio-score a:not(.audio-uuid)")
     assert [(a["href"], a.text.strip()) for a in scores] == [
-        (f"https://acoustid.org/track/{AID}", "0.984 ↗"),
         (f"https://acoustid.org/track/{OTHER}", "0.927 ↗"),
+        (f"https://acoustid.org/track/{AID}", "0.984 ↗"),
     ]
     third = table()
     assert not third.select_one(".audio-different") and "No matching fingerprint" in third.text

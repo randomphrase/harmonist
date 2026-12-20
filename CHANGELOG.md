@@ -8,7 +8,7 @@ versions follow [semantic versioning](https://semver.org).
 
 ### Added
 
-- **Check audio with AcoustID** on a matched album to see possible recording mismatches and tracks that couldn’t be compared. The personal key appears alongside the fanart.tv key in Settings under **Services** (#1263).
+- **Check audio with AcoustID** on a matched album to see possible mismatches and inconclusive results. Expand any matching track’s alternatives. Both the AcoustID and fanart.tv personal keys are under **Services** in Settings (#1263).
 - **The album page shows expandable lyrics** alongside each track, with the
   source and timing for each version (#1270).
 

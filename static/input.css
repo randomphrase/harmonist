@@ -312,6 +312,11 @@
 #album-acoustid:has(.audio-toggle input:checked) .audio-uuid {
   display: block; width: fit-content; font-weight: 400; color: var(--color-muted);
 }
+/* The extra links share the first score, while extra scores need their own
+   table rows. The disclosure controls both within this track's tbody. */
+.audio-results tbody:has(.audio-more:not([open])) :is(tr + tr, .audio-recording + .audio-recording) {
+  display: none;
+}
 .audio-recording + .audio-recording { margin-top: .25rem; }
 .audio-different { background: var(--color-amber-50); }
 .audio-different .audio-track { box-shadow: inset 3px 0 var(--color-amber-500); }

@@ -422,6 +422,8 @@ The coloured strip summarises the local fingerprint from start to finish.
 AcoustID scores how closely the file’s fingerprint matches fingerprints in
 its database. Each result has one score, even when it links to several
 MusicBrainz recordings. The assigned recording plays no part in the score.
+When several results link to the expected recording, the one with the
+highest score appears first. Other links and scores remain available.
 A high score can go with a different recording if a link is missing or
 wrong, or two versions sound alike. The [MusicBrainz guide](https://musicbrainz.org/doc/Guides/AcoustID)
 explains some common cases.
