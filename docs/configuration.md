@@ -109,9 +109,9 @@ release's own comment; missing or identical comments can leave titles identical.
 [Audio inspection](how-it-works.md#checking-audio-with-acoustid) is optional.
 Harmonist includes its application key. The owner's personal key enables
 checks and can be supplied through Settings, the file or the environment.
-A blank field in Settings keeps the saved key. Removing the personal key
-disables checks. A key supplied by the environment takes effect again on
-restart.
+Anyone with access to Settings can read the personal key, including one
+supplied through the environment. Clearing the field and saving disables
+checks. A key supplied by the environment takes effect again on restart.
 
 | Key | Env | Default | |
 |---|---|---|---|

@@ -362,16 +362,15 @@
                 <p class="text-xs text-muted">Checking an album sends fingerprints and durations to AcoustID. Audio files and tags stay on this server.</p>
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
-                        <label class="block text-xs font-bold text-ink mb-1" for="acoustid-user_key">Personal key{% if cfg.acoustid.user_key %} · Saved{% endif %}</label>
-                        <input id="acoustid-user_key" type="password" name="acoustid_user_key" autocomplete="new-password" spellcheck="false"
-                               {% if cfg.acoustid.user_key %}placeholder="Leave blank to keep"{% endif %}
-                               class="w-full bg-white border border-line rounded px-3 py-2 text-sm font-mono focus:border-accent">
+                        <label class="block text-xs font-bold text-ink mb-1" for="acoustid-user_key">Personal key</label>
+                        {% if cfg.acoustid.user_key %}<input type="hidden" name="acoustid_key_shown" value="1">{% endif %}
+                        <input id="acoustid-user_key" type="text" name="acoustid_user_key" value="{{ cfg.acoustid.user_key }}"
+                               autocomplete="off" spellcheck="false" autocapitalize="none" autocorrect="off"
+                               data-1p-ignore data-bwignore="true" data-lpignore="true" data-form-type="other"
+                               class="w-full bg-white border border-line rounded px-3 py-2 text-sm font-mono text-ink focus:border-accent">
                         <a href="https://acoustid.org/api-key" target="_blank" rel="noopener" class="text-xs text-accent hover:underline">Get a personal key ↗</a>
                     </div>
                 </div>
-                {% if cfg.acoustid.user_key %}
-                <label class="flex items-center gap-2 text-xs"><input type="checkbox" name="acoustid_disconnect" value="true"> Remove personal key and disable audio checks</label>
-                {% endif %}
             </div>
         </section>
         {% endif %}

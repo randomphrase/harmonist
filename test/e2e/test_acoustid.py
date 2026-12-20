@@ -21,27 +21,34 @@ def audio_server(tmp_path):
     )
 
 
-def test_personal_key_alone_controls_album_checks(browser_factory, audio_server, htmx_ready):
-    page = browser_factory("chromium").new_page()
+@pytest.mark.parametrize("engine", ["chromium", "webkit"])
+def test_personal_key_alone_controls_album_checks(
+    browser_factory, audio_server, htmx_ready, engine
+):
+    page = browser_factory(engine).new_page()
     expect = playwright_sync.expect
     album = f"{audio_server}/album/demo-rel-dingoes"
     settings = f"{audio_server}/settings"
     section = page.get_by_role("region", name="AcoustID")
     save = page.get_by_role("button", name="Save settings")
     page.goto(settings)
-    expect(section.locator("input[type=password]")).to_have_count(1)
-    section.get_by_role("checkbox", name="Remove personal key").check()
+    field = section.get_by_role("textbox", name="Personal key", exact=True)
+    expect(field).to_have_attribute("type", "text")
+    expect(field).to_have_value("simulated")
+    expect(field).to_have_attribute("autocomplete", "off")
+    field.clear()
     htmx_ready(save).click()
     expect(page.get_by_text("Settings saved", exact=True)).to_be_visible()
     page.goto(album)
     expect(page.locator("#album-acoustid")).to_have_count(0)
 
     page.goto(settings)
-    field = section.get_by_label("Personal key", exact=True)
+    expect(field).to_have_value("")
     field.fill("newPersonalKey")
     htmx_ready(save).click()
     expect(page.get_by_text("Settings saved", exact=True)).to_be_visible()
-    expect(section.get_by_label("Personal key · Saved")).to_have_value("")
+    page.reload()
+    expect(field).to_have_value("newPersonalKey")
     page.goto(album)
     expect(page.get_by_role("button", name="Check audio", exact=True)).to_be_visible()
     page.context.close()

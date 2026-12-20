@@ -80,25 +80,47 @@ def calls(monkeypatch):
     return decoded, requests, responses
 
 
-def test_only_the_personal_key_is_needed_and_it_is_write_only(client, cfg, album, calls):
+def test_personal_key_is_visible_in_settings_and_clearable(client, cfg, album, calls):
     from bs4 import BeautifulSoup
 
     settings = BeautifulSoup(client.get("/settings").text, "html.parser")
     section = settings.select_one('section[aria-labelledby="acoustid-heading"]')
-    assert [field["name"] for field in section.select("input")] == ["acoustid_user_key"]
+    field = section.select_one('input[name="acoustid_user_key"]')
+    assert field is not None
+    assert field["type"] == "text" and field["value"] == ""
+    assert field["autocomplete"] == "off" and field["spellcheck"] == "false"
+    assert field.has_attr("data-1p-ignore")
+    assert field["data-bwignore"] == field["data-lpignore"] == "true"
+    assert field["data-form-type"] == "other"
     assert section.select_one('a[href="https://acoustid.org/api-key"]')
     assert 'id="album-acoustid"' not in client.get(ALBUM).text
     assert client.post(URL).status_code == 404
     assert "Settings saved" in _enable(client).text
     assert 'id="album-acoustid"' in client.get(ALBUM).text
-    assert "userXYZ" not in client.get("/settings").text
+    settings = BeautifulSoup(client.get("/settings").text, "html.parser")
+    assert settings.select_one('input[name="acoustid_user_key"][value="userXYZ"]')
+    assert "userXYZ" not in client.get(ALBUM).text
+    # A form predating this field, or the old blank password field, keeps the key.
     _post_settings(client)
+    _post_settings(client, acoustid_user_key="")
     saved = tomllib.loads((cfg.paths.config_dir / "harmonist.toml").read_text())
     assert saved["acoustid"] == {"user_key": "userXYZ"}
     assert "Check audio" in client.get(URL).text
-    _post_settings(client, acoustid_disconnect="true")
+    _post_settings(client, acoustid_key_shown="1", acoustid_user_key="")
     assert client.post(URL).status_code == 404
+    assert tomllib.loads((cfg.paths.config_dir / "harmonist.toml").read_text())["acoustid"] == {
+        "user_key": ""
+    }
     assert not calls[0] and not calls[1]
+
+
+def test_saving_an_unchanged_personal_key_keeps_it_out_of_the_file(client, cfg, monkeypatch):
+    monkeypatch.setenv("HARMONIST_ACOUSTID_USER_KEY", "envKey")
+    cfg.acoustid = config.load(data={"paths": cfg.paths.model_dump()}).acoustid
+    _post_settings(client, acoustid_key_shown="1", acoustid_user_key="envKey")
+    assert client.app.state.cfg.acoustid.user_key == "envKey"
+    saved = tomllib.loads((cfg.paths.config_dir / "harmonist.toml").read_text())
+    assert "user_key" not in saved.get("acoustid", {})
 
 
 @pytest.mark.parametrize("override", [None, "envApp"])

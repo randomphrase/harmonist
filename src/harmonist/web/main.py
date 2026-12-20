@@ -9308,7 +9308,7 @@ def _register_routes(app: FastAPI) -> None:
         fanart_tv: str | None = Form(None),
         fanart_tv_personal_key: str | None = Form(None),
         acoustid_user_key: str = Form(""),
-        acoustid_disconnect: bool = Form(False),
+        acoustid_key_shown: bool = Form(False),
         # Whether artists without an NFO wait in the Inbox (#1186): a checkbox
         # behind a marker, for the reason the fanart.tv key has one.
         artists_inbox: str | None = Form(None),
@@ -9360,14 +9360,14 @@ def _register_routes(app: FastAPI) -> None:
                     "always_standardize_multivalue_artist": always_standardize_multivalue_artist,
                 }
             )
-            # A blank password field keeps the current personal key without
-            # copying a key supplied through the environment into the file.
+            # Only a form that showed the key can clear it. Saving unrelated
+            # settings must not copy an unchanged environment key into the file.
             new_audio = cfg.acoustid
             audio_changes = {}
-            if acoustid_disconnect or acoustid_user_key.strip():
+            personal_key = acoustid_user_key.strip()
+            if (personal_key or acoustid_key_shown) and personal_key != cfg.acoustid.user_key:
                 new_audio = config_mod.AcoustIDConfig(
-                    app_key=cfg.acoustid.app_key,
-                    user_key="" if acoustid_disconnect else acoustid_user_key,
+                    app_key=cfg.acoustid.app_key, user_key=personal_key
                 )
                 audio_changes["acoustid.user_key"] = new_audio.user_key
             new_artists = config_mod.ArtistsConfig.model_validate(
