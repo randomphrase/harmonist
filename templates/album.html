@@ -8,6 +8,7 @@
    `library_detail.html` is still a partial rather than inline markup because it
    is the album panel's definition, not because anything else includes it. #}
 {% block content %}
+<script src="/static/lyrics-chooser.js?v={{ static_version('lyrics-chooser.js') }}" defer></script>
 {% set on_album_page = true %}
 <div class="album-page space-y-5" data-revision="{{ album_revision or '' }}">
 

@@ -85,7 +85,9 @@ def test_only_the_selected_track_is_sent_and_preview_is_separate(client, cfg):  
     assert len(calls) == 2 and calls[-1].url.path == "/api/get/9"
     assert "First <script>line</script>" in preview.get_text()
     assert not preview.find("script") and "[00:02]" not in preview.text
-    assert "Show more" in preview.text and "Other text" not in preview.text
+    assert preview.select_one("button[data-read]") is not None
+    assert "Four" in preview.select_one("[data-full]").text
+    assert "Other text" not in preview.text
     assert {p: p.read_bytes() for p in folder.iterdir()} == before
 
 
@@ -156,12 +158,73 @@ def test_word_timing_and_instrumentals_are_evidence_not_selections(client, cfg):
     assert "Word-synced" in rows[0].text
     assert "Line-synced" in rows[1].text
     assert "Instrumental" in rows[2].text and not rows[2].find("button")
-    assert not result.find("blockquote")
+    assert not result.select(".lyrics-preview [data-read]")
     candidate = Candidate.model_validate(word)
     assert candidate.difference(155_000) == "-1 s"
     assert candidate.difference(153_750) == "+0.25 s"
     assert candidate.difference(154_000) == "Same length"
     assert not candidate.difference(None)
+
+
+def test_search_and_preview_can_change_under_the_same_track_id(client, cfg):  # noqa: F811
+    _, url = _album(cfg)
+    versions = [_record(7)]
+    words = "First draft"
+
+    def respond(request):
+        if request.url.path == "/api/v2/search":
+            return httpx.Response(200, json=versions)
+        assert request.url.path == "/api/get/7"
+        return httpx.Response(200, json=versions[0] | {"plainLyrics": words, "syncedLyrics": None})
+
+    _provider(client, respond)
+    key = _html(client.get(url)).select_one('input[name="track"]')["value"]
+    first = _html(client.post(url, data={"track": key}))
+    assert [v["data-version"] for v in first.select("[data-version]")] == ["7"]
+    assert _html(client.post(url + "/7")).select_one("[data-full]").text == "First draft"
+
+    versions.append(_record(8, timed=True))
+    words = "Revised draft"
+    second = _html(client.post(url, data={"track": key}))
+    assert [v["data-version"] for v in second.select("[data-version]")] == ["8", "7"]
+    assert _html(client.post(url + "/7")).select_one("[data-full]").text == "Revised draft"
+
+
+def test_the_chooser_orders_timed_versions_for_each_file_without_choosing(client, cfg):  # noqa: F811
+    folder, url = _album(cfg)
+    # Identical titles and artists can share one search, even though each
+    # track has its own album, duration and choices.
+    path = folder / "01 Track.m4a"
+    audio = MP4(path)
+    audio["©nam"] = ["Plain"]
+    audio["©alb"] = ["Live"]
+    audio.save()
+    calls = []
+
+    def respond(request):
+        calls.append(request)
+        return httpx.Response(
+            200,
+            json=[
+                _record(4, timed=True) | {"albumName": "Local release", "duration": 25},
+                _record(5, timed=True)
+                | {"albumName": "Local release", "trackName": "Plain (remix)", "duration": 1},
+                _record(6, timed=True) | {"albumName": "Live", "duration": 1},
+                _record(7, timed=True) | {"albumName": "LOCAL   release", "duration": 2},
+            ],
+        )
+
+    _provider(client, respond)
+    keys = [box["value"] for box in _html(client.get(url)).select("input[checked]")]
+    html = _html(client.post(url, data={"track": keys}))
+    assert len(calls) == 1
+    panels = html.select("[data-lyric-panel]")
+    assert len(panels) == 2
+    assert [p.select_one("li")["data-version"] for p in panels] == ["6", "7"]
+    assert not html.select('[data-choose][aria-pressed="true"]')
+    assert not html.select("[data-exclude][checked]")
+    assert not html.select(".lyrics-preview [data-read]")
+    assert all(len(p.select("li")) == 4 for p in panels)
 
 
 def test_throttling_stops_the_batch_and_applies_to_previews(client, cfg):  # noqa: F811

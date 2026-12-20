@@ -1,6 +1,6 @@
-{% from 'partials/_lyric_words.html' import words %}
+{% from 'partials/_lyric_words.html' import excerpt %}
 {% if source %}
-{{ words(source, 'LRCLIB #' ~ record_id) }}
+{{ excerpt(source, 'LRCLIB #' ~ record_id) }}
 {% else %}
 {% if warning %}<p role="alert" class="mb-1 text-amber-700">{{ warning }}</p>{% endif %}
 <button type="button" hx-post="/album/{{ album.id }}/lyrics/{{ record_id }}"

@@ -344,7 +344,18 @@ unsearched tracks from misses. Rate limits and overload responses also
 hold subsequent requests for the provider’s retry interval, or a minute
 if none was supplied. There are no automatic retries or background checks.
 Results last only on the page. A new search asks again, including after
-a miss. Demo mode uses fictional results without contacting LRCLIB.
+a miss. A [track ID can outlive a revision of the lyrics](https://github.com/tranxuanthang/lrclib/blob/main/ARCHITECTURE.md).
+The summary can reveal newly available timing, but changes to the words
+or timestamps require comparing the lyrics themselves. Demo mode uses
+fictional results without contacting LRCLIB.
+
+Timed versions come first. Within that group, matching track and artist
+names, a duration within [LRCLIB’s two-second tolerance](https://lrclib.net/docs)
+and the album title help decide what to show first. They never make a
+choice. Even two files sharing a search can need different timings, so
+each has its own choice and exclusions. As with artwork, a version the
+listener rules out remains available to reconsider. These decisions stay
+in the current search because no lyrics are applied or automatically proposed.
 
 ## Bandcamp
 

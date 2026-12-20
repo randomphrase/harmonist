@@ -1696,12 +1696,13 @@ def lyrics_transport() -> httpx.MockTransport:
                         "duration": length,
                         "instrumental": False,
                         "hasWordSync": False,
-                        "hasSyncedLyrics": index == 1,
+                        "hasSyncedLyrics": index != 3,
                         "hasPlainLyrics": True,
                     }
                     for index, album, length in [
                         (1, "Demo sessions", 183),
                         (2, "Live at dusk", 207),
+                        (3, "Collected songs", 184),
                     ]
                 ],
             )
@@ -1712,6 +1713,8 @@ def lyrics_transport() -> httpx.MockTransport:
             "A snare drum wakes the neighbours",
             "And the crowd calls out for more",
         ]
+        if record == 2:
+            lines.insert(0, "Can you hear us in the back?")
         return httpx.Response(
             200,
             json={
@@ -1719,7 +1722,7 @@ def lyrics_transport() -> httpx.MockTransport:
                 "instrumental": False,
                 "plainLyrics": "\n".join(lines),
                 "syncedLyrics": "\n".join(f"[00:0{i * 2}]{line}" for i, line in enumerate(lines))
-                if record == 1
+                if record != 3
                 else None,
             },
         )

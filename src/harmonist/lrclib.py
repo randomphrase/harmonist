@@ -24,6 +24,11 @@ class Unavailable(Exception):
     """A request failed, as distinct from a search that found nothing."""
 
 
+def _name(value: str) -> str:
+    # Keep qualifiers such as Live and Radio Edit intact.
+    return " ".join(value.casefold().split())
+
+
 class Candidate(BaseModel):
     model_config = ConfigDict(alias_generator=to_camel, strict=True, allow_inf_nan=False)
 
@@ -36,6 +41,14 @@ class Candidate(BaseModel):
     has_word_sync: bool
     has_synced_lyrics: bool
     has_plain_lyrics: bool
+
+    @property
+    def previewable(self) -> bool:
+        return not self.instrumental and (self.has_synced_lyrics or self.has_plain_lyrics)
+
+    @property
+    def timed(self) -> bool:
+        return not self.instrumental and (self.has_word_sync or self.has_synced_lyrics)
 
     @property
     def timing(self) -> str:
@@ -54,6 +67,25 @@ class Candidate(BaseModel):
             return ""
         delta_ms = round(self.duration * 1000) - duration_ms
         return f"{delta_ms / 1000:+g} s" if delta_ms else "Same length"
+
+    def order_for(self, track: lyrics.Track) -> tuple[bool, ...]:
+        """Order alternatives, never assign one. Two seconds is LRCLIB's
+        duration tolerance. A different album can still use the same audio."""
+        same_song = _name(self.track_name) == _name(track.title or "") and _name(
+            self.artist_name
+        ) == _name(track.artist)
+        close = (
+            track.duration_ms is not None and abs(self.duration * 1000 - track.duration_ms) <= 2000
+        )
+        same_album = bool(track.album) and _name(self.album_name) == _name(track.album)
+        return (
+            self.instrumental,
+            not self.timed,
+            not same_song,
+            not close,
+            not same_album,
+            not self.has_word_sync,
+        )
 
 
 _results = TypeAdapter(list[Candidate])
@@ -153,17 +185,10 @@ class Client:
                         data = await self._read(
                             client, "v2/search", {"track_name": key[0], "artist_name": key[1]}
                         )
-                        candidates = _results.validate_json(data)
-                        # Keep the provider's ordering within each timing class.
-                        answers[key] = sorted(
-                            candidates,
-                            key=lambda c: (
-                                c.instrumental,
-                                not c.has_word_sync,
-                                not c.has_synced_lyrics,
-                            ),
-                        )
-                    results.append(Result(track, answers[key]))
+                        answers[key] = _results.validate_json(data)
+                    # Two files sharing this query can have different durations.
+                    versions = sorted(answers[key], key=lambda c: c.order_for(track))
+                    results.append(Result(track, versions))
                 except ValidationError:
                     # The provider's raw payload can contain lyrics. Keep it
                     # out of the logs, including validation tracebacks.

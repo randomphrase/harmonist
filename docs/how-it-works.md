@@ -65,7 +65,8 @@ plain text start selected. Opening an album or choosing tracks stays local.
 Only a preview fetches the words. A song can have several recordings of
 similar length, and a different intro can put every line out of time.
 Harmonist shows the album and the difference in duration so you can compare
-versions. It never saves the results to your library.
+versions. Choices and exclusions belong to the current search. A new
+search or a page reload clears them. Nothing is saved to your library.
 
 ## Albums, folders and releases
 
