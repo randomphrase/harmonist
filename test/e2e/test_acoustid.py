@@ -41,30 +41,37 @@ def test_only_explicit_checks_send_fingerprints(browser_factory, audio_server, h
     expect(section).to_contain_text("AcoustID lists the assigned recording for 2 of 3 files.")
     expect(table.get_by_role("columnheader")).to_have_text(
         [
-            "Track on MusicBrainz",
-            "Recordings linked by AcoustID",
-            "Local fingerprint",
-            "Audio similarity",
+            "Local track",
+            "Linked by AcoustID",
+            "Expected on MusicBrainz",
         ]
     )
     expect(section.locator("tbody")).to_have_count(3)
     expect(section.locator(".audio-score").first).to_contain_text("0.983")
     changed = section.locator(".audio-different")
     expect(changed).to_have_count(1)
-    expect(changed.get_by_role("link", name="Hellmouth Lullaby (live)")).to_be_visible()
+    local = changed.locator(".audio-track")
+    linked = changed.locator(".audio-detected")
+    expected = changed.locator(".audio-expected")
+    expect(local).to_contain_text("02 Hellmouth Lullaby")
+    expect(linked.get_by_role("link", name="Hellmouth Lullaby (live)")).to_be_visible()
+    expect(expected.get_by_role("link", name="Hellmouth Lullaby", exact=True)).to_be_visible()
+    assert local.bounding_box()["x"] < linked.bounding_box()["x"] < expected.bounding_box()["x"]
     if find_library("chromaprint"):
         expect(section.get_by_role("img", name=re.compile("Local fingerprint"))).to_have_count(3)
     identifiers = section.get_by_label("Show identifiers")
     assert not re.search(r"[a-f0-9]{8}…", section.inner_text())
     identifiers.check()
-    for cell in (".audio-track", ".audio-detected", ".audio-score"):
+    for cell in (".audio-expected", ".audio-recording", ".audio-score"):
         link = changed.locator(f"{cell} .audio-uuid")
         expect(link).to_be_visible()
         assert link.inner_text() == link.get_attribute("title")[:8] + "…"
     page.set_viewport_size({"width": 390, "height": 820})
     assert section.evaluate("el => el.scrollWidth <= el.clientWidth")
+    assert local.bounding_box()["y"] < linked.bounding_box()["y"]
+    assert linked.bounding_box()["x"] < expected.bounding_box()["x"]
     identifiers.uncheck()
-    expect(changed.locator(".audio-track .audio-uuid")).to_be_hidden()
+    expect(expected.locator(".audio-uuid")).to_be_hidden()
     page.set_viewport_size({"width": 1200, "height": 860})
     assert len(posts) == 1
     page.reload()

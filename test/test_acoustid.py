@@ -147,7 +147,7 @@ def test_independent_results_repeated_recordings_and_retry(client, album, calls)
     responses.extend([_result(EXPECTED), _result(EXPECTED)])
     result = client.post(URL).text
     assert "Lookup failed" not in result
-    assert result.count("Same recording") == 2
+    assert result.count('title="Same recording"') == 2
     assert "AcoustID lists the assigned recording for 2 of 2 files." in result
     assert len(decoded) == 2
 
@@ -299,6 +299,33 @@ def test_key_error_stops_remaining_files_and_hides_provider_text(client, album, 
     assert len(decoded) == len(requests) == 1
 
 
+def test_audio_columns_keep_local_tags_lookup_and_assigned_recording_separate(client, album, calls):
+    from bs4 import BeautifulSoup
+
+    _enable(client)
+    path = album / "01 Track.m4a"
+    local = MP4(path)
+    local["trkn"] = [(7, 9)]
+    local["©nam"] = ["My local title"]
+    local["©ART"] = ["My artist"]
+    local.save()
+    release = _release_for_match("rel-inspect", n_tracks=1)
+    release["medium-list"][0]["track-list"][0]["recording"].update(
+        id=EXPECTED, title="Recording on the release"
+    )
+    activity_store.store_release(release["id"], mb_cache._key(mb_lookup.RELEASE_INCLUDES), release)
+    _, _, responses = calls
+    responses[0]["results"][0]["recordings"][0]["title"] = "Title from AcoustID"
+    table = BeautifulSoup(client.post(URL).text, "html.parser").find("table")
+    file, detected, assigned = table.select("tbody tr")[0].find_all(["th", "td"], recursive=False)
+    assert "07 My local title My artist" in file.get_text(" ", strip=True)
+    assert not file.find("a") and file.select_one('[title="01 Track.m4a"]')
+    assert detected.select_one(f'a[href$="/{EXPECTED}"]').text == "Title from AcoustID"
+    assert assigned.select_one(f'a[href$="/{EXPECTED}"]').text == "Recording on the release"
+    assert "Artist" in assigned.text and "My artist" not in assigned.text
+    assert not table.select_one(".audio-different")
+
+
 def test_table_highlights_only_exclusive_differences_and_retains_all_links(client, album, calls):
     from bs4 import BeautifulSoup
 
@@ -316,6 +343,7 @@ def test_table_highlights_only_exclusive_differences_and_retains_all_links(clien
         return BeautifulSoup(client.post(URL).text, "html.parser").find("table")
 
     first = table()
+    assert "01 Track.m4a" in first.select_one("tbody th").text
     assert "Track 1" in first.text and "Artist" in first.text
     assert "The other track" in first.text and "Other artist" in first.text
     assert first.select_one("tbody.audio-different")
@@ -330,6 +358,7 @@ def test_table_highlights_only_exclusive_differences_and_retains_all_links(clien
     second = table()
     assert not second.select_one(".audio-different") and OTHER[:8] in second.text
     assert len(second.select("tbody tr")) == 2 and second.select_one("tbody th")["rowspan"] == "2"
+    assert second.select_one(".audio-expected")["rowspan"] == "2"
     assert "0.927" in second.select("tbody tr")[1].text
     third = table()
     assert not third.select_one(".audio-different") and "No matching fingerprint" in third.text

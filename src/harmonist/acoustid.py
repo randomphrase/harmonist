@@ -113,11 +113,18 @@ async def calculate(path: Path) -> Fingerprint:
 
 
 @dataclass(frozen=True)
+class AssignedRecording:
+    id: str
+    title: str
+    artist: str
+
+
+@dataclass(frozen=True)
 class Track:
     number: str
     title: str
     artist: str
-    recording: str | None
+    expected: AssignedRecording | None
 
 
 @dataclass(frozen=True)
@@ -131,16 +138,12 @@ class Evidence:
     error: str | None
 
     @property
-    def expected(self) -> str | None:
-        return self.track.recording
-
-    @property
     def lists_assigned(self) -> bool | None:
         """Only compare an assigned recording against a nonempty set of links."""
-        if not self.expected or not self.answer:
+        if not self.track.expected or not self.answer:
             return None
         linked = {str(r.id) for m in self.answer.results for r in m.recordings}
-        return self.expected in linked if linked else None
+        return self.track.expected.id in linked if linked else None
 
 
 @dataclass(frozen=True)
@@ -179,21 +182,26 @@ def _tracks(paths: list[Path], release: Release | None) -> list[Track]:
     video = set(mb_lookup.video_media_of(release)) if release else set()
     audio = {i for i, t in enumerate(targets) if t.disc_num not in video}
     pairs = track_structure.pairs(tags, targets, audio)
+    # A recording can have a different title from the track on this release.
+    names = tagger.change_names(release) if release else {}
     tracks = []
     for path, local, slot in zip(paths, tags, pairs.slots, strict=True):
         assigned = targets[slot] if slot is not None else None
-        label = assigned or local
-        number = f"{label.track_num:02}" if label.track_num is not None else ""
-        if label.disc_num and (label.disc_num > 1 or (assigned and assigned.disc_total > 1)):
-            number = f"{label.disc_num}.{number}"
-        tracks.append(
-            Track(
-                number,
-                label.title or path.name,
-                label.artist or "",
-                assigned.mb_track_id if assigned else None,
+        expected = None
+        if assigned and assigned.mb_track_id:
+            expected = AssignedRecording(
+                assigned.mb_track_id,
+                names.get(assigned.mb_track_id) or assigned.title,
+                assigned.artist,
             )
-        )
+        number = f"{local.track_num:02}" if local.track_num is not None else ""
+        if (
+            number
+            and local.disc_num
+            and (local.disc_num > 1 or (assigned and assigned.disc_total > 1))
+        ):
+            number = f"{local.disc_num}.{number}"
+        tracks.append(Track(number, local.title or path.name, local.artist or "", expected))
     return tracks
 
 
