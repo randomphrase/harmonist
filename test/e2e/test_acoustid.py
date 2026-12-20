@@ -29,13 +29,21 @@ def test_personal_key_alone_controls_album_checks(
     expect = playwright_sync.expect
     album = f"{audio_server}/album/demo-rel-dingoes"
     settings = f"{audio_server}/settings"
-    section = page.get_by_role("region", name="AcoustID")
+    section = page.get_by_role("region", name="Services")
     save = page.get_by_role("button", name="Save settings")
     page.goto(settings)
-    field = section.get_by_role("textbox", name="Personal key", exact=True)
+    fanart = section.get_by_role("textbox", name="fanart.tv personal key", exact=True)
+    field = section.get_by_role("textbox", name="AcoustID personal key", exact=True)
     expect(field).to_have_attribute("type", "text")
     expect(field).to_have_value("simulated")
     expect(field).to_have_attribute("autocomplete", "off")
+    assert fanart.bounding_box()["y"] == field.bounding_box()["y"]
+    assert fanart.bounding_box()["x"] < field.bounding_box()["x"]
+    page.set_viewport_size({"width": 390, "height": 860})
+    assert fanart.bounding_box()["y"] < field.bounding_box()["y"]
+    assert section.evaluate("el => el.scrollWidth <= el.clientWidth")
+
+    fanart.fill("artExample")
     field.clear()
     htmx_ready(save).click()
     expect(page.get_by_text("Settings saved", exact=True)).to_be_visible()
@@ -43,11 +51,14 @@ def test_personal_key_alone_controls_album_checks(
     expect(page.locator("#album-acoustid")).to_have_count(0)
 
     page.goto(settings)
+    expect(fanart).to_have_value("artExample")
     expect(field).to_have_value("")
+    fanart.clear()
     field.fill("newPersonalKey")
     htmx_ready(save).click()
     expect(page.get_by_text("Settings saved", exact=True)).to_be_visible()
     page.reload()
+    expect(fanart).to_have_value("")
     expect(field).to_have_value("newPersonalKey")
     page.goto(album)
     expect(page.get_by_role("button", name="Check audio", exact=True)).to_be_visible()

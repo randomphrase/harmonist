@@ -84,7 +84,8 @@ def test_personal_key_is_visible_in_settings_and_clearable(client, cfg, album, c
     from bs4 import BeautifulSoup
 
     settings = BeautifulSoup(client.get("/settings").text, "html.parser")
-    section = settings.select_one('section[aria-labelledby="acoustid-heading"]')
+    section = settings.select_one('section[aria-labelledby="services-heading"]')
+    assert section is not None
     field = section.select_one('input[name="acoustid_user_key"]')
     assert field is not None
     assert field["type"] == "text" and field["value"] == ""

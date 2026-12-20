@@ -6675,8 +6675,7 @@ def test_settings_save_rejects_an_unknown_artist_names_value(client, cfg):
     assert client.app.state.cfg.tagging.standardize_artist_names is ArtistNames.VARIATIONS
 
 
-def test_the_fanart_tv_personal_key_has_a_section_beneath_bandcamp(client):
-    """#1038: the optional key #1020 added, holding the saved one."""
+def test_services_groups_personal_keys_beneath_bandcamp(client):
     from bs4 import BeautifulSoup
 
     client.app.state.cfg.artists.fanart_tv_personal_key = "abc123"
@@ -6684,8 +6683,13 @@ def test_the_fanart_tv_personal_key_has_a_section_beneath_bandcamp(client):
     soup = BeautifulSoup(client.get("/settings").text, "html.parser")
 
     headings = [h.get_text(strip=True) for h in soup.select("form section > h2")]
-    assert headings.index("fanart.tv") == headings.index("Bandcamp") + 1
-    section = soup.find(id="fanart-heading").parent
+    assert headings.index("Services") == headings.index("Bandcamp") + 1
+    section = soup.find(id="services-heading").parent
+    assert [field["name"] for field in section.select('input[type="text"]')] == [
+        "fanart_tv_personal_key",
+        "acoustid_user_key",
+    ]
+    assert section.select_one('a[href="https://fanart.tv/get-an-api-key/"]')
     field = section.select_one('input[name="fanart_tv_personal_key"]')
     assert field is not None and field["value"] == "abc123"
     # What lets an emptied field remove the key: the posts below send it as a
@@ -6694,8 +6698,7 @@ def test_the_fanart_tv_personal_key_has_a_section_beneath_bandcamp(client):
 
 
 def _post_fanart_tv_key(client, key):
-    """The Settings form with the fanart.tv section's field as `key`, and the
-    marker the section always posts beside it."""
+    """The fanart.tv field and the marker the Settings form posts beside it."""
     return _post_settings(client, fanart_tv="1", fanart_tv_personal_key=key)
 
 

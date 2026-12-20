@@ -17,6 +17,20 @@
 {% endif %}
 {% endmacro %}
 
+{% macro service_key(service, name, value, url) %}
+<div class="min-w-0">
+    <div class="flex flex-wrap items-baseline justify-between gap-x-2 mb-1 text-xs">
+        <label for="{{ name }}" class="font-bold text-ink">{{ service }} personal key</label>
+        <a href="{{ url }}" target="_blank" rel="noopener" class="text-accent hover:underline" aria-label="Get a key for {{ service }}">Get a key <span aria-hidden="true">↗</span></a>
+    </div>
+    <input id="{{ name }}" type="text" name="{{ name }}" value="{{ value }}" aria-describedby="{{ name }}-help"
+           autocomplete="off" spellcheck="false" autocapitalize="none" autocorrect="off"
+           data-1p-ignore data-bwignore="true" data-lpignore="true" data-form-type="other"
+           class="w-full bg-white border border-line rounded px-3 py-2 text-sm font-mono text-ink focus:border-accent">
+    <p id="{{ name }}-help" class="text-xs text-muted mt-1">{{ caller() }}</p>
+</div>
+{% endmacro %}
+
 {% block content %}
 <div class="max-w-3xl mx-auto space-y-5">
     {# Other actions inside the boosted settings form are type=button: setup
@@ -333,47 +347,23 @@
             </div>
         </section>
 
-        {# The user's own fanart.tv key (#1038), optional: Harmonist's project
-           key is enough to ask, and this one gets newer pictures. It's theirs,
-           so it is shown here, on their own Settings page, and sent only to
-           fanart.tv. Laid out as Bandcamp's fields are, half the width. #}
-        <section aria-labelledby="fanart-heading" class="border border-line rounded-lg">
-            <h2 id="fanart-heading" class="rounded-t-lg px-4 py-2.5 bg-line/50 border-b border-line text-sm font-bold text-ink uppercase tracking-widest">fanart.tv</h2>
-            <div class="p-4">
-            {# An emptied field posts nothing a route can tell from no field, so
-               the section says it was there, as the update grid does. #}
+        <section aria-labelledby="services-heading" class="border border-line rounded-lg">
+            <h2 id="services-heading" class="rounded-t-lg px-4 py-2.5 bg-line/50 border-b border-line text-sm font-bold text-ink uppercase tracking-widest">Services</h2>
+            {# The markers distinguish clearing a key from saving an older form.
+               Only mark AcoustID when the form actually showed a saved key. #}
             <input type="hidden" name="fanart_tv" value="1">
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <label class="block min-w-0">
-                    <span class="block text-xs font-bold text-ink mb-1">Personal API key</span>
-                    <input type="text" name="fanart_tv_personal_key" value="{{ cfg.artists.fanart_tv_personal_key }}"
-                           autocomplete="off" spellcheck="false"
-                           class="w-full bg-white border border-line rounded px-3 py-2 text-sm font-mono text-ink focus:border-accent">
-                    <span class="block text-xs text-muted mt-1">Optional. Artist pictures arrive two days after fanart.tv approves them, not seven. <a href="https://fanart.tv/get-an-api-key/" target="_blank" rel="noopener" class="text-accent hover:underline">Get a key <span aria-hidden="true">↗</span></a></span>
-                </label>
-            </div>
-            </div>
-        </section>
-
-        {% if request.app.state.acoustid %}
-        <section aria-labelledby="acoustid-heading" class="border border-line rounded-lg">
-            <h2 id="acoustid-heading" class="rounded-t-lg px-4 py-2.5 bg-line/50 border-b border-line text-sm font-bold text-ink uppercase tracking-widest">AcoustID</h2>
-            <div class="p-4 space-y-3">
-                <p class="text-xs text-muted">Checking an album sends fingerprints and durations to AcoustID. Audio files and tags stay on this server.</p>
-                <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div>
-                        <label class="block text-xs font-bold text-ink mb-1" for="acoustid-user_key">Personal key</label>
-                        {% if cfg.acoustid.user_key %}<input type="hidden" name="acoustid_key_shown" value="1">{% endif %}
-                        <input id="acoustid-user_key" type="text" name="acoustid_user_key" value="{{ cfg.acoustid.user_key }}"
-                               autocomplete="off" spellcheck="false" autocapitalize="none" autocorrect="off"
-                               data-1p-ignore data-bwignore="true" data-lpignore="true" data-form-type="other"
-                               class="w-full bg-white border border-line rounded px-3 py-2 text-sm font-mono text-ink focus:border-accent">
-                        <a href="https://acoustid.org/api-key" target="_blank" rel="noopener" class="text-xs text-accent hover:underline">Get a personal key ↗</a>
-                    </div>
-                </div>
+            <div class="grid grid-cols-1 gap-4 p-4{% if request.app.state.acoustid %} sm:grid-cols-2{% endif %}">
+                {% call service_key("fanart.tv", "fanart_tv_personal_key", cfg.artists.fanart_tv_personal_key, "https://fanart.tv/get-an-api-key/") %}
+                    Optional. Artist pictures become available two days after approval instead of seven.
+                {% endcall %}
+                {% if request.app.state.acoustid %}
+                {% if cfg.acoustid.user_key %}<input type="hidden" name="acoustid_key_shown" value="1">{% endif %}
+                {% call service_key("AcoustID", "acoustid_user_key", cfg.acoustid.user_key, "https://acoustid.org/api-key") %}
+                    Optional. Album checks send fingerprints and durations to AcoustID. Audio files and tags stay on this server.
+                {% endcall %}
+                {% endif %}
             </div>
         </section>
-        {% endif %}
 
         {# Whether artists without an NFO wait in the Inbox (#1186), off by
            default. An unticked box posts nothing a route can tell from a form
