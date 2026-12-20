@@ -3,6 +3,7 @@
 import os
 import re
 from ctypes.util import find_library
+from itertools import pairwise
 
 import pytest
 from test.e2e.conftest import _run_demo_server
@@ -86,15 +87,13 @@ def test_only_explicit_checks_send_fingerprints(browser_factory, audio_server, h
     expect(table).to_be_visible()
     expect(section.locator("summary")).to_have_count(0)
     expect(section).to_contain_text("AcoustID lists the assigned recording for 2 of 3 files.")
-    expect(table.get_by_role("columnheader")).to_have_text(
-        [
-            "Local track",
-            "Linked by AcoustID",
-            "Expected on MusicBrainz",
-        ]
-    )
+    headers = ["Local track", "AcoustID match", "Linked by AcoustID", "Expected on MusicBrainz"]
+    previews = find_library("chromaprint")
+    if previews:
+        headers.insert(1, "File fingerprint")
+    expect(table.get_by_role("columnheader")).to_have_text(headers)
     expect(section.locator("tbody")).to_have_count(3)
-    expect(section.locator(".audio-score").first).to_contain_text("0.983")
+    expect(table.locator("tbody .audio-score").first).to_contain_text("0.983")
     changed = section.locator(".audio-different")
     expect(changed).to_have_count(1)
     local = changed.locator(".audio-track")
@@ -103,9 +102,23 @@ def test_only_explicit_checks_send_fingerprints(browser_factory, audio_server, h
     expect(local).to_contain_text("02 Hellmouth Lullaby")
     expect(linked.get_by_role("link", name="Hellmouth Lullaby (live)")).to_be_visible()
     expect(expected.get_by_role("link", name="Hellmouth Lullaby", exact=True)).to_be_visible()
-    assert local.bounding_box()["x"] < linked.bounding_box()["x"] < expected.bounding_box()["x"]
-    if find_library("chromaprint"):
+    score = changed.locator(".audio-score")
+    expect(score.get_by_role("link", name="0.951 fingerprint match with AcoustID")).to_be_visible()
+    cells = [local, score, linked, expected]
+    if previews:
         expect(section.get_by_role("img", name=re.compile("Local fingerprint"))).to_have_count(3)
+        cells.insert(1, changed.get_by_role("img"))
+    for width in (1536, 1000, 815):
+        page.set_viewport_size({"width": width, "height": 900})
+        boxes = [cell.bounding_box() for cell in cells]
+        assert all(a["x"] + a["width"] <= b["x"] for a, b in pairwise(boxes))
+        assert section.evaluate("el => el.scrollWidth <= el.clientWidth")
+        number = local.get_by_text("02", exact=True)
+        assert number.evaluate("""el => {
+            const digits = document.createRange()
+            digits.selectNodeContents(el)
+            return digits.getClientRects().length === 1
+        }""")
     identifiers = section.get_by_label("Show identifiers")
     assert not re.search(r"[a-f0-9]{8}…", section.inner_text())
     identifiers.check()
@@ -115,7 +128,7 @@ def test_only_explicit_checks_send_fingerprints(browser_factory, audio_server, h
         assert link.inner_text() == link.get_attribute("title")[:8] + "…"
     page.set_viewport_size({"width": 390, "height": 820})
     assert section.evaluate("el => el.scrollWidth <= el.clientWidth")
-    assert local.bounding_box()["y"] < linked.bounding_box()["y"]
+    assert local.bounding_box()["y"] < score.bounding_box()["y"] < linked.bounding_box()["y"]
     assert linked.bounding_box()["x"] < expected.bounding_box()["x"]
     identifiers.uncheck()
     expect(expected.locator(".audio-uuid")).to_be_hidden()

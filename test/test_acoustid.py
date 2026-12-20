@@ -299,7 +299,9 @@ def test_key_error_stops_remaining_files_and_hides_provider_text(client, album, 
     assert len(decoded) == len(requests) == 1
 
 
-def test_audio_columns_keep_local_tags_lookup_and_assigned_recording_separate(client, album, calls):
+def test_audio_columns_keep_local_tags_lookup_and_assigned_recording_separate(
+    client, album, calls, monkeypatch
+):
     from bs4 import BeautifulSoup
 
     _enable(client)
@@ -315,9 +317,14 @@ def test_audio_columns_keep_local_tags_lookup_and_assigned_recording_separate(cl
     )
     activity_store.store_release(release["id"], mb_cache._key(mb_lookup.RELEASE_INCLUDES), release)
     _, _, responses = calls
+    monkeypatch.setattr(fingerprint_preview, "colours", lambda _: [])
     responses[0]["results"][0]["recordings"][0]["title"] = "Title from AcoustID"
     table = BeautifulSoup(client.post(URL).text, "html.parser").find("table")
-    file, detected, assigned = table.select("tbody tr")[0].find_all(["th", "td"], recursive=False)
+    file, score, detected, assigned = table.select_one("tbody tr").find_all(
+        ["th", "td"], recursive=False
+    )
+    assert score.select_one(f'a[href$="/{AID}"]').text.strip() == "0.984 ↗"
+    assert not detected.select_one('a[href^="https://acoustid.org/track/"]')
     assert "07 My local title" in file.get_text(" ", strip=True) and "My artist" in file.text
     assert file.select_one(".track-filename").text == "01 Track.m4a"
     assert not file.find("a") and file.select_one('[title="01 Track.m4a"]')
@@ -327,11 +334,14 @@ def test_audio_columns_keep_local_tags_lookup_and_assigned_recording_separate(cl
     assert not table.select_one(".audio-different")
 
 
-def test_table_highlights_only_exclusive_differences_and_retains_all_links(client, album, calls):
+def test_table_highlights_only_exclusive_differences_and_retains_all_links(
+    client, album, calls, monkeypatch
+):
     from bs4 import BeautifulSoup
 
     _enable(client)
     _, _, responses = calls
+    monkeypatch.setattr(fingerprint_preview, "colours", lambda _: ["abcdef"])
     response = _result(OTHER)
     response["results"][0]["recordings"][0].update(
         title="The other track", artists=[{"name": "Other artist"}]
@@ -360,6 +370,13 @@ def test_table_highlights_only_exclusive_differences_and_retains_all_links(clien
     assert not second.select_one(".audio-different") and OTHER[:8] in second.text
     assert len(second.select("tbody tr")) == 2 and second.select_one("tbody th")["rowspan"] == "2"
     assert second.select_one(".audio-expected")["rowspan"] == "2"
-    assert "0.927" in second.select("tbody tr")[1].text
+    assert len(second.select("svg.audio-strip")) == 1
+    assert second.select_one("tbody .audio-fingerprint")["rowspan"] == "2"
+    scores = second.select(".audio-score a:not(.audio-uuid)")
+    assert [(a["href"], a.text.strip()) for a in scores] == [
+        (f"https://acoustid.org/track/{AID}", "0.984 ↗"),
+        (f"https://acoustid.org/track/{OTHER}", "0.927 ↗"),
+    ]
     third = table()
     assert not third.select_one(".audio-different") and "No matching fingerprint" in third.text
+    assert not third.select(".audio-score a")

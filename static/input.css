@@ -296,7 +296,9 @@
   color: var(--color-muted); font-size: var(--text-2xs); font-weight: 600;
   text-transform: uppercase; letter-spacing: .07em;
 }
-.audio-results thead th:nth-child(2) { width: 36%; }
+.audio-results thead .audio-fingerprint { width: 16%; }
+.audio-results thead .audio-score { width: 7.75rem; }
+.audio-results thead th:nth-last-child(2) { width: 26%; }
 .audio-results tbody { border-top: 1px solid var(--color-line); }
 .audio-results tbody tr + tr { border-top: 1px dashed var(--color-line); }
 .audio-results tbody th { font-weight: 600; }
@@ -305,11 +307,10 @@
   display: block; width: fit-content; font-weight: 400; color: var(--color-muted);
 }
 .audio-recording + .audio-recording { margin-top: .25rem; }
-.audio-score { margin-top: .15rem; }
 .audio-different { background: var(--color-amber-50); }
 .audio-different .audio-track { box-shadow: inset 3px 0 var(--color-amber-500); }
 .audio-flag { display: block; color: var(--color-amber-800); font-weight: 600; }
-.audio-strip { display: block; margin-top: .3rem; max-width: 100%; border-radius: 2px; }
+.audio-strip { display: block; width: 100%; margin-top: .17rem; border-radius: 2px; }
 .audio-label { display: none; }
 
 @container (max-width: 46rem) {
@@ -325,7 +326,8 @@
   .audio-different { box-shadow: inset 3px 0 var(--color-amber-500); }
   .audio-different .audio-track { box-shadow: none; }
   .audio-label { display: block; margin-bottom: .2rem; letter-spacing: .04em; }
-  .audio-track { grid-column: 1 / -1; }
+  .audio-track, .audio-score { grid-column: 1 / -1; }
+  .audio-fingerprint + .audio-score { grid-column: 2; }
 }
 
 /* Keep numeric columns compact and both title columns equal, including when

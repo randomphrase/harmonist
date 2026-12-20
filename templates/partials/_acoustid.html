@@ -35,10 +35,13 @@
 {% if audio.rows %}
 {% set summary = audio.summary %}
 {% if summary %}<p class="w-full text-xs text-ink">{{ summary }}</p>{% endif %}
+{% set previews = audio.rows|selectattr("colours")|first is defined %}
 <table class="audio-results">
     <caption class="sr-only">Local files, recordings linked by AcoustID and recordings assigned on the MusicBrainz release</caption>
     <thead><tr>
         <th scope="col">Local track</th>
+        {% if previews %}<th scope="col" class="audio-fingerprint">File fingerprint</th>{% endif %}
+        <th scope="col" class="audio-score">AcoustID match</th>
         <th scope="col">Linked by AcoustID</th>
         <th scope="col">Expected on MusicBrainz</th>
     </tr></thead>
@@ -55,25 +58,41 @@
                 <div class="flex gap-2" title="{{ row.file }}">
                     {% if row.track.number %}
                     {# A filename may already start with the exact track number. #}
-                    <span class="text-muted font-normal tabular-nums{% if row.file.startswith(row.track.number ~ ' ') %} track-title{% endif %}">{{ row.track.number }}</span>
+                    <span class="shrink-0 text-muted font-normal tabular-nums{% if row.file.startswith(row.track.number ~ ' ') %} track-title{% endif %}">{{ row.track.number }}</span>
                     {% endif %}
                     <div class="min-w-0">
                         <span class="track-title">{{ row.track.title }}</span>
                         <span class="track-filename">{{ row.file }}</span>
                         {% if row.track.artist %}<span class="block font-normal text-muted">{{ row.track.artist }}</span>{% endif %}
-                        {% if row.colours %}
-                        <svg class="audio-strip" role="img" aria-label="Local fingerprint for {{ row.track.title }}"
-                             width="144" height="12" viewBox="0 0 {{ row.colours|length }} 1"
-                             preserveAspectRatio="none" shape-rendering="crispEdges">
-                            <title>Local fingerprint for {{ row.track.title }}</title>
-                            {% for colour in row.colours %}<rect x="{{ loop.index0 }}" width="1" height="1" fill="#{{ colour }}"/>{% endfor %}
-                        </svg>
-                        {% endif %}
                         {% if row.checked and (row.error or audio.warning) %}<span class="block text-muted">Checked {{ ago(row.checked) }}</span>{% endif %}
                     </div>
                 </div>
             </th>
+            {% if previews %}
+            <td rowspan="{{ matches|length or 1 }}" class="audio-fingerprint">
+                {% if row.colours %}
+                <span class="audio-label">File fingerprint</span>
+                <svg class="audio-strip" role="img" aria-label="Local fingerprint for {{ row.track.title }}"
+                     width="144" height="12" viewBox="0 0 {{ row.colours|length }} 1"
+                     preserveAspectRatio="none" shape-rendering="crispEdges">
+                    <title>Local fingerprint for {{ row.track.title }}</title>
+                    {% for colour in row.colours %}<rect x="{{ loop.index0 }}" width="1" height="1" fill="#{{ colour }}"/>{% endfor %}
+                </svg>
+                {% endif %}
+            </td>
+            {% endif %}
         {% endif %}
+            <td class="audio-score tabular-nums">
+                <span class="audio-label">AcoustID match</span>
+                {% if match %}
+                {% set score = '%.3f'|format(match.score) %}
+                <a href="https://acoustid.org/track/{{ match.id }}"
+                   aria-label="{{ score }} fingerprint match with AcoustID"
+                   title="How closely this file’s fingerprint matches the AcoustID result · {{ match.id }}"
+                   target="_blank" rel="noopener" class="hover:underline">{{ score }} ↗</a>
+                {{ identifier(match.id, 'acoustid') }}
+                {% else %}—{% endif %}
+            </td>
             <td class="audio-detected">
                 <span class="audio-label">Linked by AcoustID</span>
                 {% if match %}
@@ -91,12 +110,6 @@
                 </div>
                 {% else %}Audio matched, no recording linked{% endfor %}
                 {% if listed is false and match.recordings %}<span class="audio-flag">≠ Different recording</span>{% endif %}
-                <div class="audio-score text-muted tabular-nums">
-                    Audio similarity
-                    <a href="https://acoustid.org/track/{{ match.id }}" title="AcoustID · {{ match.id }}"
-                       target="_blank" rel="noopener" class="hover:underline">{{ '%.3f'|format(match.score) }} ↗</a>
-                    {{ identifier(match.id, 'acoustid') }}
-                </div>
                 {% elif row.answer %}No matching fingerprint
                 {% elif row.error %}Check failed
                 {% else %}Not checked{% endif %}

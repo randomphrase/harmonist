@@ -410,9 +410,11 @@ different recordings altogether. Harmonist compares recording IDs, so
 differences in spelling alone don't matter.
 
 The coloured strip summarises the local fingerprint from start to finish.
-The similarity score measures how closely two fingerprints match. Even a
-high score can go with a different recording. A link could be missing or
-wrong, or two versions could sound alike. The [MusicBrainz guide](https://musicbrainz.org/doc/Guides/AcoustID)
+AcoustID scores how closely the file’s fingerprint matches fingerprints in
+its database. Each result has one score, even when it links to several
+MusicBrainz recordings. The assigned recording plays no part in the score.
+A high score can go with a different recording if a link is missing or
+wrong, or two versions sound alike. The [MusicBrainz guide](https://musicbrainz.org/doc/Guides/AcoustID)
 explains some common cases.
 
 A comparison needs both an assigned recording and at least one recording
