@@ -286,9 +286,10 @@
 /* Each file has one expected recording. Its lookup may return several
    AcoustIDs, each with a score and its own set of recording links. */
 #album-acoustid { container-type: inline-size; }
+#album-acoustid:not(:has(.audio-results)) :is(.track-display-toggle, .audio-toggle) { display: none; }
 .audio-results {
   width: 100%; table-layout: fixed; border-collapse: collapse;
-  text-align: left; font-size: var(--text-xs); margin-top: .8rem;
+  text-align: left; font-size: var(--text-xs);
 }
 .audio-results :is(th, td) { padding: .6rem .5rem; overflow-wrap: anywhere; vertical-align: top; }
 .audio-results thead, .audio-label {
@@ -312,6 +313,8 @@
 .audio-label { display: none; }
 
 @container (max-width: 46rem) {
+  #album-acoustid:has(.audio-results) .audio-heading { width: 100%; }
+  .audio-toggle { margin-left: 0; }
   .audio-results, .audio-results tbody { display: block; }
   .audio-results thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
   .audio-results tbody tr {

@@ -318,7 +318,8 @@ def test_audio_columns_keep_local_tags_lookup_and_assigned_recording_separate(cl
     responses[0]["results"][0]["recordings"][0]["title"] = "Title from AcoustID"
     table = BeautifulSoup(client.post(URL).text, "html.parser").find("table")
     file, detected, assigned = table.select("tbody tr")[0].find_all(["th", "td"], recursive=False)
-    assert "07 My local title My artist" in file.get_text(" ", strip=True)
+    assert "07 My local title" in file.get_text(" ", strip=True) and "My artist" in file.text
+    assert file.select_one(".track-filename").text == "01 Track.m4a"
     assert not file.find("a") and file.select_one('[title="01 Track.m4a"]')
     assert detected.select_one(f'a[href$="/{EXPECTED}"]').text == "Title from AcoustID"
     assert assigned.select_one(f'a[href$="/{EXPECTED}"]').text == "Recording on the release"

@@ -199,11 +199,19 @@
     {% if cfg.acoustid.enabled and request.app.state.acoustid and album.sidecar and album.sidecar.mb_release_id %}
     {# GET only reads cached observations. The MB comparison can supply
        a new expected recording even when the files haven't changed. #}
-    <section id="album-acoustid" class="hx-poll border border-line rounded-lg p-4 space-y-3"
+    <section id="album-acoustid" class="track-display flex flex-wrap items-center justify-between gap-3 border border-line rounded-lg p-4">
+        {# Keep the display choices outside both the passive and manual swaps. #}
+        <div class="audio-heading flex items-center gap-3 text-xs text-muted">
+            <h2 class="text-sm font-bold text-ink uppercase tracking-widest">AcoustID</h2>
+            {% with display_prefix = 'acoustid' %}{% include 'partials/_track_display_toggle.html' %}{% endwith %}
+        </div>
+        <label class="audio-toggle inline-flex items-center gap-1 cursor-pointer text-xs ml-auto">
+            <input type="checkbox" class="accent-mb-purple"> Show identifiers
+        </label>
+        <div id="acoustid-results" class="hx-poll contents"
              hx-get="/album/{{ album.id }}/acoustid" hx-sync="this:drop"
              hx-trigger="load, htmx:afterSwap[event.detail.target.id.startsWith('compare-')] from:body"
-             hx-swap="morph:innerHTML settle:0ms">
-        <h2 class="text-sm font-bold text-ink uppercase tracking-widest">AcoustID</h2>
+             hx-swap="morph:innerHTML settle:0ms"></div>
     </section>
     {% endif %}
 

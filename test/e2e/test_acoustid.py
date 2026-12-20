@@ -20,6 +20,53 @@ def audio_server(tmp_path):
     )
 
 
+@pytest.mark.parametrize("engine", ["chromium", "webkit"])
+def test_audio_title_filename_switch_survives_refresh(
+    browser_factory, audio_server, htmx_ready, engine
+):
+    page = browser_factory(engine).new_page(viewport={"width": 390, "height": 860})
+    page.goto(f"{audio_server}/album/demo-rel-dingoes")
+    tracks = page.locator("#album-track-view")
+    section = page.locator("#album-acoustid")
+    expect = playwright_sync.expect
+    expect(tracks.get_by_role("radio", name="Title")).to_be_checked()
+    htmx_ready(section.get_by_role("button", name="Check audio", exact=True)).click()
+    section.locator("tbody").first.wait_for()
+
+    titles = section.get_by_role("radio", name="Title", exact=True)
+    filenames = section.get_by_role("radio", name="Filename", exact=True)
+    local = section.locator(".audio-different .audio-track")
+    local_title = local.get_by_text("Hellmouth Lullaby", exact=True)
+    expect(titles).to_be_checked()
+    expect(local_title).to_be_visible()
+    expect(local.locator(".track-filename")).to_be_hidden()
+    filenames.press("Space")
+    identifiers = section.get_by_label("Show identifiers")
+    identifiers.check()
+    expect(local.locator(".track-filename")).to_be_visible()
+    expect(local.locator(".track-filename")).to_have_text("02 Hellmouth Lullaby.m4a")
+    expect(local_title).to_be_hidden()
+    assert local.inner_text().count("02") == 1
+    expect(tracks.get_by_role("radio", name="Title")).to_be_checked()
+    expect(section.get_by_role("link", name="Hellmouth Lullaby (live)")).to_be_visible()
+    assert section.evaluate("el => el.scrollWidth <= el.clientWidth")
+
+    with page.expect_response(lambda r: r.request.method == "GET" and r.url.endswith("/acoustid")):
+        htmx_ready(page.locator(".mb-reread").first).click()
+    refresh = section.get_by_role("button", name="Check audio again with AcoustID")
+    htmx_ready(refresh).wait_for()
+    expect(filenames).to_be_checked()
+    htmx_ready(refresh).click()
+    expect(section.get_by_role("alert")).to_contain_text("Showing the result from")
+    expect(filenames).to_be_checked()
+    expect(identifiers).to_be_checked()
+    expect(local.locator(".track-filename")).to_be_visible()
+    titles.press("Space")
+    expect(local_title).to_be_visible()
+    expect(local.locator(".track-filename")).to_be_hidden()
+    page.context.close()
+
+
 def test_only_explicit_checks_send_fingerprints(browser_factory, audio_server, htmx_ready):
     page = browser_factory("chromium").new_page()
     posts = []

@@ -9,40 +9,32 @@
        href="{{ 'https://musicbrainz.org/recording/' if service == 'mb' else 'https://acoustid.org/track/' }}{{ uuid }}"
        title="{{ uuid }}" target="_blank" rel="noopener">{{ uuid[:8] }}{{ '…' if uuid|length > 8 }}</a>
 {%- endmacro %}
-<header class="flex items-center justify-between flex-wrap gap-3">
-    <h2 class="text-sm font-bold text-ink uppercase tracking-widest">AcoustID</h2>
-    <div class="flex flex-wrap gap-2 items-center text-xs">
-        {% if audio.rows %}
-        <label class="audio-toggle inline-flex items-center gap-1 cursor-pointer mr-2">
-            <input type="checkbox" class="accent-mb-purple"> Show identifiers
-        </label>
-        {% endif %}
-        <span id="audio-progress" role="status" class="mb-refreshing items-center gap-1 text-muted">
-            {{ reread_spinner() }} Checking audio…
-        </span>
-        {% if audio.checked %}
-        <span class="text-muted" title="Latest successful lookup {{ local_stamp(audio.checked) }}">Last lookup {{ ago(audio.checked) }}</span>
-        {% endif %}
-        {# A user's click takes precedence over an in-flight cache read. #}
-        <button type="button" id="check-audio" hx-post="/album/{{ album.id }}/acoustid"
-                hx-target="#album-acoustid" hx-swap="innerHTML settle:0ms" hx-sync="#album-acoustid:replace"
-                hx-disabled-elt="this" hx-indicator="#audio-progress"
-                {% if audio.checked %}
-                class="inline-flex items-center justify-center w-5 h-5 rounded-full text-muted hover:text-mb-purple hover:bg-mb-purple/10"
-                aria-label="Check audio again with AcoustID" title="Check audio again with AcoustID">{{ reread_icon() }}
-                {% else %}
-                class="px-3 py-1.5 bg-white hover:bg-surface border border-line rounded font-bold">Check audio
-                {% endif %}
-        </button>
-    </div>
-</header>
-{% if audio.warning %}<p role="alert" class="text-xs text-amber-700">{{ audio.warning }}</p>{% endif %}
+<div class="flex flex-wrap gap-2 items-center text-xs">
+    <span id="audio-progress" role="status" class="mb-refreshing items-center gap-1 text-muted">
+        {{ reread_spinner() }} Checking audio…
+    </span>
+    {% if audio.checked %}
+    <span class="text-muted" title="Latest successful lookup {{ local_stamp(audio.checked) }}">Last lookup {{ ago(audio.checked) }}</span>
+    {% endif %}
+    {# A user's click takes precedence over an in-flight cache read. #}
+    <button type="button" id="check-audio" hx-post="/album/{{ album.id }}/acoustid"
+            hx-target="#acoustid-results" hx-swap="innerHTML settle:0ms" hx-sync="#acoustid-results:replace"
+            hx-disabled-elt="this" hx-indicator="#audio-progress"
+            {% if audio.checked %}
+            class="inline-flex items-center justify-center w-5 h-5 rounded-full text-muted hover:text-mb-purple hover:bg-mb-purple/10"
+            aria-label="Check audio again with AcoustID" title="Check audio again with AcoustID">{{ reread_icon() }}
+            {% else %}
+            class="px-3 py-1.5 bg-white hover:bg-surface border border-line rounded font-bold">Check audio
+            {% endif %}
+    </button>
+</div>
+{% if audio.warning %}<p role="alert" class="w-full text-xs text-amber-700">{{ audio.warning }}</p>{% endif %}
 {% for row in audio.rows if row.error and row.error != audio.warning %}
-<p role="alert" class="text-xs text-amber-700 break-words">{{ row.file }} · {{ row.error }}{% if row.checked %} Showing the result from {{ ago(row.checked) }}.{% endif %}</p>
+<p role="alert" class="w-full text-xs text-amber-700 break-words">{{ row.file }} · {{ row.error }}{% if row.checked %} Showing the result from {{ ago(row.checked) }}.{% endif %}</p>
 {% endfor %}
 {% if audio.rows %}
 {% set summary = audio.summary %}
-{% if summary %}<p class="text-xs text-ink">{{ summary }}</p>{% endif %}
+{% if summary %}<p class="w-full text-xs text-ink">{{ summary }}</p>{% endif %}
 <table class="audio-results">
     <caption class="sr-only">Local files, recordings linked by AcoustID and recordings assigned on the MusicBrainz release</caption>
     <thead><tr>
@@ -61,9 +53,13 @@
             <th scope="rowgroup" rowspan="{{ matches|length or 1 }}" class="audio-track">
                 <span class="audio-label">Local track</span>
                 <div class="flex gap-2" title="{{ row.file }}">
-                    {% if row.track.number %}<span class="text-muted font-normal tabular-nums">{{ row.track.number }}</span>{% endif %}
+                    {% if row.track.number %}
+                    {# A filename may already start with the exact track number. #}
+                    <span class="text-muted font-normal tabular-nums{% if row.file.startswith(row.track.number ~ ' ') %} track-title{% endif %}">{{ row.track.number }}</span>
+                    {% endif %}
                     <div class="min-w-0">
-                        {{ row.track.title }}
+                        <span class="track-title">{{ row.track.title }}</span>
+                        <span class="track-filename">{{ row.file }}</span>
                         {% if row.track.artist %}<span class="block font-normal text-muted">{{ row.track.artist }}</span>{% endif %}
                         {% if row.colours %}
                         <svg class="audio-strip" role="img" aria-label="Local fingerprint for {{ row.track.title }}"
