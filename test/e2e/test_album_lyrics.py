@@ -7,6 +7,7 @@ from mutagen.mp4 import MP4
 
 pytestmark = pytest.mark.skipif(os.environ.get("RUN_E2E") != "1", reason="e2e disabled")
 pw = pytest.importorskip("playwright.sync_api")
+LONG_TITLE = "Pavlov's Bell (Live at the Sunnydale High School Auditorium)"
 
 
 def _assert_toggle_below_lyrics(row):
@@ -17,12 +18,31 @@ def _assert_toggle_below_lyrics(row):
     assert toggle["y"] >= text["y"] + text["height"]
 
 
+def _assert_columns(section, desktop):
+    blocks = section.locator("blockquote").all()
+    labels = section.locator('[id^="lyric-source-"]').all()
+    assert len(blocks) == 3
+    title = section.get_by_text(LONG_TITLE, exact=True).bounding_box()
+    lyrics_left = blocks[0].bounding_box()["x"]
+    for label, block in zip(labels, blocks, strict=True):
+        words = block.bounding_box()
+        source = label.bounding_box()
+        if desktop:
+            assert title["x"] + title["width"] <= source["x"]
+            assert source["x"] + source["width"] <= words["x"]
+            assert abs(source["y"] - words["y"]) < 10
+            assert abs(words["x"] - lyrics_left) < 1
+        else:
+            assert source["y"] + source["height"] <= words["y"]
+
+
 @pytest.mark.parametrize("engine", ["chromium", "webkit"])
 def test_local_lyrics_land_in_their_own_section(browser_factory, public_demo_server, engine):
     base, root = public_demo_server
     folder = root / "Dingoes Ate My Baby" / "Little Bit o' Hoot, Whole Lotta Nanny"
     first, second, _ = sorted(folder.glob("*.m4a"))
     audio = MP4(first)
+    audio["©nam"] = [LONG_TITLE]
     audio["©lyr"] = [
         (
             "[ar:Dingoes]\n[00:01.00]A bell rings\n[00:04.00]The hallway clears\n"
@@ -35,7 +55,7 @@ def test_local_lyrics_land_in_their_own_section(browser_factory, public_demo_ser
     audio.save()
     second.with_suffix(".lrc").write_text(
         "[00:01.00]<00:01.00>Sleep <00:01.65>softly\n[00:02.00]The moon hangs low\n"
-        "[00:04.00]Even the shadows\n[00:05.00]Have somewhere to go"
+        "[00:04.00]Even the shadows\n[00:05.00]Have somewhere to go\n[00:08.00]" + "La" * 80
     )
 
     page = browser_factory(engine).new_page()
@@ -54,9 +74,10 @@ def test_local_lyrics_land_in_their_own_section(browser_factory, public_demo_ser
     pw.expect(section.locator("summary")).to_have_count(2)
     first_toggle = rows.first.locator("summary")
     second_toggle = rows.nth(1).locator("summary")
-    for width in (1280, 360):
+    for width in (1280, 768, 640, 360):
         page.set_viewport_size({"width": width, "height": 850})
         pw.expect(first_toggle).to_contain_text("Show more", use_inner_text=True)
+        _assert_columns(section, desktop=width >= 768)
         assert "Line-synced" not in first_toggle.inner_text()
         _assert_toggle_below_lyrics(rows.first)
         _assert_toggle_below_lyrics(rows.nth(1))
@@ -73,6 +94,7 @@ def test_local_lyrics_land_in_their_own_section(browser_factory, public_demo_ser
         assert rows.first.inner_text().count("A bell rings") == 1
         assert "Have somewhere" not in rows.nth(1).inner_text()
         second_toggle.click()
+        _assert_columns(section, desktop=width >= 768)
         _assert_toggle_below_lyrics(rows.nth(1))
         assert "Have somewhere to go" in rows.nth(1).inner_text()
         assert section.evaluate("el => el.scrollWidth <= el.clientWidth")

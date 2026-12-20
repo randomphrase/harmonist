@@ -9,8 +9,8 @@ versions follow [semantic versioning](https://semver.org).
 ### Added
 
 - **Check audio with AcoustID** on a matched album to see which recordings each file’s fingerprint links to (#1263).
-- **The album page shows each lyric source and its timing** with a preview
-  you can expand to read the full text (#1270).
+- **The album page shows expandable lyrics** alongside each track, with the
+  source and timing for each version (#1270).
 
 ### Changed
 

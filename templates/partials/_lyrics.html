@@ -15,22 +15,24 @@
     <ul class="divide-y divide-line text-sm">
         {% for track in lyric_tracks %}
         {% set track_index = loop.index %}
-        <li class="grid gap-x-4 gap-y-1.5 py-3 first:pt-0 last:pb-0 sm:grid-cols-3">
-            <div class="min-w-0 wrap-anywhere" title="{{ track.filename }}">
+        <li class="grid gap-x-4 gap-y-1.5 py-3 first:pt-0 last:pb-0 sm:grid-cols-[1fr_2fr] md:grid-cols-[2fr_5fr]">
+            <div class="flex min-w-0 items-baseline gap-x-2 wrap-anywhere md:pt-1.5" title="{{ track.filename }}">
                 {% if track.title and track.number is not none %}
-                <span class="font-mono text-xs text-muted mr-1">{% if track.disc is not none %}{{ track.disc }}.{% endif %}{{ '%02d' | format(track.number) }}</span>
+                <span class="shrink-0 font-mono text-xs text-muted">{% if track.disc is not none %}{{ track.disc }}.{% endif %}{{ '%02d' | format(track.number) }}</span>
                 {% endif %}
-                {{ track.title or track.filename }}
+                <span class="font-medium">{{ track.title or track.filename }}</span>
             </div>
-            <div class="min-w-0 space-y-3 sm:col-span-2">
+            <div class="min-w-0 space-y-3">
                 {% for source in track.sources %}
                 {% set preview = source.preview %}
                 {% set truncated = preview != source.text %}
                 {% set label_id = 'lyric-source-' ~ track_index ~ '-' ~ loop.index %}
-                <div>
-                    <div id="{{ label_id }}" class="flex flex-wrap items-baseline gap-x-2">{{ label(source) }}</div>
+                <div class="grid gap-x-4 gap-y-1.5 md:grid-cols-[1fr_3fr] md:items-start">
+                    <div id="{{ label_id }}" class="flex min-w-0 flex-wrap items-baseline gap-x-2 md:flex-col md:pt-1.5">
+                        {{ label(source) }}
+                    </div>
                     <blockquote dir="auto"
-                                class="group/words mt-1.5 border-s-3 border-muted/40 rounded-e bg-surface px-3 py-1.5">
+                                class="group/words min-w-0 border-s-3 border-muted/40 rounded-e bg-surface px-3 py-1.5">
                         <p class="whitespace-pre-wrap wrap-anywhere group-has-open/words:hidden">{{ preview }}{% if truncated %}…{% endif %}</p>
                         {% if truncated %}
                         <details class="group/lyric flex flex-col">
