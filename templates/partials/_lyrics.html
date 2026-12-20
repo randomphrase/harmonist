@@ -8,6 +8,14 @@
 </span>
 {%- endmacro %}
 
+{% macro words(text, truncated=false) -%}
+<blockquote dir="auto"
+            class="mt-1.5 border-s-3 border-muted/40 rounded-e bg-surface px-3 py-1.5
+                   whitespace-pre-wrap wrap-anywhere{% if truncated %} peer-open:hidden{% endif %}">
+    {{- text -}}{% if truncated %}…{% endif -%}
+</blockquote>
+{%- endmacro %}
+
 {% if lyric_tracks %}
 <section id="album-lyrics" class="border border-line rounded-lg p-4 space-y-3"
          {% if oob %}hx-swap-oob="true"{% endif %}>
@@ -35,12 +43,12 @@
                                 <span class="sr-only"> for {{ track.title or track.filename }}</span>
                             </span>
                         </summary>
-                        <p dir="auto" class="mt-1 whitespace-pre-wrap wrap-anywhere">{{ source.text }}</p>
+                        {{ words(source.text) }}
                     </details>
-                    <p dir="auto" class="mt-1 whitespace-pre-wrap wrap-anywhere peer-open:hidden">{{ preview }}…</p>
+                    {{ words(preview, truncated=true) }}
                     {% else %}
                     <div class="flex flex-wrap items-baseline gap-x-2">{{ label(source) }}</div>
-                    <p dir="auto" class="mt-1 whitespace-pre-wrap wrap-anywhere">{{ source.text }}</p>
+                    {{ words(source.text) }}
                     {% endif %}
                 </div>
                 {% endfor %}
