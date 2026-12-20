@@ -18,10 +18,50 @@ ELRC = "[00:01.00]<00:01.00>Private <00:01.65>words"
 
 
 def test_empty_end_cues_do_not_imply_word_sync():
-    from harmonist.formats.lyrics import timing
+    from harmonist.formats.lyrics import parse
 
-    assert timing("[00:01.00]One line<00:02.00><00:03.00>") == "Line-synced"
-    assert timing("[00:01.00]<00:02.00><00:03.00>") is None
+    line = parse(".lrc", "[00:01.00]One line<00:02.00><00:03.00>")
+    assert line is not None and line.timing == "Line-synced" and line.text == "One line"
+    assert parse(".lrc", "[00:01.00]<00:02.00><00:03.00>") is None
+
+
+def test_preview_omits_lrc_headers_and_cues_and_preserves_verses():
+    from harmonist.formats.lyrics import parse
+
+    source = parse(
+        "LYRICS",
+        "\ufeff[ar:Example]\r\n[offset:-300]\n[00:00.00]\n"
+        "[00:01.00][01:00.00]First\n[00:02.00]<00:02.00>Second <00:02.60>line\n"
+        "\n[00:03.00]Third\n[00:04.00]Fourth\n",
+    )
+    assert source is not None and source.timing == "Word-synced"
+    assert source.preview == "First\nSecond line\n\nThird"
+    assert source.text == "First\nSecond line\n\nThird\nFourth"
+
+
+def test_long_unbroken_line_has_a_preview_and_the_entire_text():
+    from harmonist.formats.lyrics import parse
+
+    text = "a" * 5000
+    source = parse("USLT", text)
+    assert source is not None and source.text == text
+    assert 0 < len(source.preview) <= 240
+
+
+def test_singer_labels_are_preserved_and_a_long_preview_ends_between_words():
+    from harmonist.formats.lyrics import parse
+
+    words = "[Chorus: Zoe]\n" + "morning " * 50
+    source = parse("USLT", words)
+    assert source is not None and source.text == words.rstrip()
+    assert source.preview.endswith("morning")
+
+
+def test_each_distinct_lyric_in_a_tag_survives_even_with_the_same_timing():
+    from harmonist.formats.lyrics import embedded
+
+    sources = embedded("LYRICS", ["First", "Second", "First"])
+    assert [s.text for s in sources] == ["First", "Second"]
 
 
 def _page(browser, config, folder):
@@ -34,7 +74,7 @@ def test_unmatched_album_lists_only_tracks_with_lyrics_and_keeps_both_sources(cl
     shutil.copyfile(first, folder / "02 No lyrics.m4a")
     audio = MP4(first)
     audio["©nam"] = ["A <title>"]
-    audio["©lyr"] = ["Private words"]
+    audio["©lyr"] = ["A <script>tune</script> & a rhyme\nA second line\nA third"]
     audio.save()
     first.with_suffix(".lrc").write_text(LRC)
     page = _page(client, cfg, folder)
@@ -45,7 +85,10 @@ def test_unmatched_album_lists_only_tracks_with_lyrics_and_keeps_both_sources(cl
     assert "A <title>" in text and "02 No lyrics" not in text
     assert "Embedded" in text and "©lyr" in text and "Plain text" in text
     assert "LRC file" in text and "Line-synced" in text
-    assert "Private words" not in page.get_text()
+    assert "A <script>tune</script> & a rhyme" in text and section.find("script") is None
+    assert "Private words\nNext line" in text
+    assert "[ar:Example]" not in text and "[00:01.25]" not in text
+    assert section.find("summary") is None
 
     # A neighbouring file can change without invalidating the audio tag cache.
     first.with_suffix(".lrc").unlink()
@@ -84,6 +127,7 @@ def test_matched_album_fills_lyrics_alongside_tracks(client, cfg, monkeypatch, o
     section = fragment.select_one('section#album-lyrics[hx-swap-oob="true"]')
     assert section is not None
     assert "Word-synced" in section.text and "ELRC file" in section.text
+    assert "Private words" in section.text and "<00:01" not in section.text
     assert "01 Track.m4a" in section.text
 
 
@@ -98,6 +142,7 @@ def test_ordinary_lyric_tags_can_contain_timing(tmp_path, fixture):
         audio["UNSYNCEDLYRICS"] = ["An ordinary line"]
     audio.save()
     entries = formats.read_tags(path).lyrics
+    assert entries[0].text == "Private words\nNext line"
     assert [(e.tag, e.timing) for e in entries] == (
         [(key, "Line-synced")]
         if key == "©lyr"
@@ -114,11 +159,17 @@ def test_id3_keeps_language_and_description_and_skips_non_lyric_frames(tmp_path)
     audio = File(path)
     audio.tags.add(USLT(encoding=3, lang="eng", desc="Original", text=LRC))
     audio.tags.add(USLT(encoding=3, lang="fra", desc="Translation", text="Des mots"))
-    audio.tags.add(SYLT(encoding=3, lang="eng", desc="", format=2, type=1, text=[("One", 250)]))
+    segments = [("One", 250), (" more", 500), ("\r\nTwo", 750)]
+    audio.tags.add(SYLT(encoding=3, lang="eng", desc="", format=2, type=1, text=segments))
     audio.tags.add(
         SYLT(encoding=3, lang="eng", desc="Events", format=2, type=4, text=[("Bell", 0)])
     )
     audio.save()
+    assert {e.text for e in formats.read_tags(path).lyrics} == {
+        "Private words\nNext line",
+        "Des mots",
+        "One more\nTwo",
+    }
     assert {
         (e.tag, e.timing, e.language, e.description) for e in formats.read_tags(path).lyrics
     } == {
@@ -128,7 +179,7 @@ def test_id3_keeps_language_and_description_and_skips_non_lyric_frames(tmp_path)
     }
     before = formats.write_tags(path, _tagset(), None)
     formats.write_owned(path, before)
-    assert File(path).tags.getall("SYLT::eng")[0].text == [("One", 250)]
+    assert File(path).tags.getall("SYLT::eng")[0].text == segments
     assert File(path).tags.getall("USLT:Original:eng")[0].text == LRC
 
 

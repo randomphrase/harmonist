@@ -1,26 +1,47 @@
+{% macro label(source) -%}
+<span class="font-medium">{{ source.timing }}</span>
+<span class="text-xs text-muted wrap-anywhere">
+    {% if source.tag.startswith('.') %}{{ source.tag[1:] | upper }} file
+    {% else %}Embedded · <span class="font-mono">{{ source.tag }}</span>{% endif %}
+    {% if source.language %} · {{ source.language }}{% endif %}
+    {% if source.description %} · {{ source.description }}{% endif %}
+</span>
+{%- endmacro %}
+
 {% if lyric_tracks %}
 <section id="album-lyrics" class="border border-line rounded-lg p-4 space-y-3"
          {% if oob %}hx-swap-oob="true"{% endif %}>
     <h2 class="text-sm font-bold text-ink uppercase tracking-widest">Lyrics</h2>
     <ul class="divide-y divide-line text-sm">
         {% for track in lyric_tracks %}
-        <li class="grid gap-x-4 gap-y-1 py-2 first:pt-0 last:pb-0 sm:grid-cols-2">
+        <li class="grid gap-x-4 gap-y-1.5 py-3 first:pt-0 last:pb-0 sm:grid-cols-3">
             <div class="min-w-0 wrap-anywhere" title="{{ track.filename }}">
                 {% if track.title and track.number is not none %}
                 <span class="font-mono text-xs text-muted mr-1">{% if track.disc is not none %}{{ track.disc }}.{% endif %}{{ '%02d' | format(track.number) }}</span>
                 {% endif %}
                 {{ track.title or track.filename }}
             </div>
-            <div class="min-w-0 space-y-1">
+            <div class="min-w-0 space-y-3 sm:col-span-2">
                 {% for source in track.sources %}
-                <div class="flex flex-wrap items-baseline gap-x-2">
-                    <span class="w-24 font-medium">{{ source.timing }}</span>
-                    <span class="text-xs text-muted wrap-anywhere">
-                        {% if source.tag.startswith('.') %}{{ source.tag[1:] | upper }} file
-                        {% else %}Embedded · <span class="font-mono">{{ source.tag }}</span>{% endif %}
-                        {% if source.language %} · {{ source.language }}{% endif %}
-                        {% if source.description %} · {{ source.description }}{% endif %}
-                    </span>
+                {% set preview = source.preview %}
+                <div>
+                    {% if preview != source.text %}
+                    <details class="peer group/lyric">
+                        <summary class="flex w-fit max-w-full flex-wrap items-baseline gap-x-2 cursor-pointer">
+                            {{ label(source) }}
+                            <span class="text-xs font-semibold text-accent hover:underline">
+                                <span class="group-open/lyric:hidden">Show more</span>
+                                <span class="hidden group-open/lyric:inline">Show less</span>
+                                <span class="sr-only"> for {{ track.title or track.filename }}</span>
+                            </span>
+                        </summary>
+                        <p dir="auto" class="mt-1 whitespace-pre-wrap wrap-anywhere">{{ source.text }}</p>
+                    </details>
+                    <p dir="auto" class="mt-1 whitespace-pre-wrap wrap-anywhere peer-open:hidden">{{ preview }}…</p>
+                    {% else %}
+                    <div class="flex flex-wrap items-baseline gap-x-2">{{ label(source) }}</div>
+                    <p dir="auto" class="mt-1 whitespace-pre-wrap wrap-anywhere">{{ source.text }}</p>
+                    {% endif %}
                 </div>
                 {% endfor %}
                 {% for error in track.errors %}

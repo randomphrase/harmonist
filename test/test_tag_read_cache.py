@@ -67,6 +67,18 @@ def test_an_unchanged_file_is_read_once(tmp_path, monkeypatch):
     assert reads.paths == [f]
 
 
+def test_embedded_lyrics_share_the_read_but_large_text_is_not_retained(tmp_path, monkeypatch):
+    path = _track(tmp_path)
+    reads = _CountingReads(monkeypatch)
+    for text in ("One\nTwo\nThree\nFour", "a" * 100_000):
+        audio = MP4(path)
+        audio["©lyr"] = [text]
+        audio.save()
+        assert formats.read_tags(path).lyrics[0].text == text
+        assert formats.read_tags(path).lyrics[0].text == text
+    assert reads.paths == [path, path, path]
+
+
 def test_a_file_changed_by_another_tool_is_read_again(tmp_path, monkeypatch):
     f = _track(tmp_path)
     reads = _CountingReads(monkeypatch)

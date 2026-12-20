@@ -9,19 +9,28 @@ pytestmark = pytest.mark.skipif(os.environ.get("RUN_E2E") != "1", reason="e2e di
 pw = pytest.importorskip("playwright.sync_api")
 
 
-def test_local_lyrics_land_in_their_own_section(browser_factory, public_demo_server):
+@pytest.mark.parametrize("engine", ["chromium", "webkit"])
+def test_local_lyrics_land_in_their_own_section(browser_factory, public_demo_server, engine):
     base, root = public_demo_server
     folder = root / "Dingoes Ate My Baby" / "Little Bit o' Hoot, Whole Lotta Nanny"
     first, second, _ = sorted(folder.glob("*.m4a"))
     audio = MP4(first)
-    audio["©lyr"] = ["[00:01.00]A bell rings"]
+    audio["©lyr"] = [
+        (
+            "[ar:Dingoes]\n[00:01.00]A bell rings\n[00:04.00]The hallway clears\n"
+            "[00:06.50]I count the echoes\n\n[00:09.00]Then the last one disappears"
+        )
+    ]
     audio.save()
     audio = MP4(second)
     audio["©lyr"] = ["Sleep softly"]
     audio.save()
-    second.with_suffix(".lrc").write_text("[00:01.00]<00:01.00>Sleep <00:01.65>softly")
+    second.with_suffix(".lrc").write_text(
+        "[00:01.00]<00:01.00>Sleep <00:01.65>softly\n[00:02.00]The moon hangs low\n"
+        "[00:04.00]Even the shadows\n[00:05.00]Have somewhere to go"
+    )
 
-    page = browser_factory("chromium").new_page()
+    page = browser_factory(engine).new_page()
     page.goto(f"{base}/album/demo-rel-dingoes")
     section = page.locator(".album-page > section#album-lyrics")
     pw.expect(section.get_by_role("heading", name="Lyrics", exact=True)).to_be_visible()
@@ -34,7 +43,29 @@ def test_local_lyrics_land_in_their_own_section(browser_factory, public_demo_ser
     pw.expect(rows.nth(1)).to_contain_text("Embedded")
     pw.expect(rows.nth(1)).to_contain_text("Word-synced")
     pw.expect(rows.nth(1)).to_contain_text("LRC file")
+    pw.expect(section.locator("summary")).to_have_count(2)
+    first_toggle = rows.first.locator("summary")
+    second_toggle = rows.nth(1).locator("summary")
     for width in (1280, 360):
         page.set_viewport_size({"width": width, "height": 850})
+        pw.expect(first_toggle).to_contain_text("Show more", use_inner_text=True)
+        preview = rows.first.inner_text()
+        assert "A bell rings\nThe hallway clears\nI count the echoes" in preview
+        assert "disappears" not in preview and "[00:" not in preview and "[ar:" not in preview
+        assert "Sleep softly" in rows.nth(1).inner_text()
+        assert "Have somewhere" not in rows.nth(1).inner_text()
         assert section.evaluate("el => el.scrollWidth <= el.clientWidth")
+        first_toggle.press("Enter")
+        pw.expect(first_toggle).to_contain_text("Show less", use_inner_text=True)
+        assert "I count the echoes\n\nThen the last one disappears" in rows.first.inner_text()
+        assert rows.first.inner_text().count("A bell rings") == 1
+        assert "Have somewhere" not in rows.nth(1).inner_text()
+        second_toggle.click()
+        assert "Have somewhere to go" in rows.nth(1).inner_text()
+        assert section.evaluate("el => el.scrollWidth <= el.clientWidth")
+        first_toggle.click()
+        assert "disappears" not in rows.first.inner_text()
+        assert "Have somewhere to go" in rows.nth(1).inner_text()
+        second_toggle.press("Space")
+        pw.expect(second_toggle).to_contain_text("Show more", use_inner_text=True)
     page.context.close()

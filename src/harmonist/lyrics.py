@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from . import album_files, formats
-from .formats.lyrics import Source, timing
+from .formats.lyrics import Source, parse
 
 
 class Track(NamedTuple):
@@ -64,12 +64,12 @@ def tracks(folder: Path, audio: Sequence[tuple[Path, formats.TrackTags]]) -> lis
             errors.append("Couldn’t check for lyrics files")
         for file in sorted(adjacent.get(path.with_suffix(""), [])):
             try:
-                kind = timing(_read(file))
+                source = parse(file.suffix, _read(file))
             except OSError, UnicodeError:
                 errors.append(f"Couldn’t read {file.name}")
                 continue
-            if kind:
-                sources.append(Source(file.suffix, kind))
+            if source:
+                sources.append(source)
         if sources or errors:
             rows.append(
                 Track(

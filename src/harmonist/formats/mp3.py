@@ -275,13 +275,18 @@ def _lyrics(tags: ID3 | None) -> tuple[lyrics.Source, ...]:
         return ()
     sources = []
     for frame in tags.getall("USLT"):
-        if kind := lyrics.timing(frame.text):
-            sources.append(lyrics.Source("USLT", kind, frame.lang, frame.desc))
+        if source := lyrics.parse("USLT", frame.text, frame.lang, frame.desc):
+            sources.append(source)
     for frame in tags.getall("SYLT"):
         # A SYLT can also describe events or a transcription. Type 1 is
         # lyrics, whose timestamps alone don't specify lines versus words.
-        if frame.type == 1 and any(text.strip() for text, _ in frame.text):
-            sources.append(lyrics.Source("SYLT", "Synced", frame.lang, frame.desc))
+        if frame.type != 1:
+            continue
+        # ID3 puts spaces and line breaks in the timed fragments themselves.
+        text = "".join(part for part, _ in frame.text).strip()
+        if text:
+            lines = "\n".join(text.splitlines())
+            sources.append(lyrics.Source("SYLT", "Synced", lines, frame.lang, frame.desc))
     return tuple(sources)
 
 

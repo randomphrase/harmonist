@@ -190,7 +190,11 @@ def read_tags(path: Path) -> TrackTags:
     tags: TrackTags = mod.read_tags(path)
     # A file that couldn't be opened is asked again next time: on a network
     # mount that is a blink, and remembering it would make the blink last.
-    if stamp is not None and not tags.unreadable:
+    if (
+        stamp is not None
+        and not tags.unreadable
+        and sum(len(source.text) for source in tags.lyrics) <= _CACHE_LYRIC_CHARS
+    ):
         with _read_lock:
             _read_cache[path] = (stamp, copy.deepcopy(tags))
             _read_cache.move_to_end(path)
@@ -218,6 +222,9 @@ def read_tags(path: Path) -> TrackTags:
 # read. Never image bytes — `TrackTags` describes the art rather than holding
 # it — so an entry is a few kilobytes and the bound holds a few hundred albums.
 _READ_CACHE_SIZE = 2048
+# Keep typical lyrics with the rest of the tags, but never let a large text
+# attachment occupy a cache slot for the lifetime of the server.
+_CACHE_LYRIC_CHARS = 8192
 _read_cache: OrderedDict[Path, tuple[tuple[int, ...], TrackTags]] = OrderedDict()
 _read_lock = threading.Lock()
 
