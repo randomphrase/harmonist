@@ -98,35 +98,44 @@ _PENDING_TITLES = """cards => cards.map(card => {
 })"""
 
 
-def _pending_cards(browser, demo_server: str, width: int) -> list[dict[str, Any]]:
+def _pending_cards(browser, demo_server: str, width: int, htmx_complete) -> list[dict[str, Any]]:
     page = browser.new_page(viewport={"width": width, "height": 900})
     page.goto(f"{demo_server}/")
+    playwright_sync.expect(page.locator("#task-list")).not_to_contain_text("Loading…")
     cards = page.locator("#potential-download-group .pending-card")
     if not cards.count():
-        page.get_by_role("button", name="Sync Bandcamp").click()
+        # Loading the inbox can start reconciliation after the first status
+        # poll. Let the next poll update the Sync button before clicking it.
+        with htmx_complete(page, "app-status"):
+            pass
+        with page.expect_response(f"{demo_server}/sync") as sync:
+            page.get_by_role("button", name="Sync Bandcamp").click()
+        assert sync.value.status == 200
     playwright_sync.expect(cards).to_have_count(3, timeout=20_000)
     found: list[dict[str, Any]] = cards.evaluate_all(_PENDING_TITLES)
     page.context.close()
     return found
 
 
-def test_potential_download_titles_are_whole_on_a_phone(browser_factory, demo_server: str) -> None:
+def test_potential_download_titles_are_whole_on_a_phone(
+    browser_factory, demo_server: str, htmx_complete
+) -> None:
     """At 375px the Download and Don't download buttons shared the title's row
     and left it a few characters: "Autoba…" (#1230). On a phone they go under
     the title, which keeps the card's width."""
     browser = browser_factory("chromium")
-    for card in _pending_cards(browser, demo_server, 375):
+    for card in _pending_cards(browser, demo_server, 375, htmx_complete):
         assert card["scroll"] <= card["client"], f"{card['text']!r} is cut short"
 
 
 def test_from_sm_up_potential_download_buttons_stay_beside_the_title(
-    browser_factory, demo_server: str
+    browser_factory, demo_server: str, htmx_complete
 ) -> None:
     """From `sm` up there is room for both, and the buttons stay on the title's
     row, as before #1230."""
     browser = browser_factory("chromium")
     for width in (640, 1280):
-        for card in _pending_cards(browser, demo_server, width):
+        for card in _pending_cards(browser, demo_server, width, htmx_complete):
             assert abs(card["buttonMid"] - card["titleMid"]) < 12, (
                 f"at {width}px the buttons left {card['text']!r}'s row"
             )

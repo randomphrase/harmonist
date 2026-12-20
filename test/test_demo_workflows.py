@@ -258,7 +258,9 @@ def wait_sync(client):
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
         state = client.get("/sync/status").json()
-        if state["state"] == "idle":
+        # Status goes idle before the final activity is recorded. Purchase
+        # decisions still see a running sync until that job finishes.
+        if state["state"] == "idle" and not client.app.state.sync_runner.is_running:
             assert not state.get("last_error"), state
             return
         time.sleep(0.02)
@@ -493,6 +495,7 @@ def test_download_tagging_has_one_undo_per_album(client):
     wait_sync(client)
     for item_id in (2001, 2002):
         assert client.post(f"/pending/{item_id}/download").status_code == 200
+        assert demo.pending_downloads.is_approved(item_id)
     client.post("/sync")
     wait_sync(client)
 
