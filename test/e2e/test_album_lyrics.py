@@ -9,6 +9,14 @@ pytestmark = pytest.mark.skipif(os.environ.get("RUN_E2E") != "1", reason="e2e di
 pw = pytest.importorskip("playwright.sync_api")
 
 
+def _assert_toggle_below_lyrics(row):
+    words = row.locator("blockquote:has(summary) p:visible")
+    pw.expect(words).to_have_count(1)
+    text = words.bounding_box()
+    toggle = row.locator("summary").bounding_box()
+    assert toggle["y"] >= text["y"] + text["height"]
+
+
 @pytest.mark.parametrize("engine", ["chromium", "webkit"])
 def test_local_lyrics_land_in_their_own_section(browser_factory, public_demo_server, engine):
     base, root = public_demo_server
@@ -49,6 +57,9 @@ def test_local_lyrics_land_in_their_own_section(browser_factory, public_demo_ser
     for width in (1280, 360):
         page.set_viewport_size({"width": width, "height": 850})
         pw.expect(first_toggle).to_contain_text("Show more", use_inner_text=True)
+        assert "Line-synced" not in first_toggle.inner_text()
+        _assert_toggle_below_lyrics(rows.first)
+        _assert_toggle_below_lyrics(rows.nth(1))
         preview = rows.first.inner_text()
         assert "A bell rings\nThe hallway clears\nI count the echoes" in preview
         assert "disappears" not in preview and "[00:" not in preview and "[ar:" not in preview
@@ -57,10 +68,12 @@ def test_local_lyrics_land_in_their_own_section(browser_factory, public_demo_ser
         assert section.evaluate("el => el.scrollWidth <= el.clientWidth")
         first_toggle.press("Enter")
         pw.expect(first_toggle).to_contain_text("Show less", use_inner_text=True)
+        _assert_toggle_below_lyrics(rows.first)
         assert "I count the echoes\n\nThen the last one disappears" in rows.first.inner_text()
         assert rows.first.inner_text().count("A bell rings") == 1
         assert "Have somewhere" not in rows.nth(1).inner_text()
         second_toggle.click()
+        _assert_toggle_below_lyrics(rows.nth(1))
         assert "Have somewhere to go" in rows.nth(1).inner_text()
         assert section.evaluate("el => el.scrollWidth <= el.clientWidth")
         first_toggle.click()
