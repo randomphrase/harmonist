@@ -1,3 +1,4 @@
+{% import 'partials/_picker_controls.html' as controls %}
 {% from 'partials/_artwork_images.html' import thumbnail, full_size, facts_line, arrow, size_icon, zoom_button with context %}
 {% from 'macros.html' import artwork_chip %}
 {# What artwork this album carries, and what applying it would do (#155).
@@ -177,8 +178,7 @@
 <style>
 {% for r in artwork.rows %}
 {% set row = form ~ ':has(#art-sel-' ~ album.id ~ '-' ~ loop.index ~ ':checked)' %}
-{{ row }} :is(.art-pick__picker, .art-pick__ghost) { --art-pick-row: {{ loop.index + 1 }}; }
-{{ row }} .art-pick__for[data-row="{{ loop.index }}"] { display: block; }
+{{ controls.position(row, loop.index) }}
 {% set row_index = loop.index %}
 {{ row }} .art-max [data-row="{{ loop.index }}"] { display: block; visibility: visible; }
 {% for c in picker if artwork.unchanged(r, c) %}
@@ -299,12 +299,8 @@
                    whichever row the picker is on. A small ×, named for what it
                    does: its accessible name says which row it keeps. #}
                 {% if picker %}
-                <button type="submit" name="drop" value="{{ r.carriers|join(' ') }}"
-                        class="art-row__drop" title="Remove: keep the image this row has now"
-                        aria-label="Keep the current artwork for {{ r.label }}"><svg
-                    viewBox="0 0 16 16" width="10" height="10" fill="none" stroke="currentColor"
-                    stroke-width="2.2" stroke-linecap="round" aria-hidden="true"
-                    ><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+                {{ controls.drop("Keep the current artwork for " ~ r.label,
+                                 "Remove: keep the image this row has now", r.carriers) }}
                 {% endif %}
             </div>
         </div>
@@ -434,22 +430,14 @@
        either end of the row's title as ‹ › do the shown image's. They move the
        check between radios, which is a script's job (artwork-viewer.js) — no
        request, and no `onclick` (web-ui rule 2a). #}
-    <div class="art-pick__ctl">
-        <button type="button" class="art-arrow art-pick__step" data-art-step="-1" data-art-group="row"
-                aria-label="Previous row">{{ arrow('up') }}</button>
+    {% call controls.row_controls() %}
         {% for r in artwork.rows %}
-        <div class="art-pick__for" data-row="{{ loop.index }}">
-            <button type="submit" name="pick" value="1" class="art-pick__use art-pick__use--go"
-                    aria-label="Use for {{ r.label }}"
-                    title="Show what applying this image to {{ r.label }} would do. Nothing is written until you apply it.">Use</button>
-            <span class="art-pick__use art-pick__use--done" role="img"
-                  aria-label="Unchanged: {{ r.label }} already has this image"
-                  title="{{ r.label }} already has this image">✓</span>
-        </div>
+        {{ controls.use_for(loop.index, r.label,
+                            "Show what applying this image to " ~ r.label ~ " would do. Nothing is written until you apply it.",
+                            "Unchanged: " ~ r.label ~ " already has this image",
+                            done_hint=r.label ~ " already has this image") }}
         {% endfor %}
-        <button type="button" class="art-arrow art-pick__step" data-art-step="1" data-art-group="row"
-                aria-label="Next row">{{ arrow('down') }}</button>
-    </div>
+    {% endcall %}
     {# Embiggened only: the checked row — its name and facts under its image,
        as the shown image's are under it — and the shown image, each in a pane
        that scrolls at 100%. One element

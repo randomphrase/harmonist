@@ -8,7 +8,7 @@ versions follow [semantic versioning](https://semver.org).
 
 ### Added
 
-- **Find lyrics** lets you compare, preview and choose LRCLIB versions for each track in a temporary draft, with timed results first (#1275).
+- **Find lyrics** shows timed LRCLIB results first and lets you preview a version beside each track using the artwork picker’s controls. Choices last for the current search (#1275).
 - **Check audio with AcoustID** on a matched album to see possible mismatches and inconclusive results. Expand any matching track’s alternatives. Both the AcoustID and fanart.tv personal keys are under **Services** in Settings (#1263).
 - **The album page shows expandable lyrics** alongside each track, with the
   source and timing for each version (#1270).

@@ -5,15 +5,10 @@
 (() => {
     const versions = panel => Array.from(panel.querySelectorAll('[data-version]'));
     const excluded = row => row.querySelector('[data-exclude]').checked;
-    const chosen = row => row.querySelector('[data-choose]')?.getAttribute('aria-pressed') === 'true';
-
-    function setChoice(row, value) {
-        const button = row.querySelector('[data-choose]');
-        if (!button) return;
-        button.disabled = value || excluded(row);
-        button.setAttribute('aria-pressed', String(value));
-        button.querySelector('[data-action]').textContent = value ? 'In Next' : 'Use';
-    }
+    const chosen = row => row.hasAttribute('data-picked');
+    const control = panel => panel.closest('form').querySelector(
+        `.art-pick__for[data-row="${panel.dataset.lyricPanel}"]`
+    );
 
     // Arrows pass over excluded versions. The list always includes them so
     // the listener can return to a version and take back the exclusion.
@@ -27,24 +22,16 @@
     function show(panel, index) {
         const rows = versions(panel);
         const list = panel.querySelector('[data-versions]');
+        const action = control(panel);
+        action.toggleAttribute('data-done', chosen(rows[index]));
+        action.querySelector('[data-choose]').disabled =
+            excluded(rows[index]) || !rows[index].querySelector('.lyrics-preview');
         if (!list) return;
         list.selectedIndex = index;
         rows.forEach((row, i) => { row.hidden = i !== index; });
         for (const button of panel.querySelectorAll('[data-step]')) {
             button.disabled = step(rows, index, Number(button.dataset.step)) === -1;
         }
-    }
-
-    // A status can add a line to the last visible row, especially on a
-    // phone. Scroll just the track list, keeping the preview in place.
-    function revealTrack(input) {
-        if (!input) return;
-        const label = input.closest('[data-lyric-row]');
-        const list = label.parentElement;
-        const row = label.getBoundingClientRect();
-        const frame = list.getBoundingClientRect();
-        if (row.bottom > frame.bottom) list.scrollTop += row.bottom - frame.bottom;
-        else if (row.top < frame.top) list.scrollTop += row.top - frame.top;
     }
 
     function renderNext(panel) {
@@ -54,13 +41,18 @@
         const selected = rows.find(chosen);
         const count = rows.filter(excluded).length;
         track.querySelector('[data-exclusions]').textContent = count ? `${count} excluded` : '';
-        track.querySelector('[data-unchanged]').hidden = !!selected;
+        track.querySelector('[data-empty]').hidden = !!selected;
         track.querySelector('[data-next]').hidden = !selected;
-        track.querySelector('[data-selection]').textContent = selected
-            ? `${selected.dataset.timing} · #${selected.dataset.version}` : '';
         const words = track.querySelector('[data-next-words]');
-        const excerpt = selected?.querySelector('[data-read]');
-        words.replaceChildren();
+        words.querySelector('[data-read]')?.remove();
+        if (!selected) return;
+        track.querySelector('[data-selection]').textContent = selected.dataset.timing;
+        track.querySelector('[data-release]').textContent = selected.querySelector('[data-album]').textContent;
+        track.querySelector('[data-source]').textContent = `LRCLIB #${selected.dataset.version}`;
+        const excerpt = selected.querySelector('[data-read]');
+        const preview = words.querySelector('[data-next-preview]');
+        preview.hidden = !!excerpt;
+        preview.setAttribute('aria-label', `Preview LRCLIB #${selected.dataset.version}`);
         if (excerpt) words.append(excerpt.cloneNode(true));
     }
 
@@ -70,20 +62,22 @@
             const rows = versions(panel);
             const list = panel.querySelector('[data-versions]');
             renderNext(panel);
-            if (!list) continue;
+            if (!list) {
+                show(panel, 0);
+                continue;
+            }
             rows.forEach((row, i) => {
                 const option = list.options[i];
-                const prefix = chosen(row) ? 'Chosen · ' : excluded(row) ? 'Excluded · ' : '';
+                const prefix = chosen(row) ? '✓ ' : excluded(row) ? 'Excluded · ' : '';
                 option.textContent = prefix + option.dataset.caption;
             });
             show(panel, list.selectedIndex);
         }
-        const choices = chooser.querySelectorAll('[data-choose][aria-pressed="true"]').length;
+        const choices = chooser.querySelectorAll('[data-picked]').length;
         const exclusions = chooser.querySelectorAll('[data-exclude]:checked').length;
         chooser.querySelector('[data-counts]').textContent =
             `${choices} chosen · ${exclusions} excluded`;
         chooser.querySelector('[data-reset]').disabled = !(choices || exclusions);
-        revealTrack(chooser.querySelector('input[name="lyric-track"]:checked'));
     }
 
     // A listener can choose on timing alone and fetch the preview later.
@@ -98,15 +92,10 @@
         const input = event.target;
         const chooser = input.closest('[data-lyrics-chooser]');
         if (!chooser) return;
-        if (input.name === 'lyric-track') {
-            for (const panel of chooser.querySelectorAll('[data-lyric-panel]')) {
-                panel.hidden = panel.dataset.lyricPanel !== input.value;
-            }
-            revealTrack(input);
-        } else if (input.matches('[data-versions]')) {
+        if (input.matches('[data-versions]')) {
             show(input.closest('[data-lyric-panel]'), input.selectedIndex);
         } else if (input.matches('[data-exclude]')) {
-            setChoice(input.closest('[data-version]'), false);
+            input.closest('[data-version]').removeAttribute('data-picked');
             update(chooser, input.closest('[data-lyric-panel]'));
         }
     });
@@ -124,10 +113,18 @@
             dialog.scrollTop = 0;
             return;
         }
-        if (button.matches('[data-drop]')) {
+        if (button.matches('[data-next-preview], [data-drop]')) {
             const track = button.closest('[data-lyric-row]');
             const panel = chooser.querySelector(`[data-lyric-panel="${track.dataset.lyricRow}"]`);
-            setChoice(versions(panel).find(chosen), false);
+            const selected = panel.querySelector('[data-picked]');
+            if (button.matches('[data-next-preview]')) {
+                // Use the same request, including its retry and in-flight state.
+                track.querySelector('input').click();
+                show(panel, versions(panel).indexOf(selected));
+                selected.querySelector('.lyrics-preview button').click();
+                return;
+            }
+            selected.removeAttribute('data-picked');
             track.querySelector('input').focus();
             update(chooser, panel);
             return;
@@ -135,18 +132,19 @@
         if (button.matches('[data-reset]')) {
             for (const row of versions(chooser)) {
                 row.querySelector('[data-exclude]').checked = false;
-                setChoice(row, false);
+                row.removeAttribute('data-picked');
             }
             update(chooser);
             return;
         }
-        const panel = button.closest('[data-lyric-panel]');
         if (button.matches('[data-step]')) {
+            const panel = button.closest('[data-lyric-panel]');
             const index = panel.querySelector('[data-versions]').selectedIndex;
             show(panel, step(versions(panel), index, Number(button.dataset.step)));
         } else if (button.matches('[data-choose]')) {
-            const clicked = button.closest('[data-version]');
-            for (const row of versions(panel)) setChoice(row, row === clicked);
+            const index = button.closest('[data-row]').dataset.row;
+            const panel = chooser.querySelector(`[data-lyric-panel="${index}"]`);
+            for (const row of versions(panel)) row.toggleAttribute('data-picked', !row.hidden);
             update(chooser, panel);
         }
     });

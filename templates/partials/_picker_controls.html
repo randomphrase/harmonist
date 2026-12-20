@@ -1,0 +1,34 @@
+{# Shared by the artwork and lyrics comparisons. A checked row anchors the
+   picker. artwork-viewer.js moves the row radio within its own form. #}
+{% from 'partials/_artwork_images.html' import arrow %}
+{% macro position(row, index) -%}
+{{ row }} :is(.art-pick__picker, .art-pick__ghost) { --art-pick-row: {{ index + 1 }}; }
+{{ row }} .art-pick__for[data-row="{{ index }}"] { display: block; }
+{%- endmacro %}
+
+{% macro row_controls() %}
+<div class="art-pick__ctl">
+    <button type="button" class="art-arrow art-pick__step" data-art-step="-1" data-art-group="row"
+            aria-label="Previous row">{{ arrow('up') }}</button>
+    {{ caller() }}
+    <button type="button" class="art-arrow art-pick__step" data-art-step="1" data-art-group="row"
+            aria-label="Next row">{{ arrow('down') }}</button>
+</div>
+{% endmacro %}
+
+{% macro use_for(index, label, hint, done, submit=true, disabled=false, done_hint=none) %}
+<div class="art-pick__for" data-row="{{ index }}">
+    <button {% if submit %}type="submit" name="pick" value="1"{% else %}type="button" data-choose{% endif %}
+            class="art-pick__use art-pick__use--go" {% if disabled %}disabled{% endif %}
+            aria-label="Use for {{ label }}" title="{{ hint }}">Use</button>
+    <span class="art-pick__use art-pick__use--done" role="img" aria-label="{{ done }}" title="{{ done_hint or done }}">✓</span>
+</div>
+{% endmacro %}
+
+{% macro drop(label, hint, carriers=none) %}
+<button {% if carriers is not none %}type="submit" name="drop" value="{{ carriers|join(' ') }}"{% else %}type="button" data-drop{% endif %}
+        class="art-row__drop" title="{{ hint }}" aria-label="{{ label }}"><svg
+    viewBox="0 0 16 16" width="10" height="10" fill="none" stroke="currentColor"
+    stroke-width="2.2" stroke-linecap="round" aria-hidden="true"
+    ><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+{% endmacro %}

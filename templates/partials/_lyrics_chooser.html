@@ -1,3 +1,4 @@
+{% import 'partials/_picker_controls.html' as controls %}
 {% from 'partials/_artwork_images.html' import arrow %}
 {% from 'partials/_lyric_words.html' import excerpt %}
 {% set active = results | selectattr('candidates') | first %}
@@ -10,113 +11,143 @@
         <button type="button" data-reset disabled class="rounded border border-line px-2 py-1 hover:bg-surface font-medium">Reset choices</button>
         {% endif %}
     </div>
-    <div class="grid items-start gap-3 {% if active %}md:grid-cols-[minmax(0,5fr)_minmax(0,4fr)]{% endif %}">
-        <div class="min-w-0 overflow-hidden rounded-lg border border-line" role="group" aria-label="Tracks searched">
-            <div class="grid grid-cols-2 border-b border-line bg-surface font-bold text-ink">
-                <span class="px-3 py-2">Current</span>
-                <span class="border-l border-line px-3 py-2">Next</span>
-            </div>
-            <div class="max-h-60 md:max-h-[32rem] overflow-y-auto divide-y divide-line">
+    <div class="art-layout{% if active %} art-layout--pick{% endif %}" style="--art-layout-rows: {{ results|length + 1 }}">
+        <form id="lyrics-pick" class="art-compare{% if active %} art-compare--pick{% endif %}">
+            {% if active %}
+            <style>
+            {% for result in results %}
+            {% if result.candidates %}
+            {% set row = '#lyrics-pick:has(#lyrics-sel-' ~ loop.index ~ ':checked)' %}
+            {{ controls.position(row, loop.index) }}
+            {{ row }} [data-lyric-panel="{{ loop.index }}"] { display: block; }
+            {% endif %}
+            {% endfor %}
+            </style>
+            {% endif %}
+            <div class="art-rows">
+                <div class="art-rows__head"><span>Current</span><span>Next</span></div>
                 {% for result in results %}
                 {% set track = result.track %}
-                <div data-lyric-row="{{ loop.index }}" data-title="{{ track.title or track.filename }}"
-                     class="relative grid grid-cols-2 wrap-anywhere has-checked:bg-mb-purple/5 has-focus-visible:ring-2 has-focus-visible:ring-inset has-focus-visible:ring-mb-purple">
-                    <div class="col-span-2 px-2 pt-2 sm:px-3 sm:pt-3">
-                        {% if result.candidates %}
-                        <label class="flex cursor-pointer items-baseline gap-1.5 before:absolute before:inset-0">
-                            <input type="radio" name="lyric-track" value="{{ loop.index }}" class="relative accent-mb-purple"
-                                   {% if result is sameas active %}checked{% endif %}>
-                            <span>{{ track_name(track) }}</span>
-                        </label>
-                        {% else %}
-                        <p>{{ track_name(track) }}</p>
-                        {% endif %}
-                    </div>
-                    <div data-current class="min-w-0 space-y-1.5 px-2 pb-2 pt-1 sm:px-3 sm:pb-3">
-                        {% for source in track.sources %}
+                {% set number = loop.index %}
+                {% set title = track.title or track.filename %}
+                <div class="art-row wrap-anywhere" data-lyric-row="{{ loop.index }}" data-title="{{ title }}">
+                    <div data-current class="col-span-2 grid grid-cols-subgrid gap-y-2">
+                        {% for source in track.sources or [none] %}
+                        {% if source %}
                         {% set location = source.tag[1:]|upper ~ " file" if source.tag.startswith('.') else "Embedded" %}
                         {% set credit %}{{ source.timing }} · {{ location }}{% if source.language %} · {{ source.language }}{% endif %}{% if source.description %} · {{ source.description }}{% endif %}{% endset %}
-                        <p class="flex min-h-6 items-center text-muted">{{ credit }}</p>
                         {{ excerpt(source, credit) }}
-                        {% endfor %}
-                        {% if track.errors %}<p class="text-amber-700">Couldn’t check local lyrics</p>
-                        {% elif not track.sources %}<p class="flex min-h-6 items-center text-muted">No lyrics</p>{% endif %}
-                    </div>
-                    <div class="min-w-0 border-l border-line px-2 pb-2 pt-1 sm:px-3 sm:pb-3">
-                        {% if result.candidates %}
-                        <p data-unchanged class="flex min-h-6 items-center text-muted">Unchanged</p>
-                        <div data-next hidden class="space-y-1.5">
-                            <div class="flex items-center gap-1">
-                                <span data-selection class="flex-1 font-semibold text-mb-purple"></span>
-                                <button type="button" data-drop aria-label="Remove choice for {{ track.title or track.filename }}"
-                                        class="relative shrink-0 rounded border border-line bg-white size-6 text-base leading-none hover:text-accent">×</button>
-                            </div>
-                            <div data-next-words></div>
+                        {% else %}
+                        <span class="art-row__art art-row__art--none">{{ "Unknown" if track.errors else "None" }}</span>
+                        {% endif %}
+                        <div class="art-row__facts">
+                            {% if loop.first %}
+                            {% if result.candidates %}
+                            <label class="art-row__who art-row__select">
+                                <input type="radio" name="row" value="{{ number }}" class="art-row__radio"
+                                       id="lyrics-sel-{{ number }}"
+                                       {% if result is sameas active %}checked{% endif %}>
+                                {{ title }}
+                            </label>
+                            {% else %}
+                            <span class="art-row__who">{{ title }}</span>
+                            {% endif %}
+                            <span class="art-row__title">{{ track.artist }}</span>
+                            {% if track.album %}<span class="art-row__meta-plain">{{ track.album }}</span>{% endif %}
+                            <span class="art-row__meta">
+                                {% if track.number is not none %}Track {% if track.disc is not none %}{{ track.disc }}.{% endif %}{{ track.number }}{% endif %}
+                                {% if track.duration_ms is not none %}{{ " · " if track.number is not none }}{{ duration(track.duration_ms / 1000) }}{% endif %}
+                            </span>
+                            {% if track.errors %}<span class="text-amber-700">Couldn’t check local lyrics</span>{% endif %}
+                            {% if result.error %}<span role="alert" class="text-amber-700">{{ result.error }}</span>
+                            {% elif not result.candidates %}<span class="art-row__meta-plain">No results</span>{% endif %}
+                            {% endif %}
+                            {% if source %}<span class="art-row__meta-plain">{{ credit }}</span>{% endif %}
+                            {% if loop.first %}<span data-exclusions class="art-row__meta-plain empty:hidden"></span>{% endif %}
                         </div>
-                        <p data-exclusions class="mt-1 text-muted empty:hidden"></p>
-                        {% elif result.error %}<span role="alert" class="text-amber-700">{{ result.error }}</span>
-                        {% else %}<span class="text-muted">No results</span>{% endif %}
+                        {% endfor %}
                     </div>
+                    {% if result.candidates %}
+                    <div data-empty class="art-row__side art-row__side--after">
+                        <span class="art-row__slot" aria-hidden="true"><span>Next</span></span>
+                    </div>
+                    <div data-next hidden class="art-row__side art-row__side--after">
+                        <div data-next-words>
+                            <button type="button" data-next-preview class="art-row__art font-semibold text-accent">Preview</button>
+                        </div>
+                        <div class="art-row__facts art-row__facts--mb">
+                            <span data-selection class="art-row__who"></span>
+                            <span data-release class="art-row__title"></span>
+                            <span data-source class="art-row__meta"></span>
+                            {{ controls.drop("Remove choice for " ~ title, "Keep the current lyrics for " ~ title) }}
+                        </div>
+                    </div>
+                    {% endif %}
                 </div>
                 {% endfor %}
             </div>
-        </div>
-        {% for result in results %}
-        {% set track = result.track %}
-        {% set found = result.candidates %}
-        {% if found %}
-        <div data-lyric-panel="{{ loop.index }}" data-title="{{ track.title or track.filename }}"
-             {% if result is not sameas active %}hidden{% endif %}
-             class="min-w-0 rounded-lg border border-line p-3 sm:p-4 space-y-3">
-            <div class="wrap-anywhere">
-                <h4 class="text-sm text-ink">{{ track_name(track) }}</h4>
-                <p class="text-muted mt-1">Local{% if track.album %} · {{ track.album }}{% endif %}{% if track.duration_ms is not none %} · {{ duration(track.duration_ms / 1000) }}{% endif %}</p>
-            </div>
-            {% if found|length > 1 %}
-            <div class="flex items-center gap-2 border-t border-line pt-3">
-                <button type="button" data-step="-1" class="art-arrow" aria-label="Previous version" disabled>{{ arrow('left') }}</button>
-                <select data-versions aria-label="Lyrics version" class="min-w-0 flex-1 rounded border border-line bg-white p-1.5 font-medium text-ink">
-                    {% for item in found %}
-                    {% set caption %}{{ loop.index }} of {{ loop.length }} · {{ item.timing }} · {{ duration(item.duration) }} · #{{ item.id }} · {{ item.album_name }}{% endset %}
-                    <option value="{{ item.id }}" data-caption="{{ caption }}">{{ caption }}</option>
+            {% if active %}
+            <div class="art-pick__picker">
+                {% call controls.row_controls() %}
+                    {% for result in results %}
+                    {% if result.candidates %}
+                    {% set title = result.track.title or result.track.filename %}
+                    {{ controls.use_for(loop.index, title, "Put this version in Next for " ~ title,
+                                        "Already in Next for " ~ title, submit=false, disabled=not result.candidates[0].previewable) }}
+                    {% endif %}
                     {% endfor %}
-                </select>
-                <button type="button" data-step="1" class="art-arrow" aria-label="Next version">{{ arrow('right') }}</button>
+                {% endcall %}
+                {% for result in results %}
+                {% set track = result.track %}
+                {% set found = result.candidates %}
+                {% if found %}
+                <div data-lyric-panel="{{ loop.index }}" data-title="{{ track.title or track.filename }}" class="relative hidden">
+                    <ul>
+                        {% for item in found %}
+                        <li data-version="{{ item.id }}" data-timing="{{ item.timing }}" {% if not loop.first %}hidden{% endif %}
+                            class="art-pick__carousel wrap-anywhere">
+                            {% if item.previewable %}
+                            <div class="art-pick__image lyrics-preview">
+                                {% with record_id = item.id %}{% include 'partials/_lyrics_preview.html' %}{% endwith %}
+                            </div>
+                            {% else %}
+                            <span class="art-pick__image art-row__art art-row__art--none">None</span>
+                            {% endif %}
+                            <div class="art-row__facts">
+                                <span class="art-row__who">{{ item.timing }}</span>
+                                {% if item.track_name != track.title or item.artist_name != track.artist %}
+                                <span class="art-row__title">{{ item.track_name }} · {{ item.artist_name }}</span>
+                                {% endif %}
+                                <span data-album class="art-row__title">{{ item.album_name }}</span>
+                                <span class="art-row__meta">{{ duration(item.duration) }}{% if track.duration_ms is not none %} · {{ item.difference(track.duration_ms) }}{% endif %}{% if found|length > 1 %} · #{{ item.id }}{% endif %}</span>
+                            </div>
+                            <label class="art-pick__check art-pick__dismiss">
+                                <input type="checkbox" data-exclude> Don’t use this version
+                            </label>
+                        </li>
+                        {% endfor %}
+                    </ul>
+                    <div class="art-pick__nav">
+                        {% if found|length > 1 %}
+                        <button type="button" data-step="-1" class="art-arrow" aria-label="Previous version" disabled>{{ arrow('left') }}</button>
+                        <select data-versions aria-label="Lyrics version" class="pointer-events-auto min-w-0 flex-1 text-center text-xs font-semibold">
+                            {% for item in found %}
+                            {% set caption %}{{ loop.index }} of {{ loop.length }}{% endset %}
+                            <option value="{{ item.id }}" data-caption="{{ caption }}"
+                                    title="{{ item.timing }} · {{ item.album_name }} · #{{ item.id }}">{{ caption }}</option>
+                            {% endfor %}
+                        </select>
+                        <button type="button" data-step="1" class="art-arrow" aria-label="Next version">{{ arrow('right') }}</button>
+                        {% else %}
+                        <span class="art-row__who">LRCLIB #{{ found[0].id }}</span>
+                        {% endif %}
+                    </div>
+                </div>
+                {% endif %}
+                {% endfor %}
             </div>
             {% endif %}
-            <ul>
-            {% for item in found %}
-                <li data-version="{{ item.id }}" data-timing="{{ item.timing }}" {% if not loop.first %}hidden{% endif %}>
-                    <div class="space-y-2 wrap-anywhere">
-                        {% if item.track_name != track.title or item.artist_name != track.artist %}
-                        <p class="font-semibold text-ink">{{ item.track_name }} · {{ item.artist_name }}</p>
-                        {% endif %}
-                        <p class="font-medium">{{ item.album_name }} <span class="font-normal text-muted">· #{{ item.id }}</span></p>
-                        <p class="text-muted tabular-nums"><span class="font-semibold text-mb-purple">{{ item.timing }}</span> · {{ duration(item.duration) }}{% if track.duration_ms is not none %} · {{ item.difference(track.duration_ms) }}{% endif %}</p>
-                        {% if item.previewable %}
-                        <div class="lyrics-preview min-w-0">
-                            {% with record_id = item.id %}{% include 'partials/_lyrics_preview.html' %}{% endwith %}
-                        </div>
-                        {% endif %}
-                    </div>
-                    <div class="mt-3 flex items-center flex-wrap gap-3 border-t border-line pt-3">
-                        {% if item.previewable %}
-                        <button type="button" data-choose aria-pressed="false"
-                                class="inline-flex items-center gap-1.5 rounded bg-accent px-3 py-2 text-white font-bold enabled:hover:brightness-95 disabled:cursor-default aria-pressed:bg-mb-purple aria-pressed:opacity-100">
-                            <span class="rotate-90 md:rotate-0">{{ arrow('left') }}</span>
-                            <span data-action>Use</span>
-                        </button>
-                        {% endif %}
-                        <label class="flex gap-1.5 items-center cursor-pointer text-muted">
-                            <input type="checkbox" data-exclude class="accent-mb-purple"> Don’t use this version
-                        </label>
-                    </div>
-                </li>
-            {% endfor %}
-            </ul>
-        </div>
-        {% endif %}
-        {% endfor %}
+        </form>
     </div>
     <dialog data-lyrics-dialog aria-labelledby="lyrics-dialog-title"
             class="m-auto max-h-[85dvh] w-[min(36rem,92vw)] rounded-lg border border-line bg-white text-ink shadow-xl">

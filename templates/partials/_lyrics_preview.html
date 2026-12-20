@@ -4,8 +4,8 @@
 {% else %}
 {% if warning %}<p role="alert" class="mb-1 text-amber-700">{{ warning }}</p>{% endif %}
 <button type="button" hx-post="/album/{{ album.id }}/lyrics/{{ record_id }}"
-        hx-target="closest .lyrics-preview" hx-swap="innerHTML settle:0ms" hx-disabled-elt="this"
-        class="rounded border border-line bg-white px-3 py-1.5 font-semibold hover:bg-surface">
+        hx-target="closest .lyrics-preview" hx-swap="innerHTML settle:0ms" hx-disabled-elt="this" hx-params="none"
+        class="art-row__art font-semibold text-accent">
     {{ "Try again" if warning else "Preview" }}<span class="sr-only"> LRCLIB #{{ record_id }}</span>
 </button>
 {% endif %}

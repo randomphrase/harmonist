@@ -22,7 +22,7 @@
 {% macro excerpt(source, credit) -%}
     <button type="button" data-read data-credit="{{ credit }}" aria-haspopup="dialog"
             aria-label="Read full lyrics · {{ credit }}"
-            class="relative block w-full rounded-e border-s-3 border-muted/40 bg-surface px-2 py-1.5 text-left hover:border-accent">
+            class="art-row__art lyric-excerpt text-left">
         <span dir="auto" class="line-clamp-3 whitespace-pre-wrap wrap-anywhere">{{ source.preview }}</span>
         <span class="mt-1 block font-semibold text-accent">Full lyrics</span>
         <span hidden data-full>{{ source.text }}</span>

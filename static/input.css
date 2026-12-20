@@ -2082,6 +2082,56 @@ dialog::backdrop {
 }
 .art-pick__use--done:hover { background: var(--color-line); }
 
+/* Lyrics use the artwork row, slot, arrows and thumbnail dimensions. A
+   version list keeps excluded entries reachable even when the arrows skip
+   them. Leave room for it above the facts, where artwork has its title. */
+.art-pick__for[data-done] .art-pick__use--go { display: none; }
+.art-pick__for[data-done] .art-pick__use--done { display: block; }
+#lyrics-pick .art-row:not(:has(.art-row__select)) { cursor: default; }
+#lyrics-pick .lyric-excerpt { padding: .5rem; }
+#lyrics-pick .art-pick__use:disabled { cursor: default; }
+#lyrics-pick .art-pick__image .art-row__art {
+  width: var(--art-thumb, 6.5rem);
+  height: var(--art-thumb, 6.5rem);
+}
+#lyrics-pick .art-pick__carousel > .art-row__facts { padding-top: 1.9rem; }
+#lyrics-pick .art-pick__dismiss { grid-column: 2; }
+#lyrics-pick .art-pick__nav { gap: .3rem; }
+#lyrics-pick .lyrics-preview:has([role="alert"]) button { height: auto; padding: .25rem; }
+#lyrics-pick .art-row__slot span { display: none; }
+@media (64rem <= width < 74rem) {
+  /* Keep the timing label readable beside three excerpts at laptop widths. */
+  [data-lyrics-chooser] .art-layout--pick {
+    --art-thumb: 6.5rem;
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  }
+}
+@media (max-width: 56rem) {
+  #lyrics-pick .art-row__slot span {
+    display: grid;
+    height: 100%;
+    place-items: center;
+    color: var(--color-mb-purple);
+  }
+}
+@media (width < 64rem) {
+  #lyrics-pick .art-pick__carousel {
+    display: grid;
+    grid-template-columns: 6.5rem minmax(0, 1fr);
+    column-gap: .85rem;
+  }
+  #lyrics-pick .art-pick__image { grid-row: 1 / span 2; }
+}
+@media (min-width: 64rem) {
+  /* The lyrics panel has one visible excerpt. It can span the trailing
+     space itself, without a second copy of the words for sizing. */
+  #lyrics-pick .art-pick__picker {
+    position: relative;
+    grid-row-end: -1;
+    min-height: 0;
+  }
+}
+
 @media (min-width: 64rem) {
   /* Beside, where three images and three sets of facts fit — with a gutter
      wide enough for the controls to stand in, clear of both the rows and the

@@ -151,9 +151,7 @@ def test_lyrics_search_and_preview_require_separate_actions(
     pw.expect(dialog).to_be_hidden()
     pw.expect(words).to_be_focused()
     assert "crowd" not in words.inner_text()
-    pw.expect(finder.get_by_text("Current", exact=True)).to_be_visible()
-    pw.expect(finder.get_by_text("Next", exact=True)).to_be_visible()
-    finder.get_by_role("button", name="Use", exact=True).click()
+    finder.get_by_role("button", name="Use for Wednesday Night").click()
     next_words = finder.locator("[data-next] [data-read]")
     pw.expect(next_words).to_contain_text("The house lights dim")
     next_words.click()
@@ -163,7 +161,7 @@ def test_lyrics_search_and_preview_require_separate_actions(
     pw.expect(dialog).to_contain_text("Just words")
     page.keyboard.press("Escape")
     finder.get_by_role("button", name="Remove choice for Wednesday Night").click()
-    pw.expect(finder.locator("[data-next]")).to_be_hidden()
+    pw.expect(next_words).to_have_count(0)
     assert len(calls) == 2
     for width in (375, 640, 1280):
         page.set_viewport_size({"width": width, "height": 860})
@@ -191,12 +189,42 @@ def test_lyrics_choices_and_exclusions_are_per_track_drafts(
     panel = finder.locator("[data-lyric-panel]:visible")
     tracks = finder.get_by_role("radio")
     version = panel.get_by_role("combobox")
-    choose = panel.get_by_role("button", name="Use", exact=True)
+    choose = finder.get_by_role("button", name="Use for")
     exclude = panel.get_by_role("checkbox", name="Don’t use")
     previous = panel.get_by_role("button", name="Previous version")
     following = panel.get_by_role("button", name="Next version")
     pw.expect(tracks).to_have_count(3)
     pw.expect(panel).to_have_count(1)
+    pw.expect(finder.locator(".art-rows__head span")).to_have_text(["Current", "Next"])
+    up = finder.get_by_role("button", name="Previous row")
+    down = finder.get_by_role("button", name="Next row")
+    rows = finder.locator(".art-row")
+    picker = finder.locator(".art-pick__picker")
+    pw.expect(up).to_be_disabled()
+    pw.expect(down).to_be_enabled()
+
+    def beside(index):
+        pw.expect(tracks.nth(index)).to_be_checked()
+        row = rows.nth(index).bounding_box()
+        card = picker.bounding_box()
+        use = choose.bounding_box()
+        assert row and card and use
+        assert abs(row["y"] - card["y"]) < 2
+        assert row["x"] + row["width"] <= use["x"] < use["x"] + use["width"] <= card["x"]
+        assert abs(use["y"] + use["height"] / 2 - (row["y"] + row["height"] / 2)) < 3
+
+    beside(0)
+    second_y = rows.nth(1).evaluate("el => el.offsetTop")
+    down.click()
+    beside(1)
+    assert rows.nth(1).evaluate("el => el.offsetTop") == second_y
+    down.click()
+    beside(2)
+    pw.expect(down).to_be_disabled()
+    up.click()
+    beside(1)
+    rows.first.locator(".art-row__select").click()
+    beside(0)
     pw.expect(previous).to_be_disabled()
     choose.click()
     pw.expect(finder.get_by_role("status").filter(has_text="1 chosen")).to_be_visible()
@@ -204,15 +232,20 @@ def test_lyrics_choices_and_exclusions_are_per_track_drafts(
     exclude.check()
     pw.expect(choose).to_be_disabled()
     previous.click()
-    pw.expect(panel.get_by_role("button", name="In Next")).to_be_disabled()
-    pw.expect(finder.locator("[data-next]:visible")).to_contain_text("#1")
+    pw.expect(finder.get_by_role("img", name="Already in Next")).to_be_visible()
+    pw.expect(rows.first.locator("[data-next]")).to_contain_text("#1")
+    # The timing label should still fit on one line at the narrowest desktop width.
+    page.set_viewport_size({"width": 1024, "height": 860})
+    assert rows.first.locator("[data-selection]").evaluate(
+        "el => el.clientHeight <= parseFloat(getComputedStyle(el).lineHeight) + 1"
+    )
     following.click()
     pw.expect(version).to_have_value("3")
-    tracks.nth(1).check()
+    down.click()
     pw.expect(version).to_have_value("1")
     pw.expect(choose).to_be_enabled()
     choose.click()
-    tracks.first.check()
+    up.click()
     version.select_option("2")
     pw.expect(exclude).to_be_checked()
     exclude.uncheck()
@@ -227,12 +260,21 @@ def test_lyrics_choices_and_exclusions_are_per_track_drafts(
     for width in (1280, 768, 375):
         page.set_viewport_size({"width": width, "height": 860})
         assert finder.evaluate("el => el.scrollWidth <= el.clientWidth")
+        if width < 1024:
+            down.click()
+            row = rows.nth(1).bounding_box()
+            card = picker.bounding_box()
+            assert row and card and 0 <= card["y"] - row["y"] - row["height"] < 16
+            assert card["y"] + card["height"] <= rows.nth(2).bounding_box()["y"]
+            up.click()
     finder.get_by_role("button", name="Reset choices").click()
     pw.expect(exclude).not_to_be_checked()
     pw.expect(choose).to_be_enabled()
     pw.expect(finder.get_by_role("status").filter(has_text="0 chosen")).to_be_visible()
     choose.click()
-    panel.get_by_role("button", name="Preview LRCLIB #2").click()
+    down.click()
+    rows.first.get_by_role("button", name="Preview LRCLIB #2").click()
+    pw.expect(tracks.first).to_be_checked()
     pw.expect(finder.locator("[data-next] [data-read]")).to_have_count(1)
     finder.get_by_text("Change tracks", exact=True).click()
     search.click()
