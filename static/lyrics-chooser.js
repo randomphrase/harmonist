@@ -1,14 +1,11 @@
 // Choices belong to the results currently on screen. Each file has its own
 // panel, even when two tracks share an LRCLIB record. Keeping the state on
-// those controls lets closing the finder preserve a draft and a new search
-// discard it. Only the Preview button asks for words, through HTMX.
+// those controls preserves a draft until the next search. Only the Preview
+// button asks for words, through HTMX.
 (() => {
     const versions = panel => Array.from(panel.querySelectorAll('[data-version]'));
     const excluded = row => row.querySelector('[data-exclude]').checked;
     const chosen = row => row.hasAttribute('data-picked');
-    const control = panel => panel.closest('form').querySelector(
-        `.art-pick__for[data-row="${panel.dataset.lyricPanel}"]`
-    );
 
     // Arrows pass over excluded versions. The list always includes them so
     // the listener can return to a version and take back the exclusion.
@@ -22,13 +19,13 @@
     function show(panel, index) {
         const rows = versions(panel);
         const list = panel.querySelector('[data-versions]');
-        const action = control(panel);
+        const action = panel.querySelector('.art-pick__for');
         action.toggleAttribute('data-done', chosen(rows[index]));
         action.querySelector('[data-choose]').disabled =
             excluded(rows[index]) || !rows[index].querySelector('.lyrics-preview');
         if (!list) return;
         list.selectedIndex = index;
-        rows.forEach((row, i) => { row.hidden = i !== index; });
+        rows.forEach((row, i) => { row.inert = i !== index; });
         for (const button of panel.querySelectorAll('[data-step]')) {
             button.disabled = step(rows, index, Number(button.dataset.step)) === -1;
         }
@@ -45,10 +42,10 @@
         track.querySelector('[data-next]').hidden = !selected;
         const words = track.querySelector('[data-next-words]');
         words.querySelector('[data-read]')?.remove();
+        const facts = track.querySelector('[data-next-facts]');
+        facts.replaceChildren();
         if (!selected) return;
-        track.querySelector('[data-selection]').textContent = selected.dataset.timing;
-        track.querySelector('[data-release]').textContent = selected.querySelector('[data-album]').textContent;
-        track.querySelector('[data-source]').textContent = `LRCLIB #${selected.dataset.version}`;
+        facts.append(selected.querySelector('.art-row__facts').cloneNode(true));
         const excerpt = selected.querySelector('[data-read]');
         const preview = words.querySelector('[data-next-preview]');
         preview.hidden = !!excerpt;
@@ -114,6 +111,15 @@
         }
         const chooser = button.closest('[data-lyrics-chooser]');
         if (!chooser) return;
+        // The shared row step has selected the next radio. Its panel has its
+        // own controls, so keep keyboard focus with the arrow that moved.
+        if (button.matches('[data-art-step]') && event.detail === 0) {
+            const row = chooser.querySelector('input[name="row"]:checked');
+            const panel = chooser.querySelector(`[data-lyric-panel="${row.value}"]`);
+            const arrow = panel.querySelector(`[data-art-step="${button.dataset.artStep}"]`);
+            (arrow.disabled ? row : arrow).focus();
+            return;
+        }
         if (button.matches('[data-next-preview], [data-drop]')) {
             const track = button.closest('[data-lyric-row]');
             const panel = chooser.querySelector(`[data-lyric-panel="${track.dataset.lyricRow}"]`);
@@ -143,9 +149,8 @@
             const index = panel.querySelector('[data-versions]').selectedIndex;
             show(panel, step(versions(panel), index, Number(button.dataset.step)));
         } else if (button.matches('[data-choose]')) {
-            const index = button.closest('[data-row]').dataset.row;
-            const panel = chooser.querySelector(`[data-lyric-panel="${index}"]`);
-            for (const row of versions(panel)) row.toggleAttribute('data-picked', !row.hidden);
+            const panel = button.closest('[data-lyric-panel]');
+            for (const row of versions(panel)) row.toggleAttribute('data-picked', !row.inert);
             update(chooser, panel);
         }
     });

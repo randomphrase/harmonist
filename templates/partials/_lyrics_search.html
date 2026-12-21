@@ -1,8 +1,5 @@
 {% from 'partials/_reread_icons.html' import reread_spinner %}
-{% macro duration(seconds) -%}
-    {% set secs = seconds | round | int %}
-    {{ secs // 60 }}:{{ '%02d' | format(secs % 60) }}
-{%- endmacro %}
+{% from 'partials/_lyric_words.html' import duration %}
 {% macro track_name(track) -%}
     {% if track.number is not none %}
     <span class="font-mono text-muted">{% if track.disc is not none %}{{ track.disc }}.{% endif %}{{ '%02d' | format(track.number) }}</span>
@@ -18,7 +15,7 @@
 {% if tracks %}
 {% if results %}
 <details class="group/change">
-    <summary class="inline-flex gap-3 items-center cursor-pointer pe-20">
+    <summary class="inline-flex gap-3 items-center cursor-pointer">
         <span class="text-sm font-bold text-ink">Find lyrics</span>
         <span class="rounded border border-line bg-white px-3 py-1.5 font-semibold hover:bg-surface">
             <span class="group-open/change:hidden">Change tracks</span>
@@ -26,7 +23,7 @@
         </span>
     </summary>
 {% endif %}
-    <form hx-post="{{ url }}" hx-target="#lyrics-choices" hx-swap="innerHTML settle:0ms"
+    <form hx-post="{{ url }}" hx-target="#lyrics-finder" hx-swap="innerHTML settle:0ms"
           hx-disabled-elt="find button" hx-indicator="#lyrics-search-progress"
           class="mt-2 space-y-3">
         <div class="divide-y divide-line">
@@ -54,8 +51,12 @@
 {% if results %}</details>{% endif %}
 {% elif warning %}
 <button type="button" class="rounded border border-line px-3 py-1.5 font-semibold hover:bg-surface"
-        hx-get="{{ url }}" hx-target="#lyrics-choices" hx-swap="innerHTML settle:0ms">Try again</button>
+        hx-get="{{ url }}" hx-target="#lyrics-finder" hx-swap="innerHTML settle:0ms">Try again</button>
 {% else %}
 <p class="text-muted">No audio tracks found.</p>
 {% endif %}
-{% if results %}{% include 'partials/_lyrics_chooser.html' %}{% endif %}
+{% if results %}
+{% include 'partials/_lyrics_chooser.html' %}
+{% elif warning and tracks %}
+{% with lyric_tracks=tracks %}{% include 'partials/_lyrics.html' %}{% endwith %}
+{% endif %}

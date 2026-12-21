@@ -1,3 +1,8 @@
+{% macro duration(seconds) -%}
+    {% set secs = seconds | round | int %}
+    {{ secs // 60 }}:{{ '%02d' | format(secs % 60) }}
+{%- endmacro %}
+
 {% macro local_credit(source) -%}
     {{ source.timing }} · {% if source.tag.startswith('.') %}{{ source.tag[1:]|upper }} file{% else %}Embedded · {{ source.tag }}{% endif %}
     {%- if source.language %} · {{ source.language }}{% endif %}

@@ -2566,16 +2566,16 @@ dialog::backdrop {
   height: var(--excerpt-height);
 }
 .lyric-excerpt { padding: .5rem .75rem; }
-#lyrics-summary .lyric-excerpt { width: 100%; height: auto; }
-#lyrics-finder[open] ~ #lyrics-summary { display: none; }
 #lyrics-pick .art-row__drop { position: absolute; top: 0; right: 0; margin: 0; }
 #lyrics-pick .art-row__slot span { display: none; }
-#lyrics-pick [data-lyric-panel] { grid-template-columns: minmax(0, 1fr); }
-#lyrics-pick .art-pick__nav {
-  position: static;
-  grid-row: 2;
-  gap: .4rem;
-}
+#lyrics-pick .art-row__meta-plain { font-variant-numeric: tabular-nums; }
+/* Versions share a grid cell, like artwork slides. The longest caption
+   sets the height and only the displayed version is interactive. */
+#lyrics-pick [data-version][inert] { visibility: hidden; }
+#lyrics-pick .art-pick__picker { display: none; grid-row: auto; }
+#lyrics-pick .art-row:has(:checked) + .art-pick__picker,
+#lyrics-pick .art-pick__for { display: block; }
+#lyrics-pick .art-pick__nav { position: static; gap: .4rem; margin-top: .25rem; }
 #lyrics-pick .art-pick__check { margin-top: 0; }
 @media (width < 40rem) {
   #lyrics-pick .art-rows__head,
@@ -2588,22 +2588,19 @@ dialog::backdrop {
     color: var(--color-mb-purple);
   }
 }
-@media (40rem <= width < 64rem) {
-  /* Below the selected track, allowing for the Current and Next heading. */
-  #lyrics-pick .art-pick__picker { grid-row: calc(var(--art-pick-row) + 1); }
-}
 @media (min-width: 64rem) {
   [data-lyrics-chooser] .art-layout--pick { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
-  /* Both sides occupy the same grid line. Reserve space for navigation and
-     its caption even on the other rows, so stepping leaves them in place. */
-  #lyrics-pick.art-compare--pick .art-row { align-self: stretch; min-height: 12.25rem; }
-  #lyrics-pick .art-pick__picker { position: relative; align-self: stretch; min-height: 0; }
-  #lyrics-pick [data-version] .art-row__facts {
-    flex-flow: row wrap;
-    align-items: baseline;
-    justify-content: space-between;
-    column-gap: .5rem;
+  /* Each panel follows its track in the grid. Even a wrapped caption sizes
+     that row while the picker is elsewhere, so stepping never shifts Current. */
+  #lyrics-pick.art-compare--pick .art-row { align-self: stretch; }
+  #lyrics-pick .art-pick__picker {
+    display: block;
+    position: relative;
+    align-self: stretch;
+    min-height: 0;
+    visibility: hidden;
   }
+  #lyrics-pick .art-row:has(:checked) + .art-pick__picker { visibility: visible; }
   #lyrics-pick .art-pick__ctl {
     top: calc(.85rem - 1.5px);
     bottom: auto;

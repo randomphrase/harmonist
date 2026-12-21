@@ -85,14 +85,14 @@ def test_unmatched_album_lists_tracks_with_and_without_local_lyrics(client, cfg)
     assert section.find("h2").get_text(strip=True) == "Lyrics"
     text = section.get_text(" ", strip=True)
     assert "A <title>" in text and "02 No lyrics" in text
-    assert "1 of 2 tracks with lyrics" in text and "No local lyrics" in text
+    assert len(section.select("[data-current]")) == 2 and "No local lyrics" in text
     assert "Instrumental" not in text
     assert "Embedded" in text and "©lyr" in text and "Plain text" in text
     assert "LRC file" in text and "Line-synced" in text
     assert "A <script>tune</script> & a rhyme" in text and section.find("script") is None
     assert "Private words\nNext line" in text
     assert "[ar:Example]" not in text and "[00:01.25]" not in text
-    assert len(section.select("#lyrics-summary button[data-read]")) == 2
+    assert len(section.select("#lyrics-local button[data-read]")) == 2
 
     # A neighbouring file can change without invalidating the audio tag cache.
     first.with_suffix(".lrc").unlink()
@@ -110,8 +110,8 @@ def test_album_without_lyrics_has_one_empty_state(client, cfg):  # noqa: F811
     path.with_suffix(".lrc").write_text("[ar:Artist]\n[00:00.00]\n")
     path.with_suffix(".txt").write_text("Rip log")
     (folder / "other.lrc").write_text(LRC)
-    summary = _page(client, cfg, folder).select_one("#lyrics-summary")
-    assert "No local lyrics" in summary.text and not summary.select("li, button")
+    local = _page(client, cfg, folder).select_one("#lyrics-local")
+    assert "No local lyrics" in local.text and not local.select("[data-current], button")
 
 
 @pytest.mark.parametrize("outcome", ["matched", "deleted", "offline"])
@@ -129,7 +129,7 @@ def test_matched_album_fills_lyrics_alongside_tracks(client, cfg, monkeypatch, o
     assert _page(client, cfg, folder).select_one("#album-lyrics") is not None
     result = client.get(f"/library/{_id_for(cfg, folder)}/compare")
     fragment = BeautifulSoup(result.text, "html.parser")
-    section = fragment.select_one('#lyrics-summary[hx-swap-oob="true"]')
+    section = fragment.select_one('#lyrics-local[hx-swap-oob="true"]')
     assert section is not None
     assert "Word-synced" in section.text and "ELRC file" in section.text
     assert "Private words" in section.text and "<00:01" not in section.text

@@ -36,9 +36,9 @@ def test_local_lyrics_land_in_their_own_section(browser_factory, public_demo_ser
     page.goto(f"{base}/album/demo-rel-dingoes")
     section = page.locator(".album-page > section#album-lyrics")
     pw.expect(section.get_by_role("heading", name="Lyrics", exact=True)).to_be_visible()
-    rows = section.get_by_role("listitem")
+    rows = section.locator("[data-current]")
     pw.expect(rows).to_have_count(3)
-    pw.expect(section).to_contain_text("2 of 3 tracks with lyrics")
+    pw.expect(section.locator(".art-rows__head > *")).to_have_text(["Current", "Next"])
     pw.expect(rows.first).to_contain_text("Pavlov's Bell")
     pw.expect(rows.first).to_contain_text("Line-synced")
     pw.expect(rows.nth(1)).to_contain_text("Hellmouth Lullaby")
@@ -48,7 +48,7 @@ def test_local_lyrics_land_in_their_own_section(browser_factory, public_demo_ser
     pw.expect(rows.nth(1)).to_contain_text("LRC file")
     pw.expect(rows.last).to_contain_text("No local lyrics")
     pw.expect(rows.last.get_by_role("button")).to_have_count(0)
-    excerpts = section.locator("#lyrics-summary [data-read]")
+    excerpts = section.locator("[data-current] [data-read]")
     pw.expect(excerpts).to_have_count(3)
     dialog = section.get_by_role("dialog")
     for width in (1280, 768, 640, 360):
@@ -57,7 +57,7 @@ def test_local_lyrics_land_in_their_own_section(browser_factory, public_demo_ser
         boxes = [excerpt.bounding_box() for excerpt in excerpts.all()]
         for box in boxes:
             assert box["x"] == boxes[0]["x"] and box["width"] == boxes[0]["width"]
-            assert box["width"] >= width * 0.7
+            assert box["width"] > 2 * box["height"]
         assert boxes[1]["y"] + boxes[1]["height"] < boxes[2]["y"]
         preview = rows.first.inner_text()
         assert "A bell rings\nThe hallway clears\nI count the echoes" in preview
@@ -92,7 +92,7 @@ def test_lyrics_search_and_preview_require_separate_actions(
     )
     page.goto(f"{base}/album/demo-rel-barryjive")
     finder = page.locator("#lyrics-finder")
-    toggle = finder.locator(":scope > summary")
+    toggle = finder.locator("#lyrics-search > summary")
     toggle.press("Enter")
     boxes = finder.get_by_role("checkbox")
     pw.expect(boxes).to_have_count(3)
@@ -142,13 +142,8 @@ def test_lyrics_search_and_preview_require_separate_actions(
         )
         assert lines.nth(1).bounding_box()["y"] > lines.first.bounding_box()["y"]
         assert finder.evaluate("el => el.scrollWidth <= el.clientWidth")
-    summary = page.locator("#lyrics-summary")
-    pw.expect(summary).to_be_hidden()
-    toggle.click()
-    pw.expect(summary).to_be_visible()
-    pw.expect(summary).to_contain_text("Local words")
-    assert "The house lights dim" not in summary.inner_text()
-    toggle.click()
+    finder.get_by_text("Change tracks", exact=True).click()
+    finder.get_by_text("Cancel", exact=True).click()
     next_words.click()
     pw.expect(dialog).to_contain_text("crowd")
     dialog.get_by_role("button", name="Close").click()
@@ -159,12 +154,7 @@ def test_lyrics_search_and_preview_require_separate_actions(
     finder.get_by_role("button", name="Remove choice for Wednesday Night").click()
     pw.expect(next_words).to_have_count(0)
     assert len(calls) == 2
-    toggle.click()
-    pw.expect(words).to_be_hidden()
-    toggle.click()
     pw.expect(words).to_be_visible()
-    assert len(calls) == 2
-    pw.expect(summary).to_be_hidden()
     page.context.close()
 
 
@@ -176,7 +166,7 @@ def test_lyrics_choices_and_exclusions_are_per_track_drafts(
     page = browser_factory(engine).new_page(viewport={"width": 1280, "height": 860})
     page.goto(f"{base}/album/demo-rel-rural-juror")
     finder = page.locator("#lyrics-finder")
-    finder.locator(":scope > summary").click()
+    finder.locator("#lyrics-search > summary").click()
     search = finder.get_by_role("button", name="Search LRCLIB")
     search.click()
     panel = finder.locator("[data-lyric-panel]:visible")
@@ -192,7 +182,7 @@ def test_lyrics_choices_and_exclusions_are_per_track_drafts(
     up = finder.get_by_role("button", name="Previous row")
     down = finder.get_by_role("button", name="Next row")
     rows = finder.locator(".art-row")
-    picker = finder.locator(".art-pick__picker")
+    picker = finder.locator(".art-pick__picker:visible")
     pw.expect(up).to_be_disabled()
     pw.expect(down).to_be_enabled()
 
@@ -211,20 +201,44 @@ def test_lyrics_choices_and_exclusions_are_per_track_drafts(
         for box in (slot, offered):
             assert abs(use["y"] + use["height"] / 2 - (box["y"] + box["height"] / 2)) < 3
 
+    def current_positions():
+        return finder.locator("[data-current]").evaluate_all(
+            """cells => {
+                const top = cells[0].closest('form').querySelector('.art-rows__head')
+                    .getBoundingClientRect().top;
+                return cells.map(cell => [cell, cell.querySelector('.art-row__facts')]
+                    .map(el => el.getBoundingClientRect().top - top));
+            }"""
+        )
+
+    # A long release wraps on one track but not its neighbours.
+    panel.locator("[data-album]").first.evaluate(
+        "el => el.textContent = 'Demo sessions at the Uptown Theatre, anniversary edition'"
+    )
     beside(0)
-    second_y = rows.nth(1).evaluate("el => el.offsetTop")
-    down.click()
+    before = current_positions()
+    down.press("Enter")
     beside(1)
-    assert rows.nth(1).evaluate("el => el.offsetTop") == second_y
+    pw.expect(down).to_be_focused()
+    assert current_positions() == before
     down.click()
     beside(2)
+    assert current_positions() == before
     pw.expect(down).to_be_disabled()
     up.click()
     beside(1)
     rows.first.locator(".art-row__select").click()
     beside(0)
+    assert current_positions() == before
     pw.expect(previous).to_be_disabled()
+    following.click()
+    assert current_positions() == before
+    previous.click()
     choose.click()
+    offered = panel.locator("[data-version]:visible .art-row__facts")
+    chosen = rows.first.locator("[data-next] .art-row__facts")
+    assert "LRCLIB #1" in offered.inner_text()
+    assert chosen.inner_text() == offered.inner_text()
     pw.expect(finder.get_by_role("status").filter(has_text="1 chosen")).to_be_visible()
     following.click()
     exclude.check()
@@ -234,9 +248,7 @@ def test_lyrics_choices_and_exclusions_are_per_track_drafts(
     pw.expect(rows.first.locator("[data-next]")).to_contain_text("#1")
     # The timing label should still fit on one line at the narrowest desktop width.
     page.set_viewport_size({"width": 1024, "height": 860})
-    assert rows.first.locator("[data-selection]").evaluate(
-        "el => el.clientHeight <= parseFloat(getComputedStyle(el).lineHeight) + 1"
-    )
+    assert chosen.locator("[data-timing]").evaluate("el => el.getClientRects().length === 1")
     following.click()
     pw.expect(version).to_have_value("3")
     down.click()
