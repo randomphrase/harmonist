@@ -1,46 +1,38 @@
-{% from 'partials/_lyric_words.html' import words %}
-{% macro label(source) -%}
-<span class="font-medium">{{ source.timing }}</span>
-<span class="text-xs text-muted wrap-anywhere">
-    {% if source.tag.startswith('.') %}{{ source.tag[1:] | upper }} file
-    {% else %}Embedded · <span class="font-mono">{{ source.tag }}</span>{% endif %}
-    {% if source.language %} · {{ source.language }}{% endif %}
-    {% if source.description %} · {{ source.description }}{% endif %}
-</span>
-{%- endmacro %}
-
-{% if lyric_tracks %}
-<section id="album-lyrics" class="border border-line rounded-lg p-4 space-y-3"
-         {% if oob %}hx-swap-oob="true"{% endif %}>
-    <h2 class="text-sm font-bold text-ink uppercase tracking-widest">Lyrics</h2>
-    <ul class="divide-y divide-line text-sm">
+{% from 'partials/_lyric_words.html' import excerpt, local_credit %}
+{% set present = lyric_tracks|selectattr('sources')|list %}
+<div id="lyrics-summary" class="mt-3" {% if oob %}hx-swap-oob="true"{% endif %}>
+    {% if present or lyric_tracks|selectattr('errors')|first %}
+    {% if lyric_tracks|length > 1 %}
+    <p class="text-muted">{{ present|length }} of {{ lyric_tracks|length }} tracks with lyrics</p>
+    {% endif %}
+    <ul class="mt-2 divide-y divide-line">
         {% for track in lyric_tracks %}
-        {% set track_index = loop.index %}
-        <li class="grid gap-x-4 gap-y-1.5 py-3 first:pt-0 last:pb-0 sm:grid-cols-[1fr_2fr] md:grid-cols-[2fr_5fr]">
-            <div class="flex min-w-0 items-baseline gap-x-2 wrap-anywhere md:pt-1.5" title="{{ track.filename }}">
+        <li data-title="{{ track.title or track.filename }}" class="space-y-2 py-3 last:pb-0">
+            <div class="flex items-baseline gap-2 wrap-anywhere">
                 {% if track.title and track.number is not none %}
-                <span class="shrink-0 font-mono text-xs text-muted">{% if track.disc is not none %}{{ track.disc }}.{% endif %}{{ '%02d' | format(track.number) }}</span>
+                <span class="shrink-0 font-mono text-muted">{% if track.disc is not none %}{{ track.disc }}.{% endif %}{{ '%02d' | format(track.number) }}</span>
                 {% endif %}
-                <span class="font-medium">{{ track.title or track.filename }}</span>
+                <span class="text-sm font-semibold text-ink" title="{{ track.filename }}">{{ track.title or track.filename }}</span>
+                {% if not track.sources and not track.errors %}
+                <span class="ml-auto shrink-0 text-muted">No local lyrics</span>
+                {% endif %}
             </div>
-            <div class="min-w-0 space-y-3">
-                {% for source in track.sources %}
-                {% set label_id = 'lyric-source-' ~ track_index ~ '-' ~ loop.index %}
-                <div class="grid gap-x-4 gap-y-1.5 md:grid-cols-[1fr_3fr] md:items-start">
-                    <div id="{{ label_id }}" class="flex min-w-0 flex-wrap items-baseline gap-x-2 md:flex-col md:pt-1.5">
-                        {{ label(source) }}
-                    </div>
-                    {{ words(source, track.title or track.filename, label_id) }}
-                </div>
-                {% endfor %}
-                {% for error in track.errors %}
-                <p class="text-xs text-amber-700 wrap-anywhere">{{ error }}</p>
-                {% endfor %}
+            {% for source in track.sources %}
+            {% set credit = local_credit(source) %}
+            <div>
+                {{ excerpt(source, credit, track.title or track.filename) }}
+                <p class="mt-1 text-muted wrap-anywhere">{{ credit }}</p>
             </div>
+            {% endfor %}
+            {% for error in track.errors %}
+            <p class="text-amber-700 wrap-anywhere">{{ error }}</p>
+            {% endfor %}
         </li>
         {% endfor %}
     </ul>
-</section>
-{% elif oob %}
-<div id="album-lyrics" hidden hx-swap-oob="true"></div>
-{% endif %}
+    {% elif lyric_tracks %}
+    <p class="text-muted">No local lyrics on this album.</p>
+    {% else %}
+    <p class="text-muted">No audio tracks found.</p>
+    {% endif %}
+</div>

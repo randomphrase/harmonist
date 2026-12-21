@@ -1,16 +1,37 @@
-{# Keep the chooser outside the Tracks and Lyrics swaps. Only the local
-   chooser loads on opening, never results from a service. #}
-<details id="lyrics-finder" class="group/finder relative text-xs">
-    <summary class="inline-flex items-center gap-1.5 cursor-pointer rounded border border-line bg-white px-3 py-1.5 font-bold hover:bg-surface group-open/finder:absolute group-open/finder:top-0 group-open/finder:right-0">
-        <svg class="group-open/finder:hidden" viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-            <circle cx="8" cy="8" r="6"/><path d="m13 13 5 5"/>
-        </svg>
-        <span class="group-open/finder:hidden">Find lyrics</span>
-        <span class="hidden group-open/finder:inline">Close<span class="sr-only"> lyrics search</span></span>
-    </summary>
-    <div id="lyrics-choices" class="min-h-8 space-y-3"
-         hx-get="/album/{{ album.id }}/lyrics" hx-trigger="toggle once from:#lyrics-finder"
-         hx-swap="innerHTML settle:0ms">
-        <p role="status" class="text-muted pr-20">Reading tracks…</p>
-    </div>
-</details>
+{# Keep the search draft and reader outside the summary swap. Only the
+   selected search reaches LRCLIB. Opening the finder reads local tags. #}
+<section id="album-lyrics" class="relative border border-line rounded-lg p-4 text-xs">
+    <h2 class="flex items-center h-8 text-sm font-bold text-ink uppercase tracking-widest">Lyrics</h2>
+    <details id="lyrics-finder" class="group/finder text-xs">
+        <summary class="absolute top-4 right-4 inline-flex items-center gap-1.5 cursor-pointer rounded border border-line bg-white px-3 py-1.5 font-bold hover:bg-surface">
+            <svg class="group-open/finder:hidden" viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <circle cx="8" cy="8" r="6"/><path d="m13 13 5 5"/>
+            </svg>
+            <span class="group-open/finder:hidden">Find lyrics</span>
+            <span class="hidden group-open/finder:inline">Back to summary</span>
+        </summary>
+        <div id="lyrics-choices" class="min-h-8 space-y-3"
+             hx-get="/album/{{ album.id }}/lyrics" hx-trigger="toggle once from:#lyrics-finder"
+             hx-swap="innerHTML settle:0ms">
+            <p role="status" class="text-muted pr-20">Reading tracks…</p>
+        </div>
+    </details>
+    {% if album.sidecar and album.sidecar.mb_release_id %}
+    <div id="lyrics-summary" class="mt-3 text-muted">Reading lyrics…</div>
+    {% else %}
+    {% include 'partials/_lyrics.html' %}
+    {% endif %}
+    <dialog data-lyrics-dialog aria-labelledby="lyrics-dialog-title"
+            class="m-auto max-h-[85dvh] w-[min(36rem,92vw)] rounded-lg border border-line bg-white text-ink shadow-xl">
+        <div class="sticky top-0 flex items-center justify-between gap-3 border-b border-line bg-white p-4">
+            <div class="wrap-anywhere">
+                <h3 id="lyrics-dialog-title" class="text-base font-bold"></h3>
+                <p data-credit class="text-muted"></p>
+            </div>
+            <form method="dialog">
+                <button autofocus class="rounded border border-line px-3 py-1.5 font-semibold hover:bg-surface">Close</button>
+            </form>
+        </div>
+        <p data-body dir="auto" class="p-5 text-base leading-relaxed whitespace-pre-wrap wrap-anywhere"></p>
+    </dialog>
+</section>

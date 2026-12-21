@@ -58,6 +58,9 @@ Every change is recorded and can be undone. See [Undo and history](#undo-and-his
 Lyrics can be embedded in a track or kept in a file beside it, such as
 `01 Intro.lrc` or `01 Intro.elrc` beside `01 Intro.flac`. Both can contain
 timestamps. Harmonist checks for them locally and leaves the lyrics untouched.
+An empty result means no readable words were found on disk. A recording can
+still have vocals. An instrumental label from LRCLIB describes only that
+particular search result.
 
 An optional [LRCLIB search](design/external-services.md#lrclib) sends the
 title and track artist of each selected song. Tracks with no lyrics or only

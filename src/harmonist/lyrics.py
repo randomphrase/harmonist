@@ -63,9 +63,7 @@ def _read(path: Path) -> str:
     return data.decode("utf-16" if data.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig")
 
 
-def tracks(
-    folder: Path, audio: Sequence[tuple[Path, formats.TrackTags]], *, include_empty: bool = False
-) -> list[Track]:
+def tracks(folder: Path, audio: Sequence[tuple[Path, formats.TrackTags]]) -> list[Track]:
     """Keep external lyrics independent of the audio tag cache. One directory
     listing per folder avoids two failed file opens per track on a NAS."""
     names = album_files.Naming(folder, [path for path, _ in audio])
@@ -95,18 +93,17 @@ def tracks(
                 continue
             if source:
                 sources.append(source)
-        if include_empty or sources or errors:
-            rows.append(
-                Track(
-                    names.name_of(path),
-                    tags.title,
-                    tags.disc_num,
-                    tags.track_num,
-                    tuple(sources),
-                    tuple(errors),
-                    (tags.artist or "").strip(),
-                    (tags.album or "").strip(),
-                    tags.duration_ms,
-                )
+        rows.append(
+            Track(
+                names.name_of(path),
+                tags.title,
+                tags.disc_num,
+                tags.track_num,
+                tuple(sources),
+                tuple(errors),
+                (tags.artist or "").strip(),
+                (tags.album or "").strip(),
+                tags.duration_ms,
             )
+        )
     return rows

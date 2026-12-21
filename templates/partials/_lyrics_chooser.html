@@ -1,6 +1,6 @@
 {% import 'partials/_picker_controls.html' as controls %}
 {% from 'partials/_artwork_images.html' import arrow %}
-{% from 'partials/_lyric_words.html' import excerpt %}
+{% from 'partials/_lyric_words.html' import excerpt, local_credit %}
 {% set active = results | selectattr('candidates') | first %}
 <div data-lyrics-chooser class="space-y-3">
     <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
@@ -19,44 +19,45 @@
             {% if result.candidates %}
             {% set row = '#lyrics-pick:has(#lyrics-sel-' ~ loop.index ~ ':checked)' %}
             {{ controls.position(row, loop.index) }}
-            {{ row }} [data-lyric-panel="{{ loop.index }}"] { display: block; }
+            {{ row }} [data-lyric-panel="{{ loop.index }}"] { display: grid; }
             {% endif %}
             {% endfor %}
             </style>
             {% endif %}
             <div class="art-rows">
-                <div class="art-rows__head"><span>Current</span><span>Next</span></div>
+                <div class="art-rows__head"><div>Current</div><div>Next</div></div>
                 {% for result in results %}
                 {% set track = result.track %}
                 {% set number = loop.index %}
                 {% set title = track.title or track.filename %}
                 <div class="art-row wrap-anywhere" data-lyric-row="{{ loop.index }}" data-title="{{ title }}">
-                    <div data-current class="col-span-2 grid grid-cols-subgrid gap-y-2">
+                    <div data-current class="min-w-0 space-y-2">
                         {% for source in track.sources or [none] %}
                         {% if source %}
-                        {% set location = source.tag[1:]|upper ~ " file" if source.tag.startswith('.') else "Embedded" %}
-                        {% set credit %}{{ source.timing }} · {{ location }}{% if source.language %} · {{ source.language }}{% endif %}{% if source.description %} · {{ source.description }}{% endif %}{% endset %}
-                        {{ excerpt(source, credit) }}
+                        {% set credit = local_credit(source) %}
+                        {{ excerpt(source, credit, track.title or track.filename) }}
                         {% else %}
-                        <span class="art-row__art art-row__art--none">{{ "Unknown" if track.errors else "None" }}</span>
+                        <span class="art-row__art art-row__art--none">{{ "Unknown" if track.errors else "No local lyrics" }}</span>
                         {% endif %}
                         <div class="art-row__facts">
                             {% if loop.first %}
-                            {% if result.candidates %}
-                            <label class="art-row__who art-row__select">
-                                <input type="radio" name="row" value="{{ number }}" class="art-row__radio"
-                                       id="lyrics-sel-{{ number }}"
-                                       {% if result is sameas active %}checked{% endif %}>
-                                {{ title }}
-                            </label>
-                            {% else %}
-                            <span class="art-row__who">{{ title }}</span>
-                            {% endif %}
-                            <span class="art-row__title">{{ track.artist }}</span>
-                            {% if track.album %}<span class="art-row__meta-plain">{{ track.album }}</span>{% endif %}
+                            <div>
+                                {% if result.candidates %}
+                                <label class="art-row__who art-row__select">
+                                    <input type="radio" name="row" value="{{ number }}" class="art-row__radio"
+                                           id="lyrics-sel-{{ number }}"
+                                           {% if result is sameas active %}checked{% endif %}>
+                                    {{ title }}
+                                </label>
+                                {% else %}
+                                <span class="art-row__who">{{ title }}</span>
+                                {% endif %}
+                                {% if track.artist %}<span class="art-row__title"> · {{ track.artist }}</span>{% endif %}
+                            </div>
                             <span class="art-row__meta">
                                 {% if track.number is not none %}Track {% if track.disc is not none %}{{ track.disc }}.{% endif %}{{ track.number }}{% endif %}
                                 {% if track.duration_ms is not none %}{{ " · " if track.number is not none }}{{ duration(track.duration_ms / 1000) }}{% endif %}
+                                {% if track.album %}<span class="art-row__meta-plain font-sans">{{ " · " if track.number is not none or track.duration_ms is not none }}{{ track.album }}</span>{% endif %}
                             </span>
                             {% if track.errors %}<span class="text-amber-700">Couldn’t check local lyrics</span>{% endif %}
                             {% if result.error %}<span role="alert" class="text-amber-700">{{ result.error }}</span>
@@ -68,17 +69,16 @@
                         {% endfor %}
                     </div>
                     {% if result.candidates %}
-                    <div data-empty class="art-row__side art-row__side--after">
+                    <div data-empty>
                         <span class="art-row__slot" aria-hidden="true"><span>Next</span></span>
                     </div>
-                    <div data-next hidden class="art-row__side art-row__side--after">
+                    <div data-next hidden class="min-w-0 space-y-2">
                         <div data-next-words>
                             <button type="button" data-next-preview class="art-row__art font-semibold text-accent">Preview</button>
                         </div>
-                        <div class="art-row__facts art-row__facts--mb">
+                        <div class="art-row__facts art-row__facts--mb relative pr-7">
                             <span data-selection class="art-row__who"></span>
-                            <span data-release class="art-row__title"></span>
-                            <span data-source class="art-row__meta"></span>
+                            <div><span data-release class="art-row__title"></span> <span data-source class="art-row__meta"></span></div>
                             {{ controls.drop("Remove choice for " ~ title, "Keep the current lyrics for " ~ title) }}
                         </div>
                     </div>
@@ -101,27 +101,29 @@
                 {% set track = result.track %}
                 {% set found = result.candidates %}
                 {% if found %}
-                <div data-lyric-panel="{{ loop.index }}" data-title="{{ track.title or track.filename }}" class="relative hidden">
-                    <ul>
+                <div data-lyric-panel="{{ loop.index }}" data-title="{{ track.title or track.filename }}" class="hidden min-w-0 gap-y-1">
+                    <ul class="contents">
                         {% for item in found %}
                         <li data-version="{{ item.id }}" data-timing="{{ item.timing }}" {% if not loop.first %}hidden{% endif %}
-                            class="art-pick__carousel wrap-anywhere">
+                            class="contents wrap-anywhere">
                             {% if item.previewable %}
-                            <div class="art-pick__image lyrics-preview">
+                            <div class="lyrics-preview">
                                 {% with record_id = item.id %}{% include 'partials/_lyrics_preview.html' %}{% endwith %}
                             </div>
                             {% else %}
-                            <span class="art-pick__image art-row__art art-row__art--none">None</span>
+                            <span class="art-row__art art-row__art--none">None</span>
                             {% endif %}
                             <div class="art-row__facts">
-                                <span class="art-row__who">{{ item.timing }}</span>
+                                <div>
+                                    <span class="art-row__who">{{ item.timing }}</span>
+                                    {% if item.album_name %} · {% endif %}<span data-album class="art-row__title">{{ item.album_name }}</span>
+                                </div>
                                 {% if item.track_name != track.title or item.artist_name != track.artist %}
                                 <span class="art-row__title">{{ item.track_name }} · {{ item.artist_name }}</span>
                                 {% endif %}
-                                <span data-album class="art-row__title">{{ item.album_name }}</span>
                                 <span class="art-row__meta">{{ duration(item.duration) }}{% if track.duration_ms is not none %} · {{ item.difference(track.duration_ms) }}{% endif %}{% if found|length > 1 %} · #{{ item.id }}{% endif %}</span>
                             </div>
-                            <label class="art-pick__check art-pick__dismiss">
+                            <label class="art-pick__check">
                                 <input type="checkbox" data-exclude> Don’t use this version
                             </label>
                         </li>
@@ -149,17 +151,4 @@
             {% endif %}
         </form>
     </div>
-    <dialog data-lyrics-dialog aria-labelledby="lyrics-dialog-title"
-            class="m-auto max-h-[85dvh] w-[min(36rem,92vw)] rounded-lg border border-line bg-white text-ink shadow-xl">
-        <div class="sticky top-0 flex items-center justify-between gap-3 border-b border-line bg-white p-4">
-            <div class="wrap-anywhere">
-                <h3 id="lyrics-dialog-title" class="text-base font-bold"></h3>
-                <p data-credit class="text-muted"></p>
-            </div>
-            <form method="dialog">
-                <button autofocus class="rounded border border-line px-3 py-1.5 font-semibold hover:bg-surface">Close</button>
-            </form>
-        </div>
-        <p data-body dir="auto" class="p-5 text-base leading-relaxed whitespace-pre-wrap wrap-anywhere"></p>
-    </dialog>
 </div>

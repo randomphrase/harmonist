@@ -102,10 +102,9 @@
 
     document.addEventListener('click', event => {
         const button = event.target.closest('button');
-        const chooser = button?.closest('[data-lyrics-chooser]');
-        if (!chooser) return;
-        if (button.matches('[data-read]')) {
-            const dialog = chooser.querySelector('[data-lyrics-dialog]');
+        if (!button) return;
+        if (button.matches('#album-lyrics [data-read]')) {
+            const dialog = button.closest('#album-lyrics').querySelector('[data-lyrics-dialog]');
             dialog.querySelector('h3').textContent = button.closest('[data-title]').dataset.title;
             dialog.querySelector('[data-credit]').textContent = button.dataset.credit;
             dialog.querySelector('[data-body]').textContent = button.querySelector('[data-full]').textContent;
@@ -113,6 +112,8 @@
             dialog.scrollTop = 0;
             return;
         }
+        const chooser = button.closest('[data-lyrics-chooser]');
+        if (!chooser) return;
         if (button.matches('[data-next-preview], [data-drop]')) {
             const track = button.closest('[data-lyric-row]');
             const panel = chooser.querySelector(`[data-lyric-panel="${track.dataset.lyricRow}"]`);

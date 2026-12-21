@@ -17,17 +17,18 @@ class Source:
 
     @property
     def preview(self) -> str:
-        """Three sung lines, with a limit for tags written as one paragraph."""
-        snippet = self.text[:240]
-        if len(self.text) > 240 and not self.text[240].isspace():
-            snippet = re.sub(r"\s+\S*$", "", snippet)
-        lines = snippet.splitlines()
+        """Bound each line separately so a long verse never hides the next one."""
+        lines = []
         count = 0
-        for index, line in enumerate(lines):
+        for line in self.text.splitlines():
+            snippet = line[:240]
+            if len(line) > 240 and not line[240].isspace():
+                snippet = re.sub(r"\s+\S*$", "", snippet)
+            lines.append(snippet.rstrip())
             if line.strip():
                 count += 1
                 if count == 3:
-                    return "\n".join(lines[: index + 1]).rstrip()
+                    break
         return "\n".join(lines).rstrip()
 
 

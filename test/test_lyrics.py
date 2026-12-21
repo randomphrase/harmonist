@@ -42,10 +42,12 @@ def test_preview_omits_lrc_headers_and_cues_and_preserves_verses():
 def test_long_unbroken_line_has_a_preview_and_the_entire_text():
     from harmonist.formats.lyrics import parse
 
-    text = "a" * 5000
+    text = "a" * 5000 + "\nShort line\nAnother line\nLast line"
     source = parse("USLT", text)
     assert source is not None and source.text == text
-    assert 0 < len(source.preview) <= 240
+    first, second, third = source.preview.splitlines()
+    assert 0 < len(first) <= 240
+    assert (second, third) == ("Short line", "Another line")
 
 
 def test_singer_labels_are_preserved_and_a_long_preview_ends_between_words():
@@ -68,7 +70,7 @@ def _page(browser, config, folder):
     return BeautifulSoup(browser.get(f"/album/{_id_for(config, folder)}").text, "html.parser")
 
 
-def test_unmatched_album_lists_only_tracks_with_lyrics_and_keeps_both_sources(client, cfg):  # noqa: F811
+def test_unmatched_album_lists_tracks_with_and_without_local_lyrics(client, cfg):  # noqa: F811
     folder = _make_album(cfg, "Mixed")
     first = folder / "01 Track.m4a"
     shutil.copyfile(first, folder / "02 No lyrics.m4a")
@@ -82,13 +84,15 @@ def test_unmatched_album_lists_only_tracks_with_lyrics_and_keeps_both_sources(cl
     assert section is not None
     assert section.find("h2").get_text(strip=True) == "Lyrics"
     text = section.get_text(" ", strip=True)
-    assert "A <title>" in text and "02 No lyrics" not in text
+    assert "A <title>" in text and "02 No lyrics" in text
+    assert "1 of 2 tracks with lyrics" in text and "No local lyrics" in text
+    assert "Instrumental" not in text
     assert "Embedded" in text and "©lyr" in text and "Plain text" in text
     assert "LRC file" in text and "Line-synced" in text
     assert "A <script>tune</script> & a rhyme" in text and section.find("script") is None
     assert "Private words\nNext line" in text
     assert "[ar:Example]" not in text and "[00:01.25]" not in text
-    assert section.find("summary") is None
+    assert len(section.select("#lyrics-summary button[data-read]")) == 2
 
     # A neighbouring file can change without invalidating the audio tag cache.
     first.with_suffix(".lrc").unlink()
@@ -96,7 +100,7 @@ def test_unmatched_album_lists_only_tracks_with_lyrics_and_keeps_both_sources(cl
     assert "Embedded" in updated and "LRC file" not in updated
 
 
-def test_blank_tags_credits_and_unrelated_files_do_not_create_a_lyrics_section(client, cfg):  # noqa: F811
+def test_album_without_lyrics_has_one_empty_state(client, cfg):  # noqa: F811
     folder = _make_album(cfg, "Empty")
     path = folder / "01 Track.m4a"
     audio = MP4(path)
@@ -106,7 +110,8 @@ def test_blank_tags_credits_and_unrelated_files_do_not_create_a_lyrics_section(c
     path.with_suffix(".lrc").write_text("[ar:Artist]\n[00:00.00]\n")
     path.with_suffix(".txt").write_text("Rip log")
     (folder / "other.lrc").write_text(LRC)
-    assert _page(client, cfg, folder).select_one("section#album-lyrics") is None
+    summary = _page(client, cfg, folder).select_one("#lyrics-summary")
+    assert "No local lyrics" in summary.text and not summary.select("li, button")
 
 
 @pytest.mark.parametrize("outcome", ["matched", "deleted", "offline"])
@@ -124,7 +129,7 @@ def test_matched_album_fills_lyrics_alongside_tracks(client, cfg, monkeypatch, o
     assert _page(client, cfg, folder).select_one("#album-lyrics") is not None
     result = client.get(f"/library/{_id_for(cfg, folder)}/compare")
     fragment = BeautifulSoup(result.text, "html.parser")
-    section = fragment.select_one('section#album-lyrics[hx-swap-oob="true"]')
+    section = fragment.select_one('#lyrics-summary[hx-swap-oob="true"]')
     assert section is not None
     assert "Word-synced" in section.text and "ELRC file" in section.text
     assert "Private words" in section.text and "<00:01" not in section.text
@@ -213,6 +218,7 @@ def test_same_named_tracks_on_two_discs_have_their_own_lyrics(tmp_path):
         folder.mkdir()
         audio.append((folder / "01 Intro.flac", formats.TrackTags()))
     (tmp_path / "CD2" / "01 Intro.LRC").write_text(LRC, encoding="utf-16")
-    (row,) = lyrics.tracks(tmp_path / "CD1", audio)
+    first, row = lyrics.tracks(tmp_path / "CD1", audio)
+    assert not first.sources
     assert row.filename == "CD2/01 Intro.flac"
     assert row.sources[0].timing == "Line-synced"

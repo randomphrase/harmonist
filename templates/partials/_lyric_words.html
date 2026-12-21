@@ -1,29 +1,16 @@
-{% macro words(source, title, label_id=none) -%}
-    {% set preview = source.preview %}
-    {% set truncated = preview != source.text %}
-    <blockquote dir="auto"
-                class="group/words min-w-0 border-s-3 border-muted/40 rounded-e bg-surface px-3 py-1.5">
-        <p class="whitespace-pre-wrap wrap-anywhere group-has-open/words:hidden">{{ preview }}{% if truncated %}…{% endif %}</p>
-        {% if truncated %}
-        <details class="group/lyric flex flex-col">
-            <summary {% if label_id %}aria-describedby="{{ label_id }}"{% endif %}
-                     class="order-last mt-1 flex w-fit cursor-pointer text-xs font-semibold text-accent hover:underline">
-                <span class="group-open/lyric:hidden">Show more</span>
-                <span class="hidden group-open/lyric:inline">Show less</span>
-                <span class="sr-only"> lyrics for {{ title }}</span>
-            </summary>
-            <p class="whitespace-pre-wrap wrap-anywhere">{{ source.text }}</p>
-        </details>
-        {% endif %}
-    </blockquote>
+{% macro local_credit(source) -%}
+    {{ source.timing }} · {% if source.tag.startswith('.') %}{{ source.tag[1:]|upper }} file{% else %}Embedded · {{ source.tag }}{% endif %}
+    {%- if source.language %} · {{ source.language }}{% endif %}
+    {%- if source.description %} · {{ source.description }}{% endif %}
 {%- endmacro %}
 
-{# The chooser keeps the two columns aligned while the reader is open. #}
-{% macro excerpt(source, credit) -%}
+{% macro excerpt(source, credit, title=none) -%}
     <button type="button" data-read data-credit="{{ credit }}" aria-haspopup="dialog"
-            aria-label="Read full lyrics · {{ credit }}"
-            class="art-row__art lyric-excerpt text-left">
-        <span dir="auto" class="line-clamp-3 whitespace-pre-wrap wrap-anywhere">{{ source.preview }}</span>
+            aria-label="Read full lyrics{% if title %} for {{ title }}{% endif %} · {{ credit }}"
+            class="art-row__art lyric-excerpt text-start">
+        {% for line in source.preview.splitlines() if line %}
+        <span data-line dir="auto" class="block truncate">{{ line }}</span>
+        {% endfor %}
         <span class="mt-1 block font-semibold text-accent">Full lyrics</span>
         <span hidden data-full>{{ source.text }}</span>
     </button>

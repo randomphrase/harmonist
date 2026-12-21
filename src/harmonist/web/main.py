@@ -9821,9 +9821,7 @@ def _register_routes(app: FastAPI) -> None:
 
         def read() -> list[lyrics.Track]:
             audio = album_files.for_paths(album.folders)
-            return lyrics.tracks(
-                album.path, [(p, formats.read_tags(p)) for p in audio], include_empty=True
-            )
+            return lyrics.tracks(album.path, [(p, formats.read_tags(p)) for p in audio])
 
         chosen = set(track)
         results = []

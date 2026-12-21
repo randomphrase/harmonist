@@ -2082,56 +2082,6 @@ dialog::backdrop {
 }
 .art-pick__use--done:hover { background: var(--color-line); }
 
-/* Lyrics use the artwork row, slot, arrows and thumbnail dimensions. A
-   version list keeps excluded entries reachable even when the arrows skip
-   them. Leave room for it above the facts, where artwork has its title. */
-.art-pick__for[data-done] .art-pick__use--go { display: none; }
-.art-pick__for[data-done] .art-pick__use--done { display: block; }
-#lyrics-pick .art-row:not(:has(.art-row__select)) { cursor: default; }
-#lyrics-pick .lyric-excerpt { padding: .5rem; }
-#lyrics-pick .art-pick__use:disabled { cursor: default; }
-#lyrics-pick .art-pick__image .art-row__art {
-  width: var(--art-thumb, 6.5rem);
-  height: var(--art-thumb, 6.5rem);
-}
-#lyrics-pick .art-pick__carousel > .art-row__facts { padding-top: 1.9rem; }
-#lyrics-pick .art-pick__dismiss { grid-column: 2; }
-#lyrics-pick .art-pick__nav { gap: .3rem; }
-#lyrics-pick .lyrics-preview:has([role="alert"]) button { height: auto; padding: .25rem; }
-#lyrics-pick .art-row__slot span { display: none; }
-@media (64rem <= width < 74rem) {
-  /* Keep the timing label readable beside three excerpts at laptop widths. */
-  [data-lyrics-chooser] .art-layout--pick {
-    --art-thumb: 6.5rem;
-    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
-  }
-}
-@media (max-width: 56rem) {
-  #lyrics-pick .art-row__slot span {
-    display: grid;
-    height: 100%;
-    place-items: center;
-    color: var(--color-mb-purple);
-  }
-}
-@media (width < 64rem) {
-  #lyrics-pick .art-pick__carousel {
-    display: grid;
-    grid-template-columns: 6.5rem minmax(0, 1fr);
-    column-gap: .85rem;
-  }
-  #lyrics-pick .art-pick__image { grid-row: 1 / span 2; }
-}
-@media (min-width: 64rem) {
-  /* The lyrics panel has one visible excerpt. It can span the trailing
-     space itself, without a second copy of the words for sizing. */
-  #lyrics-pick .art-pick__picker {
-    position: relative;
-    grid-row-end: -1;
-    min-height: 0;
-  }
-}
-
 @media (min-width: 64rem) {
   /* Beside, where three images and three sets of facts fit — with a gutter
      wide enough for the controls to stand in, clear of both the rows and the
@@ -2596,6 +2546,69 @@ dialog::backdrop {
   .art-row__side--after > * { margin-left: 0; }
   .art-row__side--after > .art-row__art { margin-left: 1.5rem; }
   .art-pick__picker { grid-row: var(--art-pick-row, 2); }
+}
+
+/* The lyrics picker shares artwork's row selection and controls. Each
+   excerpt and its caption occupy one column, with room for three lines
+   and the link to the full text even before a preview has been fetched. */
+.art-pick__for[data-done] .art-pick__use--go { display: none; }
+.art-pick__for[data-done] .art-pick__use--done { display: block; }
+#lyrics-pick { --excerpt-height: 5.75rem; }
+#lyrics-pick .art-row:not(:has(.art-row__select)) { cursor: default; }
+#lyrics-pick .art-pick__use:disabled { cursor: default; }
+#lyrics-pick :is(.art-rows__head, .art-row) {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 1.5rem;
+}
+#lyrics-pick :is(.art-row__art, .art-row__slot) {
+  width: 100%;
+  height: var(--excerpt-height);
+}
+.lyric-excerpt { padding: .5rem .75rem; }
+#lyrics-summary .lyric-excerpt { width: 100%; height: auto; }
+#lyrics-finder[open] ~ #lyrics-summary { display: none; }
+#lyrics-pick .art-row__drop { position: absolute; top: 0; right: 0; margin: 0; }
+#lyrics-pick .art-row__slot span { display: none; }
+#lyrics-pick [data-lyric-panel] { grid-template-columns: minmax(0, 1fr); }
+#lyrics-pick .art-pick__nav {
+  position: static;
+  grid-row: 2;
+  gap: .4rem;
+}
+#lyrics-pick .art-pick__check { margin-top: 0; }
+@media (width < 40rem) {
+  #lyrics-pick .art-rows__head,
+  #lyrics-pick .art-row:not(:has(:checked)) [data-empty] { display: none; }
+  #lyrics-pick .art-row { grid-template-columns: minmax(0, 1fr); }
+  #lyrics-pick .art-row__slot span {
+    display: grid;
+    height: 100%;
+    place-items: center;
+    color: var(--color-mb-purple);
+  }
+}
+@media (40rem <= width < 64rem) {
+  /* Below the selected track, allowing for the Current and Next heading. */
+  #lyrics-pick .art-pick__picker { grid-row: calc(var(--art-pick-row) + 1); }
+}
+@media (min-width: 64rem) {
+  [data-lyrics-chooser] .art-layout--pick { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
+  /* Both sides occupy the same grid line. Reserve space for navigation and
+     its caption even on the other rows, so stepping leaves them in place. */
+  #lyrics-pick.art-compare--pick .art-row { align-self: stretch; min-height: 12.25rem; }
+  #lyrics-pick .art-pick__picker { position: relative; align-self: stretch; min-height: 0; }
+  #lyrics-pick [data-version] .art-row__facts {
+    flex-flow: row wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    column-gap: .5rem;
+  }
+  #lyrics-pick .art-pick__ctl {
+    top: calc(.85rem - 1.5px);
+    bottom: auto;
+    height: var(--excerpt-height);
+  }
 }
 
 /* The frame is a button when it is the way to fetch the picture (#448), and
