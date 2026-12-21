@@ -212,7 +212,15 @@ def test_opened_results_survive_a_later_comparison(
 
     # Without the first file the others move up a row. The open list goes with its track.
     [first] = (tmp_path / "harmonist-demo").glob("Dingoes Ate My Baby/*/01 *")
-    first.unlink()
+
+    # Wait for the recheck to leave the page. Otherwise a status poll can
+    # notice the missing file and reload the whole page before the click.
+    def remove_first(route):
+        if route.request.method == "POST":
+            first.unlink()
+        route.continue_()
+
+    page.route("**/album/demo-rel-dingoes/acoustid", remove_first)
     htmx_ready(section.get_by_role("button", name="Check audio again with AcoustID")).click()
     expect(section.locator("tbody")).to_have_count(2)
     second, third = section.locator("tbody").all()

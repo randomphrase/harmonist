@@ -120,9 +120,16 @@ def test_what_leads_into_a_folded_section_opens_it(browser_factory, demo, engine
     # Apply sits above the sections, and a refusal is explained in this one.
     _heading(page, "artwork").click()
     expect(row).to_be_hidden()
-    audio = MP4(folder / "01 Pavlov's Bell.m4a")
-    del audio["covr"]
-    audio.save()
+
+    # Change the file after submission, before the server checks the preview.
+    # A status poll could otherwise reload the page with a fresh preview first.
+    def change_cover(route):
+        audio = MP4(folder / "01 Pavlov's Bell.m4a")
+        del audio["covr"]
+        audio.save()
+        route.continue_()
+
+    page.route("**/album/demo-rel-dingoes/artwork/update", change_cover, times=1)
     page.locator(".album-artwork-apply").evaluate("form => form.requestSubmit()")
     expect(page.locator("#album-artwork")).to_contain_text("nothing was written")
     expect(page.locator("#album-artwork").get_by_text("changed after the page")).to_be_visible()
