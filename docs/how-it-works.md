@@ -69,6 +69,12 @@ with no lyrics or only plain text start selected. Opening the album stays
 local. A song can have several recordings of similar length, and a different
 intro can put every line out of time.
 
+After a search, **Next** can fill a gap or suggest timed lyrics in place
+of plain text. The title and artist must match, the running times must be
+within two seconds, and there must be a single best result.
+Ties, tracks with timed lyrics and saved choices stay under manual control.
+The picker loads the displayed version’s preview as you browse.
+
 **Save choices** remembers the version in **Next** and any **Don’t suggest**
 decisions in the album’s `.harmonist.json`. Saving checks the chosen or
 declined versions with LRCLIB. It leaves the audio and neighbouring lyrics

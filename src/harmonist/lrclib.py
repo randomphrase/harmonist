@@ -28,7 +28,7 @@ class Unavailable(Exception):
 
 def _name(value: str) -> str:
     # Keep qualifiers such as Live and Radio Edit intact.
-    return " ".join(value.casefold().split())
+    return " ".join(value.casefold().replace("’", "'").split())
 
 
 class Candidate(BaseModel):
@@ -70,27 +70,59 @@ class Candidate(BaseModel):
         delta_ms = round(self.duration * 1000) - duration_ms
         return f"{delta_ms / 1000:+g} s" if delta_ms else "Same length"
 
-    def order_for(self, track: lyrics.Track) -> tuple[bool, ...]:
-        """Order alternatives, never assign one. Two seconds is LRCLIB's
-        duration tolerance. A different album can still use the same audio."""
-        same_song = _name(self.track_name) == _name(track.title or "") and _name(
+    def same_song(self, track: lyrics.Track) -> bool:
+        return _name(self.track_name) == _name(track.title or "") and _name(
             self.artist_name
         ) == _name(track.artist)
-        close = (
+
+    def close_duration(self, track: lyrics.Track) -> bool:
+        """Two seconds is LRCLIB's duration tolerance."""
+        return (
             track.duration_ms is not None and abs(self.duration * 1000 - track.duration_ms) <= 2000
         )
+
+    def order_for(self, track: lyrics.Track) -> tuple[bool, ...]:
+        """A different album can still use the same audio."""
         same_album = bool(track.album) and _name(self.album_name) == _name(track.album)
         return (
             self.instrumental,
             not self.timed,
-            not same_song,
-            not close,
+            not self.same_song(track),
+            not self.close_duration(track),
             not same_album,
             not self.has_word_sync,
         )
 
 
-_results = TypeAdapter(list[Candidate])
+_results = TypeAdapter(list[object])
+
+
+def _candidates(data: bytes) -> tuple[list[Candidate], str]:
+    """An invalid list stops the search. A bad entry affects only that result."""
+    rows = _results.validate_json(data)
+    valid = []
+    first_error = ""
+    for row in rows:
+        try:
+            valid.append(Candidate.model_validate(row))
+        except ValidationError as error:
+            # The input may contain lyrics. Log only schema locations and codes.
+            if not first_error:
+                detail = error.errors(include_input=False, include_url=False)[0]
+                first_error = f"{detail['loc']} ({detail['type']})"
+    if not first_error:
+        return valid, ""
+    log.warning(
+        "Skipped %d invalid LRCLIB results out of %d. First error at %s",
+        len(rows) - len(valid),
+        len(rows),
+        first_error,
+        extra={"_activity": True},
+    )
+    return (
+        valid,
+        "Skipped invalid LRCLIB results." if valid else "LRCLIB returned only invalid results.",
+    )
 
 
 class _Record(BaseModel):
@@ -114,6 +146,29 @@ class Result:
     candidates: list[Candidate]
     error: str = ""
     checked: dict[int, Preview] = field(default_factory=dict)
+    interrupted: bool = False
+
+    @property
+    def suggestion(self) -> Candidate | None:
+        """An editable draft for a gap or a timing upgrade. Leave ties for review."""
+        track = self.track
+        if not track.search_default or (track.decision and track.decision.choice):
+            return None
+        best = None
+        for item in self.candidates:
+            if not item.previewable or (track.sources and not item.timed):
+                continue
+            if not item.same_song(track) or not item.close_duration(track):
+                continue
+            preview = self.checked.get(item.id)
+            if preview and track.decision and preview.version in track.decision.rejected:
+                continue
+            if best:
+                if item.order_for(track) == best.order_for(track):
+                    return None
+                break
+            best = item
+        return best
 
 
 def _retry_delay(response: httpx.Response) -> float:
@@ -179,7 +234,7 @@ class Client:
                 self._next = time.monotonic() + 0.75
 
     async def search(self, jobs: background.Jobs, tracks: list[lyrics.Track]) -> list[Result]:
-        answers: dict[tuple[str, str], list[Candidate]] = {}
+        answers: dict[tuple[str, str], tuple[list[Candidate], str]] = {}
         previews: dict[int, Preview] = {}
         results = []
         stopped = False
@@ -198,9 +253,10 @@ class Client:
                         data = await self._read(
                             client, "v2/search", {"track_name": key[0], "artist_name": key[1]}
                         )
-                        answers[key] = _results.validate_json(data)
+                        answers[key] = _candidates(data)
                     # Two files sharing this query can have different durations.
-                    versions = sorted(answers[key], key=lambda c: c.order_for(track))
+                    candidates, warning = answers[key]
+                    versions = sorted(candidates, key=lambda c: c.order_for(track))
                     # Summary IDs survive corrections. Only re-read decisions
                     # that actually occur in this explicit search, once per ID.
                     if decision := track.decision:
@@ -214,19 +270,19 @@ class Client:
                                         raise Unavailable("Not checked after the LRCLIB error.")
                                     previews[item.id] = await self._preview(client, item.id)
                                 checked[item.id] = previews[item.id]
-                    results.append(Result(track, versions, checked=checked))
+                    results.append(Result(track, versions, warning, checked))
                 except ValidationError:
                     # The provider's raw payload can contain lyrics. Keep it
                     # out of the logs, including validation tracebacks.
-                    log.error("Invalid LRCLIB search response", extra={"_activity": True})
-                    results.append(Result(track, [], "LRCLIB returned an invalid result."))
+                    results.append(
+                        Result(track, [], "LRCLIB returned an invalid result.", interrupted=True)
+                    )
                     stopped = True
                 except Unavailable as error:
-                    log.error("LRCLIB search failed. %s", error, extra={"_activity": True})
                     # A previously declined record can disappear between
                     # search and verification. Keep the new alternatives.
                     available = [v for v in versions if v.id not in known or v.id in checked]
-                    results.append(Result(track, available, str(error), checked))
+                    results.append(Result(track, available, str(error), checked, interrupted=True))
                     stopped = True
         return results
 

@@ -338,15 +338,18 @@ the title and track artist from the files, since the album artist on a
 compilation might be Various Artists. Using the album as a filter would
 hide versions on other releases. The album name and duration stay local,
 along with paths, audio and existing lyrics. LRCLIB reports whether plain,
-line-synced or word-synced lyrics are available. A preview asks for one
-record by ID and displays the words from its LRC or plain text. Word-level
+line-synced or word-synced lyrics are available. The picker requests the
+active version by ID as it comes into view. This lets the listener compare
+words without fetching every version of every song. A preview displays
+the words from its LRC or plain text. Word-level
 timing in LRCLIB’s separate [Lyricsfile format](https://lrclib.net/lyricsfile)
 remains with the provider.
 
 The client identifies Harmonist by version and project URL. Searches and
-previews share a request budget across tabs. A failed lookup stops further
-requests in that selection, preserving earlier results and distinguishing
-unsearched tracks from misses. Rate limits and overload responses also
+previews share a request budget across tabs. One malformed entry in a list
+doesn’t invalidate its neighbours. A failed lookup or unreadable response
+stops the batch, preserving earlier results and distinguishing unsearched
+tracks from misses. Rate limits and overload responses also
 hold subsequent requests for the provider’s retry interval, or a minute
 if none was supplied. There are no automatic retries or background checks.
 Results last only on the page. A new search asks again, including after
@@ -357,8 +360,15 @@ fictional results without contacting LRCLIB.
 
 Timed versions come first. Within that group, matching track and artist
 names, a duration within [LRCLIB’s two-second tolerance](https://lrclib.net/docs)
-and the album title help decide what to show first. They never make a
-choice. Even two files sharing a search can need different timings.
+and the album title help decide what to show first. Even two files sharing
+a search can need different timings.
+
+The same ranking can supply a draft for review when a track has no lyrics
+or would gain timing. This requires matching names, a known duration within
+tolerance and a unique best previewable result after excluding declined
+versions. A tie leaves the choice open. Saved choices take precedence even
+when their records have changed or disappeared. A draft never establishes
+identity and saving it still requires the listener’s explicit action.
 
 A release track identifies one position even when the recording occurs
 twice. Only files with a unique release track ID and the matched release’s

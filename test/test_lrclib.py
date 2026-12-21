@@ -9,7 +9,7 @@ import pytest
 from bs4 import BeautifulSoup
 from mutagen.mp4 import MP4
 
-from harmonist import sidecar
+from harmonist import activity_store, sidecar
 from harmonist.formats.m4a import ATOM_MB_ALBUM_ID, ATOM_MB_RELEASE_TRACK_ID, ATOM_MB_TRACK_ID
 from harmonist.models import Sidecar
 from test.test_web import _id_for, _make_album, cfg, client  # noqa: F401
@@ -148,6 +148,11 @@ def _provider(browser, respond):
     browser.app.state.lrclib = lrclib.Client("test", transport=httpx.MockTransport(respond))
 
 
+def _lyrics_events():
+    entries = activity_store.recent(source=activity_store.Source.ACTIVITY, album_id="rel-lyrics")
+    return [event for event in entries if "LRCLIB" in event.message]
+
+
 def test_a_changed_track_cannot_silently_replace_the_selection(client, cfg):  # noqa: F811
     folder, url = _album(cfg)
     _provider(client, lambda request: pytest.fail("unexpected request"))
@@ -234,7 +239,7 @@ def test_search_and_preview_can_change_under_the_same_track_id(client, cfg):  # 
     )
 
 
-def test_the_chooser_orders_timed_versions_for_each_file_without_choosing(client, cfg):  # noqa: F811
+def test_one_query_can_suggest_different_versions_for_each_file(client, cfg):  # noqa: F811
     folder, url = _album(cfg)
     # Identical titles and artists can share one search, even though each
     # track has its own album, duration and choices.
@@ -266,12 +271,71 @@ def test_the_chooser_orders_timed_versions_for_each_file_without_choosing(client
     assert len(panels) == 2
     assert [p.select_one("li")["data-version"] for p in panels] == ["6", "7"]
     assert len(html.select("[data-choose]")) == 2
-    assert not html.select("[data-picked], [data-next]:not([hidden])")
+    assert [v["data-version"] for v in html.select("[data-suggested]")] == ["6", "7"]
+    assert not html.select("[data-saved]")
     assert not html.select("[data-dont-suggest][checked]")
     for panel, key in zip(panels, keys, strict=True):
         assert panel.select_one('[data-version="6"] input')["data-dont-suggest"] == f"{key}:6"
     assert not html.select(".lyrics-preview [data-read]")
     assert all(len(p.select("li")) == 4 for p in panels)
+
+
+def test_suggestions_need_a_clear_match_and_an_improvement(client, cfg):  # noqa: F811
+    folder, url = _album(cfg)
+    before = sidecar.read(folder)
+    keys = [box["value"] for box in _html(client.get(url)).select("input:enabled")][:3]
+    plain = _record(1) | {"trackName": "Missing", "duration": 1}
+    timed = plain | {"id": 2, "hasSyncedLyrics": True}
+    other = timed | {"id": 3}
+
+    def suggestions(track, *records):
+        _provider(client, lambda request: httpx.Response(200, json=records))
+        result = _html(client.post(url, data={"track": keys[track]}))
+        assert len(result.select("[data-version]")) == len(records)
+        return [v["data-version"] for v in result.select("[data-suggested]")]
+
+    assert suggestions(0, plain) == ["1"]
+    assert suggestions(0, plain, timed) == ["2"]
+    assert suggestions(0, timed, other) == []
+    assert suggestions(0, timed | {"instrumental": True}, other | {"duration": 9}) == []
+    assert (
+        suggestions(0, timed | {"artistName": "Solo"}, other | {"trackName": "Missing (Live)"})
+        == []
+    )
+    assert suggestions(1, plain | {"trackName": "Plain"}) == []
+    assert suggestions(2, timed | {"trackName": "Timed"}) == []
+    assert sidecar.read(folder) == before
+
+
+def test_bad_candidates_do_not_discard_usable_results_or_later_tracks(client, cfg, caplog):  # noqa: F811
+    _, url = _album(cfg)
+    keys = [box["value"] for box in _html(client.get(url)).select("input:enabled")][:3]
+    bad = _record(8) | {"duration": "Private words"}
+    answers = iter([[bad, _record(7)], [bad], [_record(9)]])
+    _provider(client, lambda request: httpx.Response(200, json=next(answers)))
+    html = _html(client.post(url, data={"track": keys}))
+    assert [v["data-version"] for v in html.select("[data-version]")] == ["7", "9"]
+    rows = html.select("[data-lyric-row]")
+    assert "invalid" in rows[0].select_one('[role="alert"]').text
+    assert "invalid" in rows[1].select_one('[role="alert"]').text
+    assert not rows[2].select('[role="alert"]')
+    assert "duration" in caplog.text
+    assert "Private words" not in caplog.text + html.text
+    [event] = _lyrics_events()
+    assert event.album_label and "invalid" in event.message and "Missing" in event.message
+    assert "Private words" not in event.message
+
+
+def test_invalid_response_stops_the_batch_and_pauses_automatic_preview(client, cfg):  # noqa: F811
+    _, url = _album(cfg)
+    keys = [box["value"] for box in _html(client.get(url)).select("input:enabled")]
+    answers = iter([[_record(1)], {"error": "private payload"}])
+    _provider(client, lambda request: httpx.Response(200, json=next(answers)))
+    html = _html(client.post(url, data={"track": keys}))
+    assert html.select_one("[data-interrupted] [data-version]")
+    assert "invalid result" in html.text and "Not searched" in html.text
+    [event] = _lyrics_events()
+    assert "Plain" in event.message and "private payload" not in event.message
 
 
 def test_throttling_stops_the_batch_and_applies_to_previews(client, cfg):  # noqa: F811
@@ -286,7 +350,13 @@ def test_throttling_stops_the_batch_and_applies_to_previews(client, cfg):  # noq
     keys = [box["value"] for box in _html(client.get(url)).select("input[checked]")]
     result = _html(client.post(url, data={"track": keys}))
     assert len(result.select('[role="alert"]')) == 2
+    [failure] = _lyrics_events()
+    assert failure.level == activity_store.Level.ERROR
+    assert "limit" in failure.message and "Missing" in failure.message
     assert "busy" in _html(client.post(url + "/1", data={"track": keys[0]})).text
+    preview, search = _lyrics_events()
+    assert "busy" in preview.message and "#1" in preview.message
+    assert search == failure
     assert len(sent) == 1
 
 
@@ -337,6 +407,9 @@ def test_a_missing_folder_is_not_an_empty_album(client, cfg, monkeypatch):  # no
     result = _html(client.get(url))
     assert "Couldn’t read" in result.text and "No audio tracks" not in result.text
     assert result.select_one("button")["hx-get"] == url
+    events = activity_store.recent(source=activity_store.Source.ACTIVITY, album_id="rel-lyrics")
+    [failure] = [event for event in events if "lyrics search" in event.message]
+    assert failure.level == activity_store.Level.ERROR and failure.album_label
 
 
 def _save(browser, url, key, **changes):
@@ -379,11 +452,39 @@ def test_choices_follow_release_tracks_and_only_exact_versions_are_rejected(clie
     words = words.replace("00:04", "00:05")
     corrected = _html(client.post(url, data={"track": key}))
     assert corrected.select_one('[data-version="7"] [data-dont-suggest]:not([checked])')
-    assert not corrected.select("[data-picked]")
+    assert not corrected.select("[data-picked], [data-suggested]")
     assert "Updated" in corrected.text
     assert sidecar.read(folder) == stored
     _html(_save(client, url, key, clear=True))
     assert "lrclib" not in json.loads(sidecar.sidecar_path(folder).read_text())
+
+
+def test_saved_choices_and_rejections_take_priority_over_suggestions(client, cfg):  # noqa: F811
+    _, url = _album(cfg)
+    match = _record(7, timed=True) | {"trackName": "Missing", "duration": 1}
+    alternative = match | {"id": 8, "hasSyncedLyrics": False}
+    words = "Draft"
+
+    def respond(request):
+        if request.url.path == "/api/v2/search":
+            return httpx.Response(200, json=[match, alternative])
+        return httpx.Response(200, json=match | {"plainLyrics": words, "syncedLyrics": None})
+
+    _provider(client, respond)
+
+    def key():
+        return _html(client.get(url)).select_one("input[checked]")["value"]
+
+    def search():
+        return _html(client.post(url, data={"track": key()}))
+
+    _html(_save(client, url, key(), reject=[7]))
+    assert search().select_one("[data-suggested]")["data-version"] == "8"
+    words = "Correction"
+    assert search().select_one("[data-suggested]")["data-version"] == "7"
+    _html(_save(client, url, key(), pick=7))
+    words = "Another correction"
+    assert not search().select("[data-picked], [data-suggested]")
 
 
 def test_save_cannot_substitute_new_words_or_clobber_a_concurrent_choice(client, cfg):  # noqa: F811
@@ -439,6 +540,8 @@ def test_provider_failure_leaves_the_whole_batch_untouched(client, cfg):  # noqa
     failed = client.post(url + "/save", data={"changes": json.dumps(edits)})
     assert "Nothing saved" in failed.text
     assert not sidecar.read(folder).lrclib
+    [event] = _lyrics_events()
+    assert "no longer available" in event.message
 
 
 def test_invalid_saved_versions_are_not_treated_as_new_decisions(tmp_path):

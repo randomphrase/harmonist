@@ -1700,7 +1700,7 @@ def lyrics_transport() -> httpx.MockTransport:
                         "hasPlainLyrics": True,
                     }
                     for index, album, length in [
-                        (1, "Demo sessions", 183),
+                        (1, "Demo sessions", 1),  # Match the one-second demo audio.
                         (2, "Live at dusk", 207),
                         (3, "Collected songs", 184),
                     ]

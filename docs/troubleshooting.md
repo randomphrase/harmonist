@@ -434,6 +434,11 @@ Check the title and track artist in the file’s tags. Both are needed for an
 can return no results, or only a plain-text version. A song marked
 instrumental has no words to preview in that record.
 
+Harmonist skips invalid entries in a results list and keeps searching the
+rest of the album. **Activity** and the album’s history show
+search, preview and verification failures. The server log can identify a
+malformed field without printing the lyrics.
+
 If LRCLIB is busy or unavailable, wait before searching again. Tracks
 marked **Not searched** were skipped after an error. You can select just
 those tracks and the one that failed.

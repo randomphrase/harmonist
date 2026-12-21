@@ -1,8 +1,27 @@
-// Next and Don't suggest are independent. Submit only changed controls so
+// Manual picks and Don't suggest are independent. Submit only changed controls so
 // decisions outside this search survive, including older revisions.
 (() => {
     const versions = panel => Array.from(panel.querySelectorAll('[data-version]'));
     const chosen = row => row.hasAttribute('data-picked');
+
+    function clearPick(row) {
+        row.removeAttribute('data-picked');
+        row.removeAttribute('data-suggested');
+    }
+
+    // Let quick arrow presses settle. Request only the visible version, once.
+    // The replacement is either the excerpt or an explicit retry.
+    let pending;
+    function previewActive(chooser) {
+        clearTimeout(pending);
+        pending = setTimeout(() => {
+            const preview = chooser.querySelector(
+                '.art-row:has(:checked) + [data-lyric-panel] [data-version]:not([inert]) .lyrics-preview'
+            );
+            if (!preview?.getClientRects().length || preview.querySelector('[role="alert"]')) return;
+            preview.querySelector('button[hx-post]:enabled')?.click();
+        }, 150);
+    }
 
     function show(panel, version = panel.querySelector('[data-version]:not([inert])')) {
         const action = panel.querySelector('.art-pick__for');
@@ -57,7 +76,9 @@
             if (picked !== saved || edit.reject.length || edit.allow.length) changes.push(edit);
         }
         chooser.querySelector('#lyrics-changes').value = JSON.stringify(changes);
-        chooser.querySelector('[data-save]').disabled = !changes.length;
+        const save = chooser.querySelector('[data-save]');
+        // A preview may finish during save. HTMX owns the button until it returns.
+        if (!save.classList.contains('htmx-request')) save.disabled = !changes.length;
     }
 
     function update(chooser, changed) {
@@ -66,9 +87,13 @@
             renderNext(panel);
             show(panel);
         }
-        const choices = chooser.querySelectorAll('[data-picked]').length;
-        chooser.querySelector('[data-counts]').textContent = `${choices} chosen`;
-        chooser.querySelector('[data-reset]').disabled = !choices;
+        const choices = chooser.querySelectorAll('[data-picked]:not([data-suggested])').length;
+        const suggestions = chooser.querySelectorAll('[data-suggested]').length;
+        chooser.querySelector('[data-counts]').textContent = [
+            choices || !suggestions ? `${choices} chosen` : '',
+            suggestions ? `${suggestions} suggested` : '',
+        ].filter(Boolean).join(' · ');
+        chooser.querySelector('[data-reset]').disabled = !(choices || suggestions);
         collect(chooser);
     }
 
@@ -76,10 +101,12 @@
     // in its usual order, even if every version has been turned down.
     function restorePreferences(chooser) {
         for (const panel of chooser.querySelectorAll('[data-lyric-panel]')) {
-            const first = panel.querySelector('[data-version]:has([data-dont-suggest]:not(:checked))');
+            const first = panel.querySelector('[data-suggested]') ||
+                panel.querySelector('[data-version]:has([data-dont-suggest]:not(:checked))');
             if (first) show(panel, first);
         }
         update(chooser);
+        if (!chooser.hasAttribute('data-interrupted')) previewActive(chooser);
     }
 
     document.addEventListener('htmx:afterSwap', event => {
@@ -101,8 +128,15 @@
         if (input.matches('input[form="lyrics-lookup"]')) {
             const grid = input.closest('.lyrics-summary');
             input.form.querySelector('button').disabled = !grid.querySelector('input:checked');
+        } else if (input.matches('#lyrics-pick input[name="row"]')) {
+            previewActive(input.closest('[data-lyrics-chooser]'));
         } else if (input.matches('[data-dont-suggest]')) {
-            collect(input.closest('[data-lyrics-chooser]'));
+            const chooser = input.closest('[data-lyrics-chooser]');
+            const suggestion = input.closest('[data-suggested]');
+            if (suggestion && input.checked) {
+                clearPick(suggestion);
+                update(chooser, input.closest('[data-lyric-panel]'));
+            } else collect(chooser);
         }
     });
 
@@ -140,13 +174,13 @@
                 selected.querySelector('.lyrics-preview button').click();
                 return;
             }
-            selected.removeAttribute('data-picked');
+            clearPick(selected);
             track.querySelector('input').focus();
             update(chooser, panel);
             return;
         }
         if (button.matches('[data-reset]')) {
-            for (const row of versions(chooser)) row.removeAttribute('data-picked');
+            chooser.querySelectorAll('[data-picked]').forEach(clearPick);
             update(chooser);
             return;
         }
@@ -155,9 +189,11 @@
             const rows = versions(panel);
             const index = rows.findIndex(row => !row.inert);
             show(panel, rows[index + Number(button.dataset.step)]);
+            previewActive(chooser);
         } else if (button.matches('[data-choose]')) {
             const panel = button.closest('[data-lyric-panel]');
-            for (const row of versions(panel)) row.toggleAttribute('data-picked', !row.inert);
+            panel.querySelectorAll('[data-picked]').forEach(clearPick);
+            panel.querySelector('[data-version]:not([inert])').setAttribute('data-picked', '');
             update(chooser, panel);
         }
     });

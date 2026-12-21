@@ -90,7 +90,7 @@ def test_local_lyrics_land_in_their_own_section(browser_factory, public_demo_ser
 
 
 @pytest.mark.parametrize("engine", ["chromium", "webkit"])
-def test_lyrics_search_and_preview_require_separate_actions(
+def test_explicit_search_previews_and_stages_the_timed_upgrade(
     browser_factory, public_demo_server, engine
 ):
     base, root = public_demo_server
@@ -145,20 +145,25 @@ def test_lyrics_search_and_preview_require_separate_actions(
     pw.expect(search).to_be_disabled()
     boxes.nth(1).check()
     assert not calls
-    search.click()
-    preview = finder.get_by_role("button", name="Preview LRCLIB #1")
-    pw.expect(preview).to_be_visible()
-    assert len(calls) == 1
+    pending = []
+    page.route("**/lyrics/1", lambda route: pending.append(route), times=1)
+    with page.expect_request("**/lyrics/1"):
+        search.click()
+    for cell in (".lyrics-preview:visible", "[data-next]:visible"):
+        loading = finder.locator(f"{cell} [role=status]")
+        pw.expect(loading).to_be_visible()
+        pw.expect(loading).to_contain_text("Loading")
+    pending.pop().continue_()
+    words = finder.locator(".lyrics-preview [data-read]")
+    pw.expect(words).to_contain_text("The house lights dim")
+    pw.expect(finder.locator("[data-counts]")).to_have_text("1 suggested")
+    pw.expect(finder.get_by_role("button", name="Save choices")).to_be_enabled()
     assert "Wednesday Night" in finder.inner_text()
     assert "Last Orders" not in finder.inner_text()
-    assert "The house lights dim" not in finder.inner_text()
     # The same current excerpt and caption, now beside Next.
     local = finder.locator("[data-current] [data-read]")
     assert preview_layout()[2:] == before[2:]
-    preview.press("Enter")
-    words = finder.locator(".lyrics-preview [data-read]")
-    pw.expect(words).to_contain_text("The house lights dim")
-    assert len(calls) == 2
+    assert len(calls) == 2 and calls[1].endswith("/lyrics/1")
     assert "crowd" not in words.inner_text()
     words.press("Space")
     dialog = page.locator("#album-lyrics").get_by_role("dialog")
@@ -167,7 +172,6 @@ def test_lyrics_search_and_preview_require_separate_actions(
     pw.expect(dialog).to_be_hidden()
     pw.expect(words).to_be_focused()
     assert "crowd" not in words.inner_text()
-    finder.get_by_role("button", name="Use for Wednesday Night").click()
     next_words = finder.locator("[data-next] [data-read]")
     pw.expect(next_words).to_contain_text("The house lights dim")
     current = finder.locator("[data-current] [data-read]")
@@ -205,12 +209,52 @@ def test_lyrics_search_and_preview_require_separate_actions(
     page.keyboard.press("Escape")
     finder.get_by_role("button", name="Remove choice for Wednesday Night").click()
     pw.expect(next_words).to_have_count(0)
+    pw.expect(finder.get_by_role("button", name="Save choices")).to_be_disabled()
     assert len(calls) == 2
     pw.expect(words).to_be_visible()
     finder.get_by_role("button", name="Close search").click()
     pw.expect(toggle).to_be_visible()
     pw.expect(finder.locator("[data-current]")).to_have_count(3)
     assert len(calls) == 2
+    page.context.close()
+
+
+def test_auto_preview_leaves_failed_versions_for_manual_retry(browser_factory, public_demo_server):
+    base, _ = public_demo_server
+    page = browser_factory().new_page()
+    page.goto(f"{base}/album/demo-rel-rural-juror")
+    finder = page.locator("#lyrics-finder")
+    finder.locator("#lyrics-search > summary").click()
+    panel = finder.locator("[data-lyric-panel]:visible")
+    finder.get_by_role("button", name="Search LRCLIB").click()
+    pw.expect(panel.locator("[data-read]")).to_be_visible()
+    button = panel.locator('[data-version="2"] .lyrics-preview button')
+    markup = button.evaluate("el => el.outerHTML").replace("Preview", "Try again")
+    page.route(
+        "**/lyrics/2",
+        lambda route: route.fulfill(
+            content_type="text/html", body=f'<p role="alert">Unavailable</p>{markup}'
+        ),
+        times=1,
+    )
+    following = panel.get_by_role("button", name="Next version")
+    following.click()
+    retry = panel.get_by_role("button", name="Try again")
+    pw.expect(retry).to_be_visible()
+    requests = []
+    page.on("request", lambda r: requests.append(r.url) if r.url.endswith("/lyrics/2") else None)
+    page.clock.install()
+    panel.get_by_role("button", name="Previous version").click()
+    pw.expect(panel.locator("[data-version]:visible [data-read]")).to_be_visible()
+    following.click()
+    page.clock.fast_forward(500)
+    pw.expect(retry).to_be_visible()
+    assert not requests
+    retry.click()
+    pw.expect(panel.locator("[data-version]:visible [data-read]")).to_contain_text(
+        "Can you hear us"
+    )
+    assert len(requests) == 1
     page.context.close()
 
 
@@ -241,6 +285,15 @@ def test_lyrics_choices_and_suggestions_are_independent_per_track(
     picker = finder.locator(".art-pick__picker:visible")
     pw.expect(up).to_be_disabled()
     pw.expect(down).to_be_enabled()
+    pw.expect(finder.locator("[data-counts]")).to_have_text("3 suggested")
+    pw.expect(rows.locator("[data-next]:visible")).to_have_count(3)
+    pw.expect(rows.first.locator("[data-next] [data-read]")).to_be_visible()
+    pw.expect(finder.locator(".lyrics-preview [data-read]")).to_have_count(1)
+    dont_suggest.check()
+    pw.expect(rows.first.locator("[data-empty]")).to_be_visible()
+    pw.expect(finder.locator("[data-counts]")).to_have_text("2 suggested")
+    dont_suggest.uncheck()
+    finder.get_by_role("button", name="Reset choices").click()
 
     def beside(index):
         pw.expect(tracks.nth(index)).to_be_checked()
@@ -282,6 +335,8 @@ def test_lyrics_choices_and_suggestions_are_independent_per_track(
     before = current_positions()
     down.press("Enter")
     beside(1)
+    pw.expect(rows.nth(1).locator("[data-next]")).to_be_hidden()
+    pw.expect(panel.locator("[data-read]")).to_contain_text("The house lights dim")
     pw.expect(down).to_be_focused()
     assert current_positions() == before
     down.click()
@@ -296,6 +351,9 @@ def test_lyrics_choices_and_suggestions_are_independent_per_track(
     pw.expect(previous).to_be_disabled()
     following.click()
     pw.expect(position).to_have_text("2 of 3")
+    pw.expect(panel.locator("[data-version]:visible [data-read]")).to_contain_text(
+        "Can you hear us"
+    )
     assert current_positions() == before
     previous.click()
     choose.click()
@@ -346,7 +404,7 @@ def test_lyrics_choices_and_suggestions_are_independent_per_track(
     dont_suggest.check()
     pw.expect(chosen).to_contain_text("LRCLIB #2")
     pw.expect(finder.locator("[data-counts]")).to_have_text("2 chosen")
-    assert not finder.locator(".lyrics-preview [data-read]").count()
+    pw.expect(rows.first.locator("[data-next] [data-read]")).to_contain_text("Can you hear us")
     for width in (1280, 768, 375):
         page.set_viewport_size({"width": width, "height": 860})
         assert finder.evaluate("el => el.scrollWidth <= el.clientWidth")
@@ -363,7 +421,7 @@ def test_lyrics_choices_and_suggestions_are_independent_per_track(
     pw.expect(finder.get_by_role("status").filter(has_text="0 chosen")).to_be_visible()
     choose.click()
     down.click()
-    rows.first.get_by_role("button", name="Preview LRCLIB #2").click()
+    rows.first.locator(".art-row__select").click()
     pw.expect(tracks.first).to_be_checked()
     pw.expect(finder.locator("[data-next] [data-read]")).to_have_count(1)
     # Save the manual choice and both rejections, then reopen the album.
@@ -376,8 +434,10 @@ def test_lyrics_choices_and_suggestions_are_independent_per_track(
     pw.expect(finder).to_contain_text("Saved · LRCLIB #2")
     finder.locator("#lyrics-search > summary").click()
     search.click()
-    pw.expect(finder.get_by_role("status").filter(has_text="1 chosen")).to_be_visible()
+    pw.expect(finder.locator("[data-counts]")).to_have_text("1 chosen · 2 suggested")
     pw.expect(rows.first.locator("[data-next]")).to_contain_text("LRCLIB #2")
+    for row in rows.all()[1:]:
+        row.get_by_role("button", name="Remove choice for").click()
     pw.expect(save).to_be_disabled()
     pw.expect(position).to_have_text("3 of 3")
     pw.expect(dont_suggest).not_to_be_checked()

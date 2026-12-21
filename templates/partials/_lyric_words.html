@@ -9,6 +9,12 @@
     {%- if source.description %} · {{ source.description }}{% endif %}
 {%- endmacro %}
 
+{% macro preview_label(retry=false) -%}
+    {% from 'partials/_reread_icons.html' import reread_spinner %}
+    <span data-preview-label>{{ "Try again" if retry else "Preview" }}</span>
+    <span data-loading role="status" class="hidden items-center gap-1 text-muted">{{ reread_spinner() }} Loading preview…</span>
+{%- endmacro %}
+
 {% macro excerpt(source, credit, title=none) -%}
     <button type="button" data-read data-credit="{{ credit }}" aria-haspopup="dialog"
             aria-label="Read full lyrics{% if title %} for {{ title }}{% endif %} · {{ credit }}"

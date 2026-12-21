@@ -1,8 +1,8 @@
 {% import 'partials/_picker_controls.html' as controls %}
 {% from 'partials/_artwork_images.html' import arrow %}
-{% from 'partials/_lyric_words.html' import caption, current, saved_decision, summary_grid %}
+{% from 'partials/_lyric_words.html' import caption, current, preview_label, saved_decision, summary_grid %}
 {% set active = results | selectattr('candidates') | first %}
-<div data-lyrics-chooser class="space-y-3">
+<div data-lyrics-chooser {% if results|selectattr('interrupted')|first %}data-interrupted{% endif %} class="space-y-3">
     <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
         <h3 class="font-bold text-ink"><a class="mbid" href="https://lrclib.net/" target="_blank" rel="noopener noreferrer">LRCLIB ↗</a>{% if demo_mode %} · Demo{% endif %}</h3>
         {% if active %}
@@ -39,7 +39,7 @@
                     </div>
                     <div data-next hidden class="min-w-0 space-y-2">
                         <div data-next-words>
-                            <button type="button" data-next-preview class="art-row__art font-semibold text-accent">Preview</button>
+                            <button type="button" data-next-preview class="art-row__art font-semibold text-accent">{{ preview_label() }}</button>
                         </div>
                         <div class="relative pr-7">
                             <div data-next-facts></div>
@@ -58,12 +58,13 @@
                                             "Already in Next for " ~ title, submit=false, disabled=not found[0].previewable) }}
                     {% endcall %}
                     {% set track_key = track.key %}
+                    {% set suggestion = result.suggestion %}
                     <ul class="grid">
                         {% for item in found %}
                         {% set preview = result.checked.get(item.id) %}
                         {% set selected = preview and preview.version == track.decision.choice %}
                         {% set rejected = preview and preview.version in track.decision.rejected %}
-                        <li data-version="{{ item.id }}" {% if selected %}data-picked data-saved{% endif %} {% if not loop.first %}inert{% endif %} class="col-start-1 row-start-1 min-w-0 space-y-2 wrap-anywhere">
+                        <li data-version="{{ item.id }}" {% if selected %}data-picked data-saved{% elif item is sameas suggestion %}data-picked data-suggested{% endif %} {% if not loop.first %}inert{% endif %} class="col-start-1 row-start-1 min-w-0 space-y-2 wrap-anywhere">
                             {% if item.previewable %}
                             <div class="lyrics-preview">
                                 {% with record_id = item.id %}{% include 'partials/_lyrics_preview.html' %}{% endwith %}

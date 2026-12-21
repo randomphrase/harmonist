@@ -9990,6 +9990,15 @@ def _register_routes(app: FastAPI) -> None:
             )
         return response
 
+    async def _log_lyrics_exception(jobs: background.Jobs, album: Album, message: str) -> None:
+        # Keep the traceback on stdout and mirror just the album-linked outcome.
+        await activity.log_async(
+            jobs.store.events,
+            partial(
+                log.exception, message, extra={"album_id": album.id, "album_label": album.label}
+            ),
+        )
+
     @app.get("/album/{album_id}/lyrics", response_class=HTMLResponse)
     @app.post("/album/{album_id}/lyrics", response_class=HTMLResponse)
     async def find_lyrics(
@@ -10011,7 +10020,7 @@ def _register_routes(app: FastAPI) -> None:
         try:
             tracks = await jobs.io.run(lambda: lyrics.read_album(album))
         except OSError, sidecar_mod.InvalidSidecarError, sidecar_mod.UnsupportedSchemaVersionError:
-            log.exception("Cannot read tracks for lyrics search", extra=_LOG_ONLY)
+            await _log_lyrics_exception(jobs, album, "Cannot read tracks for lyrics search")
             tracks = []
             warning = "Couldn’t read the album’s files."
         if tracks and request.method == "GET":
@@ -10024,6 +10033,18 @@ def _register_routes(app: FastAPI) -> None:
                 warning = "The tracks have changed. Check the selection and search again."
             else:
                 results = await provider.search(jobs, selected)
+                # One outcome for the selection. A service failure takes priority
+                # over skipped candidates and the tracks left unsearched.
+                problems = [result for result in results if result.error]
+                if problems:
+                    first = next((r for r in problems if r.interrupted), problems[0])
+                    await activity.record_async(
+                        jobs.store.events,
+                        f"Lyrics search for {first.track.title} — {first.error}",
+                        Level.ERROR if first.interrupted or not first.candidates else Level.WARNING,
+                        album_id=album.id,
+                        album_label=album.label,
+                    )
         return await jobs.io.run(
             lambda: _templates(request).TemplateResponse(
                 request,
@@ -10078,10 +10099,16 @@ def _register_routes(app: FastAPI) -> None:
         except (lyric_choices.Stale, album_writes.Busy) as error:
             return failure(str(error))
         except lrclib.Unavailable as error:
-            log.error("LRCLIB verification failed. %s", error, extra=_LOG_ONLY)
+            await activity.record_async(
+                jobs.store.events,
+                f"Couldn’t save lyrics choices. {error}",
+                Level.ERROR,
+                album_id=album.id,
+                album_label=album.label,
+            )
             return failure(f"Nothing saved. {error}")
         except OSError, sidecar_mod.InvalidSidecarError, sidecar_mod.UnsupportedSchemaVersionError:
-            log.exception("Cannot save lyrics choices")
+            await _log_lyrics_exception(jobs, album, "Cannot save lyrics choices")
             return failure("Couldn’t finish saving lyrics choices. Reload to check the album.")
 
         return await jobs.io.run(
@@ -10111,10 +10138,16 @@ def _register_routes(app: FastAPI) -> None:
                 raise HTTPException(409, "The track changed. Search again.")
             preview = await provider.preview(jobs, record_id)
         except OSError, sidecar_mod.InvalidSidecarError, sidecar_mod.UnsupportedSchemaVersionError:
-            log.exception("Cannot read tracks for lyrics preview", extra=_LOG_ONLY)
+            await _log_lyrics_exception(jobs, album, "Cannot read tracks for lyrics preview")
             warning = "Couldn’t read the album’s files."
         except lrclib.Unavailable as error:
-            log.error("LRCLIB preview failed. %s", error, extra=_LOG_ONLY)
+            await activity.record_async(
+                jobs.store.events,
+                f"Couldn’t preview LRCLIB #{record_id}. {error}",
+                Level.ERROR,
+                album_id=album.id,
+                album_label=album.label,
+            )
             warning = str(error)
         return await jobs.io.run(
             lambda: _templates(request).TemplateResponse(
