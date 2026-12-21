@@ -7,28 +7,21 @@
     const excluded = row => row.querySelector('[data-exclude]').checked;
     const chosen = row => row.hasAttribute('data-picked');
 
-    // Arrows pass over excluded versions. The list always includes them so
-    // the listener can return to a version and take back the exclusion.
-    function step(rows, index, direction) {
-        for (let i = index + direction; rows[i]; i += direction) {
-            if (!excluded(rows[i])) return i;
-        }
-        return -1;
-    }
-
-    function show(panel, index) {
-        const rows = versions(panel);
-        const list = panel.querySelector('[data-versions]');
+    // Excluded versions stay in the carousel so the listener can undo a
+    // single exclusion. Only Use is disabled for those versions.
+    function show(panel, version = panel.querySelector('[data-version]:not([inert])')) {
         const action = panel.querySelector('.art-pick__for');
-        action.toggleAttribute('data-done', chosen(rows[index]));
+        action.toggleAttribute('data-done', chosen(version));
         action.querySelector('[data-choose]').disabled =
-            excluded(rows[index]) || !rows[index].querySelector('.lyrics-preview');
-        if (!list) return;
-        list.selectedIndex = index;
-        rows.forEach((row, i) => { row.inert = i !== index; });
-        for (const button of panel.querySelectorAll('[data-step]')) {
-            button.disabled = step(rows, index, Number(button.dataset.step)) === -1;
-        }
+            excluded(version) || !version.querySelector('.lyrics-preview');
+        const position = panel.querySelector('[data-position]');
+        if (!position) return;
+        const rows = versions(panel);
+        const index = rows.indexOf(version);
+        rows.forEach(row => { row.inert = row !== version; });
+        position.textContent = `${index + 1} of ${rows.length}`;
+        panel.querySelector('[data-step="-1"]').disabled = index === 0;
+        panel.querySelector('[data-step="1"]').disabled = index === rows.length - 1;
     }
 
     function renderNext(panel) {
@@ -56,19 +49,8 @@
     function update(chooser, changed) {
         // A decision affects one track. Only Reset touches every list.
         for (const panel of changed ? [changed] : chooser.querySelectorAll('[data-lyric-panel]')) {
-            const rows = versions(panel);
-            const list = panel.querySelector('[data-versions]');
             renderNext(panel);
-            if (!list) {
-                show(panel, 0);
-                continue;
-            }
-            rows.forEach((row, i) => {
-                const option = list.options[i];
-                const prefix = chosen(row) ? '✓ ' : excluded(row) ? 'Excluded · ' : '';
-                option.textContent = prefix + option.dataset.caption;
-            });
-            show(panel, list.selectedIndex);
+            show(panel);
         }
         const choices = chooser.querySelectorAll('[data-picked]').length;
         const exclusions = chooser.querySelectorAll('[data-exclude]:checked').length;
@@ -89,9 +71,7 @@
         const input = event.target;
         const chooser = input.closest('[data-lyrics-chooser]');
         if (!chooser) return;
-        if (input.matches('[data-versions]')) {
-            show(input.closest('[data-lyric-panel]'), input.selectedIndex);
-        } else if (input.matches('[data-exclude]')) {
+        if (input.matches('[data-exclude]')) {
             input.closest('[data-version]').removeAttribute('data-picked');
             update(chooser, input.closest('[data-lyric-panel]'));
         }
@@ -127,7 +107,7 @@
             if (button.matches('[data-next-preview]')) {
                 // Use the same request, including its retry and in-flight state.
                 track.querySelector('input').click();
-                show(panel, versions(panel).indexOf(selected));
+                show(panel, selected);
                 selected.querySelector('.lyrics-preview button').click();
                 return;
             }
@@ -146,8 +126,9 @@
         }
         if (button.matches('[data-step]')) {
             const panel = button.closest('[data-lyric-panel]');
-            const index = panel.querySelector('[data-versions]').selectedIndex;
-            show(panel, step(versions(panel), index, Number(button.dataset.step)));
+            const rows = versions(panel);
+            const index = rows.findIndex(row => !row.inert);
+            show(panel, rows[index + Number(button.dataset.step)]);
         } else if (button.matches('[data-choose]')) {
             const panel = button.closest('[data-lyric-panel]');
             for (const row of versions(panel)) row.toggleAttribute('data-picked', !row.inert);

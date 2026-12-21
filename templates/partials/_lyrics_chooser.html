@@ -50,8 +50,8 @@
                         {% if source %}
                         {% set credit = local_credit(source) %}
                         {{ excerpt(source, credit, title) }}
-                        {% else %}
-                        <span class="art-row__art art-row__art--none">{{ "Unknown" if track.errors else "No local lyrics" }}</span>
+                        {% elif found %}
+                        <span class="art-row__art art-row__art--none" aria-hidden="true"></span>
                         {% endif %}
                         <div class="art-row__facts">
                             {% if loop.first %}
@@ -60,7 +60,8 @@
                             {{ caption(title, track.artist, track.album, track.duration_ms / 1000 if track.duration_ms is not none else none,
                                        number if found else none, result is sameas active, track_no) }}
                             {% endif %}
-                            {% if source %}<span class="art-row__meta-plain">{{ credit }}</span>{% endif %}
+                            {% if source %}<span class="art-row__meta-plain">{{ credit }}</span>
+                            {% elif not track.errors %}<span class="art-row__meta-plain">No local lyrics</span>{% endif %}
                             {% if loop.first %}
                             {% for error in track.errors %}<span class="text-amber-700">{{ error }}</span>{% endfor %}
                             {% if results and result.error %}<span role="alert" class="text-amber-700">{{ result.error }}</span>
@@ -86,7 +87,8 @@
                     {% endif %}
                 </div>
                 {% if found %}
-                <div class="art-pick__picker" data-lyric-panel="{{ number }}" data-title="{{ title }}">
+                <div class="art-pick__picker" data-lyric-panel="{{ number }}" data-title="{{ title }}"
+                     style="--art-pick-row: {{ number + 1 }}">
                     {% call controls.row_controls() %}
                         {{ controls.use_for(number, title, "Put this version in Next for " ~ title,
                                             "Already in Next for " ~ title, submit=false, disabled=not found[0].previewable) }}
@@ -115,13 +117,7 @@
                     {% if found|length > 1 %}
                     <div class="art-pick__nav">
                         <button type="button" data-step="-1" class="art-arrow" aria-label="Previous version" disabled>{{ arrow('left') }}</button>
-                        <select data-versions aria-label="Lyrics version" class="pointer-events-auto min-w-0 flex-1 text-center text-xs font-semibold">
-                            {% for item in found %}
-                            {% set option %}{{ loop.index }} of {{ loop.length }}{% endset %}
-                            <option value="{{ item.id }}" data-caption="{{ option }}"
-                                    title="{{ item.timing }} · {{ item.album_name }} · #{{ item.id }}">{{ option }}</option>
-                            {% endfor %}
-                        </select>
+                        <span data-position class="art-full__count" aria-live="polite" aria-atomic="true">1 of {{ found|length }}</span>
                         <button type="button" data-step="1" class="art-arrow" aria-label="Next version">{{ arrow('right') }}</button>
                     </div>
                     {% endif %}

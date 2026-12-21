@@ -171,7 +171,7 @@ def test_lyrics_choices_and_exclusions_are_per_track_drafts(
     search.click()
     panel = finder.locator("[data-lyric-panel]:visible")
     tracks = finder.get_by_role("radio")
-    version = panel.get_by_role("combobox")
+    position = panel.locator("[data-position]")
     choose = finder.get_by_role("button", name="Use for")
     exclude = panel.get_by_role("checkbox", name="Don’t use")
     previous = panel.get_by_role("button", name="Previous version")
@@ -195,7 +195,11 @@ def test_lyrics_choices_and_exclusions_are_per_track_drafts(
         offered = panel.locator(".lyrics-preview:visible").bounding_box()
         assert row and card and use and slot and offered
         assert abs(row["y"] - card["y"]) < 2
-        assert abs(row["height"] - card["height"]) < 2
+        # The chooser extends into the right margin beside the tracks below.
+        # Even at the last track the album section must contain it.
+        assert card["height"] > row["height"] + 40
+        section = finder.bounding_box()
+        assert card["y"] + card["height"] <= section["y"] + section["height"] + 1
         assert row["x"] + row["width"] <= use["x"] < use["x"] + use["width"] <= card["x"]
         # Metadata can have different heights. Use points from excerpt to excerpt.
         for box in (slot, offered):
@@ -216,6 +220,9 @@ def test_lyrics_choices_and_exclusions_are_per_track_drafts(
         "el => el.textContent = 'Demo sessions at the Uptown Theatre, anniversary edition'"
     )
     beside(0)
+    pw.expect(panel.get_by_role("combobox")).to_have_count(0)
+    pw.expect(position).to_have_text("1 of 3")
+    assert rows.first.bounding_box()["height"] < 150  # No local words or draft
     before = current_positions()
     down.press("Enter")
     beside(1)
@@ -232,6 +239,7 @@ def test_lyrics_choices_and_exclusions_are_per_track_drafts(
     assert current_positions() == before
     pw.expect(previous).to_be_disabled()
     following.click()
+    pw.expect(position).to_have_text("2 of 3")
     assert current_positions() == before
     previous.click()
     choose.click()
@@ -239,6 +247,10 @@ def test_lyrics_choices_and_exclusions_are_per_track_drafts(
     chosen = rows.first.locator("[data-next] .art-row__facts")
     assert "LRCLIB #1" in offered.inner_text()
     assert chosen.inner_text() == offered.inner_text()
+    current = rows.first.locator("[data-current] .art-row__facts")
+    # Keep all three captions level even when Current has no words to show.
+    for caption in (current, offered):
+        assert abs(caption.bounding_box()["y"] - chosen.bounding_box()["y"]) < 2
     pw.expect(finder.get_by_role("status").filter(has_text="1 chosen")).to_be_visible()
     following.click()
     exclude.check()
@@ -250,13 +262,21 @@ def test_lyrics_choices_and_exclusions_are_per_track_drafts(
     page.set_viewport_size({"width": 1024, "height": 860})
     assert chosen.locator("[data-timing]").evaluate("el => el.getClientRects().length === 1")
     following.click()
-    pw.expect(version).to_have_value("3")
+    # The carousel is also the way back to an excluded version.
+    pw.expect(position).to_have_text("2 of 3")
+    pw.expect(exclude).to_be_checked()
+    pw.expect(choose).to_be_disabled()
+    following.click()
+    pw.expect(position).to_have_text("3 of 3")
+    pw.expect(following).to_be_disabled()
     down.click()
-    pw.expect(version).to_have_value("1")
+    pw.expect(position).to_have_text("1 of 3")
     pw.expect(choose).to_be_enabled()
     choose.click()
     up.click()
-    version.select_option("2")
+    pw.expect(position).to_have_text("3 of 3")
+    previous.press("Enter")
+    pw.expect(position).to_have_text("2 of 3")
     pw.expect(exclude).to_be_checked()
     exclude.uncheck()
     choose.press("Enter")

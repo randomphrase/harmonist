@@ -2569,6 +2569,11 @@ dialog::backdrop {
 #lyrics-pick .art-row__drop { position: absolute; top: 0; right: 0; margin: 0; }
 #lyrics-pick .art-row__slot span { display: none; }
 #lyrics-pick .art-row__meta-plain { font-variant-numeric: tabular-nums; }
+/* An empty frame only serves to line up captions beside an actual choice. */
+#lyrics-pick [data-current] .art-row__art--none { display: none; }
+@media (min-width: 40rem) {
+  #lyrics-pick .art-row:has([data-next]:not([hidden])) [data-current] .art-row__art--none { display: block; }
+}
 /* Versions share a grid cell, like artwork slides. The longest caption
    sets the height and only the displayed version is interactive. */
 #lyrics-pick [data-version][inert] { visibility: hidden; }
@@ -2576,7 +2581,10 @@ dialog::backdrop {
 #lyrics-pick .art-row:has(:checked) + .art-pick__picker,
 #lyrics-pick .art-pick__for { display: block; }
 #lyrics-pick .art-pick__nav { position: static; gap: .4rem; margin-top: .25rem; }
-#lyrics-pick .art-pick__check { margin-top: 0; }
+#lyrics-pick .art-pick__check {
+  border-top: 1px solid var(--color-line);
+  padding-top: .65rem;
+}
 @media (width < 40rem) {
   #lyrics-pick .art-rows__head,
   #lyrics-pick .art-row:not(:has(:checked)) [data-empty] { display: none; }
@@ -2590,17 +2598,20 @@ dialog::backdrop {
 }
 @media (min-width: 64rem) {
   [data-lyrics-chooser] .art-layout--pick { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
-  /* Each panel follows its track in the grid. Even a wrapped caption sizes
-     that row while the picker is elsewhere, so stepping never shifts Current. */
-  #lyrics-pick.art-compare--pick .art-row { align-self: stretch; }
-  #lyrics-pick .art-pick__picker {
-    display: block;
-    position: relative;
-    align-self: stretch;
-    min-height: 0;
-    visibility: hidden;
+  /* The empty Next slot needs the same space even when its row is idle.
+     A track without words only needs room for its caption and that slot. */
+  #lyrics-pick .art-row:has([data-empty]:not([hidden])) [data-current] {
+    min-height: var(--excerpt-height);
+    align-content: center;
   }
-  #lyrics-pick .art-row:has(:checked) + .art-pick__picker { visibility: visible; }
+  /* Span the remaining rows, like the artwork picker's spacer. The flexible
+     last grid track catches any overhang at the end of the album. */
+  #lyrics-pick .art-pick__picker {
+    position: relative;
+    grid-row: var(--art-pick-row) / -1;
+    align-self: start;
+    min-height: 0;
+  }
   #lyrics-pick .art-pick__ctl {
     top: calc(.85rem - 1.5px);
     bottom: auto;
