@@ -299,6 +299,7 @@ marked "New".](images/library.png)
 | **Format** | contain a file of the selected codec, including mixed albums. **Mixed formats only** independently narrows to albums mixing codecs, such as one MP3 among FLACs; differing bitrates or sample rates alone do not make an album mixed. |
 | **Tag updates** | have tag changes waiting for review, including missing metadata and differences from MusicBrainz or the current tagging settings. Updates can be narrowed to **Structure**, **Identity**, **Enrichment**, **Cosmetic** or **Settings**; [keeping tags up to date](#keeping-tags-up-to-date) explains each. |
 | **Artwork updates** | have an **Addition** or **Replacement** waiting for review. An addition fills empty places; a replacement overwrites at least one existing image and may also fill gaps. |
+| **AcoustID** | have a particular [audio check result](#checking-audio-with-acoustid) or files still to check. Available when AcoustID is configured. |
 | **Possible mismatch** | may be matched to the wrong release. See [when the match might be wrong](#when-the-match-might-be-wrong). |
 | **MB contributions** | have a release that's missing something you could add. See [giving back to MusicBrainz](#giving-back-to-musicbrainz). |
 
@@ -448,6 +449,16 @@ A comparison needs both an assigned recording and at least one recording
 linked to the audio. AcoustID can find a matching fingerprint without any
 recording links, or it can find no matching fingerprint at all.
 None of these observations affects tagging, assignments or the Inbox.
+
+The Library counts an album once for each kind of finding. For example, one
+track could have a **Possible track mismatch** while another has **No recording
+linked**. **All agree** means every file could be compared and each expected
+recording was among its matches. An unassigned track prevents that conclusion.
+
+A file that changed since its last check counts as **Not checked**, even if
+only its tags changed. **Check failed** means the last attempt failed. An
+earlier answer for the same file remains visible with its date until a
+successful retry. Searching and filtering use saved results only.
 
 ## Artwork
 

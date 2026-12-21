@@ -290,3 +290,30 @@ def test_only_explicit_checks_send_fingerprints(browser_factory, audio_server, h
     held.pop().continue_()
     assert len(posts) == 2
     page.context.close()
+
+
+@pytest.mark.parametrize(("engine", "width"), [("chromium", 1280), ("webkit", 390)])
+def test_library_acoustid_menu_and_return(browser_factory, audio_server, htmx_ready, engine, width):
+    page = browser_factory(engine).new_page(viewport={"width": width, "height": 900})
+    expect = playwright_sync.expect
+    page.goto(f"{audio_server}/album/demo-rel-dingoes")
+    htmx_ready(page.get_by_role("button", name="Check audio", exact=True)).click()
+    page.locator("#album-acoustid tbody.audio-different").wait_for()
+    page.goto(f"{audio_server}/?tab=library&limit=1")
+    button = page.locator("#library-acoustid-button")
+    menu = page.locator("#library-acoustid-menu")
+    expect(button).to_be_visible()
+    htmx_ready(button).click()
+    option = menu.get_by_role("link", name="Possible track mismatch 1")
+    expect(option).to_be_in_viewport()
+    htmx_ready(option).click()
+    expect(button).to_contain_text("Possible track mismatch")
+    expect(page.locator("#library-page")).to_have_attribute("data-total-shown", "1")
+    page.locator("#lib-demo-rel-dingoes").click()
+    page.get_by_role("link", name="← Back to library", exact=True).click()
+    expect(button).to_contain_text("Possible track mismatch")
+    htmx_ready(button).click()
+    htmx_ready(menu.get_by_role("link", name="Any AcoustID status")).click()
+    expect(button).not_to_contain_text("Possible track mismatch")
+    expect(page.get_by_role("link", name="Next →", exact=True)).to_be_visible()
+    page.context.close()

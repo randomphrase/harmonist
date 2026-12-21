@@ -225,10 +225,12 @@ lines at exit. Neither overflow nor shutdown discards Activity or audit rows.
   filled in as new (see [history](history.md#undoing-an-nfo-write)).
 - **Album aliases**: old ID to new ID, recorded when an album is re-identified
   (see [the model](model.md#identity)).
-- **Audio fingerprints and the last successful AcoustID answers** for
+- **Audio fingerprints, dated AcoustID answers and outstanding failures** for
   [audio inspection](external-services.md#acoustid). Keeping these against the
-  local file lets two copies of a release give different answers. Whether a
-  link agrees with the current assignment is always derived.
+  local file lets two copies of a release give different answers. A failed
+  attempt can precede a fingerprint or follow a good answer. Keeping it
+  separately preserves that answer and distinguishes a failed check from
+  one never attempted. Agreement with the current assignment is always derived.
 - **The MusicBrainz and Cover Art Archive caches** (see
   [external services](external-services.md)).
 - **Artists as MusicBrainz last answered**, with when, and what the last

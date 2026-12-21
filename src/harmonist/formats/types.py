@@ -133,6 +133,8 @@ class ScanFields(NamedTuple):
     album_artist_names: tuple[str, ...] = ()
     album_artist_ids: tuple[str, ...] = ()
     album_artist_sort: str | None = None
+    # Disambiguates repeated recordings when the release-track ID is absent.
+    track_num: int | None = None
 
 
 @dataclass

@@ -545,6 +545,16 @@ _MIGRATIONS: tuple[tuple[str, ...], ...] = (
             fetched_at TEXT
         )""",
     ),
+    # 21 -> 22: fingerprinting can fail before there is a cache row. Keep
+    # the last safe error separately so a retry never destroys a dated answer.
+    # Older releases never touch this table and can still use the database.
+    (
+        """CREATE TABLE acoustid_failures (
+            path TEXT PRIMARY KEY,
+            signature TEXT NOT NULL,
+            message TEXT NOT NULL
+        )""",
+    ),
 )
 
 SCHEMA_VERSION = len(_MIGRATIONS)  # the version this build expects/creates

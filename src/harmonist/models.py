@@ -15,7 +15,7 @@ if TYPE_CHECKING:  # type-only: `compare` pulls the whole field table in at runt
     from .artwork_updates import LocalArtwork
     from .compare import Consensus
     from .contributions import Observation
-    from .formats.types import ProvenanceTags
+    from .formats.types import ProvenanceTags, ScanFields
     from .provenance import Origin
     from .tag_history import FieldChange
 
@@ -519,6 +519,9 @@ class Album:
     # OUTSIDE Harmonist — in Picard, which is what Harmonist asks users to do
     # (#220). Scanner-derived; not persisted.
     files_written_at: datetime | None = None
+    # The scan's path, file version and tags stay paired even across folders.
+    # Library AcoustID comparisons need no filesystem reads.
+    scanned_audio: tuple[tuple[Path, str, ScanFields], ...] = field(default=(), repr=False)
     # True when a re-tag against the release MusicBrainz currently holds would
     # change at least one owned tag (#287). NOT scanner-derived and NOT
     # persisted: it is set by `gardener.refresh_flag` — from the album page's

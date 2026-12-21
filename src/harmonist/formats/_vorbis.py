@@ -325,6 +325,7 @@ class VorbisTagger:
             disc_num=_first_int(first(KEY_DISC_NUMBER)),
             # TOTALTRACKS/TOTALDISCS are the canonical keys Harmonist writes;
             # fall back to the "n/total" form some taggers put in TRACKNUMBER.
+            track_num=_first_int(first(KEY_TRACK_NUMBER)),
             track_total=_first_int(first(KEY_TRACK_TOTAL)) or _total_int(first(KEY_TRACK_NUMBER)),
             disc_total=_first_int(first(KEY_DISC_TOTAL)) or _total_int(first(KEY_DISC_NUMBER)),
             release_track_id=first(KEY_RELEASE_TRACK_ID),

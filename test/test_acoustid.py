@@ -441,3 +441,186 @@ def test_table_highlights_only_exclusive_differences_and_retains_all_links(
     third = table()
     assert not third.select_one(".audio-different") and "No matching fingerprint" in third.text
     assert not third.select(".audio-score a")
+
+
+def _counts(client, query=""):
+    from bs4 import BeautifulSoup
+
+    page = BeautifulSoup(client.get("/library" + query).text, "html.parser")
+    menu = page.select_one("#library-acoustid-menu")
+    assert menu is not None
+    options = menu.select(".library-update-count")
+    assert len(options) == 6
+    return {
+        item.parent.select_one(".library-update-label").get_text(strip=True): int(item.text)
+        for item in options
+        if int(item.text)
+    }
+
+
+def test_library_rejudges_saved_evidence_and_composes_filters(client, cfg, album, calls):
+    decoded, requests, _ = calls
+    stale = "/library?filter=acoustid-mismatch"
+    disabled = client.get(stale).text
+    assert "library-acoustid" not in disabled and 'id="lib-rel-inspect"' in disabled
+    _enable(client)
+    _make_tagged_album(cfg, "Other", mbid="rel-other", tagged_at=datetime.now(UTC))
+    assert _counts(client) == {"Not checked": 2}
+    assert not requests and not decoded
+    assert client.post(URL).status_code == 200
+    assert _counts(client) == {"All agree": 1, "Not checked": 1}
+    _release(AID)
+    assert _counts(client) == {"Possible track mismatch": 1, "Not checked": 1}
+    assert _counts(client, "?q=Inspect&filter=acoustid-unchecked") == {"Possible track mismatch": 1}
+    assert _counts(client, "?filter=codec-mp3,acoustid-mismatch") == {}
+    grid = client.get("/?tab=library&filter=acoustid-unchecked,acoustid-mismatch").text
+    assert 'id="lib-rel-inspect"' in grid and 'id="lib-rel-other"' not in grid
+    (album / "01 Track.m4a").touch()
+    assert _counts(client) == {"Not checked": 2}
+    assert len(requests) == len(decoded) == 1
+
+
+@pytest.mark.parametrize("recording_only", [False, True])
+def test_library_counts_albums_once_per_finding(client, album, calls, recording_only):
+    _enable(client)
+    _, _, responses = calls
+    _release(*([EXPECTED] * 4))
+    for n in range(1, 5):
+        path = album / f"0{n} Track.m4a"
+        if n != 1:
+            shutil.copy(album / "01 Track.m4a", path)
+        audio = MP4(path)
+        if recording_only:
+            audio.pop("----:com.apple.iTunes:MusicBrainz Release Track Id", None)
+            audio["----:com.apple.iTunes:MusicBrainz Track Id"] = [EXPECTED.encode()]
+            audio["trkn"] = [(n, 4)]
+        else:
+            audio["----:com.apple.iTunes:MusicBrainz Release Track Id"] = [f"rt-{n}".encode()]
+        audio.save()
+    responses[:] = [_result(OTHER), _result(OTHER), _result(), {"status": "ok", "results": []}]
+    assert client.post(URL).status_code == 200
+    assert _counts(client) == {
+        "Possible track mismatch": 1,
+        "No recording linked": 1,
+        "No fingerprint match": 1,
+    }
+    (album / "04 Track.m4a").touch()
+    assert _counts(client) == {
+        "Possible track mismatch": 1,
+        "No recording linked": 1,
+        "Not checked": 1,
+    }
+    responses.extend([_result(EXPECTED)] * 4)
+    assert client.post(URL).status_code == 200
+    assert _counts(client) == {"All agree": 1}
+
+
+def test_library_persists_failed_refresh_until_success(client, album, calls):
+    _enable(client)
+    decoded, _, responses = calls
+    assert AID in client.post(URL).text
+    responses.append(httpx.ReadTimeout("offline"))
+    assert "Lookup failed" in client.post(URL).text
+    assert _counts(client) == {"Check failed": 1}
+    saved = client.get(URL).text
+    assert "Showing the result from" in saved and AID in saved
+    responses.append(_result(EXPECTED))
+    assert "Lookup failed" not in client.post(URL).text
+    assert _counts(client) == {"All agree": 1}
+    assert len(decoded) == 1
+
+
+def test_library_failed_decode_leaves_remaining_tracks_unchecked(client, album, calls, monkeypatch):
+    _enable(client)
+    shutil.copy(album / "01 Track.m4a", album / "02 Track.m4a")
+
+    async def unavailable(path):
+        raise acoustid.ServiceUnavailable("Install fpcalc")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(acoustid, "calculate", unavailable)
+        assert "Install fpcalc" in client.post(URL).text
+    assert _counts(client) == {"Check failed": 1, "Not checked": 1}
+    assert "Install fpcalc" in client.get(URL).text
+    (album / "01 Track.m4a").touch()
+    assert _counts(client) == {"Not checked": 1}
+    calls[2].append(_result(OTHER))
+    # Both files claim the same release-track ID. Neither can be paired.
+    assert "No assigned recording" in client.post(URL).text
+    assert _counts(client) == {}
+
+
+def test_library_reuses_scan_and_rechecks_changed_answers(client, cfg, album, calls, monkeypatch):
+    from harmonist import scanner
+    from harmonist.web import main
+
+    _enable(client)
+    snapshot = scanner.scan(cfg.paths.music_dir)
+    monkeypatch.setattr(main, "_albums", lambda request: snapshot)
+    store = client.app.state.scan_runner.jobs.store
+    reads = []
+    original = store.audio_observations
+
+    async def observed(paths):
+        reads.append(paths)
+        return await original(paths)
+
+    monkeypatch.setattr(store, "audio_observations", observed)
+    assert _counts(client) == {"Not checked": 1}
+    assert _counts(client) == {"Not checked": 1}
+    assert len(reads) == 1
+    assert client.post(URL).status_code == 200
+    with monkeypatch.context() as patch:
+
+        def unexpected(*args):
+            pytest.fail("Filtering should use only scan and stored observations")
+
+        patch.setattr(acoustid.formats, "read_tags", unexpected)
+        patch.setattr(acoustid, "_signature", unexpected)
+        patch.setattr(fingerprint_preview, "colours", unexpected)
+        assert _counts(client) == {"All agree": 1}
+        before = len(reads)
+        assert _counts(client, "?filter=acoustid-agreement") == {"All agree": 1}
+        assert len(reads) == before
+        _release(AID)
+        assert _counts(client) == {"Possible track mismatch": 1}
+    calls[2].append(_result(AID))
+    assert client.post(URL).status_code == 200
+    assert _counts(client) == {"All agree": 1}
+    assert len(calls[0]) == 1 and len(calls[1]) == 2
+
+
+def test_library_unavailable_cache_does_not_label_albums_unchecked(client, album, monkeypatch):
+    _enable(client)
+
+    async def unavailable(paths):
+        raise activity_store.StoreUnavailableError("offline")
+
+    monkeypatch.setattr(client.app.state.scan_runner.jobs.store, "audio_observations", unavailable)
+    result = client.get("/library?filter=acoustid-unchecked")
+    assert result.status_code == 200
+    assert "AcoustID filters unavailable" in result.text
+    assert "library-acoustid-menu" not in result.text
+    assert 'id="lib-rel-inspect"' in result.text
+
+
+def test_library_partial_check_can_gain_a_mismatch_without_a_rescan(
+    client, cfg, album, calls, monkeypatch
+):
+    from harmonist import scanner
+    from harmonist.web import main
+
+    _enable(client)
+    assert client.post(URL).status_code == 200
+    second = album / "02 Track.m4a"
+    shutil.copy(album / "01 Track.m4a", second)
+    audio = MP4(second)
+    audio["----:com.apple.iTunes:MusicBrainz Release Track Id"] = [b"rt-2"]
+    audio.save()
+    _release(EXPECTED, OTHER)
+    snapshot = scanner.scan(cfg.paths.music_dir)
+    monkeypatch.setattr(main, "_albums", lambda request: snapshot)
+    assert _counts(client) == {"Not checked": 1}
+    _release(AID, OTHER)
+    assert _counts(client) == {"Possible track mismatch": 1, "Not checked": 1}
+    assert len(calls[1]) == 1

@@ -19,6 +19,7 @@ import sqlite3
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from itertools import batched
 from typing import Any
 
 import aiosqlite
@@ -61,6 +62,12 @@ class AudioObservation:
     fetched_at: str | None = None
 
 
+@dataclass(frozen=True)
+class AudioCache:
+    saved: dict[str, AudioObservation]
+    failures: dict[tuple[str, str], str]  # (path, file signature) -> safe message
+
+
 class JobStore:
     """One lazy connection, owned by Jobs alongside its bounded file workers."""
 
@@ -93,9 +100,10 @@ class JobStore:
             finally:
                 await self._db.close()
 
-    async def audio_observations(self, paths: list[str]) -> dict[str, AudioObservation]:
-        async def read(conn: aiosqlite.Connection) -> dict[str, AudioObservation]:
+    async def audio_observations(self, paths: list[str]) -> AudioCache:
+        async def read(conn: aiosqlite.Connection) -> AudioCache:
             found: dict[str, AudioObservation] = {}
+            failures: dict[tuple[str, str], str] = {}
             for start in range(0, len(paths), 500):
                 chunk = paths[start : start + 500]
                 async with conn.execute(
@@ -105,12 +113,29 @@ class JobStore:
                 ) as cursor:
                     async for path, *row in cursor:
                         found[path] = AudioObservation(*row)
-            return found
+                async with conn.execute(
+                    "SELECT path, signature, message FROM acoustid_failures "
+                    f"WHERE path IN ({','.join('?' * len(chunk))})",
+                    chunk,
+                ) as cursor:
+                    async for path, signature, message in cursor:
+                        failures[path, signature] = message
+            return AudioCache(found, failures)
 
         return await self._db.run(read, write=False)
 
-    async def remember_audio(self, path: str, value: AudioObservation) -> None:
+    async def remember_audio_failure(self, path: str, signature: str, message: str) -> None:
         async def save(conn: aiosqlite.Connection) -> None:
+            async with conn.execute(
+                "INSERT OR REPLACE INTO acoustid_failures (path, signature, message) VALUES (?, ?, ?)",
+                (path, signature, message),
+            ):
+                pass
+
+        await self._db.run(save, write=True)
+
+    async def remember_audio(self, path: str, value: AudioObservation) -> None:
+        async def insert(conn: aiosqlite.Connection) -> None:
             async with conn.execute(
                 "INSERT OR REPLACE INTO acoustid_cache "
                 "(path, signature, fingerprint, duration, response, fetched_at) "
@@ -125,6 +150,20 @@ class JobStore:
                 ),
             ):
                 pass
+
+        async def save(conn: aiosqlite.Connection) -> None:
+            if value.response is None:
+                await insert(conn)
+                return
+            # Publish a successful retry and clear its error as a single change.
+            await conn.execute("BEGIN")
+            try:
+                await insert(conn)
+                await conn.execute("DELETE FROM acoustid_failures WHERE path = ?", (path,))
+                await conn.execute("COMMIT")
+            except BaseException:
+                await conn.execute("ROLLBACK")
+                raise
 
         await self._db.run(save, write=True)
 
@@ -451,12 +490,31 @@ class JobStore:
             > 0
         )
 
-    async def release_fetch_times(self, inc: str) -> dict[str, datetime]:
-        """Strict timestamp snapshot; callers choose how to handle an unavailable read."""
+    async def release_fetch_times(
+        self, inc: str, *, mbids: set[str] | None = None
+    ) -> dict[str, datetime]:
+        """The scheduler needs every date. Library views only need checked releases."""
+        if mbids == set():
+            return {}
 
         async def read(conn: aiosqlite.Connection) -> dict[str, datetime]:
-            async with conn.execute(activity_store.RELEASE_FETCH_TIMES_SELECT, (inc,)) as cursor:
-                return activity_store.fetch_times_from_rows(await cursor.fetchall(), kind="release")
+            query = activity_store.RELEASE_FETCH_TIMES_SELECT
+            if mbids is None:
+                async with conn.execute(query, (inc,)) as cursor:
+                    return activity_store.fetch_times_from_rows(
+                        await cursor.fetchall(), kind="release"
+                    )
+            times = {}
+            for chunk in batched(mbids, 500):
+                async with conn.execute(
+                    f"{query} AND mbid IN ({','.join('?' * len(chunk))})", (inc, *chunk)
+                ) as cursor:
+                    times.update(
+                        activity_store.fetch_times_from_rows(
+                            await cursor.fetchall(), kind="release"
+                        )
+                    )
+            return times
 
         try:
             return await self._db.run(read, write=False)

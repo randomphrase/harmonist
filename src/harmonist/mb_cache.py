@@ -493,11 +493,13 @@ def fetched_at(mbid: str) -> datetime | None:
     return None if cached is None else cached.fetched_at
 
 
-async def fetch_times_async(store: JobStore) -> dict[str, datetime]:
+async def fetch_times_async(
+    store: JobStore, *, mbids: set[str] | None = None
+) -> dict[str, datetime]:
     """Release timestamps only, on the application owner's connection.
 
     Keyed by the release's canonical ID. The gardener's merged-ID cooldown
     handles files still carrying an old ID. Unavailable reads raise so status
     displays can distinguish failure from a genuinely empty history.
     """
-    return await store.release_fetch_times(_key(mb_lookup.RELEASE_INCLUDES))
+    return await store.release_fetch_times(_key(mb_lookup.RELEASE_INCLUDES), mbids=mbids)

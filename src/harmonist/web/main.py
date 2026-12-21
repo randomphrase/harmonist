@@ -378,12 +378,30 @@ _LIBRARY_CODECS = {
 }
 
 
+_LIBRARY_ACOUSTID = {
+    acoustid.Finding.MISMATCH: "Possible track mismatch",
+    acoustid.Finding.UNLINKED: "No recording linked",
+    acoustid.Finding.NO_MATCH: "No fingerprint match",
+    acoustid.Finding.FAILED: "Check failed",
+    acoustid.Finding.UNCHECKED: "Not checked",
+    acoustid.Finding.AGREEMENT: "All agree",
+}
+
+
+@dataclass(frozen=True)
+class _LibraryAudio:
+    findings: dict[str, frozenset[acoustid.Finding]] | None = None
+    unavailable: bool = False
+
+
 def _library_facet(slug: str) -> str:
     """Single-choice categories replace themselves; other findings intersect."""
     if slug in _LIBRARY_ORIGINS:
         return "origin"
     if slug in _LIBRARY_CODECS:
         return "codec"
+    if slug in _LIBRARY_ACOUSTID:
+        return "acoustid"
     if slug == "update-available" or slug in _LIBRARY_UPDATE_LEVELS:
         return "updates"
     if slug in _LIBRARY_ARTWORK:
@@ -397,6 +415,7 @@ def _library_facet(slug: str) -> str:
 
 def _library_filters(
     ignored: Mapping[str, activity_store.IgnoredUpdate],
+    findings: Mapping[str, frozenset[acoustid.Finding]] | None = None,
 ) -> dict[str, tuple[str, Callable[[Album], bool]]]:
     """The filter chips, in the order the control offers them.
 
@@ -420,6 +439,9 @@ def _library_filters(
 
     def contains_codec(codec: str) -> Callable[[Album], bool]:
         return lambda album: codec in album.audio_codecs
+
+    def has_finding(finding: acoustid.Finding) -> Callable[[Album], bool]:
+        return lambda album: findings is not None and finding in findings.get(album.id, ())
 
     operations: dict[int, artwork.Operation | None] = {}
 
@@ -473,6 +495,11 @@ def _library_filters(
             slug: (level.value.capitalize(), at_level(level))
             for slug, level in _LIBRARY_UPDATE_LEVELS.items()
         },
+        **{
+            finding.value: (label, has_finding(finding))
+            for finding, label in _LIBRARY_ACOUSTID.items()
+            if findings is not None
+        },
         # Release match first (#618): an album is in at most one of these two.
         "possible-mismatch": (
             "Possible mismatch",
@@ -490,7 +517,8 @@ def _library_filters(
 #: parameter and titling a filtered grid — and neither has an ignore map to
 #: hand, nor any use for one.
 _LIBRARY_FILTER_LABELS: dict[str, str] = {
-    slug: label for slug, (label, _) in _library_filters({}).items()
+    slug: f"AcoustID · {label}" if slug in _LIBRARY_ACOUSTID else label
+    for slug, (label, _) in _library_filters({}, {}).items()
 }
 
 
@@ -2342,6 +2370,7 @@ def _library_page_vars(
     q: str | None = None,
     *,
     ignored: Mapping[str, activity_store.IgnoredUpdate],
+    audio: _LibraryAudio = _LibraryAudio(),
 ) -> dict[str, Any]:
     """Everything `partials/library_page.html` needs to render one page of the
     Library grid (#139).
@@ -2377,9 +2406,12 @@ def _library_page_vars(
         done = _search_matches(done, q)
     # After search, before any filters.
     total_matched = len(done)
-    filter_ = _library_filter(filter_)
+    library_filters = _library_filters(ignored, audio.findings)
+    # A bookmark may outlive the personal key. Drop only unavailable choices.
+    filter_ = _library_filter(
+        ",".join(s for s in (filter_ or "").split(",") if s in library_filters)
+    )
     selected = set(filter_.split(",")) if filter_ else set()
-    library_filters = _library_filters(ignored)
     # Evaluate each predicate once per album, then intersect sets for the counts.
     # In particular, contribution assessment must not repeat for every option.
     matches = {
@@ -2426,7 +2458,15 @@ def _library_page_vars(
         )
     clear_facets = {
         facet: encode(without(facet))
-        for facet in ("origin", "codec", "updates", "artwork", "artwork_updates", "gaps")
+        for facet in (
+            "origin",
+            "codec",
+            "updates",
+            "artwork",
+            "artwork_updates",
+            "gaps",
+            "acoustid",
+        )
     }
     shown = matching(selected)
     done = [album for i, album in enumerate(done) if i in shown]
@@ -2488,6 +2528,7 @@ def _library_page_vars(
             if f["slug"] not in _LIBRARY_UPDATE_LEVELS
             and f["slug"] not in _LIBRARY_ORIGINS
             and f["slug"] not in _LIBRARY_CODECS
+            and f["slug"] not in _LIBRARY_ACOUSTID
             and f["slug"] not in _LIBRARY_ARTWORK_UPDATES
             # The artwork menu stands where No artwork would, and the gaps menu
             # where its roll-up would; their other options live only inside them.
@@ -2497,6 +2538,8 @@ def _library_page_vars(
         "gap_filters": [f for f in filters if f["slug"] in _LIBRARY_GAPS],
         "origin_filters": [f for f in filters if f["slug"] in _LIBRARY_ORIGINS],
         "codec_filters": [f for f in filters if f["slug"] in _LIBRARY_CODECS],
+        "acoustid_filters": [f for f in filters if f["slug"] in _LIBRARY_ACOUSTID],
+        "acoustid_unavailable": audio.unavailable,
         "update_filters": [
             {**f, "significance": _LIBRARY_UPDATE_LEVELS[f["slug"]]}
             for f in filters
@@ -7504,12 +7547,31 @@ async def _resolve_by_store_url(
 
 def _register_routes(app: FastAPI) -> None:
 
-    async def _inbox_routing(request: Request) -> InboxRouting:
+    async def _scanned_albums(request: Request) -> list[Album]:
+        runner: ScanRunner = request.app.state.scan_runner
+        if runner.is_engaged():
+            return runner.albums()
+        return await runner.jobs.io.run(lambda: _albums(request))
+
+    async def _library_audio(
+        request: Request, albums: list[Album] = Depends(_scanned_albums)
+    ) -> _LibraryAudio:
+        inspector: acoustid.Inspector | None = request.app.state.acoustid
+        if not request.app.state.cfg.acoustid.enabled or inspector is None:
+            return _LibraryAudio()
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+        eligible = [a for a in albums if a.state in _TERMINAL_STATES]
+        try:
+            return _LibraryAudio(await inspector.library(jobs, eligible))
+        except sqlite3.Error, activity_store.StoreUnavailableError:
+            log.exception("Cannot read saved AcoustID results", extra={"_activity": True})
+            return _LibraryAudio(unavailable=True)
+
+    async def _inbox_routing(
+        request: Request, albums: list[Album] = Depends(_scanned_albums)
+    ) -> InboxRouting:
         jobs: background.Jobs = request.app.state.scan_runner.jobs
         runner: ScanRunner = request.app.state.scan_runner
-        albums = (
-            runner.albums() if runner.is_engaged() else await jobs.io.run(lambda: _albums(request))
-        )
         wanted = {
             a.sidecar.mb_match_candidate.mb_release_id
             for a in albums
@@ -7567,6 +7629,7 @@ def _register_routes(app: FastAPI) -> None:
         artist_listing: ArtistListingRead,
         nfo_cards: NfosToCreate,
         routing: InboxRouting = Depends(_inbox_routing),
+        audio: _LibraryAudio = Depends(_library_audio),
         album: LegacyAlbumRouteId = None,
         tab: str | None = None,
         page: int = 1,
@@ -7626,9 +7689,10 @@ def _register_routes(app: FastAPI) -> None:
                 page,
                 _library_limit(request, limit),
                 anchor,
-                _library_filter(filter),
+                filter,
                 _library_search(q),
                 ignored=ignored,
+                audio=audio,
             ),
             album_artists=_album_artists(_artist_index(request, _nfo_inventory(request))),
         )
@@ -9742,6 +9806,8 @@ def _register_routes(app: FastAPI) -> None:
     def library(
         request: Request,
         ignored: AlbumBookmarks,
+        albums: list[Album] = Depends(_scanned_albums),
+        audio: _LibraryAudio = Depends(_library_audio),
         page: int = 1,
         limit: int | None = None,
         anchor: int | None = None,
@@ -9774,13 +9840,14 @@ def _register_routes(app: FastAPI) -> None:
         reason.
         """
         vars_ = _library_page_vars(
-            _albums(request),
+            albums,
             page,
             _library_limit(request, limit),
             anchor,
-            _library_filter(filter),
+            filter,
             _library_search(q),
             ignored=ignored,
+            audio=audio,
         )
         response = _templates(request).TemplateResponse(
             request,

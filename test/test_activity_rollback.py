@@ -301,3 +301,26 @@ def test_a_copy_that_cannot_be_made_is_reported_and_the_upgrade_goes_on(db, capl
     assert reported.levelno == logging.ERROR
     assert "activity.db.schema-13" in reported.getMessage()
     assert not db.with_name("activity.db.schema-13.partial").exists()
+
+
+def test_acoustid_failures_preserve_preexisting_answers(db):
+    with sqlite3.connect(db) as conn:
+        for step in activity_store._MIGRATIONS[:21]:
+            for statement in step:
+                conn.execute(statement)
+        conn.execute("CREATE TABLE schema_version (applied INTEGER NOT NULL)")
+        conn.execute("INSERT INTO schema_version VALUES (21)")
+        conn.execute("PRAGMA user_version = 15")
+        conn.execute("INSERT INTO acoustid_cache VALUES ('a','s','AQAB',182,'{}','then')")
+    activity_store.init(db)
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT applied FROM schema_version").fetchone() == (
+            activity_store.SCHEMA_VERSION,
+        )
+        conn.execute("INSERT INTO acoustid_failures VALUES ('a','s','offline')")
+    _record_as_released(db, V1_35, "older reader")
+    activity_store.init(db)
+    assert _messages() == ["older reader"]
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT response FROM acoustid_cache").fetchone() == ("{}",)
+        assert conn.execute("SELECT message FROM acoustid_failures").fetchone() == ("offline",)

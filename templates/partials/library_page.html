@@ -153,6 +153,11 @@
     {% with update_title='Artwork', update_key='artwork-update', update_choices=artwork_update_filters, update_active=artwork_update_filter_active, update_clear=clear_facets.artwork_updates %}
     {% include 'partials/_library_update_menu.html' %}
     {% endwith %}
+    {% if acoustid_filters %}
+    {% include 'partials/_library_acoustid_menu.html' %}
+    {% elif acoustid_unavailable %}
+    <span class="text-xs text-muted" role="status">AcoustID filters unavailable</span>
+    {% endif %}
     {% elif f.slug == 'structural-gaps' %}
     {% include 'partials/_library_gaps_menu.html' %}
     {% elif f.slug == 'no-artwork' %}

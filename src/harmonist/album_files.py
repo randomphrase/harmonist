@@ -31,6 +31,11 @@ from pathlib import Path, PurePosixPath
 from . import formats
 
 
+def signature(s: os.stat_result) -> str:
+    """File identity for a saved fingerprint, including same-size replacements."""
+    return f"{s.st_dev}:{s.st_ino}:{s.st_size}:{s.st_mtime_ns}:{s.st_ctime_ns}"
+
+
 def audio_files(album_dir: Path) -> list[Path]:
     """The audio files IN this directory, in track order.
 

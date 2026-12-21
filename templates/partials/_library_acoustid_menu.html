@@ -1,0 +1,13 @@
+{% from 'partials/_library_filter_controls.html' import choice, unrestricted, chevron %}
+{% set selected = acoustid_filters | selectattr('active') | first %}
+<button type="button" id="library-acoustid-button" popovertarget="library-acoustid-menu"
+        class="library-update-button {{ chip_on if selected else chip_off }}">
+    <span>AcoustID{% if selected %}: {{ selected.label }}{% endif %}</span>
+    {% if selected %}<span class="font-normal tabular-nums">{{ selected.count }}</span>{% endif %}
+    {{ chevron() }}
+</button>
+<nav id="library-acoustid-menu" popover aria-label="AcoustID filters" class="library-update-menu">
+    {{ unrestricted('Any AcoustID status', selected, clear_facets.acoustid, limit, q) }}
+    <hr class="library-update-divider">
+    {% for option in acoustid_filters %}{{ choice(option, limit, q) }}{% endfor %}
+</nav>

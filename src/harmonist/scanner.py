@@ -43,7 +43,15 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-# A cheap per-album fingerprint: (audio file name+mtime_ns+size tuples, sidecar
+
+class FileStamp(NamedTuple):
+    name: str
+    mtime_ns: int
+    size: int
+    signature: str
+
+
+# A cheap per-album fingerprint: (audio file identities, sidecar
 # mtime_ns, each folder cover's name+mtime_ns). Changes whenever anything that
 # affects an album's derived state could change, so it drives the re-scan cache
 # below. The FIRST element (the audio tuples) is the "audio signature": it
@@ -51,7 +59,7 @@ log = logging.getLogger(__name__)
 # tag reads when just the sidecar/cover moved (see resolve_album / the scan
 # runner). The covers go by name as well as mtime because a rename keeps the
 # mtime (#907), and the name is which file the album's cover is.
-AlbumSignature = tuple[tuple[tuple[str, int, int], ...], int | None, tuple[tuple[str, int], ...]]
+AlbumSignature = tuple[tuple[FileStamp, ...], int | None, tuple[tuple[str, int], ...]]
 # Persistent {album_dir: (full_signature, Album, fields)} threaded across scans.
 # Two-level: a FULL-signature hit returns the cached Album with zero I/O; when
 # only the sidecar/cover changed (audio signature == cached audio signature) the
@@ -171,8 +179,8 @@ def read_dir(album_dir: Path, names: Sequence[str] | None = None) -> DirContents
     momentarily unavailable network mount.
     """
     entries = list(names) if names is not None else os.listdir(album_dir)
-    audio: list[tuple[Path, int, int]] = []
-    video: list[tuple[Path, int, int]] = []
+    audio: list[tuple[Path, FileStamp]] = []
+    video: list[tuple[Path, FileStamp]] = []
     sidecar_mtime: int | None = None
     covers: list[tuple[str, int]] = []
     for name in entries:
@@ -184,10 +192,14 @@ def read_dir(album_dir: Path, names: Sequence[str] | None = None) -> DirContents
         if not S_ISREG(st.st_mode):
             continue
         if formats.is_supported(f):
-            audio.append((f, st.st_mtime_ns, st.st_size))
+            audio.append(
+                (f, FileStamp(name, st.st_mtime_ns, st.st_size, album_files.signature(st)))
+            )
         elif formats.is_video(f):
             # Not audio, but tracks all the same — see `album_files.video_files`.
-            video.append((f, st.st_mtime_ns, st.st_size))
+            video.append(
+                (f, FileStamp(name, st.st_mtime_ns, st.st_size, album_files.signature(st)))
+            )
         elif name == ".harmonist.json":
             sidecar_mtime = st.st_mtime_ns
         elif name in ("cover.jpg", "cover.png"):
@@ -206,7 +218,7 @@ def read_dir(album_dir: Path, names: Sequence[str] | None = None) -> DirContents
         # per-directory again since #197, so nothing can collide. It briefly
         # keyed on the relative path, when one entry could span disc
         # subdirectories.
-        tuple((e[0].name, e[1], e[2]) for e in [*audio, *video]),
+        tuple(stamp for _, stamp in [*audio, *video]),
         sidecar_mtime,
         tuple(sorted(covers)),
     )
@@ -217,7 +229,7 @@ def _audio_bytes(signature: AlbumSignature, audio_files: list[Path]) -> int:
     """The audio files' combined size, from the sizes the walk has already
     stat'ed. The signature holds the video files too, so it's summed by name."""
     names = {f.name for f in audio_files}
-    return sum(size for name, _, size in signature[0] if name in names)
+    return sum(stamp.size for stamp in signature[0] if stamp.name in names)
 
 
 def _written_at(signature: AlbumSignature) -> datetime | None:
@@ -231,7 +243,7 @@ def _written_at(signature: AlbumSignature) -> datetime | None:
     entries = signature[0]
     if not entries:
         return None
-    return datetime.fromtimestamp(max(e[1] for e in entries) / 1e9, tz=UTC)
+    return datetime.fromtimestamp(max(e.mtime_ns for e in entries) / 1e9, tz=UTC)
 
 
 # Directories already complained about, and the signature they held when we did.
@@ -375,6 +387,15 @@ def _read_dir(
             audio_bytes=_audio_bytes(signature, audio_files),
         )
         album = build_album(album_dir, audio_files, io, _written_at(signature))
+        album = replace(
+            album,
+            scanned_audio=tuple(
+                (path, stamp.signature, tags)
+                for path, stamp, tags in zip(
+                    audio_files, signature[0][: len(audio_files)], io.fields, strict=True
+                )
+            ),
+        )
     except (InvalidSidecarError, UnsupportedSchemaVersionError) as e:
         _warn_once(album_dir, signature, "skipping %s: %s", e)
         return None
@@ -596,7 +617,12 @@ def _combine(mbid: str | None, group: list[ScannedDir]) -> Album:
         key=lambda o: o.checked_at or datetime.min.replace(tzinfo=UTC),
         default=None,
     )
-    return replace(album, origin_override_conflict=conflict, contribution_observation=observation)
+    return replace(
+        album,
+        origin_override_conflict=conflict,
+        contribution_observation=observation,
+        scanned_audio=tuple(track for entry in ordered for track in entry.album.scanned_audio),
+    )
 
 
 def _merge_sidecars(sidecars: list[Sidecar | None], mbid: str | None) -> Sidecar:

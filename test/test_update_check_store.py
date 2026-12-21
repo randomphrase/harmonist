@@ -148,6 +148,9 @@ def test_scheduling_reads_only_timestamps_and_follows_database_replacement(
             assert store._db._connection is not None
             await store._db._connection.set_authorizer(timestamps_only)
             assert await mb_cache.fetch_times_async(store) == expected
+            assert await mb_cache.fetch_times_async(store, mbids={"after-reset"}) == expected
+            assert await mb_cache.fetch_times_async(store, mbids={"unchecked"}) == {}
+            assert await mb_cache.fetch_times_async(store, mbids=set()) == {}
             assert await store.artist_fetch_times() == {"after-reset": stamp}
         finally:
             await store.close()
