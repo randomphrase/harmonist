@@ -30,7 +30,7 @@
         <h3 class="font-bold text-ink"><a class="mbid" href="https://lrclib.net/" target="_blank" rel="noopener noreferrer">LRCLIB ↗</a>{% if demo_mode %} · Demo{% endif %}</h3>
         {% if active %}
         <span class="text-muted">Draft for this search</span>
-        <span class="font-medium tabular-nums sm:ml-auto" role="status" data-counts>0 chosen · 0 excluded</span>
+        <span class="font-medium tabular-nums sm:ml-auto" role="status" data-counts>0 chosen</span>
         <button type="button" data-reset disabled class="rounded border border-line px-2 py-1 hover:bg-surface font-medium">Reset choices</button>
         {% endif %}
     </div>
@@ -66,7 +66,6 @@
                             {% for error in track.errors %}<span class="text-amber-700">{{ error }}</span>{% endfor %}
                             {% if results and result.error %}<span role="alert" class="text-amber-700">{{ result.error }}</span>
                             {% elif results and not found %}<span class="art-row__meta-plain">No results</span>{% endif %}
-                            {% if found %}<span data-exclusions class="art-row__meta-plain empty:hidden"></span>{% endif %}
                             {% endif %}
                         </div>
                         {% endfor %}
@@ -93,6 +92,7 @@
                         {{ controls.use_for(number, title, "Put this version in Next for " ~ title,
                                             "Already in Next for " ~ title, submit=false, disabled=not found[0].previewable) }}
                     {% endcall %}
+                    {% set track_key = track.key %}
                     <ul class="grid">
                         {% for item in found %}
                         <li data-version="{{ item.id }}" {% if not loop.first %}inert{% endif %} class="col-start-1 row-start-1 min-w-0 space-y-2 wrap-anywhere">
@@ -109,7 +109,7 @@
                                 <span class="art-row__meta-plain"><span data-timing>{{ item.timing }}</span> · LRCLIB #{{ item.id }}</span>
                             </div>
                             <label class="art-pick__check">
-                                <input type="checkbox" data-exclude> Don’t use this version
+                                <input type="checkbox" data-dont-suggest="{{ track_key }}:{{ item.id }}"> Don’t suggest this version
                             </label>
                         </li>
                         {% endfor %}

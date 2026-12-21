@@ -223,7 +223,9 @@ def test_the_chooser_orders_timed_versions_for_each_file_without_choosing(client
     assert [p.select_one("li")["data-version"] for p in panels] == ["6", "7"]
     assert len(html.select("[data-choose]")) == 2
     assert not html.select("[data-picked], [data-next]:not([hidden])")
-    assert not html.select("[data-exclude][checked]")
+    assert not html.select("[data-dont-suggest][checked]")
+    for panel, key in zip(panels, keys, strict=True):
+        assert panel.select_one('[data-version="6"] input')["data-dont-suggest"] == f"{key}:6"
     assert not html.select(".lyrics-preview [data-read]")
     assert all(len(p.select("li")) == 4 for p in panels)
 

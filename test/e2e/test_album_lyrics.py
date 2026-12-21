@@ -159,7 +159,7 @@ def test_lyrics_search_and_preview_require_separate_actions(
 
 
 @pytest.mark.parametrize("engine", ["chromium", "webkit"])
-def test_lyrics_choices_and_exclusions_are_per_track_drafts(
+def test_lyrics_choices_and_suggestions_are_independent_per_track(
     browser_factory, public_demo_server, engine
 ):
     base, _ = public_demo_server
@@ -173,7 +173,7 @@ def test_lyrics_choices_and_exclusions_are_per_track_drafts(
     tracks = finder.get_by_role("radio")
     position = panel.locator("[data-position]")
     choose = finder.get_by_role("button", name="Use for")
-    exclude = panel.get_by_role("checkbox", name="Don’t use")
+    dont_suggest = panel.get_by_role("checkbox")
     previous = panel.get_by_role("button", name="Previous version")
     following = panel.get_by_role("button", name="Next version")
     pw.expect(tracks).to_have_count(3)
@@ -253,8 +253,9 @@ def test_lyrics_choices_and_exclusions_are_per_track_drafts(
         assert abs(caption.bounding_box()["y"] - chosen.bounding_box()["y"]) < 2
     pw.expect(finder.get_by_role("status").filter(has_text="1 chosen")).to_be_visible()
     following.click()
-    exclude.check()
-    pw.expect(choose).to_be_disabled()
+    dont_suggest.check()
+    pw.expect(choose).to_be_enabled()
+    pw.expect(dont_suggest).to_have_accessible_name("Don’t suggest this version")
     previous.click()
     pw.expect(finder.get_by_role("img", name="Already in Next")).to_be_visible()
     pw.expect(rows.first.locator("[data-next]")).to_contain_text("#1")
@@ -262,10 +263,10 @@ def test_lyrics_choices_and_exclusions_are_per_track_drafts(
     page.set_viewport_size({"width": 1024, "height": 860})
     assert chosen.locator("[data-timing]").evaluate("el => el.getClientRects().length === 1")
     following.click()
-    # The carousel is also the way back to an excluded version.
+    # Turning down a suggestion never restricts manual browsing or Use.
     pw.expect(position).to_have_text("2 of 3")
-    pw.expect(exclude).to_be_checked()
-    pw.expect(choose).to_be_disabled()
+    pw.expect(dont_suggest).to_be_checked()
+    pw.expect(choose).to_be_enabled()
     following.click()
     pw.expect(position).to_have_text("3 of 3")
     pw.expect(following).to_be_disabled()
@@ -277,15 +278,18 @@ def test_lyrics_choices_and_exclusions_are_per_track_drafts(
     pw.expect(position).to_have_text("3 of 3")
     previous.press("Enter")
     pw.expect(position).to_have_text("2 of 3")
-    pw.expect(exclude).to_be_checked()
-    exclude.uncheck()
+    pw.expect(dont_suggest).to_be_checked()
     choose.press("Enter")
+    pw.expect(dont_suggest).to_be_checked()
+    pw.expect(chosen).to_contain_text("LRCLIB #2")
     previous.click()
     pw.expect(choose).to_be_enabled()
     pw.expect(finder.get_by_role("status").filter(has_text="2 chosen")).to_be_visible()
     following.click()
-    exclude.check()
-    pw.expect(finder.get_by_role("status").filter(has_text="1 chosen")).to_be_visible()
+    dont_suggest.uncheck()
+    dont_suggest.check()
+    pw.expect(chosen).to_contain_text("LRCLIB #2")
+    pw.expect(finder.locator("[data-counts]")).to_have_text("2 chosen")
     assert not finder.locator(".lyrics-preview [data-read]").count()
     for width in (1280, 768, 375):
         page.set_viewport_size({"width": width, "height": 860})
@@ -298,7 +302,7 @@ def test_lyrics_choices_and_exclusions_are_per_track_drafts(
             assert card["y"] + card["height"] <= rows.nth(2).bounding_box()["y"]
             up.click()
     finder.get_by_role("button", name="Reset choices").click()
-    pw.expect(exclude).not_to_be_checked()
+    pw.expect(dont_suggest).to_be_checked()
     pw.expect(choose).to_be_enabled()
     pw.expect(finder.get_by_role("status").filter(has_text="0 chosen")).to_be_visible()
     choose.click()
@@ -306,8 +310,30 @@ def test_lyrics_choices_and_exclusions_are_per_track_drafts(
     rows.first.get_by_role("button", name="Preview LRCLIB #2").click()
     pw.expect(tracks.first).to_be_checked()
     pw.expect(finder.locator("[data-next] [data-read]")).to_have_count(1)
+    # A fresh lookup starts with another version on this track only. All
+    # three versions are still in the same order, with no automatic choice.
+    previous.click()
+    dont_suggest.check()
     finder.get_by_text("Change tracks", exact=True).click()
     search.click()
     pw.expect(finder.get_by_role("status").filter(has_text="0 chosen")).to_be_visible()
+    pw.expect(position).to_have_text("3 of 3")
+    pw.expect(dont_suggest).not_to_be_checked()
+    previous.click()
+    pw.expect(dont_suggest).to_be_checked()
+    pw.expect(choose).to_be_enabled()
+    previous.click()
+    pw.expect(dont_suggest).to_be_checked()
+    dont_suggest.uncheck()
+    down.click()
+    pw.expect(position).to_have_text("1 of 3")
+    pw.expect(dont_suggest).not_to_be_checked()
+    finder.get_by_text("Change tracks", exact=True).click()
+    search.click()
+    pw.expect(tracks.first).to_be_checked()
+    pw.expect(position).to_have_text("1 of 3")
+    pw.expect(dont_suggest).not_to_be_checked()
+    following.click()
+    pw.expect(dont_suggest).to_be_checked()
     pw.expect(choose).to_be_enabled()
     page.context.close()

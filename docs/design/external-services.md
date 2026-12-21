@@ -352,10 +352,15 @@ fictional results without contacting LRCLIB.
 Timed versions come first. Within that group, matching track and artist
 names, a duration within [LRCLIB’s two-second tolerance](https://lrclib.net/docs)
 and the album title help decide what to show first. They never make a
-choice. Even two files sharing a search can need different timings, so
-each has its own choice and exclusions. As with artwork, a version the
-listener rules out remains available to reconsider. These decisions stay
-in the current search because no lyrics are applied or automatically proposed.
+choice. Even two files sharing a search can need different timings.
+
+As with [artwork](artwork.md), declining a suggestion rules that candidate
+out of upgrade and replacement proposals for this file. The listener can
+still inspect it and choose it explicitly. A different LRCLIB record
+remains eligible. The read-only search has no automatic upgrade process,
+so the preference only affects where a repeat search starts. It lasts for
+the open album page. A durable decision would need to account for corrected
+words or timing under the same LRCLIB ID.
 
 ## Bandcamp
 
