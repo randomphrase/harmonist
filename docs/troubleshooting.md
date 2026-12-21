@@ -424,6 +424,11 @@ means the lookup succeeded.
 
 ### A song has no lyrics results
 
+If a file is missing from **Find lyrics**, check that its MusicBrainz
+album ID matches the release and its release track ID belongs to just one
+file on the album. A recording ID alone can refer to several tracks.
+Unmatched files still show their local lyrics.
+
 Check the title and track artist in the file’s tags. Both are needed for an
 [LRCLIB search](design/external-services.md#lrclib). A successful search
 can return no results, or only a plain-text version. A song marked

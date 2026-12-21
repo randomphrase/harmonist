@@ -95,6 +95,7 @@ from harmonist import (
     library_titles,
     live_counts,
     lrclib,
+    lyric_choices,
     lyrics,
     match,
     mb_cache,
@@ -9886,16 +9887,12 @@ def _register_routes(app: FastAPI) -> None:
 
         album = await jobs.io.run(partial(_find_album, request, album_id))
 
-        def read() -> list[lyrics.Track]:
-            audio = album_files.for_paths(album.folders)
-            return lyrics.tracks(album.path, [(p, formats.read_tags(p)) for p in audio])
-
         chosen = set(track)
         results = []
         warning = ""
         try:
-            tracks = await jobs.io.run(read)
-        except OSError:
+            tracks = await jobs.io.run(lambda: lyrics.read_album(album))
+        except OSError, sidecar_mod.InvalidSidecarError, sidecar_mod.UnsupportedSchemaVersionError:
             log.exception("Cannot read tracks for lyrics search", extra=_LOG_ONLY)
             tracks = []
             warning = "Couldn’t read the album’s files."
@@ -9920,7 +9917,7 @@ def _register_routes(app: FastAPI) -> None:
                 _ctx(
                     request,
                     album=album,
-                    tracks=tracks,
+                    tracks=[t for t in tracks if t.release_track_id],
                     chosen=chosen,
                     results=results,
                     warning=warning,
@@ -9929,8 +9926,60 @@ def _register_routes(app: FastAPI) -> None:
             )
         )
 
+    @app.post("/album/{album_id}/lyrics/save", response_class=HTMLResponse)
+    async def save_lyrics(
+        request: Request, album_id: AlbumRouteId, changes: str = Form()
+    ) -> Response:
+        request.state.skip_rescan = True
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+        album = await jobs.io.run(partial(_find_album, request, album_id))
+        try:
+            edits = lyric_choices.changes.validate_json(changes)
+        except PydanticValidationError:
+            raise HTTPException(422, "Invalid lyrics choices.") from None
+
+        def failure(message: str) -> Response:
+            return HTMLResponse(html.escape(message), headers={"HX-Retarget": "#lyrics-save-error"})
+
+        try:
+            decisions = await lyric_choices.prepare(jobs, request.app.state.lrclib, album, edits)
+
+            async def complete() -> None:
+                if await jobs.write_io.run(lambda: lyric_choices.save(album, decisions)):
+                    current_id, label = await jobs.write_io.run(lambda: _live_album_ref(album))
+                    await activity.record_async(
+                        jobs.store.events,
+                        "Saved lyrics choices",
+                        album_id=current_id,
+                        album_label=label,
+                    )
+                    await _refreshed_from_disk_async(request, album)
+
+            reservation = await jobs.writes.reserve_async(album.folders, jobs.io, interactive=True)
+            await reservation.run_complete_async(complete, jobs.write_io)
+            tracks = await jobs.io.run(lambda: lyrics.read_album(album))
+        except (lyric_choices.Stale, album_writes.Busy) as error:
+            return failure(str(error))
+        except lrclib.Unavailable as error:
+            log.error("LRCLIB verification failed. %s", error, extra=_LOG_ONLY)
+            return failure(f"Nothing saved. {error}")
+        except OSError, sidecar_mod.InvalidSidecarError, sidecar_mod.UnsupportedSchemaVersionError:
+            log.exception("Cannot save lyrics choices")
+            return failure("Couldn’t finish saving lyrics choices. Reload to check the album.")
+
+        return await jobs.io.run(
+            lambda: _templates(request).TemplateResponse(
+                request,
+                "partials/_lyrics.html",
+                _ctx(request, album=album, lyric_tracks=tracks, saved=True),
+                headers={"Cache-Control": "no-store"},
+            )
+        )
+
     @app.post("/album/{album_id}/lyrics/{record_id}", response_class=HTMLResponse)
-    async def preview_lyrics(request: Request, album_id: AlbumRouteId, record_id: int) -> Response:
+    async def preview_lyrics(
+        request: Request, album_id: AlbumRouteId, record_id: int, track: str = Form()
+    ) -> Response:
         request.state.skip_rescan = True
         if record_id <= 0:
             raise HTTPException(404)
@@ -9938,9 +9987,15 @@ def _register_routes(app: FastAPI) -> None:
         album = await jobs.io.run(partial(_find_album, request, album_id))
         provider: lrclib.Client = request.app.state.lrclib
         warning = ""
-        source = None
+        preview = None
         try:
-            source = await provider.preview(jobs, record_id)
+            tracks = await jobs.io.run(lambda: lyrics.read_album(album, external=False))
+            if not any(t.key == track and t.searchable for t in tracks):
+                raise HTTPException(409, "The track changed. Search again.")
+            preview = await provider.preview(jobs, record_id)
+        except OSError, sidecar_mod.InvalidSidecarError, sidecar_mod.UnsupportedSchemaVersionError:
+            log.exception("Cannot read tracks for lyrics preview", extra=_LOG_ONLY)
+            warning = "Couldn’t read the album’s files."
         except lrclib.Unavailable as error:
             log.error("LRCLIB preview failed. %s", error, extra=_LOG_ONLY)
             warning = str(error)
@@ -9948,7 +10003,14 @@ def _register_routes(app: FastAPI) -> None:
             lambda: _templates(request).TemplateResponse(
                 request,
                 "partials/_lyrics_preview.html",
-                _ctx(request, album=album, record_id=record_id, source=source, warning=warning),
+                _ctx(
+                    request,
+                    album=album,
+                    record_id=record_id,
+                    track_key=track,
+                    preview=preview,
+                    warning=warning,
+                ),
                 headers={"Cache-Control": "no-store"},
             )
         )
@@ -10252,7 +10314,7 @@ def _register_routes(app: FastAPI) -> None:
         if not (album.sidecar and album.sidecar.mb_release_id):
             reads = _album_file_tags(album.path, album.folders)
             _, ctx["disk_tracks"] = _album_disk_view(album.path, album.folders, reads=reads)
-            ctx["lyric_tracks"] = lyrics.tracks(album.path, reads[0])
+            ctx["lyric_tracks"] = lyrics.tracks(album.path, reads[0], album.sidecar)
             ctx["mb_names"] = {}
             ctx["mb_credits"] = {}
         return _templates(request).TemplateResponse(request, "album.html", ctx)
@@ -10739,7 +10801,7 @@ def _register_routes(app: FastAPI) -> None:
                     # album, and a deleted release is no reason to stop showing
                     # the user their own artwork — the same argument #228 makes
                     # for still showing them their own tags.
-                    lyric_tracks=lyrics.tracks(album.path, gone_reads[0]),
+                    lyric_tracks=lyrics.tracks(album.path, gone_reads[0], album.sidecar),
                     artwork=gone_artwork,
                     # …and the archive is still asked (#436). It is keyed by the
                     # MBID, not by whether MusicBrainz still serves the release —
@@ -10798,7 +10860,7 @@ def _register_routes(app: FastAPI) -> None:
                     request,
                     album=album,
                     error=str(e),
-                    lyric_tracks=lyrics.tracks(album.path, audio),
+                    lyric_tracks=lyrics.tracks(album.path, audio, album.sidecar),
                     artwork=failed_artwork,
                     # …and the archive is still asked (#436): a different
                     # service, and MusicBrainz being unreachable is no reason to
@@ -10952,7 +11014,7 @@ def _register_routes(app: FastAPI) -> None:
             contribution=contributions.assess(album),
             comparison=comparison,
             tracklist=tracks,
-            lyric_tracks=lyrics.tracks(album.path, reads[0]),
+            lyric_tracks=lyrics.tracks(album.path, reads[0], album.sidecar),
             assignment_review=assignment_review,
             absent_media=_absent_media_summary(album, release),
             shape_mismatch=_shape_mismatch(album, release),

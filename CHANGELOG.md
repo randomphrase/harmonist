@@ -9,7 +9,7 @@ versions follow [semantic versioning](https://semver.org).
 ### Added
 
 - **Filter the Library by AcoustID** to find possible track mismatches, missing links or matches, failed checks, unchecked files and albums where all tracks agree (#1278).
-- **Find lyrics** puts timed LRCLIB results first and lets you turn down a suggestion while keeping that version available for manual selection (#1275).
+- **Find lyrics** puts timed LRCLIB results first for matched tracks and remembers your choices. A version you turn down stays available for manual use, and corrected words or timing can be suggested again (#1275, #1281).
 - **Check audio with AcoustID** on a matched album to see possible mismatches and inconclusive results. Expand any matching track’s alternatives. Both the AcoustID and fanart.tv personal keys are under **Services** in Settings (#1263).
 - **The album page** shows lyric previews with their source and timing. Each preview opens the full text (#1270, #1275).
 

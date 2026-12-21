@@ -17,7 +17,7 @@ the configured MusicBrainz User-Agent, including its contact address.
 | [MusicBrainz](#musicbrainz) WS/2 JSON | Public lookup by ID, store URL or search terms | One request per second including retries and redirects | Release and artist snapshots stay fresh for an hour. Searches stay live. |
 | [Cover Art Archive](#the-cover-art-archive) and Internet Archive | Public listings by release or group ID and image downloads | Two connections on the shared async client. Background checks back off on failure. | Listings and cover checks for a week, including misses. 1 GB image cache. |
 | [AcoustID](#acoustid) fingerprint lookup | Fingerprint, duration, application and personal keys | One explicit album check at a time, up to three requests per second with backoff | File fingerprints and dated recording links |
-| [LRCLIB](#lrclib) search and preview | Title and track artist for a search, record ID for a preview. No key. | Explicit selection only, one request at a time with at least 750 ms between requests | Identical queries within one selection |
+| [LRCLIB](#lrclib) search and preview | Title and track artist for a search, record ID for preview or verification. No key. | Explicit selection only, one request at a time with at least 750 ms between requests | Identical queries within one selection |
 | [Bandcamp](#bandcamp) via bandcampsync | Login cookies, fan ID, paging token and purchase requests | One purchase at a time, up to five automatic downloads per sync | Collection checkpoint and purchase decisions |
 | [Wikidata](#wikidata-and-wikipedia) Action API | Public lookup by item ID | One query for all preferred languages, a separate one for the fallback picture | Biography lookup outcome by item and language preferences |
 | [Wikipedia](#wikidata-and-wikipedia) Action API | Public lookup by article title and language | One request for introduction and revision | Text with the artist until applied, then in the NFO |
@@ -354,13 +354,23 @@ names, a duration within [LRCLIB’s two-second tolerance](https://lrclib.net/do
 and the album title help decide what to show first. They never make a
 choice. Even two files sharing a search can need different timings.
 
-As with [artwork](artwork.md), declining a suggestion rules that candidate
-out of upgrade and replacement proposals for this file. The listener can
-still inspect it and choose it explicitly. A different LRCLIB record
-remains eligible. The read-only search has no automatic upgrade process,
-so the preference only affects where a repeat search starts. It lasts for
-the open album page. A durable decision would need to account for corrected
-words or timing under the same LRCLIB ID.
+A release track identifies one position even when the recording occurs
+twice. Only files with a unique release track ID and the matched release’s
+album ID enter a search. Renaming a file leaves its decisions intact.
+
+As with [artwork](artwork.md), declining a version keeps it out of suggestions
+while leaving it available for manual use. The listener can choose it and
+decline future suggestions of it independently. There are no automatic
+upgrades. Saving verifies the affected records by ID before writing any
+choices. A revision since preview needs a fresh review.
+
+On a repeat search, a record appearing in a selected track’s saved choices
+or rejections is checked once per batch. A digest covers the original LRC
+including timestamps, falling back to plain text when necessary. Only line
+endings are normalised. This distinguishes a correction even when the
+summary and the displayed words look identical. A new ID or changed digest
+is eligible again and never silently inherits a choice. The words stay out
+of the sidecar and the audit log.
 
 ## Bandcamp
 

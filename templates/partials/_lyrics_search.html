@@ -45,6 +45,7 @@
             <button type="submit" {% if not tracks|selectattr('searchable')|first %}disabled{% endif %}
                     class="rounded bg-accent px-3 py-1.5 text-white font-bold hover:brightness-95">Search LRCLIB</button>
             <span id="lyrics-search-progress" role="status" class="mb-refreshing items-center gap-1 text-muted">{{ reread_spinner() }} Searching…</span>
+            {% if tracks|selectattr('decision')|first %}<span class="text-muted">Search rechecks saved versions for selected tracks.</span>{% endif %}
             {% if demo_mode %}<span class="text-muted">Demo results</span>{% endif %}
         </div>
     </form>
@@ -53,7 +54,7 @@
 <button type="button" class="rounded border border-line px-3 py-1.5 font-semibold hover:bg-surface"
         hx-get="{{ url }}" hx-target="#lyrics-finder" hx-swap="innerHTML settle:0ms">Try again</button>
 {% else %}
-<p class="text-muted">No audio tracks found.</p>
+<p class="text-muted">No matched release tracks found.</p>
 {% endif %}
 {% if results %}
 {% include 'partials/_lyrics_chooser.html' %}

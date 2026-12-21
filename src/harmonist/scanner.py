@@ -714,6 +714,9 @@ def _merge_sidecars(sidecars: list[Sidecar | None], mbid: str | None) -> Sidecar
             None,
         ),
         artwork_rejected=tuple(dict.fromkeys(i for s in present for i in s.artwork_rejected)),
+        lrclib={
+            track: d for s in present if s.mb_release_id == mbid for track, d in s.lrclib.items()
+        },
     )
 
 

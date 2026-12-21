@@ -29,9 +29,17 @@
     <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
         <h3 class="font-bold text-ink"><a class="mbid" href="https://lrclib.net/" target="_blank" rel="noopener noreferrer">LRCLIB ↗</a>{% if demo_mode %} · Demo{% endif %}</h3>
         {% if active %}
-        <span class="text-muted">Draft for this search</span>
+        <span class="text-muted">Saving checks versions with LRCLIB. Music files stay untouched.</span>
         <span class="font-medium tabular-nums sm:ml-auto" role="status" data-counts>0 chosen</span>
         <button type="button" data-reset disabled class="rounded border border-line px-2 py-1 hover:bg-surface font-medium">Reset choices</button>
+        <input type="hidden" name="changes" id="lyrics-changes">
+        <button type="button" data-save disabled hx-post="/album/{{ album.id }}/lyrics/save"
+                hx-include="#lyrics-changes" hx-target="#lyrics-finder" hx-swap="innerHTML settle:0ms"
+                hx-disabled-elt="this, #lyrics-finder button:enabled, #lyrics-finder input:enabled"
+                class="group/save rounded bg-accent px-3 py-1.5 text-white font-bold disabled:opacity-50">
+            <span class="group-[.htmx-request]/save:hidden">Save choices</span>
+            <span class="hidden group-[.htmx-request]/save:inline">Saving…</span>
+        </button>
         {% endif %}
     </div>
     {% endif %}
@@ -83,10 +91,22 @@
                             {{ controls.drop("Remove choice for " ~ title, "Keep the current lyrics for " ~ title) }}
                         </div>
                     </div>
+                    {% elif track.decision %}
+                    <div class="art-row__facts">
+                        {% if track.decision.choice %}<span class="art-row__who">Saved · LRCLIB #{{ track.decision.choice.record_id }}</span>{% endif %}
+                        {% if track.decision.rejected %}
+                        <span class="art-row__meta-plain">Don’t suggest · LRCLIB #{{ track.decision.rejected|map(attribute='record_id')|unique|join(', #') }}</span>
+                        {% endif %}
+                        {% set clear = [{"track": track.key, "clear": true}] | tojson %}
+                        <button type="button" hx-post="/album/{{ album.id }}/lyrics/save" hx-params="changes"
+                                hx-vals='{{ {"changes": clear} | tojson }}' hx-disabled-elt="this"
+                                hx-target="#lyrics-finder" hx-swap="innerHTML settle:0ms"
+                                aria-label="Clear saved choices for {{ title }}" class="self-start text-left text-accent hover:underline">Clear saved choices</button>
+                    </div>
                     {% endif %}
                 </div>
                 {% if found %}
-                <div class="art-pick__picker" data-lyric-panel="{{ number }}" data-title="{{ title }}"
+                <div class="art-pick__picker" data-lyric-panel="{{ number }}" data-track="{{ track.key }}" data-title="{{ title }}"
                      style="--art-pick-row: {{ number + 1 }}">
                     {% call controls.row_controls() %}
                         {{ controls.use_for(number, title, "Put this version in Next for " ~ title,
@@ -95,7 +115,10 @@
                     {% set track_key = track.key %}
                     <ul class="grid">
                         {% for item in found %}
-                        <li data-version="{{ item.id }}" {% if not loop.first %}inert{% endif %} class="col-start-1 row-start-1 min-w-0 space-y-2 wrap-anywhere">
+                        {% set preview = result.checked.get(item.id) %}
+                        {% set selected = preview and preview.version == track.decision.choice %}
+                        {% set rejected = preview and preview.version in track.decision.rejected %}
+                        <li data-version="{{ item.id }}" {% if selected %}data-picked data-saved{% endif %} {% if not loop.first %}inert{% endif %} class="col-start-1 row-start-1 min-w-0 space-y-2 wrap-anywhere">
                             {% if item.previewable %}
                             <div class="lyrics-preview">
                                 {% with record_id = item.id %}{% include 'partials/_lyrics_preview.html' %}{% endwith %}
@@ -106,11 +129,13 @@
                             <div class="art-row__facts">
                                 {{ caption(item.track_name, item.artist_name, item.album_name, item.duration,
                                            difference=item.difference(track.duration_ms)) }}
-                                <span class="art-row__meta-plain"><span data-timing>{{ item.timing }}</span> · LRCLIB #{{ item.id }}</span>
+                                <span class="art-row__meta-plain"><span data-timing>{{ item.timing }}</span> · LRCLIB #{{ item.id }}{% if preview and not selected and not rejected %} · Updated{% endif %}</span>
                             </div>
+                            {% if item.previewable %}
                             <label class="art-pick__check">
-                                <input type="checkbox" data-dont-suggest="{{ track_key }}:{{ item.id }}"> Don’t suggest this version
+                                <input type="checkbox" data-dont-suggest="{{ track_key }}:{{ item.id }}" {% if rejected %}checked{% endif %}> Don’t suggest this version
                             </label>
+                            {% endif %}
                         </li>
                         {% endfor %}
                     </ul>

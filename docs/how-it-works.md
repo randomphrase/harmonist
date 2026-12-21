@@ -63,17 +63,23 @@ still have vocals. An instrumental label from LRCLIB describes only that
 particular search result.
 
 An optional [LRCLIB search](design/external-services.md#lrclib) sends the
-title and track artist of each selected song. Tracks with no lyrics or only
-plain text start selected. Opening an album or choosing tracks stays local.
-Only a preview fetches the words. A song can have several recordings of
-similar length, and a different intro can put every line out of time.
-Harmonist shows the album and the difference in duration so you can compare
-versions. A new search clears draft choices. Nothing is saved to your library.
+title and track artist of each selected song. Only files with a unique
+MusicBrainz release track ID on the matched release are eligible. Tracks
+with no lyrics or only plain text start selected. Opening the album stays
+local. A song can have several recordings of similar length, and a different
+intro can put every line out of time.
 
-**Don’t suggest this version** lets another version come first on the next
-search for that track. All versions remain available to preview and choose
-manually. The preference lasts until you clear the checkbox or reload the
-album page.
+**Save choices** remembers the version in **Next** and any **Don’t suggest**
+decisions in the album’s `.harmonist.json`. Saving checks the chosen or
+declined versions with LRCLIB. It leaves the audio and neighbouring lyrics
+files untouched. Only the record IDs and fingerprints of the words and
+timing are saved for each release track.
+
+On a new search, Harmonist checks saved versions that appear in the results.
+A declined version stays available to preview and choose manually, but
+another version gets priority. Corrected words or timing make a version
+eligible again, even if LRCLIB reused the same record ID. A revision
+needs a new choice before it can take the place of a saved one.
 
 ## Albums, folders and releases
 

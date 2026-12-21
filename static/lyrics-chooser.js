@@ -1,7 +1,6 @@
-// Next is an explicit choice for the current search. Don't suggest is a
-// separate preference for this file and LRCLIB record on this album page.
+// Next and Don't suggest are independent. Submit only changed controls so
+// decisions outside this search survive, including older revisions.
 (() => {
-    const dontSuggest = new Set();
     const versions = panel => Array.from(panel.querySelectorAll('[data-version]'));
     const chosen = row => row.hasAttribute('data-picked');
 
@@ -38,6 +37,29 @@
         if (excerpt) words.append(excerpt.cloneNode(true));
     }
 
+    function collect(chooser) {
+        const changes = [];
+        for (const panel of chooser.querySelectorAll('[data-lyric-panel]')) {
+            const saved = panel.querySelector('[data-saved]');
+            const picked = panel.querySelector('[data-picked]');
+            const edit = {track: panel.dataset.track, reject: [], allow: [], seen: {}};
+            if (picked !== saved) edit.pick = picked ? Number(picked.dataset.version) : 0;
+            for (const row of versions(panel)) {
+                const box = row.querySelector('[data-dont-suggest]');
+                if (!box) continue;
+                const id = row.dataset.version;
+                if (box.checked !== box.defaultChecked) {
+                    edit[box.checked ? 'reject' : 'allow'].push(Number(id));
+                }
+                const digest = row.querySelector('[data-digest]');
+                if (digest) edit.seen[id] = digest.dataset.digest;
+            }
+            if (picked !== saved || edit.reject.length || edit.allow.length) changes.push(edit);
+        }
+        chooser.querySelector('#lyrics-changes').value = JSON.stringify(changes);
+        chooser.querySelector('[data-save]').disabled = !changes.length;
+    }
+
     function update(chooser, changed) {
         // A decision affects one track. Only Reset touches every list.
         for (const panel of changed ? [changed] : chooser.querySelectorAll('[data-lyric-panel]')) {
@@ -47,37 +69,37 @@
         const choices = chooser.querySelectorAll('[data-picked]').length;
         chooser.querySelector('[data-counts]').textContent = `${choices} chosen`;
         chooser.querySelector('[data-reset]').disabled = !choices;
+        collect(chooser);
     }
 
     // Only a fresh search can change the initial version. Leave the carousel
     // in its usual order, even if every version has been turned down.
-    function restorePreferences(finder) {
-        for (const panel of finder.querySelectorAll('[data-lyric-panel]')) {
-            const rows = versions(panel);
-            let first;
-            for (const row of rows) {
-                const box = row.querySelector('[data-dont-suggest]');
-                box.checked = dontSuggest.has(box.dataset.dontSuggest);
-                if (!first && !box.checked && row.querySelector('.lyrics-preview')) first = row;
-            }
-            if (first && rows[0].querySelector('[data-dont-suggest]').checked) show(panel, first);
+    function restorePreferences(chooser) {
+        for (const panel of chooser.querySelectorAll('[data-lyric-panel]')) {
+            const first = panel.querySelector('[data-version]:has([data-dont-suggest]:not(:checked))');
+            if (first) show(panel, first);
         }
+        update(chooser);
     }
 
-    // A listener can choose on timing alone and fetch the preview later.
     document.addEventListener('htmx:afterSwap', event => {
         const target = event.detail.target;
-        if (target.id === 'lyrics-finder' && dontSuggest.size) restorePreferences(target);
-        if (target.matches('.lyrics-preview') && chosen(target.closest('[data-version]'))) {
-            renderNext(target.closest('[data-lyric-panel]'));
+        if (target.id === 'lyrics-finder') {
+            document.querySelector('#lyrics-save-error').textContent = '';
+            const chooser = target.querySelector('[data-lyrics-chooser]:has([data-save])');
+            if (chooser) restorePreferences(chooser);
+        }
+        if (target.matches('.lyrics-preview')) {
+            const panel = target.closest('[data-lyric-panel]');
+            if (chosen(target.closest('[data-version]'))) renderNext(panel);
+            collect(panel.closest('[data-lyrics-chooser]'));
         }
     });
 
     document.addEventListener('change', event => {
-        const input = event.target;
-        if (!input.matches('[data-dont-suggest]')) return;
-        if (input.checked) dontSuggest.add(input.dataset.dontSuggest);
-        else dontSuggest.delete(input.dataset.dontSuggest);
+        if (event.target.matches('[data-dont-suggest]')) {
+            collect(event.target.closest('[data-lyrics-chooser]'));
+        }
     });
 
     document.addEventListener('click', event => {

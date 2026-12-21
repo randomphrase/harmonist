@@ -1,5 +1,7 @@
 """Only the listener's explicit selection can leave the album (#1275)."""
 
+import hashlib
+import json
 import shutil
 
 import httpx
@@ -7,17 +9,23 @@ import pytest
 from bs4 import BeautifulSoup
 from mutagen.mp4 import MP4
 
+from harmonist import sidecar
+from harmonist.formats.m4a import ATOM_MB_ALBUM_ID, ATOM_MB_RELEASE_TRACK_ID, ATOM_MB_TRACK_ID
+from harmonist.models import Sidecar
 from test.test_web import _id_for, _make_album, cfg, client  # noqa: F401
 
 
 def _album(config):
     folder = _make_album(config, "Various")
+    sidecar.write(folder, Sidecar(mb_release_id="rel-lyrics", notes="Keep me"))
     path = folder / "01 Track.m4a"
     for number, title in enumerate(["Missing", "Plain", "Timed", "Untagged"], 1):
         file = folder / f"0{number} Track.m4a"
         if file != path:
             shutil.copyfile(path, file)
         audio = MP4(file)
+        audio[ATOM_MB_ALBUM_ID] = [b"rel-lyrics"]
+        audio[ATOM_MB_RELEASE_TRACK_ID] = [f"rt-{number}".encode()]
         audio["©ART"] = ["Solo & Guest"]
         audio["aART"] = ["Various Artists"]
         audio["©alb"] = ["Local release"]
@@ -35,10 +43,39 @@ def _html(response):
     return BeautifulSoup(response.text, "html.parser")
 
 
-def test_chooser_needs_no_local_lyrics_or_service(client, cfg):  # noqa: F811
+def test_unmatched_files_keep_local_lyrics_but_have_no_search(client, cfg):  # noqa: F811
     folder = _make_album(cfg, "Nothing here")
-    page = _html(client.get(f"/album/{_id_for(cfg, folder)}"))
-    assert "Find lyrics" in page.get_text()
+    path = folder / "01 Track.m4a"
+    audio = MP4(path)
+    audio["©ART"], audio["©nam"], audio["©lyr"] = ["Artist"], ["Song"], ["Local words"]
+    audio[ATOM_MB_TRACK_ID] = [b"recording-id"]
+    audio.save()
+    _provider(client, lambda request: pytest.fail("unexpected request"))
+    url = f"/album/{_id_for(cfg, folder)}"
+    page = _html(client.get(url))
+    assert "Local words" in page.get_text()
+    assert "Find lyrics" not in page.get_text()
+    assert not _html(client.get(url + "/lyrics")).select("input")
+    assert client.post(url + "/lyrics/1", data={"track": "forged"}).status_code == 409
+
+
+def test_missing_duplicate_and_wrong_release_ids_cannot_be_searched(client, cfg):  # noqa: F811
+    folder, url = _album(cfg)
+    _provider(client, lambda request: pytest.fail("unexpected request"))
+    key = _html(client.get(url)).select_one("input[checked]")["value"]
+    audio = MP4(folder / "01 Track.m4a")
+    del audio[ATOM_MB_RELEASE_TRACK_ID]
+    audio[ATOM_MB_TRACK_ID] = [b"recording-only"]
+    audio.save()
+    audio = MP4(folder / "02 Track.m4a")
+    audio[ATOM_MB_RELEASE_TRACK_ID] = [b"rt-3"]
+    audio.save()
+    audio = MP4(folder / "04 Track.m4a")
+    audio[ATOM_MB_ALBUM_ID] = [b"other"]
+    audio.save()
+    assert not _html(client.get(url)).select("input")
+    assert "changed" in _html(client.post(url, data={"track": key})).text
+    assert client.post(url + "/1", data={"track": key}).status_code == 409
 
 
 def test_only_the_selected_track_is_sent_and_preview_is_separate(client, cfg):  # noqa: F811
@@ -76,10 +113,10 @@ def test_only_the_selected_track_is_sent_and_preview_is_separate(client, cfg):  
     assert "Harmonist/" in calls[0].headers["User-Agent"]
     assert "Line-synced" in result.text and "Local release" in result.text
     assert "Other release" in result.text and "+" in result.text
-    previews = result.select('button[hx-post*="/lyrics/"]')
+    previews = result.select(".lyrics-preview button[hx-post]")
     assert [button["hx-post"] for button in previews] == [url + "/9", url + "/7"]
     assert "First" not in result.text
-    response = client.post(previews[0]["hx-post"])
+    response = client.post(previews[0]["hx-post"], data={"track": selected})
     preview = _html(response)
     assert response.headers["Cache-Control"] == "no-store"
     assert len(calls) == 2 and calls[-1].url.path == "/api/get/9"
@@ -181,13 +218,19 @@ def test_search_and_preview_can_change_under_the_same_track_id(client, cfg):  # 
     key = _html(client.get(url)).select_one('input[name="track"]')["value"]
     first = _html(client.post(url, data={"track": key}))
     assert [v["data-version"] for v in first.select("[data-version]")] == ["7"]
-    assert _html(client.post(url + "/7")).select_one("[data-full]").text == "First draft"
+    assert (
+        _html(client.post(url + "/7", data={"track": key})).select_one("[data-full]").text
+        == "First draft"
+    )
 
     versions.append(_record(8, timed=True))
     words = "Revised draft"
     second = _html(client.post(url, data={"track": key}))
     assert [v["data-version"] for v in second.select("[data-version]")] == ["8", "7"]
-    assert _html(client.post(url + "/7")).select_one("[data-full]").text == "Revised draft"
+    assert (
+        _html(client.post(url + "/7", data={"track": key})).select_one("[data-full]").text
+        == "Revised draft"
+    )
 
 
 def test_the_chooser_orders_timed_versions_for_each_file_without_choosing(client, cfg):  # noqa: F811
@@ -242,7 +285,7 @@ def test_throttling_stops_the_batch_and_applies_to_previews(client, cfg):  # noq
     keys = [box["value"] for box in _html(client.get(url)).select("input[checked]")]
     result = _html(client.post(url, data={"track": keys}))
     assert len(result.select('[role="alert"]')) == 2
-    assert "busy" in _html(client.post(url + "/1")).text
+    assert "busy" in _html(client.post(url + "/1", data={"track": keys[0]})).text
     assert len(sent) == 1
 
 
@@ -273,11 +316,12 @@ def test_preview_rejects_wrong_or_oversized_records_and_allows_retry(client, cfg
         ]
     )
     _provider(client, lambda request: next(answers))
+    key = _html(client.get(url)).select_one("input[checked]")["value"]
     for word in ("different", "oversized", "no longer available"):
-        failed = _html(client.post(url + "/2"))
+        failed = _html(client.post(url + "/2", data={"track": key}))
         assert word in failed.text and "Plain only" not in failed.text
         assert failed.select_one("button")["hx-post"] == url + "/2"
-    assert "Plain only" in _html(client.post(url + "/2")).text
+    assert "Plain only" in _html(client.post(url + "/2", data={"track": key})).text
 
 
 def test_a_missing_folder_is_not_an_empty_album(client, cfg, monkeypatch):  # noqa: F811
@@ -292,3 +336,188 @@ def test_a_missing_folder_is_not_an_empty_album(client, cfg, monkeypatch):  # no
     result = _html(client.get(url))
     assert "Couldn’t read" in result.text and "No audio tracks" not in result.text
     assert result.select_one("button")["hx-get"] == url
+
+
+def _save(browser, url, key, **changes):
+    return browser.post(url + "/save", data={"changes": json.dumps([{"track": key, **changes}])})
+
+
+def test_choices_follow_release_tracks_and_only_exact_versions_are_rejected(client, cfg):  # noqa: F811
+    folder, url = _album(cfg)
+    words = "[00:01]First line\n[00:04]Last line"
+    calls = []
+
+    def respond(request):
+        calls.append(request.url.path)
+        if request.url.path == "/api/v2/search":
+            return httpx.Response(200, json=[_record(7, timed=True), _record(8)])
+        return httpx.Response(
+            200, json=_record(7, timed=True) | {"syncedLyrics": words, "plainLyrics": None}
+        )
+
+    _provider(client, respond)
+    key = _html(client.get(url)).select_one("input[checked]")["value"]
+    before = {p: p.read_bytes() for p in folder.iterdir() if p.suffix != ".json"}
+    assert "Saved" in _html(_save(client, url, key, pick=7, reject=[7])).text
+    assert calls == ["/api/get/7"]
+    assert {p: p.read_bytes() for p in before} == before
+    stored = sidecar.read(folder)
+    assert stored.notes == "Keep me"
+    decision = stored.lrclib["rt-1"]
+    assert decision.choice.record_id == 7
+    assert decision.choice.digest == hashlib.sha256(words.encode()).hexdigest()
+    assert decision.rejected == (decision.choice,)
+    raw = sidecar.sidecar_path(folder).read_text()
+    assert "First line" not in raw and "01 Track" not in raw
+    (folder / "01 Track.m4a").rename(folder / "01 Renamed.m4a")
+    key = _html(client.get(url)).select_one("input[checked]")["value"]
+    assert len(calls) == 1
+    unchanged = _html(client.post(url, data={"track": key}))
+    assert unchanged.select_one('[data-version="7"][data-picked] [data-dont-suggest][checked]')
+    assert calls == ["/api/get/7", "/api/v2/search", "/api/get/7"]
+    words = words.replace("00:04", "00:05")
+    corrected = _html(client.post(url, data={"track": key}))
+    assert corrected.select_one('[data-version="7"] [data-dont-suggest]:not([checked])')
+    assert not corrected.select("[data-picked]")
+    assert "Updated" in corrected.text
+    assert sidecar.read(folder) == stored
+    _html(_save(client, url, key, clear=True))
+    assert "lrclib" not in json.loads(sidecar.sidecar_path(folder).read_text())
+
+
+def test_save_cannot_substitute_new_words_or_clobber_a_concurrent_choice(client, cfg):  # noqa: F811
+    folder, url = _album(cfg)
+    key = _html(client.get(url)).select_one("input[checked]")["value"]
+    before = sidecar.read(folder)
+    assert before is not None
+    words = "Original"
+
+    def respond(request):
+        return httpx.Response(200, json=_record(7) | {"plainLyrics": words, "syncedLyrics": None})
+
+    _provider(client, respond)
+    preview = _html(client.post(url + "/7", data={"track": key}))
+    seen = {"7": preview.select_one("[data-digest]")["data-digest"]}
+    words = "Correction"
+    failed = _save(client, url, key, reject=[7], seen=seen)
+    assert failed.headers["HX-Retarget"] == "#lyrics-save-error"
+    assert "changed" in failed.text
+    assert sidecar.read(folder) == before
+
+    # A second tab saves while this request is waiting on LRCLIB.
+    from dataclasses import replace
+
+    from harmonist.models import LyricDecision, LyricVersion
+
+    other = replace(before, lrclib={"rt-1": LyricDecision(LyricVersion(8, "a" * 64))})
+
+    def concurrent(request):
+        sidecar.write(folder, other)
+        return respond(request)
+
+    _provider(client, concurrent)
+    assert "changed" in _save(client, url, key, pick=7).text
+    assert sidecar.read(folder) == other
+    _provider(client, lambda request: pytest.fail("stale changes must stay local"))
+    assert "changed" in _save(client, url, key, reject=[7]).text
+    assert _save(client, url, key, pick=-1).status_code == 422
+    assert sidecar.read(folder) == other
+
+
+def test_provider_failure_leaves_the_whole_batch_untouched(client, cfg):  # noqa: F811
+    folder, url = _album(cfg)
+    keys = [box["value"] for box in _html(client.get(url)).select("input[checked]")]
+    answers = iter(
+        [
+            httpx.Response(200, json=_record(7) | {"plainLyrics": "Words", "syncedLyrics": None}),
+            httpx.Response(404),
+        ]
+    )
+    _provider(client, lambda request: next(answers))
+    edits = [{"track": keys[0], "pick": 7}, {"track": keys[1], "reject": [8]}]
+    failed = client.post(url + "/save", data={"changes": json.dumps(edits)})
+    assert "Nothing saved" in failed.text
+    assert not sidecar.read(folder).lrclib
+
+
+def test_invalid_saved_versions_are_not_treated_as_new_decisions(tmp_path):
+    from harmonist.models import LyricDecision, LyricVersion
+
+    path = sidecar.sidecar_path(tmp_path)
+    sidecar.write(tmp_path, Sidecar(mb_release_id="rel"))
+    raw = json.loads(path.read_text())
+    assert raw["schema_version"] == 1 and "lrclib" not in raw
+    assert sidecar.read(tmp_path).lrclib == {}
+    raw["lrclib"] = {"rt": {"rejected": [{"record_id": 3, "digest": "b" * 64}]}}
+    path.write_text(json.dumps(raw))
+    assert sidecar.read(tmp_path).lrclib == {
+        "rt": LyricDecision(rejected=(LyricVersion(3, "b" * 64),))
+    }
+    for bad in ({"record_id": True, "digest": "a" * 64}, {"record_id": 3, "digest": "not-a-hash"}):
+        raw["lrclib"] = {"rt": {"choice": bad}}
+        path.write_text(json.dumps(raw))
+        with pytest.raises(sidecar.InvalidSidecarError):
+            sidecar.read(tmp_path)
+
+
+def test_decisions_write_only_the_owning_folder_and_audit_changes(client, cfg):  # noqa: F811
+    from harmonist import activity_store, scanner
+
+    first, url = _album(cfg)
+    second = first.with_name("Other disc")
+    second.mkdir()
+    (first / "02 Track.m4a").rename(second / "02 Track.m4a")
+    sidecar.write(second, Sidecar(mb_release_id="rel-lyrics", notes="Disc two"))
+    original = sidecar.sidecar_path(first).read_bytes()
+    boxes = _html(client.get(url)).select("input[checked]")
+    key = next(b["value"] for b in boxes if "Plain" in b.parent.text)
+    _provider(
+        client,
+        lambda request: httpx.Response(
+            200, json=_record(7) | {"plainLyrics": "Secret words", "syncedLyrics": None}
+        ),
+    )
+    assert "Saved" in _html(_save(client, url, key, reject=[7])).text
+    assert sidecar.sidecar_path(first).read_bytes() == original
+    assert sidecar.read(second).notes == "Disc two"
+    assert list(sidecar.read(second).lrclib) == ["rt-2"]
+    assert (
+        next(iter(scanner.scan(cfg.paths.music_dir))).sidecar.lrclib == sidecar.read(second).lrclib
+    )
+    # An identical decision from the new form does not rewrite or re-audit.
+    saved_path = sidecar.sidecar_path(second)
+    inode = saved_path.stat().st_ino
+    boxes = _html(client.get(url)).select("input[checked]")
+    key = next(b["value"] for b in boxes if "Plain" in b.parent.text)
+    _html(_save(client, url, key, reject=[7]))
+    assert saved_path.stat().st_ino == inode
+    events = activity_store.recent(50, source=activity_store.Source.AUDIT)
+    changes = [e for e in events if "lrclib=" in e.message]
+    assert len(changes) == 1 and "rt-2" in changes[0].message
+    assert changes[0].album_id == "rel-lyrics" and "Secret words" not in changes[0].message
+
+
+def test_vanished_rejected_version_does_not_block_a_new_candidate(client, cfg):  # noqa: F811
+    folder, url = _album(cfg)
+    key = _html(client.get(url)).select_one("input[checked]")["value"]
+    _provider(
+        client,
+        lambda request: httpx.Response(
+            200, json=_record(7) | {"plainLyrics": "Old", "syncedLyrics": None}
+        ),
+    )
+    _html(_save(client, url, key, reject=[7]))
+    stored = sidecar.read(folder)
+    key = _html(client.get(url)).select_one("input[checked]")["value"]
+
+    def respond(request):
+        if request.url.path == "/api/v2/search":
+            return httpx.Response(200, json=[_record(7), _record(8, timed=True)])
+        assert request.url.path == "/api/get/7"
+        return httpx.Response(404)
+
+    _provider(client, respond)
+    result = _html(client.post(url, data={"track": key}))
+    assert "no longer available" in result.select_one('[role="alert"]').text
+    assert [item["data-version"] for item in result.select("[data-version]")] == ["8"]
+    assert sidecar.read(folder) == stored

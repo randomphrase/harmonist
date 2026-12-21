@@ -5,9 +5,10 @@ listener, never an assignment to a file or MusicBrainz recording.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from email.utils import parsedate_to_datetime
 
 import httpx
@@ -16,6 +17,7 @@ from pydantic.alias_generators import to_camel
 
 from . import background, lyrics
 from .formats.lyrics import Source, parse
+from .models import LyricVersion
 
 log = logging.getLogger(__name__)
 
@@ -101,10 +103,17 @@ class _Record(BaseModel):
 
 
 @dataclass(frozen=True)
+class Preview:
+    source: Source
+    version: LyricVersion
+
+
+@dataclass(frozen=True)
 class Result:
     track: lyrics.Track
     candidates: list[Candidate]
     error: str = ""
+    checked: dict[int, Preview] = field(default_factory=dict)
 
 
 def _retry_delay(response: httpx.Response) -> float:
@@ -171,6 +180,7 @@ class Client:
 
     async def search(self, jobs: background.Jobs, tracks: list[lyrics.Track]) -> list[Result]:
         answers: dict[tuple[str, str], list[Candidate]] = {}
+        previews: dict[int, Preview] = {}
         results = []
         stopped = False
         async with await jobs.local_io.run(self._client) as client:
@@ -180,6 +190,9 @@ class Client:
                 if stopped and key not in answers:
                     results.append(Result(track, [], "Not searched after the LRCLIB error."))
                     continue
+                versions: list[Candidate] = []
+                checked: dict[int, Preview] = {}
+                known: set[int] = set()
                 try:
                     if key not in answers:
                         data = await self._read(
@@ -188,7 +201,20 @@ class Client:
                         answers[key] = _results.validate_json(data)
                     # Two files sharing this query can have different durations.
                     versions = sorted(answers[key], key=lambda c: c.order_for(track))
-                    results.append(Result(track, versions))
+                    # Summary IDs survive corrections. Only re-read decisions
+                    # that actually occur in this explicit search, once per ID.
+                    if decision := track.decision:
+                        known = {v.record_id for v in decision.rejected}
+                        if decision.choice:
+                            known.add(decision.choice.record_id)
+                        for item in versions:
+                            if item.id in known and item.previewable:
+                                if item.id not in previews:
+                                    if stopped:
+                                        raise Unavailable("Not checked after the LRCLIB error.")
+                                    previews[item.id] = await self._preview(client, item.id)
+                                checked[item.id] = previews[item.id]
+                    results.append(Result(track, versions, checked=checked))
                 except ValidationError:
                     # The provider's raw payload can contain lyrics. Keep it
                     # out of the logs, including validation tracebacks.
@@ -197,13 +223,19 @@ class Client:
                     stopped = True
                 except Unavailable as error:
                     log.error("LRCLIB search failed. %s", error, extra={"_activity": True})
-                    results.append(Result(track, [], str(error)))
+                    # A previously declined record can disappear between
+                    # search and verification. Keep the new alternatives.
+                    available = [v for v in versions if v.id not in known or v.id in checked]
+                    results.append(Result(track, available, str(error), checked))
                     stopped = True
         return results
 
-    async def preview(self, jobs: background.Jobs, record_id: int) -> Source:
+    async def preview(self, jobs: background.Jobs, record_id: int) -> Preview:
         async with await jobs.local_io.run(self._client) as client:
-            data = await self._read(client, f"get/{record_id}")
+            return await self._preview(client, record_id)
+
+    async def _preview(self, client: httpx.AsyncClient, record_id: int) -> Preview:
+        data = await self._read(client, f"get/{record_id}")
         try:
             record = _Record.model_validate_json(data)
         except ValidationError:
@@ -214,5 +246,9 @@ class Client:
             raise Unavailable("LRCLIB now lists this track as instrumental.")
         for text in (record.synced_lyrics, record.plain_lyrics):
             if text and (source := parse("LRCLIB", text)):
-                return source
+                # The display parser strips timestamps. Fingerprint the
+                # original LRC (or plain fallback), including offsets and cues.
+                content = text.replace("\r\n", "\n").replace("\r", "\n")
+                digest = hashlib.sha256(content.encode()).hexdigest()
+                return Preview(source, LyricVersion(record_id, digest))
         raise Unavailable("No text preview is available for this record.")

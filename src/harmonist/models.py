@@ -314,6 +314,18 @@ class MismatchDismissal:
     evidence: tuple[str, ...] = ()
 
 
+@dataclass(frozen=True)
+class LyricVersion:
+    record_id: int
+    digest: str
+
+
+@dataclass(frozen=True)
+class LyricDecision:
+    choice: LyricVersion | None = None
+    rejected: tuple[LyricVersion, ...] = ()
+
+
 @dataclass
 class Sidecar:
     """Per-album persisted state — the on-disk `.harmonist.json`.
@@ -349,6 +361,8 @@ class Sidecar:
     # A request for alternatives on THIS release; rejected uploads are album decisions.
     artwork_watch: ArtworkWatch | None = None
     artwork_rejected: tuple[str, ...] = ()
+    # Each release track can use and decline the same version independently.
+    lrclib: dict[str, LyricDecision] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

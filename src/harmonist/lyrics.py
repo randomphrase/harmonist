@@ -5,13 +5,15 @@ from __future__ import annotations
 import hashlib
 import os
 import stat
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Sequence
 from pathlib import Path
 from typing import NamedTuple
 
-from . import album_files, formats
+from . import album_files, formats, sidecar
 from .formats.lyrics import Source, parse
+from .formats.owned import Owned
+from .models import Album, LyricDecision, Sidecar
 
 
 class Track(NamedTuple):
@@ -24,17 +26,29 @@ class Track(NamedTuple):
     artist: str
     album: str
     duration_ms: int | None
+    folder: Path
+    release_track_id: str | None
+    decision: LyricDecision | None
 
     @property
     def key(self) -> str:
         # Reordering files or editing tags between opening the chooser and
         # submitting it must never send another track's details.
-        fields = (self.filename, self.title, self.artist, self.album, self.duration_ms)
+        fields = (
+            self.folder,
+            self.filename,
+            self.title,
+            self.artist,
+            self.album,
+            self.duration_ms,
+            self.release_track_id,
+            self.decision,
+        )
         return hashlib.sha256(repr(fields).encode()).hexdigest()
 
     @property
     def searchable(self) -> bool:
-        return bool(self.title and self.title.strip() and self.artist)
+        return bool(self.release_track_id and self.title and self.title.strip() and self.artist)
 
     @property
     def timing(self) -> str:
@@ -63,13 +77,29 @@ def _read(path: Path) -> str:
     return data.decode("utf-16" if data.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig")
 
 
-def tracks(folder: Path, audio: Sequence[tuple[Path, formats.TrackTags]]) -> list[Track]:
+def read_album(album: Album, *, external: bool = True) -> list[Track]:
+    """Check the actual owner of each file before a lookup or decision."""
+    audio = [(p, formats.read_tags(p)) for p in album_files.for_paths(album.folders)]
+    owners = {folder: sidecar.read(folder) for folder in album.folders}
+    return tracks(album.path, audio, album.sidecar, owners=owners, external=external)
+
+
+def tracks(
+    folder: Path,
+    audio: Sequence[tuple[Path, formats.TrackTags]],
+    matched: Sidecar | None = None,
+    *,
+    owners: dict[Path, Sidecar | None] | None = None,
+    external: bool = True,
+) -> list[Track]:
     """Keep external lyrics independent of the audio tag cache. One directory
     listing per folder avoids two failed file opens per track on a NAS."""
     names = album_files.Naming(folder, [path for path, _ in audio])
     adjacent: dict[Path, list[Path]] = defaultdict(list)
     unavailable = set()
-    for directory in {path.parent for path, _ in audio}:
+    # Validating track keys for preview and save never needs the adjacent files.
+    directories = {path.parent for path, _ in audio} if external else set()
+    for directory in directories:
         try:
             for entry in directory.iterdir():
                 if entry.suffix.lower() in {".lrc", ".elrc"}:
@@ -77,6 +107,7 @@ def tracks(folder: Path, audio: Sequence[tuple[Path, formats.TrackTags]]) -> lis
         except OSError:
             unavailable.add(directory)
 
+    counts = Counter(tags.release_track_id for _, tags in audio)
     rows = []
     for path, tags in audio:
         sources = list(tags.lyrics)
@@ -93,6 +124,19 @@ def tracks(folder: Path, audio: Sequence[tuple[Path, formats.TrackTags]]) -> lis
                 continue
             if source:
                 sources.append(source)
+        owner = owners[path.parent] if owners is not None else matched
+        track_id = tags.release_track_id
+        if not (
+            track_id
+            and track_id.strip()
+            and counts[track_id] == 1
+            and not tags.unreadable
+            and matched
+            and matched.mb_release_id
+            and owner
+            and owner.mb_release_id == matched.mb_release_id == tags.owned.get(Owned.MB_ALBUM_ID)
+        ):
+            track_id = None
         rows.append(
             Track(
                 names.name_of(path),
@@ -104,6 +148,9 @@ def tracks(folder: Path, audio: Sequence[tuple[Path, formats.TrackTags]]) -> lis
                 (tags.artist or "").strip(),
                 (tags.album or "").strip(),
                 tags.duration_ms,
+                path.parent,
+                track_id,
+                owner.lrclib.get(track_id) if owner and track_id else None,
             )
         )
     return rows
