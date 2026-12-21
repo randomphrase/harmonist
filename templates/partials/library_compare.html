@@ -23,6 +23,10 @@
 </p>
 {% endif %}
 {% include 'partials/_tag_comparison.html' %}
+{% from 'partials/_album_fold.html' import fold_digest %}
+{{ fold_digest("Couldn't read MusicBrainz again" if refresh_error else comparison.summary,
+               refresh_error or comparison.comparable | selectattr('differs') | list,
+               id='album-digest', oob=true) }}
 {% with oob = true %}{% include 'partials/_contributions.html' %}{% endwith %}
 
 {# Out-of-band: htmx swaps these into the page's Tracks section, its Artwork

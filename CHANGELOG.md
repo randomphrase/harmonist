@@ -16,6 +16,8 @@ versions follow [semantic versioning](https://semver.org).
 
 ### Changed
 
+- **The album page is shorter**: every section folds to a one-line summary, and
+  opens by itself when it has something to look at (#1277).
 - **The Inbox stays usable during a sync, scan or reconcile.** Only
   **Potential downloads** and **Needs Linking**, which a sync works through,
   wait for it to finish (#1260).

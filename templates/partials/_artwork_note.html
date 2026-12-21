@@ -1,8 +1,17 @@
 {% from 'macros.html' import artwork_chip %}
+{% from 'partials/_album_fold.html' import fold_digest %}
 {# The artwork finding and its submitted plan travel together on every artwork
    response (#509). An MB refresh leaves both alone. The inclusion input lives
    outside these swaps in album.html, so refreshes cannot reset the choice.
-   Nothing here needs another MusicBrainz request. #}
+   Nothing here needs another MusicBrainz request.
+
+   So does what the section says while folded (#1277). A track with no artwork
+   is a finding even where there is none to give it, and so is an answer that
+   nothing was written. #}
+{{ fold_digest(artwork.count or 'No artwork',
+               artwork.writes or artwork.cover_unreadable or artwork_changed_since or artwork_choice_unavailable
+               or artwork.rows | selectattr('is_gap') | list,
+               id='artwork-digest', oob=true, stays=true) }}
 <div id="album-artwork-note-{{ album.id }}" hx-swap-oob="true"
      class="album-artwork-note{% if not artwork.writes %} hidden{% endif %}">
     <div class="album-finding">

@@ -234,12 +234,12 @@ def _album_id(client: TestClient) -> str:
 
 
 def _placeholders(html: str) -> list[str]:
-    """What the Album and Tracks sections say until /compare answers."""
+    """What the Album and Tracks sections say until /compare answers, which is
+    the same whether they are open or folded."""
     album = re.search(r'id="compare-[^"]*"[^>]*>\s*<p[^>]*>([^<]*)</p>', html)
-    tracks = re.search(
-        r'id="album-track-view"[^>]*>\s*<h2[^>]*>[^<]*</h2>\s*<p[^>]*>([^<]*)</p>', html
-    )
+    tracks = re.search(r'id="album-track-view"[^>]*>\s*<p[^>]*>([^<]*)</p>', html)
     assert album is not None and tracks is not None
+    assert re.findall(r'id="(?:album|tracks)-digest"[^>]*>([^<]*)<', html) == [album[1], tracks[1]]
     return [album[1], tracks[1]]
 
 

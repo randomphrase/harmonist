@@ -13,9 +13,11 @@
    target="_blank" rel="noopener" class="text-accent hover:underline">{{ text }}</a>
 {%- else %}{{ text }}{% endif %}{% endfor %}</span>{% endmacro %}
 {% if info and info.rows %}
-<section id="album-info" class="border border-line rounded-lg p-4 space-y-3">
-    <h2 class="text-sm font-bold text-ink uppercase tracking-widest">Additional tags</h2>
-    <table class="info-tags">
+{% from 'partials/_album_fold.html' import fold_heading %}
+<section id="album-info" class="border border-line rounded-lg p-4">
+    <details class="album-fold" data-fold="info">
+    {{ fold_heading('Additional tags', info.rows | length ~ (' tag' if info.rows | length == 1 else ' tags')) }}
+    <table class="info-tags mt-3">
         <thead><tr><th scope="col">Tag</th><th scope="col">Value</th></tr></thead>
         <tbody>
             {% for row in info.rows %}
@@ -52,5 +54,6 @@
             {% endfor %}
         </tbody>
     </table>
+    </details>
 </section>
 {% endif %}

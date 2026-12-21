@@ -9,7 +9,7 @@
 {%- endmacro %}
 {% set url = '/album/' ~ album.id ~ '/lyrics' %}
 {% if request.method == 'POST' %}
-<button type="button" class="absolute top-4 right-4 rounded border border-line bg-white px-3 py-1.5 font-bold hover:bg-surface"
+<button type="button" class="absolute right-0 -top-5.5 -translate-y-1/2 rounded border border-line bg-white px-3 py-1.5 font-bold hover:bg-surface"
         hx-get="{{ url }}?summary=true" hx-target="#lyrics-finder" hx-swap="innerHTML settle:0ms"
         hx-disabled-elt="this" aria-label="Close search">Close<span class="hidden sm:inline"> search</span></button>
 {% endif %}
@@ -20,7 +20,7 @@
 {% if tracks %}
 {% if results %}
 <details class="group/change">
-    <summary class="absolute top-4 right-[5.25rem] sm:right-32 inline-flex cursor-pointer rounded border border-line bg-white px-3 py-1.5 font-semibold hover:bg-surface">
+    <summary class="absolute -top-5.5 -translate-y-1/2 right-[4.25rem] sm:right-28 inline-flex cursor-pointer rounded border border-line bg-white px-3 py-1.5 font-semibold hover:bg-surface">
         <span class="group-open/change:hidden">Change tracks</span>
         <span class="hidden group-open/change:inline">Cancel</span>
     </summary>

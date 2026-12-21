@@ -44,7 +44,7 @@ def test_read_again_issues_a_compare_request_and_refills_the_panel(
     page.goto(f"{demo_server}/album/{ALBUM}")
     # The control ships with the page once anything has read this release
     # (#355), and arrives with the /compare fetch on the very first view.
-    button = page.locator("#album-tags > header").get_by_role(
+    button = page.locator("#album-tags").get_by_role(
         "button", name="Read this release from MusicBrainz again"
     )
     # Either way, click once the page's own comparison has landed, so there

@@ -9,6 +9,13 @@
        href="{{ 'https://musicbrainz.org/recording/' if service == 'mb' else 'https://acoustid.org/track/' }}{{ uuid }}"
        title="{{ uuid }}" target="_blank" rel="noopener">{{ uuid[:8] }}{{ '…' if uuid|length > 8 }}</a>
 {%- endmacro %}
+{# What the section says while folded (#1277), out of band because its heading
+   sits outside this response's target. #}
+{% from 'partials/_album_fold.html' import fold_digest %}
+{% set failed = audio.warning or audio.rows | selectattr('error') | list %}
+{{ fold_digest(audio.warning or (audio.summary if audio.checked or failed) or 'Not checked',
+               failed or audio.rows | selectattr('lists_assigned', 'false') | list,
+               id='acoustid-digest', oob=true) }}
 <div class="flex flex-wrap gap-2 items-center text-xs">
     <span id="audio-progress" role="status" class="mb-refreshing items-center gap-1 text-muted">
         {{ reread_spinner() }} Checking audio…
@@ -24,7 +31,7 @@
             class="inline-flex items-center justify-center w-5 h-5 rounded-full text-muted hover:text-mb-purple hover:bg-mb-purple/10"
             aria-label="Check audio again with AcoustID" title="Check audio again with AcoustID">{{ reread_icon() }}
             {% else %}
-            class="px-3 py-1.5 bg-white hover:bg-surface border border-line rounded font-bold">Check audio
+            class="sm:-my-1.5 px-3 py-1.5 bg-white hover:bg-surface border border-line rounded font-bold">Check audio
             {% endif %}
     </button>
 </div>

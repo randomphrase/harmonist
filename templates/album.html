@@ -9,6 +9,7 @@
    is the album panel's definition, not because anything else includes it. #}
 {% block content %}
 <script src="/static/lyrics-chooser.js?v={{ static_version('lyrics-chooser.js') }}" defer></script>
+{% from 'partials/_album_fold.html' import fold_heading %}
 {% set on_album_page = true %}
 <div class="album-page space-y-5" data-revision="{{ album_revision or '' }}">
 
@@ -124,7 +125,7 @@
        the same MusicBrainz release and two fetches for one page view would be
        careless against a 1-req/sec budget. #}
     {% if album.sidecar and album.sidecar.mb_release_id %}
-    <section id="album-tags" class="border border-line rounded-lg p-4 space-y-3">
+    <section id="album-tags" class="relative border border-line rounded-lg p-4">
         {# "Album", not "Tags" (#553). The section below this one is Tracks, and
            its rows are tags as well — so a heading of "Tags" over this one told
            the reader the lower section was about something else. The pair names
@@ -132,10 +133,10 @@
 
            The element's `id` stays `album-tags`: it is the target of an
            out-of-band swap and a DOM contract, not a label. #}
-        <header class="flex items-center justify-between flex-wrap gap-3">
-            <h2 class="text-sm font-bold text-ink uppercase tracking-widest">Album</h2>
-            {% include 'partials/_checked_at.html' %}
-        </header>
+        <details class="album-fold" data-fold="album">
+        {{ fold_heading('Album', 'Reading tags…' if mb_read_at else 'Checking tags against MusicBrainz…',
+                        digest_id='album-digest') }}
+        <div class="album-fold__body">
         {# Titled rather than anonymous: its two neighbours are, and an untitled
            box between them reads as belonging to whichever one it touches. #}
         {# Says what the wait is for (#904). With a release stored, /compare
@@ -146,11 +147,20 @@
              hx-get="/library/{{ album.id }}/compare" hx-trigger="load" hx-swap="innerHTML settle:0ms">
             <p class="text-2xs text-muted italic">{% if mb_read_at %}Reading tags…{% else %}Checking tags against MusicBrainz…{% endif %}</p>
         </div>
+        </div>
+        </details>
+        {# Outside the fold, because the digest is a claim about MusicBrainz:
+           how old the answer is, and the way to a newer one, stay beside it. #}
+        <div class="album-fold__aside">{% include 'partials/_checked_at.html' %}</div>
     </section>
 
-    <section id="album-tracks" class="border border-line rounded-lg p-4 space-y-3">
+    {# The one section that starts open: what is on the album. #}
+    <section id="album-tracks" class="border border-line rounded-lg p-4">
+        <details class="album-fold" data-fold="tracks" open>
+        {{ fold_heading('Tracks', 'Reading tracks…' if mb_read_at else 'Checking tracks against MusicBrainz…',
+                        digest_id='tracks-digest') }}
+        <div class="album-fold__body">
         <div id="album-track-view" class="album-track-view space-y-3">
-            <h2 class="text-sm font-bold text-ink uppercase tracking-widest">Tracks</h2>
             <p class="text-2xs text-muted italic">{% if mb_read_at %}Reading tracks…{% else %}Checking tracks against MusicBrainz…{% endif %}</p>
         </div>
         {# Comparison updates replace only the view, leaving an active draft
@@ -158,11 +168,18 @@
         <div id="album-track-editor" tabindex="-1" aria-label="Edit track assignments"
              {% if edit_assignments %}data-review-opened="true" hx-get="/assignments/{{ album.id }}?album_tracks=true&amp;on_album_page=true"
              hx-trigger="load" hx-swap="innerHTML settle:0ms"{% endif %}></div>
+        </div>
+        </details>
     </section>
     {% elif disk_tracks %}
-    <section id="album-tracks" class="border border-line rounded-lg p-4 space-y-3">
-        <h2 class="text-sm font-bold text-ink uppercase tracking-widest">Tracks</h2>
+    <section id="album-tracks" class="border border-line rounded-lg p-4">
+        <details class="album-fold" data-fold="tracks" open>
+        {% set n = disk_tracks.tracks | length %}
+        {{ fold_heading('Tracks', n ~ (' track' if n == 1 else ' tracks')) }}
+        <div class="album-fold__body">
         {% with tracklist = disk_tracks %}{% include 'partials/_track_list.html' %}{% endwith %}
+        </div>
+        </details>
     </section>
     {% endif %}
 
@@ -193,26 +210,35 @@
        disk facts and owe MusicBrainz nothing, so the section keeps its own
        fetch there. That is the state an adopted library arrives in, and where
        uneven artwork mostly lives. #}
-    <section id="album-artwork" class="border border-line rounded-lg p-4 space-y-3"
+    <section class="border border-line rounded-lg p-4">
+        <details class="album-fold" data-fold="artwork">
+        {{ fold_heading('Artwork', 'Reading artwork…', digest_id='artwork-digest', stays=true) }}
+        <div id="album-artwork" class="album-fold__body space-y-3"
              {% if not (album.sidecar and album.sidecar.mb_release_id) %}
              hx-get="/album/{{ album.id }}/artwork" hx-trigger="load" hx-swap="innerHTML settle:0ms"
              {% endif %}>
         {% include 'partials/_artwork_header.html' %}
         <p class="text-2xs text-muted italic">Reading the album's artwork…</p>
+        </div>
+        </details>
     </section>
 
     {% if cfg.acoustid.enabled and request.app.state.acoustid and album.sidecar and album.sidecar.mb_release_id %}
     {# GET only reads cached observations. The MB comparison can supply
        a new expected recording even when the files haven't changed. #}
-    <section id="album-acoustid" class="track-display flex flex-wrap items-center justify-between gap-3 border border-line rounded-lg p-4">
-        <h2 class="audio-heading text-sm font-bold text-ink uppercase tracking-widest">AcoustID</h2>
-        <label class="audio-toggle inline-flex items-center gap-1 cursor-pointer text-xs ml-auto">
+    <section id="album-acoustid" class="track-display border border-line rounded-lg p-4">
+        <details class="album-fold" data-fold="acoustid">
+        {{ fold_heading('AcoustID', digest_id='acoustid-digest') }}
+        <div class="album-fold__body album-fold__body--raised flex flex-wrap items-center justify-end gap-3">
+        <label class="audio-toggle inline-flex items-center gap-1 cursor-pointer text-xs">
             <input type="checkbox" class="accent-mb-purple"> Show identifiers
         </label>
         <div id="acoustid-results" class="hx-poll contents"
              hx-get="/album/{{ album.id }}/acoustid" hx-sync="this:drop"
              hx-trigger="load, htmx:afterSwap[event.detail.target.id.startsWith('compare-')] from:body"
              hx-swap="morph:innerHTML settle:0ms"></div>
+        </div>
+        </details>
     </section>
     {% endif %}
 
@@ -222,7 +248,8 @@
        the page would silently start at the last re-identification. #}
     {% from 'partials/_history.html' import history_section %}
     {% call(e) history_section(history, history_unavailable, "this album's",
-            "Nothing recorded for this album yet. Entries appear here as Harmonist tags, links, or otherwise changes it.") %}
+            "Nothing recorded for this album yet. Entries appear here as Harmonist tags, links, or otherwise changes it.",
+            folds=true) %}
                     {# The headline, with an entry's Undo at the row's right edge
                        on the same line (#261). A flex row rather than a float: a
                        float settled wherever the text it followed happened to
@@ -282,6 +309,50 @@
    The query string rides along — `from_page` / `from_filter` / `from_q` are what
    Back is built out of, and a re-tag is not a reason to lose the way home. #}
 <script>
+    // Which sections are open (#1277). A section with a finding opens itself.
+    // Otherwise each is as it was last left, on this album or another, since
+    // the page reloads after every write and must not close one being read.
+    // Folding a finding away holds for this visit: the next may bring another.
+    const foldsChosen = {};
+    function foldKey(fold) { return 'harmonist-album-fold-' + fold.dataset.fold; }
+    function hasFinding(fold) { return Boolean(fold.querySelector(':scope > summary [data-finding]')); }
+    document.querySelectorAll('.album-fold').forEach(fold => {
+        let left = null;
+        try { left = localStorage.getItem(foldKey(fold)); } catch (e) {}
+        fold.open = left === 'open' || hasFinding(fold) || (fold.open && left !== 'folded');
+    });
+    // For something elsewhere on the page that leads into a section.
+    function openFold(fold) {
+        if (!fold || fold.open) return;
+        foldsChosen[fold.dataset.fold] = fold.open = true;
+    }
+    function openLinked(hash) {
+        const linked = hash.length > 1 && document.getElementById(hash.slice(1));
+        if (linked) openFold(linked.closest('.album-fold') || linked.querySelector('.album-fold'));
+    }
+    openLinked(window.location.hash);
+    // The click, not `toggle`: that also fires for the ones opened here, which
+    // nobody chose. A keyboard press is a click too.
+    document.addEventListener('click', function (event) {
+        const link = event.target.closest('a[href^="#"]');
+        if (link) openLinked(link.getAttribute('href'));
+        const fold = event.target.closest('.album-fold__head')?.parentElement;
+        if (!fold) return;
+        foldsChosen[fold.dataset.fold] = !fold.open;
+        try { localStorage.setItem(foldKey(fold), fold.open ? 'folded' : 'open'); } catch (e) {}
+    });
+    document.body.addEventListener('htmx:afterSwap', function () {
+        document.querySelectorAll('.album-fold:not([open])').forEach(fold => {
+            if (hasFinding(fold) && !(fold.dataset.fold in foldsChosen)) fold.open = true;
+        });
+    });
+    // An action in one part of the page can answer in another's section, such
+    // as a refused Apply or the assignment editor. Captured, so the section is
+    // open before the control's own handler moves focus into it.
+    document.body.addEventListener('htmx:beforeRequest', function (event) {
+        const fold = event.detail.target.closest('.album-fold');
+        if (fold && !fold.closest('section').contains(event.detail.elt)) openFold(fold);
+    }, true);
     // All artwork controls share a stable target, including the check in the
     // header and the primary action outside the section. Their settle:0ms swaps
     // process inserted controls before another click can submit them natively.

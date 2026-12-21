@@ -7515,7 +7515,7 @@ def test_the_page_names_its_two_sections_by_scope(client, cfg, monkeypatch):
     note = client.get(f"/library/{aid}/compare").text
 
     assert re.search(r"<h2[^>]*>Album</h2>", page)
-    assert re.search(r"<h2[^>]*>Tracks</h2>", note), "the pair, not just one of them"
+    assert re.search(r"<h2[^>]*>Tracks</h2>", page), "the pair, not just one of them"
     assert "album tags" in note
 
 
@@ -10294,6 +10294,7 @@ def test_album_page_says_history_unavailable_rather_than_nothing_recorded(client
     assert ok.status_code == 200
     assert "sidecar.create" in ok.text
     assert "History unavailable" not in ok.text
+    assert 'data-fold="history"' in ok.text
 
     from harmonist import activity_store
 
@@ -10304,6 +10305,7 @@ def test_album_page_says_history_unavailable_rather_than_nothing_recorded(client
         r = client.get(f"/album/{album_id}")
     assert r.status_code == 200  # tracklist and actions don't need the store
     assert "History unavailable" in r.text
+    assert 'data-fold="history"' not in r.text  # folding would hide the notice
     assert "Nothing recorded for this album yet" not in r.text
     assert "sidecar.create" not in r.text  # no half-history presented as whole
 

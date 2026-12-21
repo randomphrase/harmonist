@@ -13,12 +13,15 @@
    the albums this page exists to explain (#123).
 
    `subject` says whose records these are ("this album's"), and `nothing` is
-   what to say when there are none. #}
-{% macro history_section(history, unavailable, subject, nothing) -%}
+   what to say when there are none.
+
+   `folds` is the album page's (#1277). A history that couldn't be read never
+   folds: that would hide the one thing it has to say. #}
+{% from 'partials/_album_fold.html' import fold_heading %}
+{% macro history_section(history, unavailable, subject, nothing, folds=false) -%}
 {% set plain = history | rejectattr('source', 'equalto', 'audit') | list %}
-<section class="album-history border border-line rounded-lg p-4 space-y-3">
-    <div class="flex items-center justify-between gap-4">
-        <h2 class="text-sm font-bold text-ink uppercase tracking-widest">
+{% set folds = folds and not unavailable %}
+{% set title %}
             History
             {% if not unavailable %}
             <span class="text-muted font-normal normal-case tracking-normal ml-1">·
@@ -26,7 +29,18 @@
                 <span class="album-history__count-brief">{{ plain|length }}</span>
             </span>
             {% endif %}
-        </h2>
+{% endset %}
+<section class="album-history border border-line rounded-lg p-4{% if not folds %} space-y-3{% endif %}">
+    {% if folds %}
+    <details class="album-fold" data-fold="history">
+    {{ fold_heading(title) }}
+    <div class="album-fold__body space-y-3">
+    {% endif %}
+    {% if not folds or history %}
+    <div class="{{ 'album-fold__tools justify-end' if folds else 'justify-between' }} flex items-center gap-4">
+        {% if not folds %}
+        <h2 class="text-sm font-bold text-ink uppercase tracking-widest">{{ title }}</h2>
+        {% endif %}
         {% if history and not unavailable %}
         <label class="inline-flex items-center gap-1.5 cursor-pointer select-none
                       text-2xs uppercase tracking-widest font-bold text-muted hover:text-ink transition"
@@ -37,6 +51,7 @@
         </label>
         {% endif %}
     </div>
+    {% endif %}
 
     {# "Couldn't read" and "nothing to read" are different claims, and the
        page must not make the second one when it means the first — that's the
@@ -79,6 +94,10 @@
         </li>
         {% endfor %}
     </ul>
+    {% endif %}
+    {% if folds %}
+    </div>
+    </details>
     {% endif %}
 </section>
 {%- endmacro %}

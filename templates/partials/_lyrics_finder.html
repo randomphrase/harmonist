@@ -1,14 +1,22 @@
 {# The search form reads local tags. Only a submitted selection reaches LRCLIB. #}
-<section id="album-lyrics" class="relative border border-line rounded-lg p-4 text-xs">
-    <h2 class="flex items-center h-8 text-sm font-bold text-ink uppercase tracking-widest">Lyrics</h2>
+{% from 'partials/_album_fold.html' import fold_heading %}
+{% from 'partials/_lyrics_digest.html' import lyrics_digest %}
+{% set pending = album.sidecar and album.sidecar.mb_release_id %}
+<section id="album-lyrics" class="border border-line rounded-lg p-4 text-xs">
+    <details class="album-fold" data-fold="lyrics">
+    {{ fold_heading('Lyrics', 'Reading lyrics…' if pending else lyrics_digest(lyric_tracks),
+                    not pending and lyric_tracks | selectattr('errors') | list, digest_id='lyrics-digest') }}
+    <div class="album-fold__body">
     <p role="alert" id="lyrics-save-error" class="text-amber-700"></p>
     <div id="lyrics-finder" class="space-y-3">
-        {% if album.sidecar and album.sidecar.mb_release_id %}
+        {% if pending %}
         <div id="lyrics-local" class="mt-3 text-muted">Reading lyrics…</div>
         {% else %}
         {% include 'partials/_lyrics.html' %}
         {% endif %}
     </div>
+    </div>
+    </details>
     <dialog data-lyrics-dialog aria-labelledby="lyrics-dialog-title"
             class="m-auto max-h-[85dvh] w-[min(36rem,92vw)] rounded-lg border border-line bg-white text-ink shadow-xl">
         <div class="sticky top-0 flex items-center justify-between gap-3 border-b border-line bg-white p-4">

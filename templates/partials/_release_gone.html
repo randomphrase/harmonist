@@ -22,6 +22,8 @@
    with nobody present SHOULD file it automatically — that is a different
    situation, not an inconsistency. #}
 {% include 'partials/_tag_comparison.html' %}
+{% from 'partials/_album_fold.html' import fold_digest %}
+{{ fold_digest('Nothing to compare with', true, id='album-digest', oob=true) }}
 
 {# Out-of-band into the page's Tracks section, exactly as the success path does
    — the placeholder there is otherwise never replaced, and no further request

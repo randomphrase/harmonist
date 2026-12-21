@@ -12,9 +12,11 @@
    in flight when the request has in fact already failed, and no other is
    coming (#228). #}
 <p class="text-2xs text-red-700 mt-2">Couldn't fetch from MusicBrainz: {{ error }}</p>
+{% from 'partials/_album_fold.html' import fold_digest %}
+{{ fold_digest("Couldn't fetch from MusicBrainz", true, id='album-digest', oob=true) }}
+{{ fold_digest("Couldn't fetch from MusicBrainz", true, id='tracks-digest', oob=true) }}
 
 <div id="album-track-view" hx-swap-oob="true" class="album-track-view space-y-3">
-    <h2 class="text-sm font-bold text-ink uppercase tracking-widest">Tracks</h2>
     <p class="text-2xs text-red-700">
         Couldn't fetch from MusicBrainz — reload the page to try again.
     </p>

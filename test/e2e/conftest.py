@@ -63,8 +63,24 @@ def _browser_pool(playwright):
         browser.close()
 
 
+_OPEN_SECTIONS = """try {
+    for (const name of ['album', 'tracks', 'lyrics', 'info', 'artwork', 'acoustid', 'history']) {
+        const key = 'harmonist-album-fold-' + name;
+        if (localStorage.getItem(key) === null) localStorage.setItem(key, 'open');
+    }
+} catch (e) {}"""
+
+
 @pytest.fixture
-def browser_factory(_browser_pool, _trace_on_failure, monkeypatch, request):
+def sections_open():
+    """Whether the album page's sections (#1277) are as a reader who opens them
+    all would have left them, for the tests about what they hold. The tests
+    about folding override this, to meet the page as a new reader does."""
+    return True
+
+
+@pytest.fixture
+def browser_factory(_browser_pool, _trace_on_failure, monkeypatch, request, sections_open):
     """Reuse processes, but close every test's isolated contexts before tracing ends.
 
     Browser.new_page creates a fresh context, so cookies, storage, routes, clocks,
@@ -88,6 +104,23 @@ def browser_factory(_browser_pool, _trace_on_failure, monkeypatch, request):
         return close_context(self, *args, **kwargs)
 
     monkeypatch.setattr(playwright_sync.BrowserContext, "close", close)
+
+    if sections_open:
+        browser_cls = playwright_sync.Browser
+        new_context, new_page = browser_cls.new_context, browser_cls.new_page
+
+        def opened_new_context(self, *args, **kwargs):
+            context = new_context(self, *args, **kwargs)
+            context.add_init_script(_OPEN_SECTIONS)
+            return context
+
+        def opened_new_page(self, *args, **kwargs):
+            page = new_page(self, *args, **kwargs)
+            page.context.add_init_script(_OPEN_SECTIONS)
+            return page
+
+        monkeypatch.setattr(browser_cls, "new_context", opened_new_context)
+        monkeypatch.setattr(browser_cls, "new_page", opened_new_page)
 
     def acquire(engine: str = "chromium"):
         browser = _browser_pool(engine)

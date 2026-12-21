@@ -93,11 +93,21 @@ def test_unmatched_album_lists_tracks_with_and_without_local_lyrics(client, cfg)
     assert "Private words\nNext line" in text
     assert "[ar:Example]" not in text and "[00:01.25]" not in text
     assert len(section.select("#lyrics-local button[data-read]")) == 2
+    assert section.select_one(".album-fold__digest").get_text(strip=True) == "1 track · 1 synced"
 
     # A neighbouring file can change without invalidating the audio tag cache.
     first.with_suffix(".lrc").unlink()
-    updated = _page(client, cfg, folder).select_one("#album-lyrics").get_text()
-    assert "Embedded" in updated and "LRC file" not in updated
+    updated = _page(client, cfg, folder).select_one("#album-lyrics")
+    assert "Embedded" in updated.get_text() and "LRC file" not in updated.get_text()
+    assert updated.select_one(".album-fold__digest").get_text(strip=True) == "1 track"
+
+
+def test_folded_lyrics_say_when_a_file_could_not_be_read(client, cfg):  # noqa: F811
+    folder = _make_album(cfg, "Broken")
+    (folder / "01 Track.lrc").write_bytes(b"\xff\xfe\x00")
+    digest = _page(client, cfg, folder).select_one("#album-lyrics .album-fold__digest")
+    assert digest.get_text(strip=True) == "1 couldn’t be read"
+    assert "text-amber-700" in digest["class"]
 
 
 def test_album_without_lyrics_has_one_empty_state(client, cfg):  # noqa: F811

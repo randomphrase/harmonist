@@ -1,0 +1,10 @@
+{# What the Lyrics section says while folded (#1277): how many tracks have
+   lyrics, how many of those are timed, and any file that couldn't be read. #}
+{% macro lyrics_digest(tracks) -%}
+{% set found = tracks | selectattr('sources') | list | length %}
+{% set synced = tracks | selectattr('timing', 'in', ['Word-synced', 'Line-synced']) | list | length %}
+{% set failed = tracks | selectattr('errors') | list | length %}
+{{ [found ~ (' track' if found == 1 else ' tracks') if found,
+    synced ~ ' synced' if synced,
+    failed ~ ' couldn’t be read' if failed] | select | join(' · ') or 'No local lyrics' }}
+{%- endmacro %}

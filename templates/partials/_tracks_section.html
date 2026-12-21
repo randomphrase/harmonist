@@ -1,21 +1,27 @@
 {# The normal track view, swapped out-of-band by the /compare response.
    The containing section and its editor stay mounted during comparisons (#535).
 
-   One partial rather than the same <section> written out in both
-   `library_compare.html` and `_release_gone.html`: since #328 the header
-   carries a control, and a header duplicated across two files is one that will
-   eventually differ between them.
+   One partial rather than the same markup written out in both
+   `library_compare.html` and `_release_gone.html`: since #328 it carries a
+   control, and one duplicated across two files is one that will eventually
+   differ between them.
 
-   No count beside the heading. It counted FILES, and the table has a row per
-   MusicBrainz track — so an incomplete album read "Tracks · 2" above four rows.
-   The note in the album panel states both numbers, and correctly. #}
+   The heading is album.html's, and what it says while folded comes from here:
+   the tracks' own clause of the album's note, which counts files and
+   MusicBrainz's tracks apart. #}
+{% from 'partials/_album_fold.html' import fold_digest %}
+{% set n = tracklist.tracks | length %}
+{{ fold_digest(tracklist.summary if comparison.mb_available else n ~ (' track' if n == 1 else ' tracks'),
+               not tracklist.clean or (assignment_review and assignment_review.required),
+               id='tracks-digest', oob=true) }}
 <div id="album-track-view" hx-swap-oob="true" class="album-track-view space-y-3">
-    {# Wraps only below `sm` (#710): on a phone Show identifiers would run off
-       the right edge, but from `sm` up the row fits by squeezing, and wrapping
-       there would move the control for no reason. #}
-    <div class="flex max-sm:flex-wrap items-center justify-between gap-x-4 gap-y-2">
-        <div class="flex items-center gap-1.5">
-            <h2 class="text-sm font-bold text-ink uppercase tracking-widest">Tracks</h2>
+    {# On the heading's line from `sm` up. Below it, a row of its own that can
+       wrap: on a phone Show identifiers would run off the right edge (#710). #}
+    <div class="album-fold__tools flex max-sm:flex-wrap items-center justify-end gap-x-4 gap-y-2">
+        {# First, so that idle (invisible but still laid out) it doesn't part the
+           two controls. Below `sm`, where the row wraps, it would hold a blank
+           line of its own, so there it takes no space until it's showing. #}
+        <span id="album-track-loading" class="htmx-indicator text-xs text-muted max-sm:hidden max-sm:[&.htmx-request]:block" role="status">Loading assignments…</span>
             {# A required review opens from the comparison, once its refresh finishes.
                The mounted editor remembers opening for this page visit, so replacing
                this view cannot reset a draft or undo Cancel. Manual clicks still work.
@@ -35,11 +41,6 @@
                     <path stroke-linecap="round" stroke-linejoin="round" d="M18.5 2.5a2.12 2.12 0 013 3L12 15l-4 1 1-4z"/>
                 </svg>
             </button>
-        </div>
-        {# Where the row wraps, an idle indicator (invisible but still laid out)
-           would hold a blank line of its own above Show identifiers, so below
-           `sm` it takes no space until it's showing. #}
-        <span id="album-track-loading" class="htmx-indicator text-xs text-muted max-sm:hidden max-sm:[&.htmx-request]:block" role="status">Loading assignments…</span>
         {% if tracklist.identifier_columns %}
         {# The identifier columns, and the control that reveals them (#319),
            moved up here in #328 to match History's "Show details" — under the

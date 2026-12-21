@@ -1,0 +1,22 @@
+{# The heading of an album page section (#1277). Every one of them folds, and
+   the page's script remembers by `data-fold` which were left open. It goes
+   first inside a `<details class="album-fold" data-fold="…">`, which stays on
+   the page while responses fill in what it holds, so that none of them can
+   close a section its reader has open.
+
+   `digest` says what a folded section holds, and goes away once it is open and
+   says so itself, unless it `stays`. `finding` is for a digest that reports
+   something to look at: it is coloured, and it opens the section. `digest_id`
+   is for a digest that a later response fills in. #}
+{% macro fold_digest(text='', finding=false, id=none, oob=false, stays=false) -%}
+<span{% if id %} id="{{ id }}"{% endif %}{% if oob %} hx-swap-oob="true"{% endif %}{% if finding %} data-finding{% endif %} class="album-fold__digest{{ ' album-fold__digest--stays' if stays }} min-w-0 text-xs {{ 'text-amber-700 font-semibold' if finding else 'text-muted' }}">{{ text }}</span>
+{%- endmacro %}
+
+{% macro fold_heading(title, digest='', finding=false, digest_id=none, stays=false) -%}
+<summary class="album-fold__head -m-4 p-4 flex flex-wrap items-center gap-x-2 gap-y-1">
+    <svg class="album-fold__chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"
+         stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3l5 5-5 5"/></svg>
+    <h2 class="text-sm font-bold text-ink uppercase tracking-widest">{{ title }}</h2>
+    {% if digest or digest_id %}{{ fold_digest(digest, finding, digest_id, stays=stays) }}{% endif %}
+</summary>
+{%- endmacro %}

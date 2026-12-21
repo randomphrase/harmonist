@@ -38,7 +38,7 @@ def test_read_again_while_the_first_comparison_loads_is_not_dropped(
     with page.expect_request(lambda r: r.url.endswith(f"/library/{ALBUM}/compare")):
         page.goto(f"{demo_server}/album/{ALBUM}")
 
-    button = page.locator("#album-tags > header").get_by_role(
+    button = page.locator("#album-tags").get_by_role(
         "button", name="Read this release from MusicBrainz again"
     )
     htmx_ready(button).click()

@@ -283,6 +283,33 @@
    takes the page's `space-y` gap, doubling the space above the album panel. */
 .album-page > [id^="album-alert-"]:not(:has(> *)) { display: none; }
 
+/* An album page section, which folds to its heading and a digest (#1277). Its
+   controls sit outside the <summary>, which is a control itself, and are drawn
+   on the heading's line where there is room. Only they take the pointer there:
+   the rest of the line still folds the section. */
+.album-fold__head { list-style: none; cursor: pointer; user-select: none; border-radius: .5rem; }
+.album-fold__head::-webkit-details-marker { display: none; }
+.album-fold__chevron {
+  width: .875rem; height: .875rem; flex: none; color: var(--color-muted); transition: transform .15s ease;
+}
+.album-fold__head:hover .album-fold__chevron { color: var(--color-ink); }
+.album-fold[open] > .album-fold__head > .album-fold__chevron { transform: rotate(90deg); }
+.album-fold[open] > .album-fold__head > .album-fold__digest:not(.album-fold__digest--stays) { display: none; }
+.album-fold[open] > .album-fold__head > .album-fold__digest--stays { color: var(--color-muted); font-weight: 400; }
+.album-fold__body { position: relative; margin-top: .75rem; }
+.album-fold__aside { position: absolute; top: 1rem; right: 1rem; height: 1.25rem; display: flex; align-items: center; }
+@media (width >= 40rem) {
+  .album-fold__tools { position: absolute; top: -2rem; left: 0; right: 0; height: 1.25rem; align-content: center; pointer-events: none; }
+  .album-fold__body--raised { top: -2rem; margin-bottom: -2rem; pointer-events: none; }
+  :is(.album-fold__tools, .album-fold__body--raised) > * { pointer-events: auto; }
+  /* A long digest wraps short of the date beside it… */
+  #album-tags .album-fold__head { padding-right: 14rem; }
+}
+@media (width < 40rem) {
+  /* …or takes the line below. */
+  #album-tags .album-fold__digest { flex-basis: 100%; }
+}
+
 /* Each file has one expected recording. Its lookup may return several
    AcoustIDs, each with a score and its own set of recording links. */
 #album-acoustid { container-type: inline-size; }
@@ -325,8 +352,6 @@
 .audio-label { display: none; }
 
 @container (max-width: 46rem) {
-  #album-acoustid:has(.audio-results:not(.audio-consistent), #audio-show-all:checked) .audio-heading { width: 100%; }
-  .audio-toggle { margin-left: 0; }
   .audio-results, .audio-results thead, .audio-results tbody { display: block; }
   .audio-results thead th { padding: 0 .65rem .4rem; }
   .audio-results thead th:not(:first-child) { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; padding: 0; }
@@ -347,7 +372,7 @@
 .assignment-table { table-layout: fixed; min-width: 760px; }
 /* Format/warning links land below the sticky navigation, including mobile. */
 #album-tracks { scroll-margin-top: 8rem; }
-#album-tracks:has(#album-track-editor .assignment-content) > .album-track-view,
+#album-tracks:has(#album-track-editor .assignment-content) .album-track-view,
 #album-track-editor:empty { display: none; }
 .assignment-number { width: 3.5rem; }
 .assignment-number-multidisc { width: 6rem; }
