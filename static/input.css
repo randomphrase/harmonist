@@ -2543,8 +2543,6 @@ dialog::backdrop {
 @media (max-width: 56rem) {
   .art-rows__head { display: none; }
   .art-row { grid-template-columns: 6.5rem minmax(0, 1fr); row-gap: .7rem; }
-  .art-row__side--after > * { margin-left: 0; }
-  .art-row__side--after > .art-row__art { margin-left: 1.5rem; }
   .art-pick__picker { grid-row: var(--art-pick-row, 2); }
 }
 

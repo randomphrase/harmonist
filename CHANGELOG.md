@@ -25,6 +25,8 @@ versions follow [semantic versioning](https://semver.org).
 
 ### Fixed
 
+- On a narrow screen, the artwork an album would get no longer covers its own
+  caption (#1283).
 - A card being written said what its Inbox section was for, such as "albums
   that need an MBID", instead of **Tagging…** (#1260).
 - On a phone, an Inbox card's MusicBrainz and store badges sit beneath its

@@ -189,6 +189,36 @@ def test_the_archives_candidate_is_one_row_on_a_narrow_window(
     page.context.close()
 
 
+@pytest.mark.parametrize("width", [390, 760, 1280])
+def test_an_incoming_image_leaves_its_caption_clear(
+    browser_factory, demo_server: str, width: int
+) -> None:
+    """What a row would get, drawn beside its caption and not over it (#1283),
+    and where the dashed frame says an image will land."""
+    page = browser_factory("chromium").new_page(viewport={"width": width, "height": 1400})
+    page.goto(f"{demo_server}/album/{ALBUM_ID}")
+    page.wait_for_selector("#album-artwork .art-pick__picker")
+    page.wait_for_function("() => !document.querySelector('.htmx-request, .htmx-settling')")
+    frame = page.locator("#album-artwork .art-row:has(:checked) .art-row__slot")
+    playwright_sync.expect(frame).to_be_visible()
+
+    # One layout for all three: a box read alone can straddle a scroll.
+    image, caption, slot = page.evaluate(
+        """() => [
+            '.art-row__side--after > .art-row__art',
+            '.art-row__side--after .art-row__who',
+            '.art-row:has(:checked) .art-row__slot',
+        ].map(s => {
+            const r = document.querySelector('#album-artwork ' + s).getBoundingClientRect();
+            return {left: r.left, right: r.right};
+        })"""
+    )
+    assert image["right"] < caption["left"], (image, caption)
+    assert abs(image["left"] - slot["left"]) <= 0.5, (image, slot)
+
+    page.context.close()
+
+
 def test_choosing_an_image_does_not_move_the_table(browser_factory, reset_demo_server: str) -> None:
     """Pressing Use re-renders the section, and the table must stay where it
     was under the pointer (#659).
