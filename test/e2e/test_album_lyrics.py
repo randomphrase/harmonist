@@ -38,7 +38,6 @@ def test_local_lyrics_land_in_their_own_section(browser_factory, public_demo_ser
     pw.expect(section.get_by_role("heading", name="Lyrics", exact=True)).to_be_visible()
     rows = section.locator("[data-current]")
     pw.expect(rows).to_have_count(3)
-    pw.expect(section.locator(".art-rows__head > *")).to_have_text(["Current", "Next"])
     pw.expect(rows.first).to_contain_text("Pavlov's Bell")
     pw.expect(rows.first).to_contain_text("Line-synced")
     pw.expect(rows.nth(1)).to_contain_text("Hellmouth Lullaby")
@@ -55,9 +54,25 @@ def test_local_lyrics_land_in_their_own_section(browser_factory, public_demo_ser
         page.set_viewport_size({"width": width, "height": 850})
         assert section.evaluate("el => el.scrollWidth <= el.clientWidth")
         boxes = [excerpt.bounding_box() for excerpt in excerpts.all()]
+        cells = [row.bounding_box() for row in rows.all()]
+        columns = 3 if width >= 1024 else 2 if width >= 640 else 1
+        # Fill the section in album order, without reserving space for the picker.
+        bounds = section.bounding_box()
+        assert cells[0]["x"] - bounds["x"] < 32
+        right = cells[columns - 1]
+        assert bounds["x"] + bounds["width"] - right["x"] - right["width"] < 32
+        for index, cell in enumerate(cells):
+            if index < columns:
+                assert abs(cell["y"] - cells[0]["y"]) < 1
+                if index:
+                    assert cells[index - 1]["x"] + cells[index - 1]["width"] < cell["x"]
+            else:
+                assert abs(cell["x"] - cells[index % columns]["x"]) < 1
+                assert cell["y"] >= cells[index - columns]["y"] + cells[index - columns]["height"]
         for box in boxes:
-            assert box["x"] == boxes[0]["x"] and box["width"] == boxes[0]["width"]
+            assert abs(box["width"] - boxes[0]["width"]) < 1
             assert box["width"] > 2 * box["height"]
+        assert boxes[1]["x"] == boxes[2]["x"]
         assert boxes[1]["y"] + boxes[1]["height"] < boxes[2]["y"]
         preview = rows.first.inner_text()
         assert "A bell rings\nThe hallway clears\nI count the echoes" in preview
@@ -93,21 +108,53 @@ def test_lyrics_search_and_preview_require_separate_actions(
     page.goto(f"{base}/album/demo-rel-barryjive")
     finder = page.locator("#lyrics-finder")
     toggle = finder.locator("#lyrics-search > summary")
+    local = finder.locator("[data-current] [data-read]").nth(1)
+    pw.expect(local).to_be_visible()
+
+    def preview_layout():
+        return local.evaluate("""el => {
+            const rect = el.getBoundingClientRect();
+            const section = el.closest('#album-lyrics').getBoundingClientRect();
+            const caption = el.nextElementSibling;
+            return [rect.x - section.x, rect.y - section.y, rect.width, rect.height,
+                    getComputedStyle(el).fontSize, getComputedStyle(el).padding,
+                    getComputedStyle(el).backgroundColor, caption.innerText,
+                    getComputedStyle(caption.querySelector('.art-row__who')).fontSize];
+        }""")
+
+    summary = {}
+    for width in (1280, 1024, 768, 375):
+        page.set_viewport_size({"width": width, "height": 860})
+        summary[width] = preview_layout()
+    before = summary[375]
     toggle.press("Enter")
     boxes = finder.get_by_role("checkbox")
     pw.expect(boxes).to_have_count(3)
     pw.expect(boxes.first).not_to_be_checked()
     pw.expect(boxes.nth(1)).to_be_checked()
     pw.expect(boxes.last).to_be_checked()
+    pw.expect(boxes.nth(1)).to_have_accessible_name("Wednesday Night")
+    assert before == preview_layout()
+    toggle.press("Enter")
+    pw.expect(boxes).to_have_count(0)
+    assert before == preview_layout()
+    toggle.click()
     boxes.last.uncheck()
+    boxes.nth(1).uncheck()
+    search = finder.get_by_role("button", name="Search LRCLIB")
+    pw.expect(search).to_be_disabled()
+    boxes.nth(1).check()
     assert not calls
-    finder.get_by_role("button", name="Search LRCLIB").click()
+    search.click()
     preview = finder.get_by_role("button", name="Preview LRCLIB #1")
     pw.expect(preview).to_be_visible()
     assert len(calls) == 1
     assert "Wednesday Night" in finder.inner_text()
     assert "Last Orders" not in finder.inner_text()
     assert "The house lights dim" not in finder.inner_text()
+    # The same current excerpt and caption, now beside Next.
+    local = finder.locator("[data-current] [data-read]")
+    assert preview_layout()[2:] == before[2:]
     preview.press("Enter")
     words = finder.locator(".lyrics-preview [data-read]")
     pw.expect(words).to_contain_text("The house lights dim")
@@ -126,6 +173,11 @@ def test_lyrics_search_and_preview_require_separate_actions(
     current = finder.locator("[data-current] [data-read]")
     for width in (375, 768, 1024, 1280):
         page.set_viewport_size({"width": width, "height": 860})
+        # Moving the excerpt into Current should preserve its line endings
+        # and typography at every breakpoint.
+        layout = preview_layout()
+        assert abs(layout[2] - summary[width][2]) < 1
+        assert layout[3:] == summary[width][3:]
         for side in ("[data-current]", "[data-next]", "[data-version]:visible"):
             cell = finder.locator(side)
             preview_box = cell.locator("[data-read]").bounding_box()
@@ -155,6 +207,10 @@ def test_lyrics_search_and_preview_require_separate_actions(
     pw.expect(next_words).to_have_count(0)
     assert len(calls) == 2
     pw.expect(words).to_be_visible()
+    finder.get_by_role("button", name="Close search").click()
+    pw.expect(toggle).to_be_visible()
+    pw.expect(finder.locator("[data-current]")).to_have_count(3)
+    assert len(calls) == 2
     page.context.close()
 
 

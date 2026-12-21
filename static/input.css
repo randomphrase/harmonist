@@ -2553,7 +2553,43 @@ dialog::backdrop {
    and the link to the full text even before a preview has been fetched. */
 .art-pick__for[data-done] .art-pick__use--go { display: none; }
 .art-pick__for[data-done] .art-pick__use--done { display: block; }
-#lyrics-pick { --excerpt-height: 5.75rem; }
+#album-lyrics { --excerpt-height: 5.75rem; }
+/* Local tracks fill the same space that Current, Next and the carousel
+   occupy during comparison. Keep the editor's inset and excerpt height. */
+.lyrics-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.5rem;
+  padding-inline: .6rem;
+}
+@media (min-width: 40rem) {
+  .lyrics-summary:has(> :nth-child(2)) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (min-width: 64rem) {
+  /* Split the extra space used for the picker's arrows between the
+     columns, keeping each excerpt as wide as Current. */
+  .lyrics-summary:has(> :nth-child(3)) {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    column-gap: 4rem;
+  }
+}
+/* Selecting a track leaves its title and preview where they were. */
+.lyric-select { pointer-events: none; }
+.lyric-select input { display: none; }
+#lyrics-search[open] ~ .lyrics-summary .lyric-select {
+  position: relative;
+  cursor: pointer;
+  pointer-events: auto;
+}
+#lyrics-search[open] ~ .lyrics-summary .lyric-select input {
+  display: block;
+  position: absolute;
+  top: .1rem;
+  left: -1.2rem;
+}
+#lyrics-search[open] ~ .lyrics-summary .lyric-select:has(:checked) {
+  color: var(--color-mb-purple);
+}
 #lyrics-pick .art-row:not(:has(.art-row__select)) { cursor: default; }
 #lyrics-pick .art-pick__use:disabled { cursor: default; }
 #lyrics-pick :is(.art-rows__head, .art-row) {
@@ -2561,14 +2597,14 @@ dialog::backdrop {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   column-gap: 1.5rem;
 }
-#lyrics-pick :is(.art-row__art, .art-row__slot) {
+#album-lyrics :is(.art-row__art, .art-row__slot) {
   width: 100%;
   height: var(--excerpt-height);
 }
 .lyric-excerpt { padding: .5rem .75rem; }
 #lyrics-pick .art-row__drop { position: absolute; top: 0; right: 0; margin: 0; }
 #lyrics-pick .art-row__slot span { display: none; }
-#lyrics-pick .art-row__meta-plain { font-variant-numeric: tabular-nums; }
+#album-lyrics .art-row__meta-plain { font-variant-numeric: tabular-nums; }
 /* An empty frame only serves to line up captions beside an actual choice. */
 #lyrics-pick [data-current] .art-row__art--none { display: none; }
 @media (min-width: 40rem) {

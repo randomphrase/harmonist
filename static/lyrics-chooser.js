@@ -97,8 +97,12 @@
     });
 
     document.addEventListener('change', event => {
-        if (event.target.matches('[data-dont-suggest]')) {
-            collect(event.target.closest('[data-lyrics-chooser]'));
+        const input = event.target;
+        if (input.matches('input[form="lyrics-lookup"]')) {
+            const grid = input.closest('.lyrics-summary');
+            input.form.querySelector('button').disabled = !grid.querySelector('input:checked');
+        } else if (input.matches('[data-dont-suggest]')) {
+            collect(input.closest('[data-lyrics-chooser]'));
         }
     });
 

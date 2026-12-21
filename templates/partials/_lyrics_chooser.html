@@ -1,31 +1,8 @@
 {% import 'partials/_picker_controls.html' as controls %}
 {% from 'partials/_artwork_images.html' import arrow %}
-{% from 'partials/_lyric_words.html' import duration, excerpt, local_credit %}
-{% macro caption(title, artist, album, seconds, number=none, checked=false, track_no='', difference='') %}
-    <div>
-        {% if number %}
-        <label class="art-row__who art-row__select">
-            <input type="radio" name="row" value="{{ number }}" class="art-row__radio" {% if checked %}checked{% endif %}>
-            {{ title }}
-        </label>
-        {% else %}
-        <span class="art-row__who">{{ title }}</span>
-        {% endif %}
-        {% if artist %}<span class="art-row__title"> · {{ artist }}</span>{% endif %}
-    </div>
-    {% if album or track_no or seconds is not none %}
-    <div class="art-row__meta-plain">
-        {% if album %}<span data-album>{{ album }}</span>{% endif %}
-        {% if track_no %}{{ ' · ' if album }}Track {{ track_no }}{% endif %}
-        {% if seconds is not none %}{{ ' · ' if album or track_no }}{{ duration(seconds) }}{% endif %}
-        {% if difference %} · {{ difference }}{% endif %}
-    </div>
-    {% endif %}
-{% endmacro %}
+{% from 'partials/_lyric_words.html' import caption, current, saved_decision, summary_grid %}
 {% set active = results | selectattr('candidates') | first %}
-{% set rows = results or lyric_tracks %}
 <div data-lyrics-chooser class="space-y-3">
-    {% if results %}
     <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
         <h3 class="font-bold text-ink"><a class="mbid" href="https://lrclib.net/" target="_blank" rel="noopener noreferrer">LRCLIB ↗</a>{% if demo_mode %} · Demo{% endif %}</h3>
         {% if active %}
@@ -42,42 +19,20 @@
         </button>
         {% endif %}
     </div>
-    {% endif %}
-    <div class="art-layout art-layout--pick" style="--art-layout-rows: {{ rows|length + 1 }}">
+    {% if not active %}
+    {{ summary_grid(results, album.id, searched=true) }}
+    {% else %}
+    <div class="art-layout art-layout--pick" style="--art-layout-rows: {{ results|length + 1 }}">
         <form id="lyrics-pick" class="art-compare art-compare--pick">
             <div class="art-rows">
                 <div class="art-rows__head"><div>Current</div><div>Next</div></div>
-                {% for result in rows %}
-                {% set track = result.track if results else result %}
-                {% set found = result.candidates if results else [] %}
+                {% for result in results %}
+                {% set track = result.track %}
+                {% set found = result.candidates %}
                 {% set number = loop.index %}
                 {% set title = track.title or track.filename %}
                 <div class="art-row wrap-anywhere" data-lyric-row="{{ number }}" data-title="{{ title }}">
-                    <div data-current class="min-w-0 space-y-2">
-                        {% for source in track.sources or [none] %}
-                        {% if source %}
-                        {% set credit = local_credit(source) %}
-                        {{ excerpt(source, credit, title) }}
-                        {% elif found %}
-                        <span class="art-row__art art-row__art--none" aria-hidden="true"></span>
-                        {% endif %}
-                        <div class="art-row__facts">
-                            {% if loop.first %}
-                            {% set disc = track.disc ~ '.' if track.disc is not none else '' %}
-                            {% set track_no = disc ~ track.number if track.number is not none else '' %}
-                            {{ caption(title, track.artist, track.album, track.duration_ms / 1000 if track.duration_ms is not none else none,
-                                       number if found else none, result is sameas active, track_no) }}
-                            {% endif %}
-                            {% if source %}<span class="art-row__meta-plain">{{ credit }}</span>
-                            {% elif not track.errors %}<span class="art-row__meta-plain">No local lyrics</span>{% endif %}
-                            {% if loop.first %}
-                            {% for error in track.errors %}<span class="text-amber-700">{{ error }}</span>{% endfor %}
-                            {% if results and result.error %}<span role="alert" class="text-amber-700">{{ result.error }}</span>
-                            {% elif results and not found %}<span class="art-row__meta-plain">No results</span>{% endif %}
-                            {% endif %}
-                        </div>
-                        {% endfor %}
-                    </div>
+                    {{ current(track, result, number if found else none, result is sameas active) }}
                     {% if found %}
                     <div data-empty>
                         <span class="art-row__slot" aria-hidden="true"><span>Next</span></span>
@@ -92,17 +47,7 @@
                         </div>
                     </div>
                     {% elif track.decision %}
-                    <div class="art-row__facts">
-                        {% if track.decision.choice %}<span class="art-row__who">Saved · LRCLIB #{{ track.decision.choice.record_id }}</span>{% endif %}
-                        {% if track.decision.rejected %}
-                        <span class="art-row__meta-plain">Don’t suggest · LRCLIB #{{ track.decision.rejected|map(attribute='record_id')|unique|join(', #') }}</span>
-                        {% endif %}
-                        {% set clear = [{"track": track.key, "clear": true}] | tojson %}
-                        <button type="button" hx-post="/album/{{ album.id }}/lyrics/save" hx-params="changes"
-                                hx-vals='{{ {"changes": clear} | tojson }}' hx-disabled-elt="this"
-                                hx-target="#lyrics-finder" hx-swap="innerHTML settle:0ms"
-                                aria-label="Clear saved choices for {{ title }}" class="self-start text-left text-accent hover:underline">Clear saved choices</button>
-                    </div>
+                    {{ saved_decision(track, album.id) }}
                     {% endif %}
                 </div>
                 {% if found %}
@@ -152,4 +97,5 @@
             </div>
         </form>
     </div>
+    {% endif %}
 </div>

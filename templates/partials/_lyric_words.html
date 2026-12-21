@@ -20,3 +20,88 @@
         <span hidden data-full>{{ source.text }}</span>
     </button>
 {%- endmacro %}
+
+{% macro caption(title, artist, album, seconds, number=none, checked=false, track_no='', difference='', selection=none) %}
+    <div>
+        {% if number %}
+        <label class="art-row__who art-row__select">
+            <input type="radio" name="row" value="{{ number }}" class="art-row__radio" {% if checked %}checked{% endif %}>
+            {{ title }}
+        </label>
+        {% elif selection %}
+        <label class="art-row__who lyric-select">
+            <input type="checkbox" name="track" form="lyrics-lookup" value="{{ selection.key }}" class="accent-mb-purple"
+                   {% if selection.search_default %}checked{% endif %}>
+            {{ title }}
+        </label>
+        {% else %}
+        <span class="art-row__who">{{ title }}</span>
+        {% endif %}
+        {% if artist %}<span class="art-row__title"> · {{ artist }}</span>{% endif %}
+    </div>
+    {% if album or track_no or seconds is not none %}
+    <div class="art-row__meta-plain">
+        {% if album %}<span data-album>{{ album }}</span>{% endif %}
+        {% if track_no %}{{ ' · ' if album }}Track {{ track_no }}{% endif %}
+        {% if seconds is not none %}{{ ' · ' if album or track_no }}{{ duration(seconds) }}{% endif %}
+        {% if difference %} · {{ difference }}{% endif %}
+    </div>
+    {% endif %}
+{% endmacro %}
+
+{# Share the excerpt and caption between the summary and the Current column. #}
+{% macro current(track, result=none, number=none, checked=false, selectable=false) %}
+{% set title = track.title or track.filename %}
+<div data-current class="min-w-0 space-y-2">
+    {% for source in track.sources or [none] %}
+    {% if source %}
+    {% set credit = local_credit(source) %}
+    {{ excerpt(source, credit, title) }}
+    {% elif number %}
+    <span class="art-row__art art-row__art--none" aria-hidden="true"></span>
+    {% endif %}
+    <div class="art-row__facts">
+        {% if loop.first %}
+        {% set disc = track.disc ~ '.' if track.disc is not none else '' %}
+        {% set track_no = disc ~ track.number if track.number is not none else '' %}
+        {{ caption(title, track.artist, track.album, track.duration_ms / 1000 if track.duration_ms is not none else none,
+                   number, checked, track_no, selection=track if selectable and track.searchable else none) }}
+        {% endif %}
+        {% if source %}<span class="art-row__meta-plain">{{ credit }}</span>
+        {% elif not track.errors %}<span class="art-row__meta-plain">No local lyrics</span>{% endif %}
+        {% if loop.first %}
+        {% for error in track.errors %}<span class="text-amber-700">{{ error }}</span>{% endfor %}
+        {% if result and result.error %}<span role="alert" class="text-amber-700">{{ result.error }}</span>
+        {% elif result and not result.candidates %}<span class="art-row__meta-plain">No results</span>{% endif %}
+        {% endif %}
+    </div>
+    {% endfor %}
+</div>
+{% endmacro %}
+
+{% macro saved_decision(track, album_id) %}
+{% set title = track.title or track.filename %}
+<div class="art-row__facts">
+    {% if track.decision.choice %}<span class="art-row__who">Saved · LRCLIB #{{ track.decision.choice.record_id }}</span>{% endif %}
+    {% if track.decision.rejected %}
+    <span class="art-row__meta-plain">Don’t suggest · LRCLIB #{{ track.decision.rejected|map(attribute='record_id')|unique|join(', #') }}</span>
+    {% endif %}
+    {% set clear = [{"track": track.key, "clear": true}] | tojson %}
+    <button type="button" hx-post="/album/{{ album_id }}/lyrics/save" hx-params="changes"
+            hx-vals='{{ {"changes": clear} | tojson }}' hx-disabled-elt="this"
+            hx-target="#lyrics-finder" hx-swap="innerHTML settle:0ms"
+            aria-label="Clear saved choices for {{ title }}" class="self-start text-left text-accent hover:underline">Clear saved choices</button>
+</div>
+{% endmacro %}
+
+{% macro summary_grid(rows, album_id, selectable=false, searched=false) %}
+<ol class="lyrics-summary">
+    {% for row in rows %}
+    {% set track = row.track if searched else row %}
+    <li class="min-w-0 space-y-2 wrap-anywhere" data-title="{{ track.title or track.filename }}">
+        {{ current(track, result=row if searched else none, selectable=selectable) }}
+        {% if track.decision %}{{ saved_decision(track, album_id) }}{% endif %}
+    </li>
+    {% endfor %}
+</ol>
+{% endmacro %}

@@ -176,6 +176,7 @@ def test_empty_search_and_service_errors_are_distinct(client, cfg, answer, messa
     html = _html(client.post(url, data={"track": selected}))
     assert message in html.text
     assert ("No results" in html.text) == (message == "No results")
+    assert html.select_one(".lyrics-summary [data-current]") is not None
     assert html.select_one("input[checked]")["value"] == selected
 
 

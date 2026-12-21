@@ -9878,7 +9878,10 @@ def _register_routes(app: FastAPI) -> None:
     @app.get("/album/{album_id}/lyrics", response_class=HTMLResponse)
     @app.post("/album/{album_id}/lyrics", response_class=HTMLResponse)
     async def find_lyrics(
-        request: Request, album_id: AlbumRouteId, track: list[str] = Form(default=[])
+        request: Request,
+        album_id: AlbumRouteId,
+        track: list[str] = Form(default=[]),
+        summary: bool = False,
     ) -> Response:
         """Opening the chooser is local. Only selected, still-current tags leave it."""
         request.state.skip_rescan = True
@@ -9897,11 +9900,7 @@ def _register_routes(app: FastAPI) -> None:
             tracks = []
             warning = "Couldn’t read the album’s files."
         if tracks and request.method == "GET":
-            chosen = {
-                t.key
-                for t in tracks
-                if t.searchable and not t.errors and t.timing in ("", "Plain text")
-            }
+            chosen = {t.key for t in tracks if t.search_default}
         elif tracks:
             selected = [t for t in tracks if t.searchable and t.key in chosen]
             if not chosen:
@@ -9913,10 +9912,13 @@ def _register_routes(app: FastAPI) -> None:
         return await jobs.io.run(
             lambda: _templates(request).TemplateResponse(
                 request,
-                "partials/_lyrics_search.html",
+                "partials/_lyrics.html"
+                if request.method == "GET" and summary and not warning
+                else "partials/_lyrics_search.html",
                 _ctx(
                     request,
                     album=album,
+                    lyric_tracks=tracks,
                     tracks=[t for t in tracks if t.release_track_id],
                     chosen=chosen,
                     results=results,

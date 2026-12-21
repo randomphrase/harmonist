@@ -51,6 +51,10 @@ class Track(NamedTuple):
         return bool(self.release_track_id and self.title and self.title.strip() and self.artist)
 
     @property
+    def search_default(self) -> bool:
+        return self.searchable and not self.errors and self.timing in ("", "Plain text")
+
+    @property
     def timing(self) -> str:
         found = {source.timing for source in self.sources}
         for timing in ("Word-synced", "Line-synced", "Plain text"):
