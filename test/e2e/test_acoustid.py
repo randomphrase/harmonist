@@ -179,6 +179,50 @@ def test_consistent_album_starts_with_just_the_summary(
     page.context.close()
 
 
+@pytest.mark.parametrize("engine", ["chromium", "webkit"])
+@pytest.mark.parametrize("audio_server", ["agreement"], indirect=True)
+def test_opened_results_survive_a_later_comparison(
+    browser_factory, audio_server, tmp_path, htmx_ready, htmx_complete, engine
+):
+    page = browser_factory(engine).new_page()
+    held = []
+
+    def hold(route):
+        # The server finishes, which stores the release the tracks are compared with.
+        held.append((route, route.fetch()))
+        page.evaluate("window.comparisonHeld = true")
+
+    page.route("**/library/demo-rel-dingoes/compare", hold)
+    page.goto(f"{audio_server}/album/demo-rel-dingoes")
+    page.wait_for_function("window.comparisonHeld === true")
+    section = page.locator("#album-acoustid")
+    expect = playwright_sync.expect
+    htmx_ready(section.get_by_role("button", name="Check audio", exact=True)).click()
+    section.get_by_label("Show fingerprint details").check()
+    third = section.locator("tbody").nth(2)
+    demo = third.get_by_text("Cordelia’s Theme (demo)")
+    expect(demo).to_be_hidden()
+    third.locator("summary").click()
+    expect(demo).to_be_visible()
+
+    route, response = held.pop()
+    with htmx_complete(page, "acoustid-results"):
+        route.fulfill(response=response)
+    expect(demo).to_be_visible()
+
+    # Without the first file the others move up a row. The open list goes with its track.
+    [first] = (tmp_path / "harmonist-demo").glob("Dingoes Ate My Baby/*/01 *")
+    first.unlink()
+    htmx_ready(section.get_by_role("button", name="Check audio again with AcoustID")).click()
+    expect(section.locator("tbody")).to_have_count(2)
+    second, third = section.locator("tbody").all()
+    expect(second.locator("summary")).to_contain_text("02 Hellmouth Lullaby.m4a")
+    expect(second.get_by_text("Hellmouth Lullaby (live)")).to_be_hidden()
+    expect(third.locator("summary")).to_contain_text("03 Cordelia")
+    expect(third.get_by_text("Cordelia’s Theme (demo)")).to_be_visible()
+    page.context.close()
+
+
 @pytest.mark.parametrize("audio_server", ["unlinked"], indirect=True)
 def test_missing_recording_links_stay_visible(browser_factory, audio_server, htmx_ready):
     page = browser_factory("chromium").new_page()

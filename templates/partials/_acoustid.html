@@ -126,7 +126,9 @@
                     {% if recording.artist %}<span class="block text-muted">{{ recording.artist }}</span>{% endif %}
                     {{ identifier(recording.id) }}
                     {% if loop.first and alternatives %}
-                    <details class="audio-more mt-1">
+                    {# The reader opens it, and a refresh leaves it as it was. The id keeps it
+                       with its file when files come or go and the rows move. #}
+                    <details id="audio-more-{{ row.file|urlencode }}" class="audio-more mt-1" data-morph-ignore>
                         <summary class="w-fit cursor-pointer select-none text-muted hover:text-ink">Other results<span class="sr-only"> for {{ row.file }}</span></summary>
                     </details>
                     {% endif %}
