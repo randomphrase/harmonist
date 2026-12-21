@@ -138,12 +138,16 @@ def test_contribution_actions_and_review_progress_layout(
         assert abs(bounds["y"] + bounds["height"] - action_bottom - padding - 1) <= 1
     if scenario != "empty":
         pending = []
-        page.route("**/review/**", lambda route: pending.append(route))
+
+        def hold(route):
+            pending.append(route)
+            page.evaluate("window.reviewHeld = true")
+
+        page.route("**/review/**", hold)
         panel.get_by_role("button", name="Review", exact=True).first.click()
         playwright_sync.expect(progress).to_be_visible()
-        page.wait_for_function(
-            "() => document.querySelector('[id^=\"edition-reviewing-\"].htmx-request') !== null"
-        )
+        # Progress shows before Playwright delivers the request here.
+        page.wait_for_function("window.reviewHeld === true")
         assert len(pending) == 1
         assert progress.evaluate("el => el.getBoundingClientRect().height") > 0
         pending[0].continue_()

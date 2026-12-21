@@ -1,6 +1,7 @@
 """Original UPC alone drives the live sibling review and contribution flow."""
 
 import os
+import re
 
 import pytest
 from mutagen.mp4 import MP4
@@ -16,7 +17,12 @@ def test_barcode_only_checks_releases_before_edits(browser_factory, barcode_cont
     browser = browser_factory("chromium")
     page = browser.new_page()
     pending = []
-    page.route("**/contributions/editions", lambda route: pending.append(route))
+
+    def hold(route):
+        pending.append(route)
+        page.evaluate("window.discoveryHeld = true")
+
+    page.route("**/contributions/editions", hold)
     for visit in range(2):
         if visit:
             page.reload()
@@ -26,9 +32,9 @@ def test_barcode_only_checks_releases_before_edits(browser_factory, barcode_cont
         playwright_sync.expect(panel).to_contain_text("Checking releases on MusicBrainz")
         playwright_sync.expect(panel.locator('a[href$="/edit"]')).to_have_count(0)
         playwright_sync.expect(panel.locator("p > strong")).to_have_count(0)
-        page.wait_for_function(
-            "() => document.querySelector('[id^=\"contribution-editions-\"].htmx-request') !== null"
-        )
+        # The handler's own signal, on this visit's document: htmx marks the
+        # element before Playwright delivers the request here.
+        page.wait_for_function("window.discoveryHeld === true")
         assert len(pending) == visit + 1
         pending[-1].continue_()
         if scenario == "linked":
@@ -50,6 +56,10 @@ def test_barcode_only_checks_releases_before_edits(browser_factory, barcode_cont
             playwright_sync.expect(
                 panel.get_by_role("link", name="Add barcode on MusicBrainz")
             ).to_be_visible()
+        # A second discovery marks the element before it can be counted here.
+        playwright_sync.expect(panel.locator(f"#contribution-editions-{MBID}")).not_to_have_class(
+            re.compile(r"\bhtmx-request\b")
+        )
         assert len(pending) == visit + 1
     page.context.close()
 
