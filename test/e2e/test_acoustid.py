@@ -22,6 +22,14 @@ def audio_server(tmp_path, request):
     )
 
 
+def _open_album(page, server):
+    """Open the album and wait for its comparison, which fills the sections above
+    AcoustID and pushes it down the page. If that lands between a mouse press and
+    its release, the button has moved away and isn't clicked."""
+    page.goto(f"{server}/album/demo-rel-dingoes")
+    page.locator("#album-tracks .tracklist").wait_for()
+
+
 @pytest.mark.parametrize("engine", ["chromium", "webkit"])
 def test_personal_key_alone_controls_album_checks(
     browser_factory, audio_server, htmx_ready, engine
@@ -71,7 +79,7 @@ def test_audio_title_filename_switch_survives_refresh(
     browser_factory, audio_server, htmx_ready, engine
 ):
     page = browser_factory(engine).new_page(viewport={"width": 390, "height": 860})
-    page.goto(f"{audio_server}/album/demo-rel-dingoes")
+    _open_album(page, audio_server)
     tracks = page.locator("#album-track-view")
     section = page.locator("#album-acoustid")
     expect = playwright_sync.expect
@@ -125,7 +133,7 @@ def test_consistent_album_starts_with_just_the_summary(
     browser_factory, audio_server, htmx_ready, engine
 ):
     page = browser_factory(engine).new_page()
-    page.goto(f"{audio_server}/album/demo-rel-dingoes")
+    _open_album(page, audio_server)
     section = page.locator("#album-acoustid")
     expect = playwright_sync.expect
     htmx_ready(section.get_by_role("button", name="Check audio", exact=True)).click()
@@ -174,7 +182,7 @@ def test_consistent_album_starts_with_just_the_summary(
 @pytest.mark.parametrize("audio_server", ["unlinked"], indirect=True)
 def test_missing_recording_links_stay_visible(browser_factory, audio_server, htmx_ready):
     page = browser_factory("chromium").new_page()
-    page.goto(f"{audio_server}/album/demo-rel-dingoes")
+    _open_album(page, audio_server)
     section = page.locator("#album-acoustid")
     expect = playwright_sync.expect
     htmx_ready(section.get_by_role("button", name="Check audio", exact=True)).click()
@@ -196,9 +204,8 @@ def test_only_explicit_checks_send_fingerprints(browser_factory, audio_server, h
             posts.append(r.url) if r.method == "POST" and r.url.endswith("/acoustid") else None
         ),
     )
-    page.goto(f"{audio_server}/album/demo-rel-dingoes")
+    _open_album(page, audio_server)
     section = page.locator("#album-acoustid")
-    page.locator("#album-tracks .tracklist").wait_for()
     check = section.get_by_role("button", name="Check audio", exact=True)
     htmx_ready(check).click()
     expect = playwright_sync.expect
@@ -296,7 +303,7 @@ def test_only_explicit_checks_send_fingerprints(browser_factory, audio_server, h
 def test_library_acoustid_menu_and_return(browser_factory, audio_server, htmx_ready, engine, width):
     page = browser_factory(engine).new_page(viewport={"width": width, "height": 900})
     expect = playwright_sync.expect
-    page.goto(f"{audio_server}/album/demo-rel-dingoes")
+    _open_album(page, audio_server)
     htmx_ready(page.get_by_role("button", name="Check audio", exact=True)).click()
     page.locator("#album-acoustid tbody.audio-different").wait_for()
     page.goto(f"{audio_server}/?tab=library&limit=1")
