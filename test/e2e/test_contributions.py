@@ -19,7 +19,12 @@ def test_digital_store_link_waits_for_siblings(browser_factory, digital_contribu
     browser = browser_factory("chromium")
     page = browser.new_page()
     pending = []
-    page.route("**/contributions/editions", lambda route: pending.append(route))
+
+    def hold(route):
+        pending.append(route)
+        page.evaluate("window.discoveryHeld = true")
+
+    page.route("**/contributions/editions", hold)
     page.goto(f"{server}/album/{ALBUM}")
     panel = page.locator(f"#album-contributions-{ALBUM}")
     editor = panel.get_by_role("link", name="Edit store link on MusicBrainz")
@@ -30,10 +35,9 @@ def test_digital_store_link_waits_for_siblings(browser_factory, digital_contribu
                 page.reload()
         playwright_sync.expect(panel).to_contain_text("Checking releases on MusicBrainz")
         playwright_sync.expect(editor).to_have_count(0)
-        # Pump browser events until the intercepted request is delivered.
-        page.wait_for_function(
-            "() => document.querySelector('[id^=\"contribution-editions-\"].htmx-request') !== null"
-        )
+        # The handler's own signal, on this visit's document: htmx marks the
+        # element before Playwright delivers the request here.
+        page.wait_for_function("window.discoveryHeld === true")
         assert len(pending) == visit + 1
         pending[-1].continue_()
         results = panel.locator(f"#contribution-editions-{ALBUM}")
@@ -60,6 +64,8 @@ def test_digital_store_link_waits_for_siblings(browser_factory, digital_contribu
             playwright_sync.expect(panel.get_by_role("link", name="Add Release")).to_have_count(0)
             playwright_sync.expect(panel).to_contain_text("Store URL missing from this release")
             assert editor.get_attribute("href") == f"https://musicbrainz.org/release/{ALBUM}/edit"
+        # A second discovery marks the element before it can be counted here.
+        playwright_sync.expect(results).not_to_have_class(re.compile(r"\bhtmx-request\b"))
         assert len(pending) == visit + 1
     page.context.close()
 
