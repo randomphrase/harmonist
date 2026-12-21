@@ -108,15 +108,18 @@ release's own comment; missing or identical comments can leave titles identical.
 
 [Audio inspection](how-it-works.md#checking-audio-with-acoustid) is optional.
 Harmonist includes its application key. The owner's personal key enables
-checks. It can be set under **Services** in Settings, in the configuration
-file or through the environment.
+manual checks. It can be set under **Services** in Settings, in the configuration
+file or through the environment. Checking matched albums in the background
+requires a separate opt-in under **Background Updates**.
 Anyone with access to Settings can read the personal key, including one
 supplied through the environment. Clearing the field and saving disables
-checks. A key supplied by the environment takes effect again on restart.
+checks and switches off background checking. Values supplied by the
+environment take effect again on restart.
 
 | Key | Env | Default | |
 |---|---|---|---|
 | `user_key` | `HARMONIST_ACOUSTID_USER_KEY` | `""` | The owner's [personal key](https://acoustid.org/api-key). |
+| `background` | `HARMONIST_ACOUSTID_BACKGROUND` | `false` | Check matched files in small batches while idle. Requires a personal key. |
 | `app_key` | `HARMONIST_ACOUSTID_APP_KEY` | `""` | Optional [application key](https://acoustid.org/new-application) for forks. An empty value uses Harmonist's built-in key. |
 
 The Docker image includes Chromaprint's `fpcalc`. A standalone installation

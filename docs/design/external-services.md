@@ -16,7 +16,7 @@ the configured MusicBrainz User-Agent, including its contact address.
 | --- | --- | --- | --- |
 | [MusicBrainz](#musicbrainz) WS/2 JSON | Public lookup by ID, store URL or search terms | One request per second including retries and redirects | Release and artist snapshots stay fresh for an hour. Searches stay live. |
 | [Cover Art Archive](#the-cover-art-archive) and Internet Archive | Public listings by release or group ID and image downloads | Two connections on the shared async client. Background checks back off on failure. | Listings and cover checks for a week, including misses. 1 GB image cache. |
-| [AcoustID](#acoustid) fingerprint lookup | Fingerprint, duration, application and personal keys | One explicit album check at a time, up to three requests per second with backoff | File fingerprints and dated recording links |
+| [AcoustID](#acoustid) fingerprint lookup | Fingerprint, duration, application and personal keys | Manual and opt-in background checks share one queue, up to three requests per second with backoff | File fingerprints and dated recording links |
 | [LRCLIB](#lrclib) search and preview | Title and track artist for a search, record ID for preview or verification. No key. | Explicit selection only, one request at a time with at least 750 ms between requests | Identical queries within one selection |
 | [Bandcamp](#bandcamp) via bandcampsync | Login cookies, fan ID, paging token and purchase requests | One purchase at a time, up to five automatic downloads per sync | Collection checkpoint and purchase decisions |
 | [Wikidata](#wikidata-and-wikipedia) Action API | Public lookup by item ID | One query for all preferred languages, a separate one for the fallback picture | Biography lookup outcome by item and language preferences |
@@ -307,17 +307,23 @@ serves all installations. The personal key identifies the owner and gives
 them a way to opt in. Removing it disables checks.
 
 Calculating fingerprints costs a NAS disk reads and decoding time. A lookup
-also tells a third party something about the collection. Both are reserved
-for an explicit check on one album. A compressed POST keeps the fingerprint
-and duration in the body and the keys in headers. A lookup makes no public
-submission.
+also tells a third party something about the collection. Permission to
+check one album therefore leaves the whole-library check off. Its separate
+opt-in also lets an owner run it independently of MusicBrainz and artwork.
+A compressed POST keeps the fingerprint and duration in the body and the
+keys in headers. A lookup makes no public submission.
 
-One check at a time shares the [service budget](https://acoustid.org/webservice)
-across browsers. A busy service stops the pass and delays the next attempt.
-An unchanged file can reuse its local fingerprint even after a failed lookup.
-A saved reply keeps its original date until a successful refresh. A changed
-file invalidates the evidence conservatively, even after a tag edit, since
-the same write might have replaced the audio.
+Manual checks take priority over background work. Both share one decoder
+slot and the [service budget](https://acoustid.org/webservice). A busy
+service stops the pass and delays the next attempt. Small batches leave
+time for other work on the server. Dated observations double as restart
+checkpoints, so no cursor depends on the order of the library.
+
+An unchanged file can reuse its fingerprint even after a failed lookup.
+An agreement has no expiry because the current MusicBrainz assignment can
+be compared locally against the saved links. A new link can resolve a gap,
+so missing coverage is worth revisiting sooner than conflicting links.
+A saved reply keeps its original date until a successful refresh.
 
 ## LRCLIB
 

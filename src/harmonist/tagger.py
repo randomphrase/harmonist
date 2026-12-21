@@ -14,6 +14,7 @@ import dataclasses
 import logging
 import os
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
@@ -308,6 +309,28 @@ def _tag_files(
         return _write_prepared_tags(album_dir, release, prep, tagging, job, incomplete=incomplete)
 
 
+@contextmanager
+def _metadata_write(path: Path) -> Iterator[None]:
+    """Only successful edits of the same file can carry an audio observation."""
+    try:
+        before = path.stat()
+    except OSError:
+        # Let the actual writer report its own failure if the file is unavailable.
+        log.warning("Cannot identify %s before metadata write", path, exc_info=True)
+        yield
+        return
+    yield
+    try:
+        after = path.stat()
+    except OSError:
+        log.warning("Cannot identify %s after metadata write", path, exc_info=True)
+        return
+    if before.st_ino and os.path.samestat(before, after):
+        activity_store.retag_audio(
+            path, album_files.signature(before), album_files.signature(after)
+        )
+
+
 def _write_prepared_tags(
     album_dir: Path,
     release: Release,
@@ -369,7 +392,8 @@ def _write_prepared_tags(
             # is what makes the gardener's nightly pass (#32) a real no-op
             # rather than one that merely records nothing.
             continue
-        formats.write_tags(file_path, tagset, None)
+        with _metadata_write(file_path):
+            formats.write_tags(file_path, tagset, None)
         wrote_something = True
         # The `tag.track` line comes AFTER the write, and the detail hangs off
         # it: a record claiming a change that never landed would make a future
@@ -389,7 +413,8 @@ def _write_prepared_tags(
         target = _unassigned_target(release, prep, carried, tagging)
         if not owned.diff(carried, target):
             continue
-        before = formats.write_owned(path, target)
+        with _metadata_write(path):
+            before = formats.write_owned(path, target)
         wrote_something = True
         event_id = audit.record(
             "tag.track", album_id=album_id, file=naming.name_of(path), assignment="unassigned"
@@ -1827,7 +1852,8 @@ def revert_tags(
             release_id=(identity.value or "removed") if identity is not None else "-",
         )
     for path, (target, _current) in targets.items():
-        before = formats.write_owned(path, target)
+        with _metadata_write(path):
+            before = formats.write_owned(path, target)
         # The per-file line comes AFTER its write and the detail hangs off it,
         # as in `tag_album`: a record claiming a change that never landed would
         # make a future revert restore a value that was never overwritten.
@@ -1990,7 +2016,8 @@ def apply_artwork(
                 unkept.append(name)
                 continue
             try:
-                formats.write_cover(change.target, loaded[change.after])
+                with _metadata_write(change.target):
+                    formats.write_cover(change.target, loaded[change.after])
             except formats.WRITE_ERRORS:
                 # One file's failure, not the tagging's (#494). Artwork is written
                 # AFTER the tags, so letting this propagate threw away the report of
@@ -2455,7 +2482,8 @@ def _remove_image_at(path: Path) -> None:
     """Take an added image back off: out of a track's tags, or the folder cover
     file itself, which the change created (#471)."""
     if formats.is_supported(path):
-        formats.remove_cover(path)
+        with _metadata_write(path):
+            formats.remove_cover(path)
         return
     path.unlink()
 
@@ -2485,7 +2513,8 @@ def _write_image_at(path: Path, data: bytes) -> None:
     must not leave a half-image where a cover was.
     """
     if formats.is_supported(path):
-        formats.write_cover(path, data)
+        with _metadata_write(path):
+            formats.write_cover(path, data)
         return
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_bytes(data)

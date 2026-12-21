@@ -429,7 +429,13 @@ matched album asks which recordings people have linked to similar audio.
 
 Harmonist calculates a fingerprint locally for each file and sends AcoustID
 the fingerprint and duration. The audio, filenames and tags stay on the server.
-Opening the album uses saved results. Only an explicit check contacts AcoustID.
+Opening the album uses saved results.
+
+Background checks are optional and independent of MusicBrainz and artwork
+updates. The first pass reads and decodes audio throughout the matched library.
+Every five minutes, an idle server can start up to 20 files, one at a time.
+Manual checks take priority. Each file's result is saved as it finishes, so a
+restart can pick up where the last batch left off.
 
 Each track on a MusicBrainz release has an assigned recording. AcoustID
 can link similar audio to that recording alone, to it and others, or to
@@ -461,10 +467,17 @@ track could have a **Possible track mismatch** while another has **No recording
 linked**. **All agree** means every file could be compared and each expected
 recording was among its matches. An unassigned track prevents that conclusion.
 
-A file that changed since its last check counts as **Not checked**, even if
-only its tags changed. **Check failed** means the last attempt failed. An
-earlier answer for the same file remains visible with its date until a
-successful retry. Searching and filtering use saved results only.
+Harmonist keeps agreements indefinitely. It compares saved links again
+whenever the expected recording changes. A manual check can refresh any answer.
+Background checks revisit missing matches or recording links after 30 days
+and other inconclusive or conflicting links after 180 days. **Check failed**
+means the last attempt failed. An earlier answer for the same file remains
+visible with its date. A failed check is eligible for retry after a day.
+
+Harmonist keeps the fingerprint and result when it edits tags or embedded
+artwork in place. A rename, replacement or external edit counts as **Not
+checked** once the library scan picks it up. Even an external tag edit can
+look like a change to the audio. Searching and filtering use saved results only.
 
 ## Artwork
 

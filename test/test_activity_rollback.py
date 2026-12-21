@@ -317,10 +317,42 @@ def test_acoustid_failures_preserve_preexisting_answers(db):
         assert conn.execute("SELECT applied FROM schema_version").fetchone() == (
             activity_store.SCHEMA_VERSION,
         )
-        conn.execute("INSERT INTO acoustid_failures VALUES ('a','s','offline')")
+        conn.execute(
+            "INSERT INTO acoustid_failures(path, signature, message) VALUES ('a','s','offline')"
+        )
     _record_as_released(db, V1_35, "older reader")
     activity_store.init(db)
     assert _messages() == ["older reader"]
     with sqlite3.connect(db) as conn:
         assert conn.execute("SELECT response FROM acoustid_cache").fetchone() == ("{}",)
         assert conn.execute("SELECT message FROM acoustid_failures").fetchone() == ("offline",)
+
+
+def test_acoustid_retry_time_accepts_failures_without_dates(db):
+    with sqlite3.connect(db) as conn:
+        for step in activity_store._MIGRATIONS[:22]:
+            for statement in step:
+                conn.execute(statement)
+        conn.execute("CREATE TABLE schema_version (applied INTEGER NOT NULL)")
+        conn.execute("INSERT INTO schema_version VALUES (22)")
+        conn.execute("PRAGMA user_version = 15")
+        conn.execute("INSERT INTO acoustid_failures VALUES ('a','s','offline')")
+    activity_store.init(db)
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT applied FROM schema_version").fetchone() == (
+            activity_store.SCHEMA_VERSION,
+        )
+        assert conn.execute("SELECT message, failed_at FROM acoustid_failures").fetchone() == (
+            "offline",
+            None,
+        )
+        conn.execute("UPDATE acoustid_failures SET failed_at='2026-12-20T00:00:00+00:00'")
+        conn.execute(
+            "INSERT INTO acoustid_failures(path, signature, message) VALUES ('b','s','old')"
+        )
+    activity_store.init(db)
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT failed_at FROM acoustid_failures ORDER BY path").fetchall() == [
+            ("2026-12-20T00:00:00+00:00",),
+            (None,),
+        ]

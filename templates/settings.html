@@ -317,6 +317,22 @@
                     {% endfor %}
                 </ul>
             </fieldset>
+            {% if request.app.state.acoustid %}
+            <div class="border-t border-line pt-3 space-y-2">
+                <label class="block">
+                    <span class="block text-xs font-bold text-ink mb-1">Check audio with AcoustID</span>
+                    <select name="acoustid_background" aria-describedby="acoustid-background-help" class="w-full bg-white border border-line rounded px-3 py-2 text-sm text-ink focus:border-accent">
+                        <option value="off" {{ 'selected' if not cfg.acoustid.background_enabled }}>Off</option>
+                        <option value="on" {{ 'selected' if cfg.acoustid.background_enabled }}>In the background</option>
+                    </select>
+                </label>
+                <p id="acoustid-background-help" class="text-xs text-muted">
+                    Requires a personal key in Services. The first pass uses disk and CPU to read and decode each matched track.
+                    AcoustID receives fingerprints and durations. Audio files and tags stay on this server.
+                </p>
+                {% include "partials/_acoustid_check.html" %}
+            </div>
+            {% endif %}
             </div>
         </section>
 
@@ -359,7 +375,7 @@
                 {% if request.app.state.acoustid %}
                 {% if cfg.acoustid.user_key %}<input type="hidden" name="acoustid_key_shown" value="1">{% endif %}
                 {% call service_key("AcoustID", "acoustid_user_key", cfg.acoustid.user_key, "https://acoustid.org/api-key") %}
-                    Optional. Album checks send fingerprints and durations to AcoustID. Audio files and tags stay on this server.
+                    Enables manual album checks. Automatic checks are optional under Background Updates.
                 {% endcall %}
                 {% endif %}
             </div>

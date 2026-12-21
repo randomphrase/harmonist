@@ -1,4 +1,4 @@
-"""On-demand evidence about audio. Nothing here proposes an assignment.
+"""Evidence about audio. Nothing here proposes an assignment.
 
 One inspection at a time bounds decoding on a NAS and shares the service
 budget across browsers. The only persistent observations belong to a version
@@ -12,6 +12,7 @@ import gzip
 import logging
 import os
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -302,7 +303,8 @@ def _evidence(
 ) -> Evidence:
     """Read exactly one file version. Only the album view needs a visual preview."""
     audio = cache.saved.get(str(path))
-    error = error or cache.failures.get((str(path), signature))
+    if failure := cache.failures.get((str(path), signature)):
+        error = error or failure.message
     answer = None
     checked = None
     colours = []
@@ -330,12 +332,47 @@ def _evidence(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class Check:
+    """Compact file evidence retained with the Library comparison."""
+
+    answered_at: datetime | None = None
+    linked: bool = False
+    agreed: bool = False
+    failed_at: datetime | None = None
+
+
+_UNCHECKED = Check()
+
+
+def _check_date(row: Evidence, cache: AudioCache, signature: str) -> Check:
+    if row.error:
+        failure = cache.failures.get((row.file, signature))
+        if failure and failure.failed_at:
+            try:
+                stamp = datetime.fromisoformat(failure.failed_at)
+                if stamp.tzinfo is None:
+                    raise ValueError("Missing AcoustID failure timezone")
+                return Check(failed_at=stamp)
+            except ValueError:
+                log.exception("Invalid AcoustID failure date for %s, retrying", row.file)
+        # An undated failure from an older build or an unreadable result.
+        return Check(failed_at=datetime.min.replace(tzinfo=UTC))
+    if not row.answer:
+        return _UNCHECKED
+    return Check(
+        row.checked,
+        linked=any(m.recordings for m in row.answer.results),
+        agreed=row.lists_assigned is True,
+    )
+
+
 def _library_findings(
     album: Album, cache: AudioCache, release: Release | None
-) -> frozenset[Finding]:
+) -> tuple[frozenset[Finding], tuple[Check, ...]]:
     files = album.scanned_audio
     if not any(str(p) in cache.saved or (str(p), sig) in cache.failures for p, sig, _ in files):
-        return frozenset({Finding.UNCHECKED})
+        return frozenset({Finding.UNCHECKED}), (_UNCHECKED,) * len(files)
     tags = [
         formats.TrackTags(
             owned={
@@ -349,51 +386,62 @@ def _library_findings(
         for _, _, fields in files
     ]
     tracks = _tracks([p for p, _, _ in files], tags, release)
-    return Report(
+    report = Report(
         [
             _evidence(cache, path, signature, track, release)
             for (path, signature, _), track in zip(files, tracks, strict=True)
         ]
-    ).findings
+    )
+    return report.findings, tuple(
+        _check_date(row, cache, signature)
+        for row, (_, signature, _) in zip(report.rows, files, strict=True)
+    )
 
 
 @dataclass(frozen=True)
-class _Assessment:
+class Assessment:
     revision: object
     # Even a partly checked album depends on the release when a file has
     # an answer. An agreement can become a mismatch after an MB refresh.
     release_id: str | None
     release_time: datetime | None
     findings: frozenset[Finding]
+    checks: tuple[Check, ...]
 
 
 def _assess_batch(
     batch: list[tuple[Album, str | None]],
     cache: AudioCache,
     releases: dict[str, activity_store.CachedRelease],
-) -> dict[str, _Assessment]:
+) -> dict[str, Assessment]:
     results = {}
     for album, mbid in batch:
         release = releases.get(mbid) if mbid else None
-        results[album.id] = _Assessment(
+        results[album.id] = Assessment(
             album.revision,
             mbid,
             release.fetched_at if release else None,
-            _library_findings(album, cache, release.payload if release else None),
+            *_library_findings(album, cache, release.payload if release else None),
         )
     return results
 
 
 class Inspector:
     def __init__(self) -> None:
+        self._manual = asyncio.Lock()
         self._busy = asyncio.Lock()
+        self.generation = 0
         self._reading = asyncio.Lock()
-        self._assessments: dict[str, _Assessment] = {}
+        self._assessments: dict[str, Assessment] = {}
         self._next = 0.0
         self._backoff = 0
 
     async def library(self, jobs: Jobs, albums: list[Album]) -> dict[str, frozenset[Finding]]:
-        """Compare stored answers in bounded batches. Retain only the derived sets
+        assessed = await self.assess(jobs, albums)
+        return {key: value.findings for key, value in assessed.items()}
+
+    async def assess(self, jobs: Jobs, albums: list[Album]) -> dict[str, Assessment]:
+        """Compare stored answers in bounded batches. Retain only the derived facts
         between page views, valid until a rescan, release refresh or audio check.
         """
         async with self._reading:
@@ -401,7 +449,7 @@ class Inspector:
             times = await mb_cache.fetch_times_async(
                 jobs.store, mbids={old.release_id for old in previous.values() if old.release_id}
             )
-            current: dict[str, _Assessment] = {}
+            current: dict[str, Assessment] = {}
             pending = []
             for album in albums:
                 if not album.sidecar or not (mbid := album.sidecar.mb_release_id):
@@ -441,27 +489,62 @@ class Inspector:
             # A manual refresh may have invalidated this snapshot during an await.
             if previous is self._assessments:
                 self._assessments = current
-            return {key: value.findings for key, value in current.items()}
+            return current
+
+    @property
+    def background_ready(self) -> bool:
+        return not (self._manual.locked() or self._busy.locked() or self.backing_off)
+
+    @property
+    def backing_off(self) -> bool:
+        return bool(self._backoff and self._next > time.monotonic())
+
+    def _invalidate(self, albums: set[str]) -> None:
+        # A cancelled check may already have saved part of a batch.
+        self.generation += 1
+        self._assessments = self._assessments.copy()
+        for album_id in albums:
+            self._assessments.pop(album_id, None)
+
+    async def check_batch(
+        self,
+        jobs: Jobs,
+        keys: AcoustIDConfig,
+        targets: dict[Path, tuple[Album, str]],
+        allowed: Callable[[Album], bool],
+    ) -> None:
+        if not self.background_ready or not keys.background_enabled:
+            return
+
+        def current(path: Path) -> str | None:
+            album, planned = targets[path]
+            return planned if not self._manual.locked() and allowed(album) else None
+
+        async with self._busy:
+            cache = await jobs.store.audio_observations([str(p) for p in targets])
+            try:
+                await self._check(jobs, list(targets), cache, keys, {}, current=current)
+            finally:
+                self._invalidate({album.id for album, _ in targets.values()})
 
     async def lookup(
         self, client: httpx.AsyncClient, keys: AcoustIDConfig, audio: AudioObservation
     ) -> Answer:
-        if self._backoff and self._next > time.monotonic():
-            raise ServiceUnavailable("AcoustID is busy. Try again later.")
-        await asyncio.sleep(max(0, self._next - time.monotonic()))
         data = urlencode(
             {"meta": "recordings", "duration": audio.duration, "fingerprint": audio.fingerprint}
         )
+        headers = {
+            "Acoustid-App-Key": keys.app_key or APPLICATION_KEY,
+            "Acoustid-User-Key": keys.user_key,
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Content-Encoding": "gzip",
+        }
+        content = gzip.compress(data.encode())
+        # Preparing a large fingerprint must not consume the interval
+        # between this request and the next one.
         self._next = time.monotonic() + 1 / 3
         response = await client.post(
-            "https://api.acoustid.org/v2/lookup",
-            headers={
-                "Acoustid-App-Key": keys.app_key or APPLICATION_KEY,
-                "Acoustid-User-Key": keys.user_key,
-                "Content-Type": "application/x-www-form-urlencoded",
-                "Content-Encoding": "gzip",
-            },
-            content=gzip.compress(data.encode()),
+            "https://api.acoustid.org/v2/lookup", headers=headers, content=content
         )
         if response.status_code in (429, 503):
             self._backoff = min(300, max(5, self._backoff * 2))
@@ -490,18 +573,22 @@ class Inspector:
         cache: AudioCache,
         keys: AcoustIDConfig,
         errors: dict[Path, str],
+        *,
+        current: Callable[[Path], str | None] | None = None,
     ) -> str | None:
-        if self._busy.locked():
-            return "Another audio check is running. Try again when it finishes."
         # Client construction loads the TLS certificate bundle from disk.
-        async with (
-            self._busy,
-            await jobs.local_io.run(lambda: httpx.AsyncClient(timeout=15)) as client,
-        ):
+        async with await jobs.local_io.run(lambda: httpx.AsyncClient(timeout=15)) as client:
             for path in paths:
-                signature = None
+                # Retain the scanner's version for a failed stat so an
+                # inaccessible file cannot take a slot in every batch.
+                signature = current(path) if current else None
+                if current and signature is None:
+                    continue
                 try:
-                    signature = await jobs.io.run(partial(_signature, path))
+                    observed = await jobs.io.run(partial(_signature, path))
+                    if current and (observed != signature or current(path) != observed):
+                        continue
+                    signature = observed
                     audio = cache.saved.get(str(path))
                     if not audio or audio.signature != signature:
                         result = await calculate(path)
@@ -513,7 +600,18 @@ class Inspector:
                         )
                         await jobs.store.remember_audio(str(path), audio)
                         cache.saved[str(path)] = audio
+                    if self.backing_off:
+                        raise ServiceUnavailable("AcoustID is busy. Try again later.")
+                    await asyncio.sleep(max(0, self._next - time.monotonic()))
+                    if current:
+                        if await jobs.io.run(partial(_signature, path)) != signature:
+                            continue
+                        if current(path) != signature:
+                            continue
                     answer = await self.lookup(client, keys, audio)
+                    if await jobs.io.run(partial(_signature, path)) != signature:
+                        errors[path] = "File changed during the check. Try again."
+                        continue
                     updated = replace(
                         audio,
                         response=answer.model_dump_json(),
@@ -530,13 +628,13 @@ class Inspector:
                     )
                     errors[path] = str(exc)
                     stop = isinstance(exc, ServiceUnavailable)
-                except OSError, httpx.HTTPError, ValueError:
+                except (OSError, httpx.HTTPError, ValueError) as exc:
                     await activity.log_async(
                         jobs.store.events,
                         partial(log.exception, "AcoustID check failed for %s", path),
                     )
                     errors[path] = "Lookup failed. Try checking the audio again."
-                    stop = False
+                    stop = current is not None and isinstance(exc, httpx.HTTPError)
                 if signature is not None:
                     await jobs.store.remember_audio_failure(str(path), signature, errors[path])
                 if stop:
@@ -550,18 +648,23 @@ class Inspector:
         paths = await jobs.io.run(partial(album_files.for_paths, album.folders))
         if not paths:
             return Report([], "No audio files are available.")
-        cache = await jobs.store.audio_observations([str(p) for p in paths])
         errors: dict[Path, str] = {}
         warning = None
-        if refresh:
-            try:
-                warning = await self._check(jobs, paths, cache, keys, errors)
-            finally:
-                # A stopped or cancelled refresh may already have saved some tracks.
-                self._assessments = self._assessments.copy()
-                self._assessments.pop(album.id, None)
-        elif not cache.saved and not cache.failures:
-            return Report([])
+        if refresh and not self._manual.locked():
+            # Reserve priority while a background lookup finishes. Read the
+            # cache after it yields so its completed decoding is reusable.
+            async with self._manual, self._busy:
+                cache = await jobs.store.audio_observations([str(p) for p in paths])
+                try:
+                    warning = await self._check(jobs, paths, cache, keys, errors)
+                finally:
+                    self._invalidate({album.id})
+        else:
+            cache = await jobs.store.audio_observations([str(p) for p in paths])
+            if refresh:
+                warning = "Another audio check is running. Try again when it finishes."
+            elif not cache.saved and not cache.failures:
+                return Report([])
         release = await mb_cache.stored_release_async(album.sidecar.mb_release_id, jobs.store)
         if not release:
             warning = (

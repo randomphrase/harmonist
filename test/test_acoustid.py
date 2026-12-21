@@ -624,3 +624,69 @@ def test_library_partial_check_can_gain_a_mismatch_without_a_rescan(
     _release(AID, OTHER)
     assert _counts(client) == {"Possible track mismatch": 1, "Not checked": 1}
     assert len(calls[1]) == 1
+
+
+def test_background_is_separate_opt_in_and_clearing_key_turns_it_off(client, cfg, album, calls):
+    from bs4 import BeautifulSoup
+
+    page = BeautifulSoup(client.get("/settings").text, "html.parser")
+    control = page.select_one(
+        'section[aria-labelledby="updates-heading"] [name="acoustid_background"]'
+    )
+    assert control
+    selected = control.select_one("option[selected]")
+    assert selected and selected["value"] == "off"
+    assert (
+        "Enter an AcoustID personal key in Services"
+        in _post_settings(client, acoustid_background="on").text
+    )
+    assert not client.app.state.cfg.acoustid.background
+    _enable(client)
+    assert not client.app.state.cfg.acoustid.background
+    result = _post_settings(client, acoustid_background="on")
+    assert "Settings saved" in result.text
+    assert 'id="acoustid-check-status"' in result.text
+    assert "0 of 1" in result.text
+    assert client.app.state.cfg.gardener.level == "off"
+    path = cfg.paths.config_dir / "harmonist.toml"
+    assert tomllib.loads(path.read_text())["acoustid"] == {
+        "user_key": "userXYZ",
+        "background": True,
+    }
+    _post_settings(client, gardener_level="review")
+    assert client.app.state.cfg.acoustid.background  # older form
+    assert not calls[0] and not calls[1]
+    assert "0 of 1" in client.get("/settings/acoustid-check").text
+    assert "This track is consistent" in client.post(URL).text
+    assert "1 of 1" in client.get("/settings/acoustid-check").text
+    _post_settings(client, acoustid_key_shown="1", acoustid_user_key="", acoustid_background="on")
+    assert not client.app.state.cfg.acoustid.background
+    assert tomllib.loads(path.read_text())["acoustid"] == {"user_key": "", "background": False}
+    assert 'id="acoustid-check-status"' not in client.get("/settings").text
+    _enable(client)
+    assert not client.app.state.cfg.acoustid.background
+    assert len(calls[1]) == 1
+
+
+def test_harmonist_retags_preserve_answer_but_external_edit_does_not(client, cfg, album, calls):
+    from harmonist import tagger
+
+    _enable(client)
+    assert client.post(URL).status_code == 200
+    path = album / "01 Track.m4a"
+    release = _release_for_match("rel-inspect", n_tracks=1)
+    release["medium-list"][0]["track-list"][0]["recording"]["id"] = EXPECTED
+    for title in ("First retag", "Second retag"):
+        release["title"] = title
+        tagger.tag_album(album, release)
+        assert MP4(path)["©alb"] == [title]
+        assert _counts(client) == {"All agree": 1}
+        assert "This track is consistent" in client.get(URL).text
+    _release(AID)
+    assert _counts(client) == {"Possible track mismatch": 1}
+    # Even a real Harmonist write cannot bless a preceding external edit.
+    path.touch()
+    release["title"] = "After external edit"
+    tagger.tag_album(album, release)
+    assert _counts(client) == {"Not checked": 1}
+    assert len(calls[0]) == len(calls[1]) == 1

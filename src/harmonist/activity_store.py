@@ -555,6 +555,9 @@ _MIGRATIONS: tuple[tuple[str, ...], ...] = (
             message TEXT NOT NULL
         )""",
     ),
+    # 22 -> 23: an unsuccessful check should not be retried on every pass
+    # or restart. Undated errors from older builds are eligible for retry.
+    ("ALTER TABLE acoustid_failures ADD COLUMN failed_at TEXT",),
 )
 
 SCHEMA_VERSION = len(_MIGRATIONS)  # the version this build expects/creates
@@ -925,6 +928,32 @@ class EventWrite:
             self.artist_id,
             self.artist_label,
         )
+
+
+# Only the metadata writer knows it preserved the audio. Never rebind a
+# different version's fingerprint, even when the path is unchanged.
+AUDIO_RETAG = (
+    "UPDATE acoustid_cache SET signature = ? WHERE path = ? AND signature = ?",
+    "UPDATE acoustid_failures SET signature = ? WHERE path = ? AND signature = ?",
+)
+
+
+def retag_audio(path: Path, before: str, after: str) -> None:
+    """Carry the evidence and its retry date together across an in-place write."""
+    from . import background
+
+    values = (after, str(path), before)
+    try:
+        if jobs := background.current():
+            jobs.sync(lambda: jobs.store.retag_audio(values), completing=True)
+        else:
+            with _LOCK, _transaction(conn := _ensure()):
+                for statement in AUDIO_RETAG:
+                    conn.execute(statement, values)
+    except sqlite3.Error:
+        # A cache miss can cost another decode. It must never lose the
+        # successful tag write's audit record or prevent undo.
+        log.exception("Could not retain AcoustID evidence for %s", path, extra=_QUIET_MIRROR)
 
 
 def append(

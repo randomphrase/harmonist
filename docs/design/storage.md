@@ -228,10 +228,14 @@ lines at exit. Neither overflow nor shutdown discards Activity or audit rows.
   (see [the model](model.md#identity)).
 - **Audio fingerprints, dated AcoustID answers and outstanding failures** for
   [audio inspection](external-services.md#acoustid). Keeping these against the
-  local file lets two copies of a release give different answers. A failed
-  attempt can precede a fingerprint or follow a good answer. Keeping it
-  separately preserves that answer and distinguishes a failed check from
-  one never attempted. Agreement with the current assignment is always derived.
+  local path lets two copies of a release give different answers. Device,
+  inode, size and modification and change times distinguish versions at
+  that path. Only Harmonist's own successful in-place metadata writes can
+  carry forward an observation that matched just before the write. An
+  outside edit might have replaced the audio. A failure can precede a
+  fingerprint or follow a good answer. Keeping its date separately preserves
+  the answer and prevents repeated retries after a restart. Agreement with
+  the current assignment is always derived.
 - **The MusicBrainz and Cover Art Archive caches** (see
   [external services](external-services.md)).
 - **Artists as MusicBrainz last answered**, with when, and what the last

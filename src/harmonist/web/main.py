@@ -61,6 +61,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from harmonist import (
     acoustid,
+    acoustid_gardener,
     activity,
     activity_store,
     album_files,
@@ -1292,6 +1293,16 @@ def create_app(
                 stop_event=watch_stop,
             )
         )
+        audio_task = asyncio.create_task(
+            periodic.run_periodically(
+                acoustid_gardener.TICK,
+                lambda: _acoustid_check_if_idle(_app, sync_runner, reconcile_runner, scan_runner),
+                name="AcoustID check",
+                events=scan_runner.jobs.store.events,
+                stop_event=watch_stop,
+                on_schedule=lambda at: setattr(_app.state, "acoustid_next_pass", at),
+            )
+        )
         _app.state.artist_work = artist_work.ArtistWork()
         try:
             yield
@@ -1308,9 +1319,17 @@ def create_app(
             check_task.cancel()
             apply_task.cancel()
             artwork_task.cancel()
+            audio_task.cancel()
 
             async def finish() -> None:
-                for task in (watch_task, rescan_task, check_task, apply_task, artwork_task):
+                for task in (
+                    watch_task,
+                    rescan_task,
+                    check_task,
+                    apply_task,
+                    artwork_task,
+                    audio_task,
+                ):
                     try:
                         await task
                     except asyncio.CancelledError:
@@ -5360,6 +5379,44 @@ def _periodic_rescan_if_idle(
     scan_runner.request_quiet_rescan()
 
 
+def _acoustid_check_if_idle(
+    app: FastAPI,
+    sync_runner: SyncRunner,
+    reconcile_runner: ReconcileRunner,
+    scan_runner: ScanRunner,
+) -> None:
+    """The same opt-in and idle conditions apply before each lookup."""
+    inspector: acoustid.Inspector | None = app.state.acoustid
+    keys: config_mod.AcoustIDConfig = app.state.cfg.acoustid
+    jobs = scan_runner.jobs
+
+    def idle() -> bool:
+        return (
+            app.state.cfg.acoustid == keys
+            and scan_runner.has_completed()
+            and scan_runner.status()["state"] != "scanning"
+            and not sync_runner.is_running
+            and not reconcile_runner.is_running
+            and not jobs.writes.any_writing()
+        )
+
+    if not keys.background_enabled or inspector is None or not idle():
+        return
+
+    async def run() -> None:
+        await jobs.read(
+            lambda: acoustid_gardener.sweep(
+                jobs,
+                inspector,
+                scan_runner.albums(),
+                keys,
+                allowed=lambda album: idle() and scan_runner.current(album) is not None,
+            )
+        )
+
+    jobs.start_async("acoustid-check", run)
+
+
 def _artwork_check_if_idle(
     app: FastAPI,
     sync_runner: SyncRunner,
@@ -9253,6 +9310,34 @@ def _register_routes(app: FastAPI) -> None:
         ctx = _ctx(request, app_version=_app_version(), git_sha=_git_sha(), credits=_credits())
         return _templates(request).TemplateResponse(request, "about.html", ctx)
 
+    async def _audio_status(request: Request) -> acoustid_gardener.Plan | None:
+        inspector: acoustid.Inspector | None = request.app.state.acoustid
+        if inspector is None or not request.app.state.cfg.acoustid.background_enabled:
+            return None
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+        try:
+            return await acoustid_gardener.plan(jobs, inspector, await _scanned_albums(request))
+        except sqlite3.Error, activity_store.StoreUnavailableError:
+            log.exception("Cannot read AcoustID progress", extra={"_activity": True})
+            return None
+
+    @app.get("/settings/acoustid-check", response_class=HTMLResponse)
+    async def audio_check_status(request: Request) -> Response:
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+
+        async def respond() -> Response:
+            context = _ctx(request, audio_status=await _audio_status(request))
+            return await jobs.local_io.run(
+                partial(
+                    _templates(request).TemplateResponse,
+                    request,
+                    "partials/_acoustid_check.html",
+                    context,
+                )
+            )
+
+        return await jobs.respond(respond)
+
     def _settings_ctx(
         request: Request,
         cfg: config_mod.Config,
@@ -9305,12 +9390,15 @@ def _register_routes(app: FastAPI) -> None:
         request: Request,
         ignored: AlbumBookmarks,
         update_times: Annotated[dict[str, datetime] | None, Depends(_update_check_times)],
+        audio_status: acoustid_gardener.Plan | None = Depends(_audio_status),
     ) -> Response:
         cfg: config_mod.Config = request.app.state.cfg
         return _templates(request).TemplateResponse(
             request,
             "settings.html",
-            _settings_ctx(request, cfg, ignored=ignored, update_times=update_times),
+            _settings_ctx(
+                request, cfg, ignored=ignored, update_times=update_times, audio_status=audio_status
+            ),
         )
 
     @app.post("/settings/erase-sidecars", response_class=HTMLResponse)
@@ -9378,6 +9466,7 @@ def _register_routes(app: FastAPI) -> None:
         fanart_tv_personal_key: str | None = Form(None),
         acoustid_user_key: str = Form(""),
         acoustid_key_shown: bool = Form(False),
+        acoustid_background: bool | None = Form(None),
         # Whether artists without an NFO wait in the Inbox (#1186): a checkbox
         # behind a marker, for the reason the fanart.tv key has one.
         artists_inbox: str | None = Form(None),
@@ -9431,14 +9520,28 @@ def _register_routes(app: FastAPI) -> None:
             )
             # Only a form that showed the key can clear it. Saving unrelated
             # settings must not copy an unchanged environment key into the file.
-            new_audio = cfg.acoustid
-            audio_changes = {}
+            audio_changes: dict[str, str | bool] = {}
             personal_key = acoustid_user_key.strip()
-            if (personal_key or acoustid_key_shown) and personal_key != cfg.acoustid.user_key:
-                new_audio = config_mod.AcoustIDConfig(
-                    app_key=cfg.acoustid.app_key, user_key=personal_key
+            if not personal_key and not acoustid_key_shown:
+                personal_key = cfg.acoustid.user_key
+            requested = (
+                cfg.acoustid.background_enabled
+                if acoustid_background is None
+                else acoustid_background
+            )
+            if requested and not personal_key and not cfg.acoustid.user_key:
+                raise ValueError(
+                    "Enter an AcoustID personal key in Services to enable background checks."
                 )
+            new_audio = config_mod.AcoustIDConfig(
+                app_key=cfg.acoustid.app_key,
+                user_key=personal_key,
+                background=bool(personal_key) and requested,
+            )
+            if personal_key != cfg.acoustid.user_key:
                 audio_changes["acoustid.user_key"] = new_audio.user_key
+            if new_audio.background != cfg.acoustid.background:
+                audio_changes["acoustid.background"] = new_audio.background
             new_artists = config_mod.ArtistsConfig.model_validate(
                 {
                     **cfg.artists.model_dump(),
@@ -9471,12 +9574,18 @@ def _register_routes(app: FastAPI) -> None:
                 if isinstance(e, PydanticValidationError) and e.title == "AcoustIDConfig"
                 else str(e)
             )
+            audio_status = await _audio_status(request)
             return await jobs.io.run(
                 lambda: _templates(request).TemplateResponse(
                     request,
                     "settings.html",
                     _settings_ctx(
-                        request, cfg, ignored=ignored, update_times=update_times, error=error
+                        request,
+                        cfg,
+                        ignored=ignored,
+                        update_times=update_times,
+                        error=error,
+                        audio_status=audio_status,
                     ),
                 )
             )
@@ -9552,13 +9661,19 @@ def _register_routes(app: FastAPI) -> None:
         else:
             _apply()
         await activity.record_async(jobs.store.events, "Settings updated")
+        audio_status = await _audio_status(request)
 
         return await jobs.io.run(
             lambda: _templates(request).TemplateResponse(
                 request,
                 "settings.html",
                 _settings_ctx(
-                    request, new_cfg, ignored=ignored, update_times=update_times, saved=True
+                    request,
+                    new_cfg,
+                    ignored=ignored,
+                    update_times=update_times,
+                    saved=True,
+                    audio_status=audio_status,
                 ),
             )
         )

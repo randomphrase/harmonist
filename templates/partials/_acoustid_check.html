@@ -1,0 +1,17 @@
+{% if cfg.acoustid.background_enabled and request.app.state.acoustid %}
+{% set state = request.app.state %}
+<p id="acoustid-check-status" class="text-xs text-muted hx-poll"
+   hx-get="/settings/acoustid-check" hx-trigger="every 60s" hx-swap="outerHTML">
+    {% if audio_status is none %}
+    AcoustID progress unavailable. Retrying automatically.
+    {% elif state.scan_runner.is_engaged() and not state.scan_runner.has_completed() %}
+    Waiting for the library scan to finish.
+    {% else %}
+    {{ audio_status.checked }} of {{ audio_status.total }} files checked. {{ audio_status.failed }} failed.
+    {% if state.acoustid.backing_off %}Waiting for AcoustID to accept requests again.
+    {% elif state.scan_runner.jobs.running("acoustid-check") %}Checking a batch now.
+    {% elif state.acoustid_next_pass is defined %}Next pass {{ until(state.acoustid_next_pass) }}.
+    {% endif %}
+    {% endif %}
+</p>
+{% endif %}

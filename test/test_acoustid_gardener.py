@@ -1,0 +1,390 @@
+"""AcoustID's independent background passes over a temporary, offline library."""
+
+import asyncio
+import gzip
+import shutil
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import httpx
+import pytest
+from mutagen.mp4 import MP4
+
+from harmonist import acoustid, activity_store, background, config, scanner, tagger
+from harmonist import acoustid_gardener as gardener
+from harmonist.models import AlbumState
+from test.test_acoustid import EXPECTED, OTHER, _release, _result
+from test.test_web import _make_tagged_album, _release_for_match, cfg
+
+__all__ = ["cfg"]
+
+KEYS = config.AcoustIDConfig(user_key="test", background=True)
+REAL_LOOKUP = acoustid.Inspector.lookup
+
+
+@pytest.fixture
+def library(tmp_path, cfg, monkeypatch):
+    activity_store.init(tmp_path / "audio.db")
+    folder = _make_tagged_album(cfg, "Inspect", mbid="rel-inspect", tagged_at=datetime.now(UTC))
+    for n in (2, 3):
+        path = folder / f"0{n} Track.m4a"
+        shutil.copy(folder / "01 Track.m4a", path)
+        audio = MP4(path)
+        audio["----:com.apple.iTunes:MusicBrainz Release Track Id"] = [f"rt-{n}".encode()]
+        audio.save()
+    _release(*([EXPECTED] * 3))
+    decoded, sent = [], []
+
+    async def calculate(path):
+        decoded.append(path.name[:2])
+        return acoustid.Fingerprint(duration=100, fingerprint=path.name[:2])
+
+    async def lookup(self, client, keys, audio):
+        sent.append(audio.fingerprint)
+        return acoustid.Answer.model_validate(_result(EXPECTED))
+
+    monkeypatch.setattr(acoustid, "calculate", calculate)
+    monkeypatch.setattr(acoustid.Inspector, "lookup", lookup)
+    yield scanner.scan(cfg.paths.music_dir), decoded, sent
+    activity_store.init_memory()
+
+
+def test_pass_resumes_changed_and_partial_albums_and_reuses_saved_fingerprints(library, cfg):
+    albums, decoded, sent = library
+    album = albums[0]
+    before = {p: p.read_bytes() for p in album.path.iterdir()}
+
+    async def run():
+        jobs = background.Jobs()
+        inspector = acoustid.Inspector()
+        try:
+            extra = replace(album, id="inbox", state=AlbumState.NEEDS_MBID)
+            await gardener.sweep(jobs, inspector, [extra, *albums], KEYS, limit=2)
+            assert decoded == sent == ["01", "02"]
+            plan = await gardener.plan(jobs, inspector, albums)
+            assert (plan.checked, plan.failed, plan.total) == (2, 0, 3)
+            assert await inspector.library(jobs, albums) == {album.id: {acoustid.Finding.UNCHECKED}}
+            await jobs.close()
+            jobs = background.Jobs()
+            inspector = acoustid.Inspector()
+            await gardener.sweep(jobs, inspector, albums, KEYS)
+            await gardener.sweep(jobs, inspector, albums, KEYS)
+            assert decoded == sent == ["01", "02", "03"]
+            assert await inspector.library(jobs, albums) == {album.id: {acoustid.Finding.AGREEMENT}}
+            assert before == {p: p.read_bytes() for p in album.path.iterdir()}
+            _release(OTHER, EXPECTED, EXPECTED)
+            await gardener.sweep(jobs, inspector, albums, KEYS)
+            assert await inspector.library(jobs, albums) == {album.id: {acoustid.Finding.MISMATCH}}
+            assert len(sent) == 3
+            (album.path / "02 Track.m4a").touch()
+            fresh = scanner.scan(cfg.paths.music_dir)
+            await gardener.sweep(jobs, inspector, fresh, KEYS)
+            assert decoded == sent == ["01", "02", "03", "02"]
+            await gardener.sweep(
+                jobs, inspector, fresh, KEYS, now=datetime.now(UTC) + timedelta(days=181)
+            )
+            # Only the possible mismatch is due again. The two agreements stand.
+            assert len(decoded) == 4 and sent == ["01", "02", "03", "02", "01"]
+        finally:
+            await jobs.close()
+
+    asyncio.run(run())
+
+
+def test_retry_waits_across_restart_and_missing_links_refresh_sooner(library, monkeypatch):
+    albums, decoded, sent = library
+
+    async def answers(self, client, keys, audio):
+        sent.append(audio.fingerprint)
+        if len(sent) == 1:
+            raise acoustid.InspectionError("Failed")
+        return acoustid.Answer.model_validate(
+            _result() if audio.fingerprint == "02" else _result(EXPECTED)
+        )
+
+    monkeypatch.setattr(acoustid.Inspector, "lookup", answers)
+
+    async def run():
+        jobs = background.Jobs()
+        inspector = acoustid.Inspector()
+        try:
+            await gardener.sweep(jobs, inspector, albums, KEYS)
+            plan = await gardener.plan(jobs, inspector, albums)
+            assert (plan.checked, plan.failed, plan.total) == (2, 1, 3)
+            assert not plan.batch
+            inspector = acoustid.Inspector()
+            await gardener.sweep(jobs, inspector, albums, KEYS)
+            assert sent == ["01", "02", "03"]
+            now = datetime.now(UTC)
+            await gardener.sweep(jobs, inspector, albums, KEYS, now=now + timedelta(days=2))
+            assert sent[-1] == "01"
+            await gardener.sweep(jobs, inspector, albums, KEYS, now=now + timedelta(days=31))
+            assert sent == ["01", "02", "03", "01", "02"]
+            assert decoded == ["01", "02", "03"]
+            assert (await gardener.plan(jobs, inspector, albums)).failed == 0
+        finally:
+            await jobs.close()
+
+    asyncio.run(run())
+
+
+def test_disabled_or_changed_during_fingerprinting_never_sends(library, monkeypatch):
+    albums, decoded, sent = library
+    enabled = True
+    calculate = acoustid.calculate
+
+    async def interrupt(path):
+        nonlocal enabled
+        result = await calculate(path)
+        if path.name.startswith("01"):
+            path.touch()
+        else:
+            enabled = False
+        return result
+
+    monkeypatch.setattr(acoustid, "calculate", interrupt)
+
+    async def run():
+        jobs = background.Jobs()
+        inspector = acoustid.Inspector()
+        try:
+            await gardener.sweep(jobs, inspector, albums, KEYS, allowed=lambda album: enabled)
+            assert decoded == ["01", "02"] and not sent
+            assert (await gardener.plan(jobs, inspector, albums)).checked == 0
+        finally:
+            await jobs.close()
+
+    asyncio.run(run())
+
+
+def test_retags_survive_restart_but_a_replaced_file_gets_a_new_check(library, cfg, monkeypatch):
+    albums, decoded, sent = library
+    folder = albums[0].path
+    release = _release_for_match("rel-inspect", n_tracks=3)
+    for track in release["medium-list"][0]["track-list"]:
+        track["recording"]["id"] = EXPECTED
+    write = tagger.formats.write_tags
+
+    def replace_one(path, *args):
+        write(path, *args)
+        if path.name.startswith("03"):
+            copy = path.with_suffix(".replacement")
+            shutil.copy(path, copy)
+            copy.replace(path)
+
+    async def run():
+        jobs = background.Jobs()
+        jobs.attach_loop()
+        try:
+            await gardener.sweep(jobs, acoustid.Inspector(), albums, KEYS)
+            with background.using(jobs):
+                for title in ("Album", "New title"):
+                    release["title"] = title
+                    await asyncio.to_thread(tagger.tag_album, folder, release)
+                monkeypatch.setattr(tagger.formats, "write_tags", replace_one)
+                release["title"] = "Final title"
+                await asyncio.to_thread(tagger.tag_album, folder, release)
+            assert MP4(folder / "01 Track.m4a")["©alb"] == ["Final title"]
+            await jobs.close()
+            jobs = background.Jobs()
+            fresh = scanner.scan(cfg.paths.music_dir)
+            await gardener.sweep(
+                jobs,
+                acoustid.Inspector(),
+                fresh,
+                KEYS,
+                now=datetime.now(UTC) + timedelta(days=3650),
+            )
+            assert decoded == sent == ["01", "02", "03", "03"]
+        finally:
+            await jobs.close()
+
+    asyncio.run(run())
+
+
+def test_foreground_check_inherits_the_in_flight_fingerprint(library, monkeypatch):
+    albums, decoded, sent = library
+    started = asyncio.Event()
+    resume = asyncio.Event()
+    calculate = acoustid.calculate
+
+    async def slow(path):
+        started.set()
+        await resume.wait()
+        return await calculate(path)
+
+    monkeypatch.setattr(acoustid, "calculate", slow)
+
+    async def run():
+        jobs = background.Jobs()
+        inspector = acoustid.Inspector()
+        try:
+            async with asyncio.timeout(10):
+                audit = asyncio.create_task(gardener.sweep(jobs, inspector, albums, KEYS))
+                await started.wait()
+                manual = asyncio.create_task(inspector.report(jobs, albums[0], KEYS, refresh=True))
+                while not inspector._manual.locked():
+                    await asyncio.sleep(0)
+                resume.set()
+                await audit
+                assert (await manual).agreements == 3
+                assert sent == decoded == ["01", "02", "03"]
+        finally:
+            await jobs.close()
+
+    asyncio.run(run())
+
+
+def test_busy_provider_stops_batches_and_shares_backoff_with_manual_checks(library, monkeypatch):
+    albums, decoded, sent = library
+
+    async def busy(self, url, **kwargs):
+        sent.append(url)
+        return httpx.Response(429, headers={"Retry-After": "600"})
+
+    monkeypatch.setattr(acoustid.Inspector, "lookup", REAL_LOOKUP)
+    monkeypatch.setattr(httpx.AsyncClient, "post", busy)
+
+    async def run():
+        jobs = background.Jobs()
+        inspector = acoustid.Inspector()
+        try:
+            await gardener.sweep(jobs, inspector, albums, KEYS)
+            assert inspector.backing_off
+            await gardener.sweep(jobs, inspector, albums, KEYS)
+            report = await inspector.report(jobs, albums[0], KEYS, refresh=True)
+            assert report.warning and "busy" in report.warning
+            assert decoded == ["01"] and len(sent) == 1
+        finally:
+            await jobs.close()
+
+    asyncio.run(run())
+
+
+def test_idle_tick_obeys_live_settings_and_cancels_decode_on_shutdown(library, cfg, monkeypatch):
+    from harmonist.web.main import _acoustid_check_if_idle
+
+    albums, decoded, sent = library
+    jobs = background.Jobs()
+    app = Mock(state=Mock(cfg=cfg, acoustid=acoustid.Inspector()))
+    runner = Mock(is_running=False)
+    scan = Mock(
+        jobs=jobs,
+        albums=lambda: albums,
+        current=lambda a: a,
+        has_completed=lambda: True,
+        status=lambda: {"state": "done"},
+    )
+    started = asyncio.Event()
+    stopped = asyncio.Event()
+    calculate = acoustid.calculate
+
+    async def slow(path):
+        if path.name.startswith("01"):
+            cfg.acoustid = config.AcoustIDConfig(user_key="test")
+        if not cfg.acoustid.background_enabled:
+            return await calculate(path)
+        started.set()
+        try:
+            await asyncio.wait_for(asyncio.Event().wait(), 15)
+        finally:
+            stopped.set()
+
+    monkeypatch.setattr(acoustid, "calculate", slow)
+
+    def tick():
+        _acoustid_check_if_idle(app, runner, runner, scan)
+
+    async def run():
+        jobs.attach_loop()
+        try:
+            cfg.acoustid = config.AcoustIDConfig(user_key="test")
+            tick()
+            assert not jobs.running("acoustid-check")
+            cfg.acoustid = KEYS
+            runner.is_running = True
+            tick()
+            assert not jobs.running("acoustid-check")
+            runner.is_running = False
+            tick()
+            await asyncio.wait_for(jobs.wait_idle(), 10)
+            assert decoded == ["01"] and not sent
+            cfg.acoustid = KEYS
+            tick()
+            await asyncio.wait_for(started.wait(), 10)
+            jobs.stop()
+            await asyncio.wait_for(jobs.wait_idle(), 10)
+            assert stopped.is_set() and sent == ["01"]
+        finally:
+            await jobs.close()
+
+    asyncio.run(run())
+
+
+def test_unreadable_path_waits_for_retry_but_a_replacement_is_due(library, cfg):
+    albums, decoded, sent = library
+    missing = albums[0].path / "01 Track.m4a"
+    original = missing.read_bytes()
+    missing.unlink()
+
+    async def run():
+        jobs = background.Jobs()
+        inspector = acoustid.Inspector()
+        try:
+            await gardener.sweep(jobs, inspector, albums, KEYS)
+            plan = await gardener.plan(jobs, inspector, albums)
+            assert plan.failed == 1 and not plan.batch
+            assert decoded == sent == ["02", "03"]
+            missing.write_bytes(original)
+            fresh = scanner.scan(cfg.paths.music_dir)
+            await gardener.sweep(jobs, inspector, fresh, KEYS)
+            assert decoded == sent == ["02", "03", "01"]
+            assert (await gardener.plan(jobs, inspector, fresh)).failed == 0
+        finally:
+            await jobs.close()
+
+    asyncio.run(run())
+
+
+def test_manual_and_background_share_pacing_even_when_request_preparation_is_slow(
+    library, monkeypatch
+):
+    albums, _, _ = library
+    clock = 0.0
+    sent: list[float] = []
+    compress = gzip.compress
+
+    async def wait(delay):
+        nonlocal clock
+        clock += delay
+
+    def prepare(data):
+        nonlocal clock
+        if not sent:
+            clock += 0.2
+        return compress(data)
+
+    async def answer(self, url, **kwargs):
+        sent.append(clock)
+        return httpx.Response(200, json=_result(EXPECTED), request=self.build_request("POST", url))
+
+    monkeypatch.setattr(acoustid, "time", SimpleNamespace(monotonic=lambda: clock))
+    monkeypatch.setattr(acoustid, "asyncio", SimpleNamespace(Lock=asyncio.Lock, sleep=wait))
+    monkeypatch.setattr(acoustid, "gzip", SimpleNamespace(compress=prepare))
+    monkeypatch.setattr(acoustid.Inspector, "lookup", REAL_LOOKUP)
+    monkeypatch.setattr(httpx.AsyncClient, "post", answer)
+
+    async def run():
+        jobs = background.Jobs()
+        inspector = acoustid.Inspector()
+        try:
+            await gardener.sweep(jobs, inspector, albums, KEYS, limit=1)
+            await inspector.report(jobs, albums[0], KEYS, refresh=True)
+            assert len(sent) == 4
+            assert sent[-1] - sent[0] >= 1 - 1e-9
+        finally:
+            await jobs.close()
+
+    asyncio.run(run())

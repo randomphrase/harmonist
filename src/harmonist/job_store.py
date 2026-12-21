@@ -63,9 +63,15 @@ class AudioObservation:
 
 
 @dataclass(frozen=True)
+class AudioFailure:
+    message: str
+    failed_at: str | None
+
+
+@dataclass(frozen=True)
 class AudioCache:
     saved: dict[str, AudioObservation]
-    failures: dict[tuple[str, str], str]  # (path, file signature) -> safe message
+    failures: dict[tuple[str, str], AudioFailure]
 
 
 class JobStore:
@@ -103,7 +109,7 @@ class JobStore:
     async def audio_observations(self, paths: list[str]) -> AudioCache:
         async def read(conn: aiosqlite.Connection) -> AudioCache:
             found: dict[str, AudioObservation] = {}
-            failures: dict[tuple[str, str], str] = {}
+            failures: dict[tuple[str, str], AudioFailure] = {}
             for start in range(0, len(paths), 500):
                 chunk = paths[start : start + 500]
                 async with conn.execute(
@@ -114,12 +120,12 @@ class JobStore:
                     async for path, *row in cursor:
                         found[path] = AudioObservation(*row)
                 async with conn.execute(
-                    "SELECT path, signature, message FROM acoustid_failures "
+                    "SELECT path, signature, message, failed_at FROM acoustid_failures "
                     f"WHERE path IN ({','.join('?' * len(chunk))})",
                     chunk,
                 ) as cursor:
-                    async for path, signature, message in cursor:
-                        failures[path, signature] = message
+                    async for path, signature, message, failed_at in cursor:
+                        failures[path, signature] = AudioFailure(message, failed_at)
             return AudioCache(found, failures)
 
         return await self._db.run(read, write=False)
@@ -127,8 +133,9 @@ class JobStore:
     async def remember_audio_failure(self, path: str, signature: str, message: str) -> None:
         async def save(conn: aiosqlite.Connection) -> None:
             async with conn.execute(
-                "INSERT OR REPLACE INTO acoustid_failures (path, signature, message) VALUES (?, ?, ?)",
-                (path, signature, message),
+                "INSERT OR REPLACE INTO acoustid_failures (path, signature, message, failed_at) "
+                "VALUES (?, ?, ?, ?)",
+                (path, signature, message, datetime.now(UTC).isoformat()),
             ):
                 pass
 
@@ -166,6 +173,19 @@ class JobStore:
                 raise
 
         await self._db.run(save, write=True)
+
+    async def retag_audio(self, values: tuple[str, str, str]) -> None:
+        async def update(conn: aiosqlite.Connection) -> None:
+            await conn.execute("BEGIN")
+            try:
+                for statement in activity_store.AUDIO_RETAG:
+                    await conn.execute(statement, values)
+                await conn.execute("COMMIT")
+            except BaseException:
+                await conn.execute("ROLLBACK")
+                raise
+
+        await self._db.run(update, write=True)
 
     async def derived_images(self) -> dict[str, str]:
         """Read copy/original pairs; a failure is distinct from an empty cache."""

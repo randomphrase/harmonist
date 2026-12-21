@@ -1,4 +1,4 @@
-"""Only the album's explicit AcoustID control may request a lookup."""
+"""Manual album checks and the independent opt-in for background lookups."""
 
 import os
 import re
@@ -367,4 +367,31 @@ def test_library_acoustid_menu_and_return(browser_factory, audio_server, htmx_re
     htmx_ready(menu.get_by_role("link", name="Any AcoustID status")).click()
     expect(button).not_to_contain_text("Possible track mismatch")
     expect(page.get_by_role("link", name="Next →", exact=True)).to_be_visible()
+    page.context.close()
+
+
+@pytest.mark.parametrize("engine", ["chromium", "webkit"])
+def test_background_audio_opt_in(browser_factory, audio_server, htmx_ready, engine):
+    page = browser_factory(engine).new_page(viewport={"width": 390, "height": 880})
+    page.goto(f"{audio_server}/settings")
+    expect = playwright_sync.expect
+    control = page.get_by_role("combobox", name="Check audio with AcoustID")
+    key = page.get_by_role("textbox", name="AcoustID personal key")
+    save = page.get_by_role("button", name="Save settings")
+    status = page.locator("#acoustid-check-status")
+    expect(control).to_have_value("off")
+    expect(key).to_have_value("simulated")
+    control.select_option(label="In the background")
+    htmx_ready(save).click()
+    expect(status).to_contain_text("files checked")
+    expect(status).to_contain_text("Next")
+    expect(page.get_by_role("combobox", name="Check MusicBrainz for updates")).to_have_value("off")
+    page.reload()
+    expect(control).to_have_value("on")
+    key.clear()
+    htmx_ready(save).click()
+    expect(page.get_by_text("Settings saved", exact=True)).to_be_visible()
+    expect(status).to_have_count(0)
+    expect(control).to_have_value("off")
+    expect(key).to_have_value("")
     page.context.close()

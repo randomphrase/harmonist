@@ -206,6 +206,7 @@ class AcoustIDConfig(BaseModel):
     # Optional override for forks. The client ships Harmonist’s application key.
     app_key: str = Field(default="", repr=False)
     user_key: str = Field(default="", repr=False)
+    background: bool = False
 
     @field_validator("app_key", "user_key")
     @classmethod
@@ -218,6 +219,10 @@ class AcoustIDConfig(BaseModel):
     @property
     def enabled(self) -> bool:
         return bool(self.user_key)
+
+    @property
+    def background_enabled(self) -> bool:
+        return self.enabled and self.background
 
 
 class ArtistsConfig(BaseModel):
@@ -580,7 +585,7 @@ def _apply_env_overrides(data: dict[str, Any]) -> dict[str, Any]:
         # Pydantic's own bool parsing, so "true"/"false"/"1"/"0" all work and
         # anything else stops startup rather than reading as off.
         tagging["always_standardize_multivalue_artist"] = v.strip()
-    for field in ("app_key", "user_key"):
+    for field in ("app_key", "user_key", "background"):
         if v := env.get(f"HARMONIST_ACOUSTID_{field.upper()}"):
             data.setdefault("acoustid", {})[field] = v
     if v := env.get("HARMONIST_ARTISTS_BIOGRAPHY_LANGUAGES"):
