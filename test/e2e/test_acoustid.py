@@ -129,26 +129,24 @@ def test_audio_title_filename_switch_survives_refresh(
 
 @pytest.mark.parametrize("engine", ["chromium", "webkit"])
 @pytest.mark.parametrize("audio_server", ["agreement"], indirect=True)
-def test_consistent_album_starts_with_just_the_summary(
-    browser_factory, audio_server, htmx_ready, engine
+@pytest.mark.parametrize("sections_open", [False])
+def test_consistent_album_folds_to_its_summary(
+    browser_factory, audio_server, htmx_ready, engine, sections_open
 ):
     page = browser_factory(engine).new_page()
     _open_album(page, audio_server)
     section = page.locator("#album-acoustid")
     expect = playwright_sync.expect
+    heading = section.locator(".album-fold__head")
+    heading.click()
     htmx_ready(section.get_by_role("button", name="Check audio", exact=True)).click()
-    section.locator("tbody").first.wait_for(state="attached")
+    consistent = "All 3 tracks are consistent with their MusicBrainz recordings."
+    expect(section.get_by_role("status").filter(has_text=consistent)).to_be_visible()
+    # Opening the section is the one step to the details (#1277).
     table = section.locator("table")
-    expect(table).to_be_hidden()
-    expect(section).to_contain_text(
-        "All 3 tracks are consistent with their MusicBrainz recordings."
-    )
-    identifiers = section.get_by_label("Show identifiers")
-    expect(identifiers).to_be_hidden()
-    details = section.get_by_label("Show fingerprint details")
-    details.press("Space")
-    expect(identifiers).to_be_visible()
     expect(table.locator("tbody:visible")).to_have_count(3)
+    expect(section.locator("#audio-show-all")).to_have_count(0)
+    expect(section.get_by_label("Show identifiers")).to_be_visible()
     first, second, third = table.locator("tbody").all()
     demo = third.get_by_text("Cordelia’s Theme (demo)")
     live = second.get_by_text("Hellmouth Lullaby (live)")
@@ -174,8 +172,9 @@ def test_consistent_album_starts_with_just_the_summary(
     second.locator("summary").click()
     expect(live).to_be_visible()
     expect(demo).to_be_hidden()
-    details.uncheck()
+    heading.click()
     expect(table).to_be_hidden()
+    expect(section.locator("#acoustid-digest")).to_have_text(consistent)
     page.context.close()
 
 
@@ -198,7 +197,6 @@ def test_opened_results_survive_a_later_comparison(
     section = page.locator("#album-acoustid")
     expect = playwright_sync.expect
     htmx_ready(section.get_by_role("button", name="Check audio", exact=True)).click()
-    section.get_by_label("Show fingerprint details").check()
     third = section.locator("tbody").nth(2)
     demo = third.get_by_text("Cordelia’s Theme (demo)")
     expect(demo).to_be_hidden()

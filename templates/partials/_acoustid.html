@@ -48,16 +48,19 @@
     <p role="status" class="text-ink">
         {% if all_agree %}<span aria-hidden="true" class="text-teal-700">✓</span> {% endif %}{{ summary }}
     </p>
-    {% if agreed %}
+    {# Agreeing tracks step aside only while another differs. A wholly
+       consistent result is the section's folded line, so opening the section
+       is how to see its table (#1277). #}
+    {% if agreed and not all_agree %}
     <label class="inline-flex items-center gap-1 cursor-pointer text-muted">
         <input type="checkbox" class="accent-mb-purple" id="audio-show-all" data-morph-ignore aria-controls="audio-table">
-        {{ "Show fingerprint details" if all_agree else "Show all tracks" }}
+        Show all tracks
     </label>
     {% endif %}
 </div>
 {% endif %}
 {% set previews = audio.rows|selectattr("colours")|first is defined %}
-<table id="audio-table" class="audio-results{% if all_agree %} audio-consistent{% endif %}">
+<table id="audio-table" class="audio-results">
     <caption class="sr-only">Local files, recordings linked by AcoustID and recordings assigned on the MusicBrainz release</caption>
     <thead><tr>
         <th scope="col" data-morph-ignore>

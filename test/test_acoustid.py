@@ -298,7 +298,7 @@ def test_failed_refresh_keeps_evidence_and_reports_failure(client, album, calls)
     retry = client.post(URL)
     assert "Lookup failed" in retry.text and AID in retry.text
     assert "Showing the result from" in retry.text
-    assert "Show fingerprint details" not in retry.text
+    assert "is consistent with its MusicBrainz recording" not in retry.text
     assert "1 track couldn’t be compared." in retry.text
 
 

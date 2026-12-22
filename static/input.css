@@ -314,9 +314,9 @@
    AcoustIDs, each with a score and its own set of recording links. */
 #album-acoustid { container-type: inline-size; }
 /* Keep one table in track order. Only a confirmed agreement can disappear,
-   and an entirely consistent album has no column controls until expanded. */
+   and column controls appear with the table they control. */
 #album-acoustid:has(#audio-show-all:not(:checked)) .audio-consistent,
-#album-acoustid:not(:has(.audio-results:not(.audio-consistent), #audio-show-all:checked)) .audio-toggle {
+#album-acoustid:not(:has(.audio-results)) .audio-toggle {
   display: none;
 }
 .audio-results {
