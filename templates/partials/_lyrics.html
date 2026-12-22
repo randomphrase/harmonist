@@ -38,6 +38,20 @@
     </details>
     {% endif %}
     {% if populated %}
+    {% set pending = lyric_tracks|selectattr('embed_key')|list %}
+    {% if pending %}
+    <form id="lyrics-embed" class="lyric-embed flex flex-wrap items-center gap-2 mb-3"
+          hx-post="/album/{{ album.id }}/lyrics/embed" hx-swap="none"
+          hx-disabled-elt="find button, #lyrics-local input[name='embed']"
+          hx-indicator="#lyrics-embed-progress"
+          hx-confirm="Embed the saved lyrics in the selected music files? Any selected replacements will overwrite the current embedded lyrics.">
+        <button type="submit" {% if not pending|selectattr('lyric_field.text','none')|first %}disabled{% endif %}
+                class="rounded bg-accent px-3 py-1.5 text-white font-bold disabled:opacity-50 hover:brightness-95"
+                title="Write the selected saved versions to the music files" aria-label="Embed lyrics">Embed lyrics</button>
+        <span id="lyrics-embed-progress" class="htmx-indicator text-muted">Checking LRCLIB…</span>
+        <span id="lyrics-embed-error" role="alert" class="text-amber-700"></span>
+    </form>
+    {% endif %}
     {{ summary_grid(lyric_tracks, album.id, selectable=selectable) }}
     {% elif lyric_tracks %}
     <p class="text-muted">No local lyrics on this album.</p>

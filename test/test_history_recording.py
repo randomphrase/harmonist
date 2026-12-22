@@ -109,7 +109,7 @@ def test_application_history_writers_use_owned_sql_and_keep_exact_evidence(
                     result = await jobs.write_io.run(partial(_record, kind, row))
                     if kind == "derived":
                         await jobs.write_io.run(partial(_record, kind, row))
-                assert result is (True if kind == "nfo" else None)
+                assert result is (True if kind in ("nfo", "tag") else None)
             _assert_recorded(kind, row)
             assert activity_store.recent(1)[0].action_id == action
         finally:
@@ -297,7 +297,7 @@ def test_async_history_failure_is_loud_and_does_not_erase_its_audit(
             with monkeypatch.context() as patch, background.using(jobs):
                 patch.setattr(jobs.store._db, "run", unavailable)
                 result = await jobs.write_io.run(partial(_record, kind, row))
-            assert result is (False if kind == "nfo" else None)
+            assert result is (False if kind in ("nfo", "tag") else None)
             assert [e.id for e in activity_store.recent(20)] == [row]
             if kind == "derived":
                 assert derived.originals() == {"copy": "original"}

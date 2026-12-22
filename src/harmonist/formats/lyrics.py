@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import astuple, dataclass, field, replace
+from typing import Any, Literal
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,3 +69,66 @@ def parse(tag: str, text: str, language: str = "", description: str = "") -> Sou
 
 def embedded(tag: str, values: Iterable[str]) -> tuple[Source, ...]:
     return tuple(dict.fromkeys(source for value in values if (source := parse(tag, value))))
+
+
+def digest(text: str) -> str:
+    """LRCLIB choices normalise line endings only, retaining every timing cue."""
+    return hashlib.sha256(text.replace("\r\n", "\n").replace("\r", "\n").encode()).hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class Field:
+    """One unambiguous, reversible embedded text field, including empty tags.
+
+    None for the field itself means the file has multiple versions or a native
+    SYLT frame. None for its text means the tag is absent and can be added.
+    """
+
+    tag: Literal["USLT", "©lyr", "LYRICS", "UNSYNCEDLYRICS"]
+    text: str | None = field(default=None, repr=False)
+    language: str = ""
+    description: str = ""
+    encoding: int = 3
+
+    def with_text(self, text: str) -> Field:
+        # A timed replacement belongs in LYRICS even if the old words were
+        # in UNSYNCEDLYRICS. Undo remembers which comment to put back.
+        if self.tag == "UNSYNCEDLYRICS":
+            return Field("LYRICS", text)
+        return replace(self, text=text, encoding=3)
+
+    @property
+    def fingerprint(self) -> str:
+        """The exact local value. Even a line-ending edit belongs to the owner."""
+        return hashlib.sha256(json.dumps(astuple(self)).encode()).hexdigest()
+
+    @property
+    def timing(self) -> str:
+        if self.text is None:
+            return "Absent"
+        source = parse(self.tag, self.text)
+        return source.timing if source else "Empty"
+
+
+def text_field(tags: Any, key: Literal["©lyr", "LYRICS"]) -> Field | None:
+    if tags is None:
+        return Field(key)
+    entries = [Field(key, value) for value in tags.get(key, [])]
+    if key == "LYRICS":
+        entries.extend(Field("UNSYNCEDLYRICS", v) for v in tags.get("UNSYNCEDLYRICS", []))
+    if not entries:
+        return Field(key)
+    return entries[0] if len(entries) == 1 and isinstance(entries[0].text, str) else None
+
+
+def write_text(audio: Any, key: Literal["©lyr", "LYRICS"], before: Field, after: Field) -> None:
+    allowed = ("©lyr",) if key == "©lyr" else ("LYRICS", "UNSYNCEDLYRICS")
+    if text_field(audio.tags, key) != before or after.tag not in allowed:
+        raise ValueError("Embedded lyrics changed. Reload the album and try again.")
+    if audio.tags is None:
+        audio.add_tags()
+    if before.text is not None:
+        del audio.tags[before.tag]
+    if after.text is not None:
+        audio.tags[after.tag] = [after.text]
+    audio.save()

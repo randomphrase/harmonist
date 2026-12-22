@@ -20,7 +20,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-from . import flac, m4a, mp3, ogg, opus, owned
+from . import flac, lyrics, m4a, mp3, ogg, opus, owned
 
 # `READ_ERRORS` and `WRITE_ERRORS` are re-exported (redundant aliases) rather
 # than used here: this package is where mutagen stops, so `formats.READ_ERRORS`
@@ -193,6 +193,7 @@ def read_tags(path: Path) -> TrackTags:
     if (
         stamp is not None
         and not tags.unreadable
+        and (not tags.lyric_field or len(tags.lyric_field.text or "") <= _CACHE_LYRIC_CHARS)
         and sum(len(source.text) for source in tags.lyrics) <= _CACHE_LYRIC_CHARS
     ):
         with _read_lock:
@@ -254,6 +255,17 @@ def read_cover(path: Path) -> tuple[bytes, str] | None:
         return None
     result: tuple[bytes, str] | None = mod.read_cover(path)
     return result
+
+
+def write_lyrics(path: Path, before: lyrics.Field, after: lyrics.Field) -> None:
+    """Change just the reviewed field. The writer compares the live tag again."""
+    mod = _module_for(path)
+    if mod is None:
+        raise UnsupportedFormatError(f"no audio module handles {path.suffix}")
+    try:
+        mod.write_lyrics(path, before, after)
+    finally:
+        _forget(path)
 
 
 def write_cover(path: Path, cover: bytes) -> None:
@@ -436,6 +448,7 @@ __all__ = [
     "supported_extensions",
     "unstated",
     "write_cover",
+    "write_lyrics",
     "write_owned",
     "write_tags",
 ]

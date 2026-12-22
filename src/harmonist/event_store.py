@@ -21,7 +21,7 @@ class Events:
     def __init__(self, db: async_store.Connection) -> None:
         self._db = db
 
-    async def record_tag_changes(self, detail: activity_store.TagChangeWrite) -> None:
+    async def record_tag_changes(self, detail: activity_store.TagChangeWrite) -> bool:
         """Join one file's Undo detail to its already committed audit row."""
 
         async def write(conn: aiosqlite.Connection) -> None:
@@ -30,8 +30,10 @@ class Events:
 
         try:
             await self._db.run(write, write=True)
+            return True
         except sqlite3.Error:
             log.exception("event_store record_tag_changes failed", extra={"_activity": True})
+            return False
 
     async def record_nfo_changes(self, detail: activity_store.NfoChangeWrite) -> bool:
         """Report lost Undo detail separately from the file write it follows."""

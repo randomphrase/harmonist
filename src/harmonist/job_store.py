@@ -330,7 +330,7 @@ class JobStore:
 
         Shared history IDs join the same breadth-first walk, with the legacy
         twenty-hop bound and cycle protection. Re-download's waiting page needs
-        only the events; normal History and both Undo plans require the detail.
+        only the events; normal History and the Undo plans require the detail.
         A query failure never publishes a partial history or an empty Undo plan.
         """
 
@@ -348,9 +348,12 @@ class JobStore:
                 frontier = list(dict.fromkeys(row[0] for row in rows if row[0] not in seen))
                 seen.update(frontier)
                 ids.extend(frontier)
-            async with conn.execute(
-                activity_store.album_history_query(ids), [*ids, 200, 0]
-            ) as cursor:
+            query = (
+                activity_store.history_with_actions_query
+                if with_detail
+                else activity_store.album_history_query
+            )
+            async with conn.execute(query(ids), [*ids, 200, 0]) as cursor:
                 events = [activity_store.event_from_row(row) for row in await cursor.fetchall()]
             if not with_detail or not events:
                 return AlbumHistory(events, {})

@@ -97,6 +97,7 @@ from harmonist import (
     live_counts,
     lrclib,
     lyric_choices,
+    lyric_writes,
     lyrics,
     match,
     mb_cache,
@@ -6025,6 +6026,7 @@ async def _accept_album_write_async(
                 retag_mod.ConfirmationChanged,
                 track_assignment.AssignmentChanged,
                 tagger_mod.ArtworkChangedError,
+                lyric_choices.Stale,
             ) as error:
                 log.warning("album write refused: %s", error, extra=_LOG_ONLY)
                 outcome = _AlbumOutcome("Not applied", str(error), Level.WARNING)
@@ -10120,6 +10122,87 @@ def _register_routes(app: FastAPI) -> None:
             )
         )
 
+    @app.post("/album/{album_id}/lyrics/embed", response_class=HTMLResponse)
+    async def embed_lyrics(
+        request: Request, album_id: AlbumRouteId, embed: list[str] = Form()
+    ) -> Response:
+        request.state.skip_rescan = True
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+        album = await jobs.io.run(partial(_find_album, request, album_id))
+
+        def refused(message: str) -> Response:
+            return HTMLResponse(
+                html.escape(message),
+                headers={"HX-Retarget": "#lyrics-embed-error", "HX-Reswap": "innerHTML"},
+            )
+
+        if not request.app.state.cfg.demo_mode and not activity_store.persistent():
+            return refused("History is unavailable. No files changed.")
+        try:
+            verified = await lyric_writes.prepare(jobs, request.app.state.lrclib, album, embed)
+        except lyric_choices.Stale as error:
+            return refused(str(error))
+        except lrclib.Unavailable as error:
+            await activity.record_async(
+                jobs.store.events,
+                f"Couldn’t embed lyrics. {error}",
+                Level.ERROR,
+                album_id=album.id,
+                album_label=album.label,
+            )
+            return refused(f"No files changed. {error}")
+        except OSError, sidecar_mod.InvalidSidecarError, sidecar_mod.UnsupportedSchemaVersionError:
+            await _log_lyrics_exception(jobs, album, "Cannot read tracks to embed lyrics")
+            return refused("Couldn’t check the album. No files changed.")
+
+        def write() -> _AlbumOutcome:
+            count = lyric_writes.embed(album, verified)
+            return _AlbumOutcome("Embedded lyrics", f"{count} track{'s' if count != 1 else ''}")
+
+        return await _accept_album_write_async(
+            request, album, "Embedding lyrics", lambda: jobs.write_io.run(write)
+        )
+
+    @app.post("/lyrics/restore/{album_id}", response_class=HTMLResponse)
+    async def restore_lyrics(
+        request: Request, album_id: AlbumRouteId, event_id: int = Form()
+    ) -> Response:
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+        album = await jobs.io.run(partial(_find_album, request, album_id))
+        try:
+            history = await jobs.store.album_history(album.id, also=album.shared_history_ids)
+        except activity_store.StoreUnavailableError:
+            return await jobs.io.run(
+                lambda: _flash_response(
+                    "Couldn’t undo",
+                    "this album’s history can’t be read right now",
+                    level=Level.ERROR,
+                    tasks_changed=False,
+                    album=album,
+                )
+            )
+        if not request.app.state.cfg.demo_mode and not activity_store.persistent():
+            raise HTTPException(503, "History is unavailable. No files changed.")
+        plan = lyric_writes.history_rows(history).get(event_id)
+        if not plan:
+            raise HTTPException(404, "No lyrics change to undo on that history entry.")
+
+        def write() -> _AlbumOutcome:
+            count, skipped = lyric_writes.restore(album, plan)
+            details = f"{count} track{'s' if count != 1 else ''}"
+            if skipped:
+                details += ". Changed or unmatched files left alone: " + ", ".join(skipped)
+            return _AlbumOutcome(
+                "Lyrics restored" if count else "Nothing to undo",
+                details,
+                Level.WARNING if skipped else Level.INFO,
+                record=bool(count),
+            )
+
+        return await _accept_album_write_async(
+            request, album, "Undoing lyrics", lambda: jobs.write_io.run(write)
+        )
+
     @app.post("/album/{album_id}/lyrics/{record_id}", response_class=HTMLResponse)
     async def preview_lyrics(
         request: Request, album_id: AlbumRouteId, record_id: int, track: str = Form()
@@ -10415,6 +10498,7 @@ def _register_routes(app: FastAPI) -> None:
             history_unavailable=history_unavailable,
             contribution=contributions.assess(album),
             tag_changes=tag_changes,
+            lyric_changes=lyric_writes.history_rows(history_read) if history_read else {},
             restorable=restorable,
             revertable=revertable,
             rematch_undo=rematch_undo,

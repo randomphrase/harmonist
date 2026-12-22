@@ -873,6 +873,11 @@ def _ensure() -> sqlite3.Connection:
     return _conn
 
 
+def persistent() -> bool:
+    """A fallback in-memory history cannot protect a permanent replacement."""
+    return not _database.startswith("file:")
+
+
 def generation() -> int:
     """How many times the store has been replaced. A new file at the old one's
     path is a new store, as after Reset demo keeping history, so a path can't
@@ -1052,7 +1057,7 @@ def record_tag_changes(
     track_ref: str | None = None,
     rec_ref: str | None = None,
     position: str | None = None,
-) -> None:
+) -> bool:
     """Attach one file's per-field before/after detail to the `tag.track` row
     `event_id` (#86).
 
@@ -1064,12 +1069,12 @@ def record_tag_changes(
     The three refs identify the file as it stands *after* the write, which is
     what a later revert has to match against.
 
-    Best-effort for the same reason `append` is: recording must never abort the
-    tagging it records. A lost detail row costs the *disclosure*, not the audit
-    line above it, which is already committed.
+    Returns whether the detail was kept. Ordinary tag recording follows a
+    completed write. Lyrics also use this private detail for a backup before
+    replacing text, so they must be able to refuse if storage failed.
     """
     if not changes:
-        return
+        return False
     detail = TagChangeWrite(
         event_id,
         file,
@@ -1081,15 +1086,16 @@ def record_tag_changes(
     from . import background
 
     if jobs := background.current():
-        jobs.sync(lambda: jobs.store.events.record_tag_changes(detail), completing=True)
-        return
+        return jobs.sync(lambda: jobs.store.events.record_tag_changes(detail), completing=True)
     try:
         with _LOCK:
             conn = _ensure()
             conn.execute(TAG_CHANGE_INSERT, detail.values())
             conn.commit()
+        return True
     except sqlite3.Error:
         log.exception("activity_store record_tag_changes failed", extra=_QUIET_MIRROR)
+        return False
 
 
 def tag_changes_query(event_ids: Sequence[int]) -> str:
@@ -1945,6 +1951,24 @@ def album_history_query(ids: Sequence[str]) -> str:
         f"FROM events WHERE album_id IN ({placeholders}) "
         "ORDER BY id DESC LIMIT ? OFFSET ?"
     )
+
+
+def history_with_actions_query(ids: Sequence[str]) -> str:
+    """Keep the change and its backups together across the History page boundary.
+
+    The latest 200 events can end halfway through one or more interleaved
+    actions. Only include earlier records of the same album and action.
+    """
+    return f"""
+        WITH page AS ({album_history_query(ids)})
+        SELECT * FROM page
+        UNION ALL
+        SELECT {_EVENT_COLUMNS} FROM events AS earlier
+        WHERE earlier.id < (SELECT min(id) FROM page)
+          AND (earlier.action_id, earlier.album_id) IN
+              (SELECT action_id, album_id FROM page WHERE action_id IS NOT NULL)
+        ORDER BY id DESC
+    """
 
 
 def alias_ancestors_query(frontier: Sequence[str]) -> str:

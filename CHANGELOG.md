@@ -8,6 +8,7 @@ versions follow [semantic versioning](https://semver.org).
 
 ### Added
 
+- **Embed lyrics** writes saved LRCLIB choices and their timing to selected music files, with a separate Undo in album History (#1299).
 - **Background audio checks** can gradually check matched albums with AcoustID. Harmonist keeps agreements across its own retags (#1279).
 - **Filter the Library by AcoustID** to find possible track mismatches, missing links or matches, failed checks, unchecked files and albums where all tracks agree (#1278).
 - **Find lyrics** suggests a clear match in **Next**, previews versions as you browse and remembers saved choices and declined versions, including when corrected lyrics become available (#1275, #1281, #1291).

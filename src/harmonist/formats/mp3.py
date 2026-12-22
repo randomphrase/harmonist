@@ -42,6 +42,7 @@ from mutagen.id3 import (
     TSST,
     TXXX,
     UFID,
+    USLT,
     Encoding,
     PictureType,
 )
@@ -271,6 +272,35 @@ def read_scan_fields(path: Path) -> ScanFields:
     )
 
 
+def _lyric_field(tags: ID3 | None) -> lyrics.Field | None:
+    frames = tags.getall("USLT") if tags is not None else []
+    if len(frames) > 1 or (tags is not None and any(f.type == 1 for f in tags.getall("SYLT"))):
+        return None
+    if not frames:
+        return lyrics.Field("USLT", language="und")
+    frame = frames[0]
+    return lyrics.Field("USLT", frame.text, frame.lang, frame.desc, int(frame.encoding))
+
+
+def write_lyrics(path: Path, before: lyrics.Field, after: lyrics.Field) -> None:
+    audio = MP3(path)
+    if _lyric_field(audio.tags) != before or after.tag != "USLT":
+        raise ValueError("Embedded lyrics changed. Reload the album and try again.")
+    if audio.tags is None:
+        audio.add_tags()
+    audio.tags.delall("USLT")
+    if after.text is not None:
+        audio.tags.add(
+            USLT(
+                encoding=after.encoding,
+                lang=after.language,
+                desc=after.description,
+                text=after.text,
+            )
+        )
+    audio.save()
+
+
 def _lyrics(tags: ID3 | None) -> tuple[lyrics.Source, ...]:
     if tags is None:
         return ()
@@ -320,6 +350,7 @@ def read_tags(path: Path) -> TrackTags:
         duration_ms=round(audio.info.length * 1000) if audio.info.length else None,
         comment=_comment_text(tags),
         lyrics=_lyrics(tags),
+        lyric_field=_lyric_field(tags),
         release_track_id=_txxx(tags, TXXX_RELEASE_TRACK_ID),
         # Every owned field too, off the tags already read — see the m4a note
         # and #295. The album comparison covers all thirty tags Harmonist

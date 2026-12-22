@@ -85,10 +85,24 @@
 </div>
 {% endmacro %}
 
-{% macro saved_decision(track, album_id) %}
+{% macro saved_decision(track, album_id, embedding=false) %}
 {% set title = track.title or track.filename %}
 <div class="art-row__facts">
     {% if track.decision.choice %}<span class="art-row__who">Saved · LRCLIB #{{ track.decision.choice.record_id }}</span>{% endif %}
+    {% if embedding and track.decision.choice %}
+    {% if track.embedded_choice %}
+    <span class="art-row__meta-plain">Already embedded</span>
+    {% elif track.embed_key %}
+    <label class="lyric-embed inline-flex items-center gap-1.5 cursor-pointer">
+        <input type="checkbox" name="embed" form="lyrics-embed" class="accent-mb-purple"
+               value="{{ track.embed_key }}" {% if track.lyric_field.text is none %}checked{% endif %}>
+        {{ 'Add to file' if track.lyric_field.text is none else 'Replace embedded lyrics' }}
+        <span class="sr-only">for {{ title }}</span>
+    </label>
+    {% else %}
+    <span class="art-row__meta-plain">Multiple versions or a native synced tag. Choose a single text field in a tag editor first.</span>
+    {% endif %}
+    {% endif %}
     {% if track.decision.rejected %}
     <span class="art-row__meta-plain">Don’t suggest · LRCLIB #{{ track.decision.rejected|map(attribute='record_id')|unique|join(', #') }}</span>
     {% endif %}
@@ -106,7 +120,7 @@
     {% set track = row.track if searched else row %}
     <li class="min-w-0 space-y-2 wrap-anywhere" data-title="{{ track.title or track.filename }}">
         {{ current(track, result=row if searched else none, selectable=selectable) }}
-        {% if track.decision %}{{ saved_decision(track, album_id) }}{% endif %}
+        {% if track.decision %}{{ saved_decision(track, album_id, embedding=not searched) }}{% endif %}
     </li>
     {% endfor %}
 </ol>

@@ -396,6 +396,7 @@ def read_tags(path: Path) -> TrackTags:
         # per-track delta on an album that matches exactly (#395).
         duration_ms=round(audio.info.length * 1000) if audio.info else None,
         comment=_text_atom(audio, ATOM_COMMENT),
+        lyric_field=lyrics.text_field(audio.tags, "©lyr"),
         lyrics=lyrics.embedded("©lyr", _text_atom_list(audio, "©lyr")),
         release_track_id=_binary_atom_str(audio, ATOM_MB_RELEASE_TRACK_ID),
         # Off the same handle, for the same reason `owned` is: the image is
@@ -665,6 +666,10 @@ def _set_front_cover(audio: MP4, cover: bytes) -> None:
     touch: the rest were never backed up, and nothing would report them gone.
     """
     audio[ATOM_COVER] = [_cover_atom(cover), *audio.get(ATOM_COVER, [])[1:]]
+
+
+def write_lyrics(path: Path, before: lyrics.Field, after: lyrics.Field) -> None:
+    lyrics.write_text(MP4(path), "©lyr", before, after)
 
 
 def write_cover(path: Path, cover: bytes) -> None:

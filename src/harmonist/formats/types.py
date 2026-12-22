@@ -15,6 +15,7 @@ from typing import Any, NamedTuple
 from mutagen import MutagenError
 
 from ..images import Size, digest, dimensions, mime_of
+from .lyrics import Field as LyricField
 from .lyrics import Source as LyricSource
 from .quality import AudioQuality
 
@@ -418,6 +419,7 @@ class TrackTags:
     # Embedded only, from the handle already open for comparison. Adjacent
     # files can change independently and never belong in this cache.
     lyrics: tuple[LyricSource, ...] = ()
+    lyric_field: LyricField | None = None
 
 
 class UnsupportedFormatError(Exception):

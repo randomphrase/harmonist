@@ -23,7 +23,9 @@ and review substantial changes.**
 - [Fill in artist biographies, pictures and related data](docs/how-it-works.md#artists-and-local-metadata) from MusicBrainz, Wikipedia and fanart.tv.
 - [Satisfy your inner perfectionist](docs/how-it-works.md#the-library)
   with focused library filters that find the gaps in your collection.
-- [Undo tag, artwork and artist changes](docs/how-it-works.md#undo-and-history),
+- [Embed lyrics](docs/how-it-works.md#lyrics) from LRCLIB with line or word
+  timing when available.
+- [Undo tag, artwork, lyrics and artist changes](docs/how-it-works.md#undo-and-history),
   seeing exactly what changed.
 - [Give back to MusicBrainz](docs/how-it-works.md#giving-back-to-musicbrainz)
   where your collection can improve the metadata everyone shares.

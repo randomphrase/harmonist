@@ -55,9 +55,11 @@ Harmonist never:
 
 Every change is recorded and can be undone. See [Undo and history](#undo-and-history).
 
+### Lyrics
+
 Lyrics can be embedded in a track or kept in a file beside it, such as
 `01 Intro.lrc` or `01 Intro.elrc` beside `01 Intro.flac`. Both can contain
-timestamps. Harmonist checks for them locally and leaves the lyrics untouched.
+timestamps. Opening an album checks both sources locally.
 An empty result means no readable words were found on disk. A recording can
 still have vocals. An instrumental label from LRCLIB describes only that
 particular search result.
@@ -86,6 +88,18 @@ A declined version stays available to preview and choose manually, but
 another version gets priority. Corrected words or timing make a version
 eligible again, even if LRCLIB reused the same record ID. A revision
 needs a new choice before it can take the place of a saved one.
+
+**Embed lyrics** checks the selected saved versions with LRCLIB again before
+writing to the music files. A correction or unavailable version stops the
+batch before any file changes. Tracks without embedded lyrics start selected.
+A replacement needs an explicit selection. A file with several lyric versions
+or native ID3 synchronised lyrics stays untouched.
+
+The file gets the original LRC text with its line and any inline word timings,
+or plain text when that’s all the record supplies. A word-synced listing can
+have additional timing available only in LRCLIB’s separate Lyricsfile format.
+Harmonist leaves neighbouring files alone. Ordinary tagging and background
+updates never change lyrics.
 
 ## Albums, folders and releases
 
@@ -480,8 +494,8 @@ and other inconclusive or conflicting links after 180 days. **Check failed**
 means the last attempt failed. An earlier answer for the same file remains
 visible with its date. A failed check is eligible for retry after a day.
 
-Harmonist keeps the fingerprint and result when it edits tags or embedded
-artwork in place. A rename, replacement or external edit counts as **Not
+Harmonist keeps the fingerprint and result when it edits tags, embedded
+artwork or lyrics in place. A rename, replacement or external edit counts as **Not
 checked** once the library scan picks it up. Even an external tag edit can
 look like a change to the audio. Searching and filtering use saved results only.
 
@@ -604,6 +618,11 @@ Artwork has its own undo. Harmonist keeps a copy of any image it replaces, up to
 Backups are removed only when the store is full, prioritising each album's last
 five artwork changes. If it can't keep a copy, it leaves the image alone rather
 than replace it.
+
+Embedded lyrics have their own **Undo** in album History. It can remove an
+addition or put back the exact words and timing a replacement displaced.
+A later edit, even to a single timestamp, stays in place. The saved LRCLIB
+choices remain available after Undo.
 
 Writes into an artist NFO are recorded the same way, in the artist's
 **History**. **Undo NFO changes** puts the fields back, again leaving alone any

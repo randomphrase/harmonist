@@ -473,3 +473,31 @@ def test_lyrics_choices_and_suggestions_are_independent_per_track(
     pw.expect(finder).to_contain_text("No local lyrics")
     pw.expect(finder).not_to_contain_text("Saved · LRCLIB")
     page.context.close()
+
+
+def test_saved_lyrics_embed_and_undo_from_history(browser_factory, lyrics_server):
+    base, root = lyrics_server
+    folder = root / "Dingoes Ate My Baby" / "Little Bit o' Hoot, Whole Lotta Nanny"
+    first = min(folder.glob("*.m4a"))
+    page = browser_factory("chromium").new_page()
+    page.on("dialog", lambda dialog: dialog.accept())
+    page.goto(f"{base}/album/demo-rel-dingoes")
+    section = page.locator("#album-lyrics")
+    if not section.locator("[data-fold=lyrics]").evaluate("el => el.open"):
+        section.locator("[data-fold=lyrics] > summary").click()
+    section.locator("#lyrics-search > summary").click()
+    section.get_by_role("button", name="Search LRCLIB").click()
+    section.get_by_role("button", name="Save choices").click()
+    embed = section.get_by_role("button", name="Embed lyrics")
+    pw.expect(embed).to_be_enabled()
+    assert "©lyr" not in MP4(first)
+    embed.click()
+    pw.expect(section.locator("[data-current]").first).to_contain_text("Line-synced")
+    assert "[00:00]" in MP4(first)["©lyr"][0]
+    history = page.locator(".album-history")
+    if not history.locator("details[data-fold=history]").evaluate("el => el.open"):
+        history.locator("summary").first.click()
+    history.get_by_role("button", name="Undo this lyrics change").click()
+    pw.expect(section.locator("[data-current]").first).to_contain_text("No local lyrics")
+    assert "©lyr" not in MP4(first)
+    page.context.close()

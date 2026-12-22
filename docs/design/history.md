@@ -168,6 +168,25 @@ back to.
 **An undo is itself recorded**, and can be undone. An undo with nothing left to
 change records nothing, like a re-tag that changed nothing.
 
+## Undoing embedded lyrics
+
+Lyrics follow artwork’s rule that the ability to restore a field comes before
+permission to replace it. A release track can occur in only one file on the
+matched release. That identity survives a rename, while a recording ID or a
+filename alone could point to a different performance or disc.
+
+A saved provider ID and digest can verify a new download. They cannot recover
+a listener’s original words, timing, language or description. The original
+field, including absence, belongs in private text detail in `activity.db`.
+The same rule applies when Undo removes or replaces lyrics. A failed backup
+stops the batch. Only completed writes appear as changes, so a partial run can
+still be undone. The History window includes the whole action when its oldest
+visible row would cut a change off from its backup.
+
+An exact fingerprint protects later edits, including timestamp-only changes
+that leave the preview identical. Undo has no dependency on LRCLIB and leaves
+saved choices, other tags, artwork and neighbouring files intact.
+
 ## Undoing an artwork change
 
 Artwork has its own Undo, separate from tags, because it has its own store and

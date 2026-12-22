@@ -5,7 +5,6 @@ listener, never an assignment to a file or MusicBrainz recording.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import logging
 import time
 from dataclasses import dataclass, field
@@ -16,7 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 from pydantic.alias_generators import to_camel
 
 from . import background, lyrics
-from .formats.lyrics import Source, parse
+from .formats.lyrics import Source, digest, parse
 from .models import LyricVersion
 
 log = logging.getLogger(__name__)
@@ -138,6 +137,7 @@ class _Record(BaseModel):
 class Preview:
     source: Source
     version: LyricVersion
+    content: str = field(repr=False)
 
 
 @dataclass(frozen=True)
@@ -304,7 +304,7 @@ class Client:
             if text and (source := parse("LRCLIB", text)):
                 # The display parser strips timestamps. Fingerprint the
                 # original LRC (or plain fallback), including offsets and cues.
-                content = text.replace("\r\n", "\n").replace("\r", "\n")
-                digest = hashlib.sha256(content.encode()).hexdigest()
-                return Preview(source, LyricVersion(record_id, digest))
+                if "\x00" in text:
+                    raise Unavailable("LRCLIB returned invalid lyric text.")
+                return Preview(source, LyricVersion(record_id, digest(text)), text)
         raise Unavailable("No text preview is available for this record.")

@@ -2597,6 +2597,8 @@ dialog::backdrop {
   }
 }
 /* Selecting a track leaves its title and preview where they were. */
+#lyrics-search[open] ~ .lyric-embed,
+#lyrics-search[open] ~ .lyrics-summary .lyric-embed { display: none; }
 .lyric-select { pointer-events: none; }
 .lyric-select input { display: none; }
 #lyrics-search[open] ~ .lyrics-summary .lyric-select {

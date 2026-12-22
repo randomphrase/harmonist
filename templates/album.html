@@ -268,10 +268,27 @@
                             title="Link the album to the release its files still carry"
                             aria-label="Undo clearing this album's MusicBrainz match">Undo</button>
                     {% endif %}
+                    {% if e.id in lyric_changes %}
+                    <button hx-post="/lyrics/restore/{{ album.id }}"
+                            hx-vals='{"event_id": "{{ e.id }}"}' hx-swap="none" hx-disabled-elt="this"
+                            hx-confirm="Undo this lyrics change? Additions will be removed and replacements restored. Later edits will be left alone."
+                            class="tag-changes__undo" title="Restore the previous embedded lyrics"
+                            aria-label="Undo this lyrics change">Undo</button>
+                    {% endif %}
                     {% if tag_changes and e.id in tag_changes %}
                     {% with anchor_id = e.id %}{% include 'partials/_tag_undo.html' %}{% endwith %}
                     {% endif %}
                     </div>
+                    {% if e.id in lyric_changes %}
+                    <dl class="tag-changes">
+                        <dt>Lyrics</dt>
+                        <dd>
+                            {% for item in lyric_changes[e.id] %}
+                            <div>{{ item.file }} · {{ item.change.before.timing }} → {{ item.change.timing }}</div>
+                            {% endfor %}
+                        </dd>
+                    </dl>
+                    {% endif %}
                     {# What this tagging actually changed, field by field (#86).
                        Hangs off the tagging's ACTIVITY entry ("Re-tagged"), not
                        off any one file's audit line — see
@@ -365,6 +382,13 @@
     let awaitingWrite = false;
     const writeDisabled = new Set();
     const writeOverlay = document.getElementById('tagging-{{ album.id }}');
+    function albumWriteLabel(path) {
+        if (/^\/(tags|artwork|lyrics)\/restore\//.test(path)) return 'Undoing…';
+        if (path.endsWith('/lyrics/embed')) return 'Embedding lyrics…';
+        if (path.endsWith('/artwork/update')) return 'Applying artwork…';
+        if (path.startsWith('/retag/') || path.startsWith('/confirm/')) return 'Tagging…';
+        return null;
+    }
     function disableWriteActions() {
         document.querySelectorAll('button, input:not([type="hidden"]), select, textarea').forEach(control => {
             if (!control.disabled && control.getClientRects().length) {
@@ -380,12 +404,10 @@
             return;
         }
         const path = new URL(event.detail.requestConfig.path, window.location.href).pathname;
-        const artworkWrite = path.endsWith('/artwork/update');
-        const tagWrite = path.startsWith('/retag/') || path.startsWith('/confirm/');
-        const undoWrite = path.startsWith('/tags/restore/') || path.startsWith('/artwork/restore/');
-        if (onAlbum && event.detail.requestConfig.verb === 'post' && (artworkWrite || tagWrite || undoWrite)) {
+        const label = albumWriteLabel(path);
+        if (onAlbum && event.detail.requestConfig.verb === 'post' && label) {
             albumWriteRequest = event.detail.xhr;
-            writeOverlay.querySelector('span').textContent = undoWrite ? 'Undoing…' : artworkWrite ? 'Applying artwork…' : 'Tagging…';
+            writeOverlay.querySelector('span').textContent = label;
             writeOverlay.classList.add('htmx-request');
             disableWriteActions();
         }
@@ -497,11 +519,7 @@
     document.body.addEventListener('htmx:beforeSend', function (event) {
         const config = event.detail.requestConfig;
         const path = new URL(config.path, window.location.href).pathname;
-        if (config.verb !== 'post' || !(
-            path.startsWith('/confirm/') || path.startsWith('/retag/') ||
-            path.startsWith('/tags/restore/') || path.startsWith('/artwork/restore/') ||
-            /^\/album\/[^/]+\/artwork\/update$/.test(path)
-        )) return;
+        if (config.verb !== 'post' || !albumWriteLabel(path)) return;
         const xhr = event.detail.xhr;
         awaitingWrite = true;
         xhr.addEventListener('loadend', function () {

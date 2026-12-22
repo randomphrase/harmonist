@@ -349,7 +349,13 @@ class VorbisTagger:
         if tags is None:
             # Opened fine, carries no tag block: genuinely untagged, not
             # unreadable. The duration is still real.
-            return TrackTags(duration_ms=duration, art=art, codec=codec, quality=stream)
+            return TrackTags(
+                duration_ms=duration,
+                art=art,
+                codec=codec,
+                quality=stream,
+                lyric_field=lyrics.Field("LYRICS"),
+            )
 
         def first(key: str) -> str | None:
             values = tags.get(key)
@@ -378,6 +384,7 @@ class VorbisTagger:
             disc_num=_first_int(disc_num),
             duration_ms=duration,
             comment=first(KEY_COMMENT),
+            lyric_field=lyrics.text_field(tags, "LYRICS"),
             lyrics=lyrics.embedded("LYRICS", every("LYRICS"))
             + lyrics.embedded("UNSYNCEDLYRICS", every("UNSYNCEDLYRICS")),
             release_track_id=first(KEY_RELEASE_TRACK_ID),
@@ -471,6 +478,12 @@ class VorbisTagger:
             Owned.LYRICISTS: many(KEY_LYRICIST),
             Owned.WRITERS: many(KEY_WRITER),
         }
+
+    def write_lyrics(self, path: Path, before: lyrics.Field, after: lyrics.Field) -> None:
+        audio = self._open(path)
+        if audio is None:
+            raise OSError(f"could not open {path} to write its lyrics")
+        lyrics.write_text(audio, "LYRICS", before, after)
 
     def write_cover(self, path: Path, cover: bytes) -> None:
         """Replace the embedded image, touching nothing else (#131's restore)."""

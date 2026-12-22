@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from . import album_files, formats, sidecar
-from .formats.lyrics import Source, parse
+from .formats.lyrics import Field, Source, digest, parse
 from .formats.owned import Owned
 from .models import Album, LyricDecision, Sidecar
 
@@ -29,6 +29,33 @@ class Track(NamedTuple):
     folder: Path
     release_track_id: str | None
     decision: LyricDecision | None
+    lyric_field: Field | None
+    path: Path
+
+    @property
+    def embedded_choice(self) -> bool:
+        return bool(
+            self.decision
+            and self.decision.choice
+            and self.lyric_field
+            and self.lyric_field.text is not None
+            and digest(self.lyric_field.text) == self.decision.choice.digest
+        )
+
+    @property
+    def embed_key(self) -> str | None:
+        # A changed timestamp can leave the entire displayed excerpt identical.
+        if (
+            not (
+                self.release_track_id
+                and self.decision
+                and self.decision.choice
+                and self.lyric_field
+            )
+            or self.embedded_choice
+        ):
+            return None
+        return hashlib.sha256((self.key + self.lyric_field.fingerprint).encode()).hexdigest()
 
     @property
     def key(self) -> str:
@@ -155,6 +182,8 @@ def tracks(
                 path.parent,
                 track_id,
                 owner.lrclib.get(track_id) if owner and track_id else None,
+                tags.lyric_field,
+                path,
             )
         )
     return rows
