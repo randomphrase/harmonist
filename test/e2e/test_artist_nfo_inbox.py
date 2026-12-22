@@ -48,17 +48,8 @@ def fetching(**params: str):
     return match
 
 
-# Resolves once the Inbox's own refresh has been swapped in: the pager reads
-# the same before it as after, if the page survived it, so waiting on the text
-# would pass before the refresh had landed.
-REFRESH = """() => new Promise(resolve => {
-    document.body.addEventListener('htmx:afterSettle', function settled(e) {
-        if (e.detail.target.id !== 'task-list') return;
-        document.body.removeEventListener('htmx:afterSettle', settled);
-        resolve();
-    });
-    htmx.trigger(document.body, 'inbox-changed');
-})"""
+# The pager may already show the expected value. Wait for the full Inbox swap.
+REFRESH = "htmx.trigger(document.body, 'inbox-changed')"
 
 
 # Folds the group, then runs a redraw's swap as the task after the click would:
@@ -79,18 +70,17 @@ FOLD_AS_A_SWAP_LANDS = """async () => {
 # read later, a fold that showed both pages at once would have ended. A new
 # page swaps in the section alone (#1221), the refresh the whole Inbox.
 WATCH = """text => {
-    window.harmonistCardsAt = new Promise(resolve => {
-        document.body.addEventListener('htmx:afterSwap', function swapped(e) {
-            const range = document.querySelector('#group-ARTIST-NFOS .inbox-pager__range');
-            if (!e.detail.target.closest('#task-list') || range.textContent.trim() !== text) return;
-            document.body.removeEventListener('htmx:afterSwap', swapped);
-            resolve([...document.querySelectorAll('#artist-nfo-group .nfo-card')].map(c => c.id));
-        });
+    document.body.addEventListener('htmx:afterSwap', function swapped(e) {
+        const range = document.querySelector('#group-ARTIST-NFOS .inbox-pager__range');
+        if (!e.detail.target.closest('#task-list') || range?.textContent.trim() !== text) return;
+        document.body.removeEventListener('htmx:afterSwap', swapped);
+        const cards = document.querySelectorAll('#artist-nfo-group .nfo-card');
+        window.harmonistCardsAt = [...cards].map(c => c.id);
     });
 }"""
 
 
-def test_pages_create_and_leave_it(browser_factory, nfo_inbox_server: str) -> None:
+def test_pages_create_and_leave_it(browser_factory, htmx_complete, nfo_inbox_server: str) -> None:
     base = nfo_inbox_server
     page = browser_factory("chromium").new_page(viewport={"width": 1280, "height": 900})
     page.goto(f"{base}/")
@@ -115,7 +105,7 @@ def test_pages_create_and_leave_it(browser_factory, nfo_inbox_server: str) -> No
     page.evaluate(WATCH, "3–4 of 6")
     with page.expect_request(fetching(**{"first.nfo": "3"})):
         summary.get_by_role("button", name="Next page").click()
-    second = page.evaluate("() => window.harmonistCardsAt")
+    second = page.wait_for_function("() => window.harmonistCardsAt", timeout=10_000).json_value()
     assert len(second) == 2 and not set(second) & set(first)
     assert fold.evaluate("details => details.open") is True
     # Nor does a click on the pager's words, beside the steps.
@@ -124,13 +114,15 @@ def test_pages_create_and_leave_it(browser_factory, nfo_inbox_server: str) -> No
 
     # The Inbox's own refresh sends the page back, and stays on it: without
     # it, the refresh would draw the first page.
-    page.evaluate(REFRESH)
+    with htmx_complete(page, "task-list"):
+        page.evaluate(REFRESH)
     assert cards.evaluate_all("cards => cards.map(card => card.id)") == second
 
     # Folded, it stays folded through a refresh, though the server draws it open:
     # even one whose swap lands before the browser announces the fold.
     assert page.evaluate(FOLD_AS_A_SWAP_LANDS) is False
-    page.evaluate(REFRESH)
+    with htmx_complete(page, "task-list"):
+        page.evaluate(REFRESH)
     assert fold.evaluate("details => details.open") is False
     title.click()
     pw.expect(fold).to_have_attribute("open", "")

@@ -51,20 +51,13 @@ def fetching(**params: str):
     return match
 
 
-# Resolves once the Inbox's own refresh has been swapped in: the pager reads
-# the same before it as after, if the page survived it, so waiting on the text
-# would pass before the refresh had landed.
-REFRESH = """() => new Promise(resolve => {
-    document.body.addEventListener('htmx:afterSettle', function settled(e) {
-        if (e.detail.target.id !== 'task-list') return;
-        document.body.removeEventListener('htmx:afterSettle', settled);
-        resolve();
-    });
-    htmx.trigger(document.body, 'inbox-changed');
-})"""
+# The pager may already show the expected value. Wait for the full Inbox swap.
+REFRESH = "htmx.trigger(document.body, 'inbox-changed')"
 
 
-def test_the_heading_folds_pages_and_applies(browser_factory, update_pages_server: str) -> None:
+def test_the_heading_folds_pages_and_applies(
+    browser_factory, htmx_complete, update_pages_server: str
+) -> None:
     base = update_pages_server
     page = browser_factory("chromium").new_page(viewport={"width": 1280, "height": 900})
 
@@ -122,7 +115,10 @@ def test_the_heading_folds_pages_and_applies(browser_factory, update_pages_serve
     assert fold.evaluate("details => details.open") is True
 
     # The Inbox's own refresh sends the page back, and stays on it.
-    with page.expect_request(fetching(**{"first.tags-enrichment": "2"})):
+    with (
+        page.expect_request(fetching(**{"first.tags-enrichment": "2"})),
+        htmx_complete(page, "task-list"),
+    ):
         page.evaluate(REFRESH)
     pw.expect(shown).to_have_text(f"2–2 of {total}")
 
@@ -135,7 +131,8 @@ def test_the_heading_folds_pages_and_applies(browser_factory, update_pages_serve
     pw.expect(count).to_be_visible()
     pw.expect(summary.locator(".inbox-pager")).to_be_hidden()
     pw.expect(apply).to_be_hidden()
-    page.evaluate(REFRESH)
+    with htmx_complete(page, "task-list"):
+        page.evaluate(REFRESH)
     assert fold.evaluate("details => details.open") is False
     pw.expect(summary.locator(".inbox-pager")).to_be_hidden()
     title.click()
@@ -195,10 +192,9 @@ def test_next_survives_background_refreshes(
 
     held: list[Any] = []
     page.route(lambda url: urlsplit(url).path == "/tasks", held.append, times=1)
-    refresh = "htmx.trigger(document.body, 'inbox-changed')"
     with page.expect_request(fetching()):
         if refresh_first:
-            page.evaluate(refresh)
+            page.evaluate(REFRESH)
         else:
             next_page.click()
 
@@ -214,8 +210,8 @@ def test_next_survives_background_refreshes(
     with htmx_complete(page, "task-list"):
         if refresh_first:
             next_page.click()
-        page.evaluate(refresh)
-        page.evaluate(refresh)
+        page.evaluate(REFRESH)
+        page.evaluate(REFRESH)
         held[0].continue_()
     assert len(refreshes) == 1
     assert parse_qs(urlsplit(refreshes[0]).query).get("first.tags-enrichment") == ["2"]
@@ -284,7 +280,7 @@ def test_a_page_size_chosen_during_a_refresh_is_the_one_sent(
 
     page.route(lambda url: urlsplit(url).path == "/tasks", hold_the_first_refresh)
     with page.expect_request(refresh):
-        page.evaluate("htmx.trigger(document.body, 'inbox-changed')")
+        page.evaluate(REFRESH)
     htmx_ready(size).select_option("3")
     size.blur()
     assert len(held) == 1, "the refresh is still on its way"
@@ -316,7 +312,7 @@ WATCH_THE_SIZE = """select => {
 
 @pytest.mark.parametrize("engine", ["chromium", "webkit"])
 def test_the_page_size_stays_put_while_it_is_used(
-    browser_factory, htmx_ready, update_pages_server: str, engine: str
+    browser_factory, htmx_ready, htmx_complete, update_pages_server: str, engine: str
 ) -> None:
     """iPadOS draws a select's choices in a picker anchored to the select. One
     taken out of the page while it is open or closing, even to be put straight
@@ -344,7 +340,8 @@ def test_the_page_size_stays_put_while_it_is_used(
         })""")
 
     untouched = {"events": [], "same": True, "focused": True}
-    page.evaluate(REFRESH)
+    with htmx_complete(page, "task-list"):
+        page.evaluate(REFRESH)
     after_refresh = happened()
     with page.expect_request(fetching(**{"show.tags-enrichment": "3"})):
         size.select_option("3")

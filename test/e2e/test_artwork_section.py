@@ -191,14 +191,13 @@ def test_the_archives_candidate_is_one_row_on_a_narrow_window(
 
 @pytest.mark.parametrize("width", [390, 760, 1280])
 def test_an_incoming_image_leaves_its_caption_clear(
-    browser_factory, demo_server: str, width: int
+    browser_factory, demo_server: str, htmx_ready, width: int
 ) -> None:
     """What a row would get, drawn beside its caption and not over it (#1283),
     and where the dashed frame says an image will land."""
     page = browser_factory("chromium").new_page(viewport={"width": width, "height": 1400})
     page.goto(f"{demo_server}/album/{ALBUM_ID}")
-    page.wait_for_selector("#album-artwork .art-pick__picker")
-    page.wait_for_function("() => !document.querySelector('.htmx-request, .htmx-settling')")
+    htmx_ready(page.locator("#album-artwork .art-pick__picker")).wait_for()
     frame = page.locator("#album-artwork .art-row:has(:checked) .art-row__slot")
     playwright_sync.expect(frame).to_be_visible()
 

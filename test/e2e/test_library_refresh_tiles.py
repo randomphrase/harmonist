@@ -44,7 +44,12 @@ WATCH = """() => {
 # The value an Inbox card's checkbox sends for an album's tag update.
 PICK = """album => document.querySelector(`[data-pick="tags:${album}"]`)?.value ?? null"""
 
-IDLE = "() => !document.querySelector('.htmx-request, .htmx-swapping, .htmx-settling')"
+# A hidden Library can finish a redraw independently of the Inbox and status polls.
+LIBRARY_IDLE = """() => {
+    const rows = document.getElementById('library-rows');
+    const busy = '.htmx-request, .htmx-swapping, .htmx-settling';
+    return rows && !rows.matches(busy) && !rows.querySelector(busy);
+}"""
 
 
 def test_a_hidden_library_keeps_its_tiles_while_an_update_is_applied(
@@ -87,9 +92,9 @@ def test_a_hidden_library_keeps_its_tiles_while_an_update_is_applied(
     )
     assert applied.ok, applied.status
     # Written: its card leaves on the same `tasks-changed` that redraws the
-    # Library, which has asked for its page by then. Then every answer is in.
+    # Library, which would have asked for its page by then.
     pw.expect(card).to_have_count(0, timeout=30_000)
-    page.wait_for_function(IDLE)
+    page.wait_for_function(LIBRARY_IDLE)
 
     reinserted = sorted(page.evaluate("[...window.__reinserted]"))
     assert reinserted in ([], [album]), f"{len(reinserted)} tiles left the page: {reinserted}"
@@ -97,7 +102,7 @@ def test_a_hidden_library_keeps_its_tiles_while_an_update_is_applied(
     # Nor when a sync, a reconcile or the artwork read finishes, which the
     # status bar announces with `library-refresh`: the Library is still behind.
     page.evaluate("document.body.dispatchEvent(new Event('library-refresh'))")
-    page.wait_for_function(IDLE)
+    page.wait_for_function(LIBRARY_IDLE)
     reinserted = sorted(page.evaluate("[...window.__reinserted]"))
     assert reinserted in ([], [album]), f"{len(reinserted)} tiles left the page: {reinserted}"
 

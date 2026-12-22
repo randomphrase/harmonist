@@ -10,9 +10,15 @@ pw = pytest.importorskip("playwright.sync_api")
 LONG_TITLE = "Pavlov's Bell (Live at the Sunnydale High School Auditorium)"
 
 
+@pytest.fixture
+def lyrics_server(public_demo_server, reset_public_demo_server):
+    """Keep edited tags, LRC files and saved choices local to one browser case."""
+    return reset_public_demo_server, public_demo_server[1]
+
+
 @pytest.mark.parametrize("engine", ["chromium", "webkit"])
-def test_local_lyrics_land_in_their_own_section(browser_factory, public_demo_server, engine):
-    base, root = public_demo_server
+def test_local_lyrics_land_in_their_own_section(browser_factory, lyrics_server, engine):
+    base, root = lyrics_server
     folder = root / "Dingoes Ate My Baby" / "Little Bit o' Hoot, Whole Lotta Nanny"
     first, second, _ = sorted(folder.glob("*.m4a"))
     audio = MP4(first)
@@ -91,9 +97,9 @@ def test_local_lyrics_land_in_their_own_section(browser_factory, public_demo_ser
 
 @pytest.mark.parametrize("engine", ["chromium", "webkit"])
 def test_explicit_search_previews_and_stages_the_timed_upgrade(
-    browser_factory, public_demo_server, engine
+    browser_factory, lyrics_server, engine
 ):
-    base, root = public_demo_server
+    base, root = lyrics_server
     folder = root / "Barry Jive and the Uptown Five" / "After Hours"
     first, second, _ = sorted(folder.glob("*.flac"))
     first.with_suffix(".lrc").write_text("[00:12]Local words")
@@ -219,9 +225,12 @@ def test_explicit_search_previews_and_stages_the_timed_upgrade(
     page.context.close()
 
 
-def test_auto_preview_leaves_failed_versions_for_manual_retry(browser_factory, public_demo_server):
-    base, _ = public_demo_server
+def test_auto_preview_leaves_failed_versions_for_manual_retry(
+    browser_factory, reset_public_demo_server
+):
+    base = reset_public_demo_server
     page = browser_factory().new_page()
+    page.clock.install()
     page.goto(f"{base}/album/demo-rel-rural-juror")
     finder = page.locator("#lyrics-finder")
     finder.locator("#lyrics-search > summary").click()
@@ -243,7 +252,6 @@ def test_auto_preview_leaves_failed_versions_for_manual_retry(browser_factory, p
     pw.expect(retry).to_be_visible()
     requests = []
     page.on("request", lambda r: requests.append(r.url) if r.url.endswith("/lyrics/2") else None)
-    page.clock.install()
     panel.get_by_role("button", name="Previous version").click()
     pw.expect(panel.locator("[data-version]:visible [data-read]")).to_be_visible()
     following.click()
@@ -260,9 +268,9 @@ def test_auto_preview_leaves_failed_versions_for_manual_retry(browser_factory, p
 
 @pytest.mark.parametrize("engine", ["chromium", "webkit"])
 def test_lyrics_choices_and_suggestions_are_independent_per_track(
-    browser_factory, public_demo_server, engine
+    browser_factory, reset_public_demo_server, engine
 ):
-    base, _ = public_demo_server
+    base = reset_public_demo_server
     page = browser_factory(engine).new_page(viewport={"width": 1280, "height": 860})
     page.goto(f"{base}/album/demo-rel-rural-juror")
     finder = page.locator("#lyrics-finder")

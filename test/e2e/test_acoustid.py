@@ -76,7 +76,7 @@ def test_personal_key_alone_controls_album_checks(
 
 @pytest.mark.parametrize("engine", ["chromium", "webkit"])
 def test_audio_title_filename_switch_survives_refresh(
-    browser_factory, audio_server, htmx_ready, engine
+    browser_factory, audio_server, htmx_ready, htmx_complete, engine
 ):
     page = browser_factory(engine).new_page(viewport={"width": 390, "height": 860})
     _open_album(page, audio_server)
@@ -109,10 +109,13 @@ def test_audio_title_filename_switch_survives_refresh(
     expect(section.get_by_role("link", name="Hellmouth Lullaby (live)")).to_be_visible()
     assert section.evaluate("el => el.scrollWidth <= el.clientWidth")
 
-    with page.expect_response(lambda r: r.request.method == "GET" and r.url.endswith("/acoustid")):
+    # Filename is already selected. Check it after the cached result has been redrawn.
+    with (
+        page.expect_response(lambda r: r.request.method == "GET" and r.url.endswith("/acoustid")),
+        htmx_complete(page, "acoustid-results"),
+    ):
         htmx_ready(page.locator(".mb-reread").first).click()
     refresh = section.get_by_role("button", name="Check audio again with AcoustID")
-    htmx_ready(refresh).wait_for()
     expect(filenames).to_be_checked()
     htmx_ready(refresh).click()
     expect(section.get_by_role("alert")).to_contain_text("Showing the result from")

@@ -17,6 +17,7 @@ import os
 import re
 
 import pytest
+from test.e2e.conftest import _reset_demo_library
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("RUN_E2E") != "1", reason="e2e disabled (set RUN_E2E=1)"
@@ -28,10 +29,17 @@ expect = playwright_sync.expect
 HTMX = {"HX-Request": "true"}
 
 
+@pytest.fixture
+def sync_server(sync_progress_server: str) -> str:
+    """Each sync changes which purchases still need linking or downloading."""
+    _reset_demo_library(sync_progress_server)
+    return sync_progress_server
+
+
 def test_a_sync_holds_only_its_own_sections_and_says_how_far_along_it_is(
-    browser_factory, sync_progress_server: str
+    browser_factory, sync_server: str
 ) -> None:
-    base = sync_progress_server
+    base = sync_server
     page = browser_factory("chromium").new_page()
     page.goto(base)
     linking = page.locator("#group-NEEDS_SYNC .grid").first
@@ -70,12 +78,12 @@ def test_a_sync_holds_only_its_own_sections_and_says_how_far_along_it_is(
 
 
 def test_potential_downloads_cannot_be_decided_in_bulk_during_a_sync(
-    browser_factory, sync_progress_server: str
+    browser_factory, sync_server: str
 ) -> None:
     """The heading's All shown and its two buttons sit outside the held cards.
     They must stay off for the whole sync, whether or not something was ticked
     before it began, and a selection made before it comes back after it."""
-    base = sync_progress_server
+    base = sync_server
     page = browser_factory("chromium").new_page()
     page.goto(base)
     # A sync lists the demo's potential downloads; the Inbox redraws as it ends.

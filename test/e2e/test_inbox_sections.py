@@ -14,7 +14,6 @@ Opt-in: requires playwright and RUN_E2E=1. Run via `make e2e`."""
 from __future__ import annotations
 
 import os
-from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -96,22 +95,22 @@ def test_a_section_pages_on_its_own(browser_factory, nfo_inbox_server: str) -> N
 
     # A section folded while its new page is on its way stays folded, though
     # the server draws it open: the page is held until the fold is made.
-    held: list[Any] = []
-
     def asked(url: str) -> bool:
         return "first.nfo=5" in urlsplit(url).query.split("&")
 
-    page.route(asked, held.append)
+    held = []
+
+    def hold(route):
+        held.append(route)
+        page.evaluate("window.nfoPageHeld = true")
+
+    page.route(asked, hold, times=1)
     nfos.locator("summary").get_by_role("button", name="Next page").click()
+    page.wait_for_function("window.nfoPageHeld === true", timeout=5000)
     nfos.locator("summary h2").click()
     assert nfos.evaluate("details => details.open") is False
-    deadline = 100
-    while not held and deadline:
-        page.wait_for_timeout(50)
-        deadline -= 1
-    held[0].continue_()
+    held.pop().continue_()
     pw.expect(shown(nfos)).to_have_text("5–6 of 6")
-    page.unroute(asked)
     assert nfos.evaluate("details => details.open") is False
     # Folded, its heading has no pager, which comes back with the fold on the
     # page it was on.
