@@ -74,26 +74,21 @@ intro can put every line out of time.
 After a search, **Next** can fill a gap or suggest timed lyrics in place
 of plain text. The title and artist must match, the running times must be
 within two seconds, and there must be a single best result.
-Ties, tracks with timed lyrics and saved choices stay under manual control.
-The picker loads the displayed version’s preview as you browse.
+Ties and tracks with timed lyrics stay under manual control. The picker
+loads the displayed version’s preview as you browse.
 
-**Save choices** remembers the version in **Next** and any **Don’t suggest**
-decisions in the album’s `.harmonist.json`. Saving checks the chosen or
-declined versions with LRCLIB. It leaves the audio and neighbouring lyrics
-files untouched. Only the record IDs and fingerprints of the words and
-timing are saved for each release track.
+**Apply** embeds everything in **Next**, including suggestions. An empty
+**Next** leaves the track’s lyrics alone. Before making any changes,
+Harmonist checks each selected or newly declined version with LRCLIB.
+An unavailable version or a change since preview stops the batch.
+Files with multiple embedded versions or native ID3 synchronised lyrics
+can be searched, but can’t be selected for replacement.
 
-On a new search, Harmonist checks saved versions that appear in the results.
-A declined version stays available to preview and choose manually, but
-another version gets priority. Corrected words or timing make a version
-eligible again, even if LRCLIB reused the same record ID. A revision
-needs a new choice before it can take the place of a saved one.
-
-**Embed lyrics** checks the selected saved versions with LRCLIB again before
-writing to the music files. A correction or unavailable version stops the
-batch before any file changes. Tracks without embedded lyrics start selected.
-A replacement needs an explicit selection. A file with several lyric versions
-or native ID3 synchronised lyrics stays untouched.
+The same action saves **Don’t suggest** preferences in the album’s
+`.harmonist.json`, keyed by release track ID. A declined version stays
+available to preview and choose manually. On a later search, Harmonist
+compares its record ID and fingerprint. Corrected words or timing make
+it eligible again, even when LRCLIB reuses the same ID.
 
 The file gets the original LRC text with its line and any inline word timings,
 or plain text when that’s all the record supplies. A word-synced listing can
@@ -621,8 +616,8 @@ than replace it.
 
 Embedded lyrics have their own **Undo** in album History. It can remove an
 addition or put back the exact words and timing a replacement displaced.
-A later edit, even to a single timestamp, stays in place. The saved LRCLIB
-choices remain available after Undo.
+A later edit, even to a single timestamp, stays in place. Undo leaves
+**Don’t suggest** preferences intact.
 
 Writes into an artist NFO are recorded the same way, in the artist's
 **History**. **Undo NFO changes** puts the fields back, again leaving alone any

@@ -47,7 +47,7 @@
             <button type="submit" {% if not tracks|selectattr('searchable')|first %}disabled{% endif %}
                     class="rounded bg-accent px-3 py-1.5 text-white font-bold hover:brightness-95">Search LRCLIB</button>
             <span id="lyrics-search-progress" role="status" class="mb-refreshing items-center gap-1 text-muted">{{ reread_spinner() }} Searching…</span>
-            {% if tracks|selectattr('decision')|first %}<span class="text-muted">Search rechecks saved versions for selected tracks.</span>{% endif %}
+            {% if tracks|selectattr('rejected')|first %}<span class="text-muted">Search rechecks declined versions with LRCLIB.</span>{% endif %}
             {% if demo_mode %}<span class="text-muted">Demo results</span>{% endif %}
         </div>
     </form>

@@ -152,7 +152,7 @@ class Result:
     def suggestion(self) -> Candidate | None:
         """An editable draft for a gap or a timing upgrade. Leave ties for review."""
         track = self.track
-        if not track.search_default or (track.decision and track.decision.choice):
+        if not track.lyric_field or not track.search_default:
             return None
         best = None
         for item in self.candidates:
@@ -161,7 +161,7 @@ class Result:
             if not item.same_song(track) or not item.close_duration(track):
                 continue
             preview = self.checked.get(item.id)
-            if preview and track.decision and preview.version in track.decision.rejected:
+            if preview and preview.version in track.rejected:
                 continue
             if best:
                 if item.order_for(track) == best.order_for(track):
@@ -257,12 +257,10 @@ class Client:
                     # Two files sharing this query can have different durations.
                     candidates, warning = answers[key]
                     versions = sorted(candidates, key=lambda c: c.order_for(track))
-                    # Summary IDs survive corrections. Only re-read decisions
+                    # Summary IDs survive corrections. Only re-read rejections
                     # that actually occur in this explicit search, once per ID.
-                    if decision := track.decision:
-                        known = {v.record_id for v in decision.rejected}
-                        if decision.choice:
-                            known.add(decision.choice.record_id)
+                    if track.rejected:
+                        known = {v.record_id for v in track.rejected}
                         for item in versions:
                             if item.id in known and item.previewable:
                                 if item.id not in previews:

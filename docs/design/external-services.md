@@ -366,9 +366,8 @@ a search can need different timings.
 The same ranking can supply a draft for review when a track has no lyrics
 or would gain timing. This requires matching names, a known duration within
 tolerance and a unique best previewable result after excluding declined
-versions. A tie leaves the choice open. Saved choices take precedence even
-when their records have changed or disappeared. A draft never establishes
-identity and saving it still requires the listener’s explicit action.
+versions. A tie leaves the choice open. A draft never establishes identity.
+Only the listener can apply it.
 
 A release track identifies one position even when the recording occurs
 twice. Only files with a unique release track ID and the matched release’s
@@ -377,21 +376,18 @@ album ID enter a search. Renaming a file leaves its decisions intact.
 As with [artwork](artwork.md), declining a version keeps it out of suggestions
 while leaving it available for manual use. The listener can choose it and
 decline future suggestions of it independently. There are no automatic
-upgrades. Saving verifies the affected records by ID before writing any
-choices. A revision since preview needs a fresh review.
+upgrades. On a repeat search, a previously declined record is checked once
+per batch. A digest covers the original LRC including timestamps, falling
+back to plain text when necessary. Only line endings are normalised. This
+distinguishes a correction even when the summary and the displayed words
+look identical. A new ID or changed digest is eligible again.
 
-On a repeat search, a record appearing in a selected track’s saved choices
-or rejections is checked once per batch. A digest covers the original LRC
-including timestamps, falling back to plain text when necessary. Only line
-endings are normalised. This distinguishes a correction even when the
-summary and the displayed words look identical. A new ID or changed digest
-is eligible again and never silently inherits a choice. The words stay out
-of the sidecar and the audit log.
-
-Embedding rechecks each selected record once against its saved digest. The
-verified response supplies the original text, since a display excerpt loses
-timing. This keeps saving preferences independent of file changes and avoids
-a permanent local catalogue of provider responses. The only text needed in
+Applying the draft verifies each selected or newly declined record once.
+A revision since preview needs a fresh review. The verified response
+supplies the original text, since a display excerpt loses timing. After
+embedding, the file itself holds the selection. Only declined versions
+need ongoing storage in the sidecar. The words stay out of the sidecar
+and the audit log. The only text needed in
 [History](history.md#undoing-embedded-lyrics) is what a write would destroy.
 
 ## Bandcamp

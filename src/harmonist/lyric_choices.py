@@ -1,15 +1,15 @@
-"""Save listener decisions, independently of the lifecycle of a search result."""
+"""Verify Next and preference changes together before an album write."""
 
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt, TypeAdapter
 
 from . import background, lrclib, lyrics, sidecar
-from .models import Album, LyricDecision, LyricVersion, Sidecar
+from .models import Album, LyricVersion, Sidecar
 
 
 class Stale(Exception):
@@ -17,11 +17,11 @@ class Stale(Exception):
 
 
 class Change(BaseModel):
-    """Only changed controls. A search may have omitted earlier decisions."""
+    """One track’s Next selection and changes to its suggestion preferences."""
 
     model_config = ConfigDict(strict=True, extra="forbid")
     track: str = Field(pattern="^[0-9a-f]{64}$")
-    pick: int | None = Field(None, ge=0)  # omitted keeps Next, zero removes it
+    pick: PositiveInt | None = None
     reject: list[PositiveInt] = Field(default_factory=list, max_length=100)
     allow: list[PositiveInt] = Field(default_factory=list, max_length=100)
     seen: dict[str, str] = Field(default_factory=dict)
@@ -31,9 +31,15 @@ class Change(BaseModel):
 changes = TypeAdapter(Annotated[list[Change], Field(min_length=1, max_length=500)])
 
 
+@dataclass(frozen=True)
+class Prepared:
+    rejected: tuple[LyricVersion, ...]
+    pick: lrclib.Preview | None = None
+
+
 async def prepare(
     jobs: background.Jobs, provider: lrclib.Client, album: Album, edits: list[Change]
-) -> dict[str, LyricDecision]:
+) -> dict[str, Prepared]:
     # Validate the entire selection before the first provider request.
     rows = {
         t.key: t
@@ -41,16 +47,18 @@ async def prepare(
         if t.release_track_id
     }
     if len({e.track for e in edits}) != len(edits) or any(
-        e.track not in rows or (not e.clear and not rows[e.track].searchable) for e in edits
+        e.track not in rows
+        or (not e.clear and not rows[e.track].searchable)
+        or (e.pick and not rows[e.track].lyric_field)
+        for e in edits
     ):
-        raise Stale("Tracks or saved choices changed. Reload the album and try again.")
+        raise Stale("Tracks, lyrics or preferences changed. Reload the album and try again.")
 
-    versions: dict[int, LyricVersion] = {}
+    previews: dict[int, lrclib.Preview] = {}
     decisions = {}
     for edit in edits:
-        previous = rows[edit.track].decision or LyricDecision()
         if edit.clear:
-            decisions[edit.track] = LyricDecision()
+            decisions[edit.track] = Prepared(())
             continue
         # A choice can be made from the metadata alone. If a preview was
         # opened, never silently substitute a later revision for that one.
@@ -58,48 +66,46 @@ async def prepare(
         if edit.pick:
             verify.append(edit.pick)
         for record in verify:
-            if record not in versions:
-                versions[record] = (await provider.preview(jobs, record)).version
+            if record not in previews:
+                previews[record] = await provider.preview(jobs, record)
             seen = edit.seen.get(str(record))
-            if seen is not None and seen != versions[record].digest:
+            if seen is not None and seen != previews[record].version.digest:
                 raise Stale("Lyrics changed since the preview. Search again to review them.")
-        choice = previous.choice
-        if edit.pick is not None:
-            choice = versions[edit.pick] if edit.pick else None
-        rejected = dict.fromkeys(previous.rejected)
+        rejected = dict.fromkeys(rows[edit.track].rejected)
         for record in edit.allow:
             rejected.pop(LyricVersion(record, edit.seen.get(str(record), "")), None)
         for record in edit.reject:
-            rejected[versions[record]] = None
-        decisions[edit.track] = LyricDecision(choice, tuple(rejected))
+            rejected[previews[record].version] = None
+        decisions[edit.track] = Prepared(
+            tuple(rejected), previews[edit.pick] if edit.pick else None
+        )
     return decisions
 
 
-def save(album: Album, decisions: dict[str, LyricDecision]) -> bool:
-    """Under the album reservation. Verify the full batch before writing any
-    part, and never write a merged album sidecar back to its member folders."""
+def save_rejections(album: Album, batch: list[tuple[lyrics.Track, Prepared]]) -> bool:
+    """Apply just the changed flags to each file’s own sidecar. Read it after
+    embedding so even unrelated edits during a slow file write survive."""
     pending: dict[Path, Sidecar] = {}
-    rows = {t.key: t for t in lyrics.read_album(album, external=False) if t.release_track_id}
-    for key, decision in decisions.items():
-        track = rows.get(key)
-        if not track or not track.release_track_id:
-            raise Stale("Tracks or saved choices changed. Reload the album and try again.")
+    for track, prepared in batch:
+        if track.rejected == prepared.rejected:
+            continue
+        track_id = track.release_track_id
         folder = track.folder
         owner = pending.get(folder) or sidecar.read(folder)
         if (
-            not owner
+            not track_id
+            or not owner
             or not album.sidecar
             or owner.mb_release_id != album.sidecar.mb_release_id
-            or owner.lrclib.get(track.release_track_id) != track.decision
+            or owner.lrclib.get(track_id, ()) != track.rejected
         ):
-            raise Stale("The album changed. Reload it and try again.")
+            raise OSError("The album changed. Couldn’t save lyrics preferences.")
         saved = owner.lrclib.copy()
-        if decision == LyricDecision():
-            saved.pop(track.release_track_id, None)
+        if prepared.rejected:
+            saved[track_id] = prepared.rejected
         else:
-            saved[track.release_track_id] = decision
-        if saved != owner.lrclib:
-            pending[folder] = replace(owner, lrclib=saved)
+            saved.pop(track_id)
+        pending[folder] = replace(owner, lrclib=saved)
     for folder, updated in pending.items():
         sidecar.write(folder, updated)
     return bool(pending)

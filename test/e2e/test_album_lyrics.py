@@ -12,7 +12,7 @@ LONG_TITLE = "Pavlov's Bell (Live at the Sunnydale High School Auditorium)"
 
 @pytest.fixture
 def lyrics_server(public_demo_server, reset_public_demo_server):
-    """Keep edited tags, LRC files and saved choices local to one browser case."""
+    """Keep edited tags, LRC files and preferences local to one browser case."""
     return reset_public_demo_server, public_demo_server[1]
 
 
@@ -163,7 +163,7 @@ def test_explicit_search_previews_and_stages_the_timed_upgrade(
     words = finder.locator(".lyrics-preview [data-read]")
     pw.expect(words).to_contain_text("The house lights dim")
     pw.expect(finder.locator("[data-counts]")).to_have_text("1 suggested")
-    pw.expect(finder.get_by_role("button", name="Save choices")).to_be_enabled()
+    pw.expect(finder.get_by_role("button", name="Apply", exact=True)).to_be_enabled()
     assert "Wednesday Night" in finder.inner_text()
     assert "Last Orders" not in finder.inner_text()
     # The same current excerpt and caption, now beside Next.
@@ -215,7 +215,7 @@ def test_explicit_search_previews_and_stages_the_timed_upgrade(
     page.keyboard.press("Escape")
     finder.get_by_role("button", name="Remove choice for Wednesday Night").click()
     pw.expect(next_words).to_have_count(0)
-    pw.expect(finder.get_by_role("button", name="Save choices")).to_be_disabled()
+    pw.expect(finder.get_by_role("button", name="Apply", exact=True)).to_be_disabled()
     assert len(calls) == 2
     pw.expect(words).to_be_visible()
     finder.get_by_role("button", name="Close search").click()
@@ -432,50 +432,51 @@ def test_lyrics_choices_and_suggestions_are_independent_per_track(
     rows.first.locator(".art-row__select").click()
     pw.expect(tracks.first).to_be_checked()
     pw.expect(finder.locator("[data-next] [data-read]")).to_have_count(1)
-    # Save the manual choice and both rejections, then reopen the album.
+    # Apply a manual choice and both rejections together.
     previous.click()
     dont_suggest.check()
-    save = finder.get_by_role("button", name="Save choices")
-    save.click()
-    pw.expect(finder.get_by_role("status")).to_contain_text("Saved lyrics choices")
+    apply = finder.get_by_role("button", name="Apply", exact=True)
+    apply.click()
+    current = finder.locator("[data-current]").first
+    pw.expect(current).to_contain_text("Can you hear us")
+    pw.expect(finder).to_contain_text("Don’t suggest · LRCLIB")
     page.reload()
-    pw.expect(finder).to_contain_text("Saved · LRCLIB #2")
     finder.locator("#lyrics-search > summary").click()
+    finder.locator('input[name="track"]').first.check()
     search.click()
-    pw.expect(finder.locator("[data-counts]")).to_have_text("1 chosen · 2 suggested")
-    pw.expect(rows.first.locator("[data-next]")).to_contain_text("LRCLIB #2")
-    for row in rows.all()[1:]:
-        row.get_by_role("button", name="Remove choice for").click()
-    pw.expect(save).to_be_disabled()
+    pw.expect(finder.locator("[data-counts]")).to_have_text("2 suggested")
+    pw.expect(rows.first.locator("[data-next]")).to_be_hidden()
+    finder.get_by_role("button", name="Reset choices").click()
+    pw.expect(apply).to_be_disabled()
     pw.expect(position).to_have_text("3 of 3")
     pw.expect(dont_suggest).not_to_be_checked()
     previous.click()
     pw.expect(dont_suggest).to_be_checked()
-    pw.expect(finder.get_by_role("img", name="Already in Next")).to_be_visible()
     previous.click()
     pw.expect(dont_suggest).to_be_checked()
     dont_suggest.uncheck()
     down.click()
     pw.expect(position).to_have_text("1 of 3")
     pw.expect(dont_suggest).not_to_be_checked()
-    save.click()
-    pw.expect(finder).to_contain_text("Saved lyrics choices")
+    apply.click()
+    pw.expect(finder).to_contain_text("Don’t suggest · LRCLIB #2")
+    pw.expect(current).to_contain_text("Can you hear us")
     finder.locator("#lyrics-search > summary").click()
+    finder.locator('input[name="track"]').first.check()
     search.click()
     pw.expect(tracks.first).to_be_checked()
     pw.expect(position).to_have_text("1 of 3")
     pw.expect(dont_suggest).not_to_be_checked()
     following.click()
     pw.expect(dont_suggest).to_be_checked()
-    pw.expect(finder.get_by_role("img", name="Already in Next")).to_be_visible()
     page.reload()
-    finder.get_by_role("button", name="Clear saved choices for").click()
-    pw.expect(finder).to_contain_text("No local lyrics")
-    pw.expect(finder).not_to_contain_text("Saved · LRCLIB")
+    finder.get_by_role("button", name="Clear declined versions for").click()
+    pw.expect(finder).not_to_contain_text("Don’t suggest · LRCLIB")
+    pw.expect(current).to_contain_text("Can you hear us")
     page.context.close()
 
 
-def test_saved_lyrics_embed_and_undo_from_history(browser_factory, lyrics_server):
+def test_apply_lyrics_and_undo_from_history(browser_factory, lyrics_server):
     base, root = lyrics_server
     folder = root / "Dingoes Ate My Baby" / "Little Bit o' Hoot, Whole Lotta Nanny"
     first = min(folder.glob("*.m4a"))
@@ -487,17 +488,16 @@ def test_saved_lyrics_embed_and_undo_from_history(browser_factory, lyrics_server
         section.locator("[data-fold=lyrics] > summary").click()
     section.locator("#lyrics-search > summary").click()
     section.get_by_role("button", name="Search LRCLIB").click()
-    section.get_by_role("button", name="Save choices").click()
-    embed = section.get_by_role("button", name="Embed lyrics")
-    pw.expect(embed).to_be_enabled()
+    apply = section.get_by_role("button", name="Apply", exact=True)
+    pw.expect(apply).to_be_enabled()
     assert "©lyr" not in MP4(first)
-    embed.click()
+    apply.click()
     pw.expect(section.locator("[data-current]").first).to_contain_text("Line-synced")
     assert "[00:00]" in MP4(first)["©lyr"][0]
     history = page.locator(".album-history")
     if not history.locator("details[data-fold=history]").evaluate("el => el.open"):
         history.locator("summary").first.click()
     history.get_by_role("button", name="Undo this lyrics change").click()
-    pw.expect(section.locator("[data-current]").first).to_contain_text("No local lyrics")
+    pw.expect(section.locator("#lyrics-local")).to_contain_text("No local lyrics on this album.")
     assert "©lyr" not in MP4(first)
     page.context.close()

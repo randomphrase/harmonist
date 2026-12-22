@@ -175,7 +175,7 @@ permission to replace it. A release track can occur in only one file on the
 matched release. That identity survives a rename, while a recording ID or a
 filename alone could point to a different performance or disc.
 
-A saved provider ID and digest can verify a new download. They cannot recover
+A provider ID and digest can verify a new download. They cannot recover
 a listener’s original words, timing, language or description. The original
 field, including absence, belongs in private text detail in `activity.db`.
 The same rule applies when Undo removes or replaces lyrics. A failed backup
@@ -185,7 +185,7 @@ visible row would cut a change off from its backup.
 
 An exact fingerprint protects later edits, including timestamp-only changes
 that leave the preview identical. Undo has no dependency on LRCLIB and leaves
-saved choices, other tags, artwork and neighbouring files intact.
+suggestion preferences, other tags, artwork and neighbouring files intact.
 
 ## Undoing an artwork change
 

@@ -10066,8 +10066,8 @@ def _register_routes(app: FastAPI) -> None:
             )
         )
 
-    @app.post("/album/{album_id}/lyrics/save", response_class=HTMLResponse)
-    async def save_lyrics(
+    @app.post("/album/{album_id}/lyrics/apply", response_class=HTMLResponse)
+    async def apply_lyrics(
         request: Request, album_id: AlbumRouteId, changes: str = Form()
     ) -> Response:
         request.state.skip_rescan = True
@@ -10078,89 +10078,45 @@ def _register_routes(app: FastAPI) -> None:
         except PydanticValidationError:
             raise HTTPException(422, "Invalid lyrics choices.") from None
 
-        def failure(message: str) -> Response:
-            return HTMLResponse(html.escape(message), headers={"HX-Retarget": "#lyrics-save-error"})
-
-        try:
-            decisions = await lyric_choices.prepare(jobs, request.app.state.lrclib, album, edits)
-
-            async def complete() -> None:
-                if await jobs.write_io.run(lambda: lyric_choices.save(album, decisions)):
-                    current_id, label = await jobs.write_io.run(lambda: _live_album_ref(album))
-                    await activity.record_async(
-                        jobs.store.events,
-                        "Saved lyrics choices",
-                        album_id=current_id,
-                        album_label=label,
-                    )
-                    await _refreshed_from_disk_async(request, album)
-
-            reservation = await jobs.writes.reserve_async(album.folders, jobs.io, interactive=True)
-            await reservation.run_complete_async(complete, jobs.write_io)
-            tracks = await jobs.io.run(lambda: lyrics.read_album(album))
-        except (lyric_choices.Stale, album_writes.Busy) as error:
-            return failure(str(error))
-        except lrclib.Unavailable as error:
-            await activity.record_async(
-                jobs.store.events,
-                f"Couldn’t save lyrics choices. {error}",
-                Level.ERROR,
-                album_id=album.id,
-                album_label=album.label,
-            )
-            return failure(f"Nothing saved. {error}")
-        except OSError, sidecar_mod.InvalidSidecarError, sidecar_mod.UnsupportedSchemaVersionError:
-            await _log_lyrics_exception(jobs, album, "Cannot save lyrics choices")
-            return failure("Couldn’t finish saving lyrics choices. Reload to check the album.")
-
-        return await jobs.io.run(
-            lambda: _templates(request).TemplateResponse(
-                request,
-                "partials/_lyrics.html",
-                _ctx(request, album=album, lyric_tracks=tracks, saved=True),
-                headers={"Cache-Control": "no-store"},
-            )
-        )
-
-    @app.post("/album/{album_id}/lyrics/embed", response_class=HTMLResponse)
-    async def embed_lyrics(
-        request: Request, album_id: AlbumRouteId, embed: list[str] = Form()
-    ) -> Response:
-        request.state.skip_rescan = True
-        jobs: background.Jobs = request.app.state.scan_runner.jobs
-        album = await jobs.io.run(partial(_find_album, request, album_id))
-
         def refused(message: str) -> Response:
             return HTMLResponse(
                 html.escape(message),
-                headers={"HX-Retarget": "#lyrics-embed-error", "HX-Reswap": "innerHTML"},
+                headers={"HX-Retarget": "#lyrics-apply-error", "HX-Reswap": "innerHTML"},
             )
 
-        if not request.app.state.cfg.demo_mode and not activity_store.persistent():
-            return refused("History is unavailable. No files changed.")
+        if (
+            any(e.pick for e in edits)
+            and not request.app.state.cfg.demo_mode
+            and not activity_store.persistent()
+        ):
+            return refused("History is unavailable. Nothing applied.")
         try:
-            verified = await lyric_writes.prepare(jobs, request.app.state.lrclib, album, embed)
+            decisions = await lyric_choices.prepare(jobs, request.app.state.lrclib, album, edits)
         except lyric_choices.Stale as error:
             return refused(str(error))
         except lrclib.Unavailable as error:
             await activity.record_async(
                 jobs.store.events,
-                f"Couldn’t embed lyrics. {error}",
+                f"Couldn’t apply lyrics. {error}",
                 Level.ERROR,
                 album_id=album.id,
                 album_label=album.label,
             )
-            return refused(f"No files changed. {error}")
+            return refused(f"Nothing applied. {error}")
         except OSError, sidecar_mod.InvalidSidecarError, sidecar_mod.UnsupportedSchemaVersionError:
-            await _log_lyrics_exception(jobs, album, "Cannot read tracks to embed lyrics")
+            await _log_lyrics_exception(jobs, album, "Cannot read tracks to apply lyrics")
             return refused("Couldn’t check the album. No files changed.")
 
         def write() -> _AlbumOutcome:
-            count = lyric_writes.embed(album, verified)
+            count, preferences = lyric_writes.apply(album, decisions)
+            if not count:
+                if preferences:
+                    return _AlbumOutcome("Updated lyrics preferences")
+                return _AlbumOutcome("Lyrics already up to date", record=False)
             return _AlbumOutcome("Embedded lyrics", f"{count} track{'s' if count != 1 else ''}")
 
         return await _accept_album_write_async(
-            request, album, "Embedding lyrics", lambda: jobs.write_io.run(write)
+            request, album, "Applying lyrics", lambda: jobs.write_io.run(write)
         )
 
     @app.post("/lyrics/restore/{album_id}", response_class=HTMLResponse)

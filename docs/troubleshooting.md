@@ -443,6 +443,11 @@ If LRCLIB is busy or unavailable, wait before searching again. Tracks
 marked **Not searched** were skipped after an error. You can select just
 those tracks and the one that failed.
 
+If applying lyrics reports that it couldn’t save preferences after writing
+the files, the embedded lyrics are already in place. Album History can
+undo those changes. Check that Harmonist can write the album’s sidecar
+before retrying the **Don’t suggest** changes.
+
 ### A player doesn’t show newly embedded lyrics
 
 Check the track’s embedded source and timing on the album page. A player may
@@ -450,7 +455,7 @@ prefer a neighbouring `.lrc` or `.elrc` file, or display timing cues as text.
 Harmonist only writes embedded text. It leaves any neighbouring file alone.
 A server that indexes tags may need to rescan the track.
 
-If the saved version has changed on LRCLIB, search again to review the new
+If a version has changed on LRCLIB since preview, search again to review the new
 words or timing. If the file has multiple embedded versions or a native ID3
 synced frame, Harmonist can’t tell which one to replace. Those files can be
 edited separately in a tag editor.

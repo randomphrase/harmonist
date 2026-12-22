@@ -1,5 +1,5 @@
 {% from 'partials/_lyric_words.html' import summary_grid %}
-{% set populated = lyric_tracks|selectattr('decision')|first or lyric_tracks|selectattr('sources')|first or lyric_tracks|selectattr('errors')|first %}
+{% set populated = lyric_tracks|selectattr('rejected')|first or lyric_tracks|selectattr('sources')|first or lyric_tracks|selectattr('errors')|first %}
 {% set selectable = lyric_tracks|selectattr('searchable')|first %}
 {% if oob %}
 {% from 'partials/_album_fold.html' import fold_digest %}
@@ -7,7 +7,6 @@
 {{ fold_digest(lyrics_digest(lyric_tracks), lyric_tracks | selectattr('errors') | list, id='lyrics-digest', oob=true) }}
 {% endif %}
 <div id="lyrics-local" class="mt-3" {% if oob %}hx-swap-oob="true"{% endif %}>
-    {% if saved %}<p role="status" class="mb-2 pr-24 text-muted">Saved lyrics choices. Audio and lyrics files are unchanged.</p>{% endif %}
     {% if selectable %}
     <details id="lyrics-search" class="group/finder">
         <summary class="absolute right-0 -top-5.5 -translate-y-1/2 inline-flex items-center gap-1.5 cursor-pointer rounded border border-line bg-white px-3 py-1.5 font-bold hover:bg-surface">
@@ -21,7 +20,7 @@
         <form id="lyrics-lookup" class="absolute right-20 -top-5.5 -translate-y-1/2 group/lookup"
               hx-post="/album/{{ album.id }}/lyrics" hx-target="#lyrics-finder" hx-swap="innerHTML settle:0ms"
               hx-disabled-elt="find button, #lyrics-local input[name='track']">
-            <button type="submit" {% if lyric_tracks|selectattr('decision')|first %}title="Search rechecks saved versions for selected tracks."{% endif %}
+            <button type="submit" {% if lyric_tracks|selectattr('rejected')|first %}title="Search rechecks declined versions with LRCLIB."{% endif %}
                     {% if not lyric_tracks|selectattr('search_default')|first %}disabled{% endif %}
                     class="rounded bg-accent px-3 py-1.5 text-white font-bold disabled:opacity-50 hover:brightness-95">
                 <span class="group-[.htmx-request]/lookup:hidden">Search LRCLIB</span>
@@ -38,20 +37,6 @@
     </details>
     {% endif %}
     {% if populated %}
-    {% set pending = lyric_tracks|selectattr('embed_key')|list %}
-    {% if pending %}
-    <form id="lyrics-embed" class="lyric-embed flex flex-wrap items-center gap-2 mb-3"
-          hx-post="/album/{{ album.id }}/lyrics/embed" hx-swap="none"
-          hx-disabled-elt="find button, #lyrics-local input[name='embed']"
-          hx-indicator="#lyrics-embed-progress"
-          hx-confirm="Embed the saved lyrics in the selected music files? Any selected replacements will overwrite the current embedded lyrics.">
-        <button type="submit" {% if not pending|selectattr('lyric_field.text','none')|first %}disabled{% endif %}
-                class="rounded bg-accent px-3 py-1.5 text-white font-bold disabled:opacity-50 hover:brightness-95"
-                title="Write the selected saved versions to the music files" aria-label="Embed lyrics">Embed lyrics</button>
-        <span id="lyrics-embed-progress" class="htmx-indicator text-muted">Checking LRCLIB…</span>
-        <span id="lyrics-embed-error" role="alert" class="text-amber-700"></span>
-    </form>
-    {% endif %}
     {{ summary_grid(lyric_tracks, album.id, selectable=selectable) }}
     {% elif lyric_tracks %}
     <p class="text-muted">No local lyrics on this album.</p>

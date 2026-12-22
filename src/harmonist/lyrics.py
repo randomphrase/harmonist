@@ -11,9 +11,9 @@ from pathlib import Path
 from typing import NamedTuple
 
 from . import album_files, formats, sidecar
-from .formats.lyrics import Field, Source, digest, parse
+from .formats.lyrics import Field, Source, parse
 from .formats.owned import Owned
-from .models import Album, LyricDecision, Sidecar
+from .models import Album, LyricVersion, Sidecar
 
 
 class Track(NamedTuple):
@@ -28,34 +28,9 @@ class Track(NamedTuple):
     duration_ms: int | None
     folder: Path
     release_track_id: str | None
-    decision: LyricDecision | None
+    rejected: tuple[LyricVersion, ...]
     lyric_field: Field | None
     path: Path
-
-    @property
-    def embedded_choice(self) -> bool:
-        return bool(
-            self.decision
-            and self.decision.choice
-            and self.lyric_field
-            and self.lyric_field.text is not None
-            and digest(self.lyric_field.text) == self.decision.choice.digest
-        )
-
-    @property
-    def embed_key(self) -> str | None:
-        # A changed timestamp can leave the entire displayed excerpt identical.
-        if (
-            not (
-                self.release_track_id
-                and self.decision
-                and self.decision.choice
-                and self.lyric_field
-            )
-            or self.embedded_choice
-        ):
-            return None
-        return hashlib.sha256((self.key + self.lyric_field.fingerprint).encode()).hexdigest()
 
     @property
     def key(self) -> str:
@@ -69,7 +44,9 @@ class Track(NamedTuple):
             self.album,
             self.duration_ms,
             self.release_track_id,
-            self.decision,
+            self.rejected,
+            # A timestamp-only edit can leave the entire excerpt identical.
+            self.lyric_field.fingerprint if self.lyric_field else None,
         )
         return hashlib.sha256(repr(fields).encode()).hexdigest()
 
@@ -128,7 +105,7 @@ def tracks(
     names = album_files.Naming(folder, [path for path, _ in audio])
     adjacent: dict[Path, list[Path]] = defaultdict(list)
     unavailable = set()
-    # Validating track keys for preview and save never needs the adjacent files.
+    # Validating track keys for preview and Apply never needs the adjacent files.
     directories = {path.parent for path, _ in audio} if external else set()
     for directory in directories:
         try:
@@ -181,7 +158,7 @@ def tracks(
                 tags.duration_ms,
                 path.parent,
                 track_id,
-                owner.lrclib.get(track_id) if owner and track_id else None,
+                owner.lrclib.get(track_id, ()) if owner and track_id else (),
                 tags.lyric_field,
                 path,
             )

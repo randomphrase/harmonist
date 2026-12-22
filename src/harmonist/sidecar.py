@@ -23,7 +23,6 @@ from .models import (
     BorrowedArtwork,
     FoundBy,
     IncludedPregap,
-    LyricDecision,
     LyricVersion,
     MatchCandidate,
     MismatchDismissal,
@@ -301,7 +300,7 @@ def _audit_sidecar_change(album_dir: Path, old: Sidecar | None, new: Sidecar) ->
         the album page suggests once the release gets its own front.
       * `artwork_watch` / `artwork_rejected` — the request for alternatives and
         excluded uploads, neither recoverable from the current cover.
-      * `lrclib` — the versions chosen or declined for each release track.
+      * `lrclib` — versions declined for each release track.
 
     Deliberately NOT audited, so the narrowness here is a choice rather than an
     oversight:
@@ -481,15 +480,8 @@ def _to_dict(s: Sidecar) -> dict[str, Any]:
         d["artwork_rejected"] = list(s.artwork_rejected)
     if s.lrclib:
         d["lrclib"] = {
-            track: {
-                **({"choice": asdict(decision.choice)} if decision.choice else {}),
-                **(
-                    {"rejected": [asdict(v) for v in decision.rejected]}
-                    if decision.rejected
-                    else {}
-                ),
-            }
-            for track, decision in s.lrclib.items()
+            track: {"rejected": [asdict(v) for v in rejected]}
+            for track, rejected in s.lrclib.items()
         }
     return d
 
@@ -539,7 +531,7 @@ def _lyric_version(raw: object) -> LyricVersion:
     raise InvalidSidecarError("invalid LRCLIB version")
 
 
-def _lrclib_from(raw: object) -> dict[str, LyricDecision]:
+def _lrclib_from(raw: object) -> dict[str, tuple[LyricVersion, ...]]:
     if raw is None:
         return {}
     if not isinstance(raw, dict):
@@ -548,13 +540,11 @@ def _lrclib_from(raw: object) -> dict[str, LyricDecision]:
     for track, value in raw.items():
         if not isinstance(track, str) or not track.strip() or not isinstance(value, dict):
             raise InvalidSidecarError("invalid LRCLIB track")
-        choice = _lyric_version(value["choice"]) if "choice" in value else None
         rejected = value.get("rejected", [])
-        if not isinstance(rejected, list) or not (choice or rejected):
-            raise InvalidSidecarError("invalid LRCLIB decision")
-        decisions[track] = LyricDecision(
-            choice, tuple(dict.fromkeys(map(_lyric_version, rejected)))
-        )
+        if not isinstance(rejected, list):
+            raise InvalidSidecarError("invalid LRCLIB rejections")
+        if rejected:
+            decisions[track] = tuple(dict.fromkeys(map(_lyric_version, rejected)))
     return decisions
 
 

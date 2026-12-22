@@ -12,7 +12,7 @@ from mutagen.id3 import USLT
 from mutagen.mp4 import MP4
 
 from harmonist import activity_store, formats, sidecar
-from harmonist.models import LyricDecision, LyricVersion
+from harmonist.models import LyricVersion
 from test.helpers import finish_writes, finished_message
 from test.test_formats import FIXTURES_DIR, _tagset
 from test.test_lrclib import _album, _html, _provider
@@ -24,13 +24,6 @@ PLAIN = "À la fenêtre\nAnother line"
 
 def _choices(browser, config, texts=(TIMED, PLAIN), *, record_ids=(7, 8)):
     folder, url = _album(config)
-    choices = {
-        f"rt-{i}": LyricDecision(LyricVersion(record, hashlib.sha256(text.encode()).hexdigest()))
-        for i, (record, text) in enumerate(zip(record_ids, texts, strict=True), 1)
-    }
-    saved = sidecar.read(folder)
-    assert saved is not None
-    sidecar.write(folder, replace(saved, lrclib=choices))
     replies = dict(zip(record_ids, texts, strict=True))
     calls = []
 
@@ -48,11 +41,16 @@ def _choices(browser, config, texts=(TIMED, PLAIN), *, record_ids=(7, 8)):
         )
 
     _provider(browser, respond)
-    page = _html(browser.get(url + "?summary=true"))
-    fields = page.select('input[form="lyrics-embed"]')
-    assert len(fields) == len(texts)
-    assert [field.has_attr("checked") for field in fields] == [True, False]
-    return folder, url, {"embed": [field["value"] for field in fields]}, calls, replies
+    fields = _html(browser.get(url)).select("input[checked]")
+    changes = [
+        {
+            "track": field["value"],
+            "pick": record,
+            "seen": {str(record): hashlib.sha256(text.encode()).hexdigest()},
+        }
+        for field, record, text in zip(fields, record_ids, texts, strict=True)
+    ]
+    return folder, url, {"changes": json.dumps(changes)}, calls, replies
 
 
 def _post(browser, url, data):
@@ -75,7 +73,7 @@ def test_embed_and_undo_follow_release_tracks_and_keep_other_edits(client, cfg):
     original = sidecar.sidecar_path(folder).read_bytes()
     other = third.with_suffix(".lrc").read_bytes()
     assert not calls
-    response = _post(client, url + "/embed", data)
+    response = _post(client, url + "/apply", data)
     assert "album-write-accepted" in response.headers["HX-Trigger"]
     assert calls == [7, 8]
     assert MP4(first)["©lyr"] == [TIMED]
@@ -85,7 +83,9 @@ def test_embed_and_undo_follow_release_tracks_and_keep_other_edits(client, cfg):
     assert third.with_suffix(".lrc").read_bytes() == other
     history = _html(client.get(url.removesuffix("/lyrics")))
     assert "My private words" not in history.select_one(".album-history").text
-    assert len(_html(client.get(url + "?summary=true")).select('input[form="lyrics-embed"]')) == 0
+    assert (
+        "Word-synced" in _html(client.get(url + "?summary=true")).select_one("[data-current]").text
+    )
     undo, form = _undo(history)
     events = activity_store.album_history("rel-lyrics")
     writes = [e for e in events if e.message.startswith("lyrics.track ")]
@@ -93,8 +93,8 @@ def test_embed_and_undo_follow_release_tracks_and_keep_other_edits(client, cfg):
     assert writes[0].action_id and all(e.action_id == writes[0].action_id for e in writes)
     assert any("lrclib=7" in e.message for e in writes)
     assert not any("Rain" in e.message or "private words" in e.message for e in events)
-    # A replay cannot re-embed a saved version or create more change history.
-    _post(client, url + "/embed", data)
+    # A replay cannot re-embed a version or create more change history.
+    _post(client, url + "/apply", data)
     assert calls == [7, 8]
     first = first.rename(folder / "renamed.m4a")
     audio = MP4(second)
@@ -116,7 +116,7 @@ def test_embed_and_undo_follow_release_tracks_and_keep_other_edits(client, cfg):
 
 def test_rechecked_once_and_undo_skips_even_a_timing_only_edit(client, cfg):  # noqa: F811
     folder, url, data, calls, _ = _choices(client, cfg, (TIMED, TIMED), record_ids=(7, 7))
-    _post(client, url + "/embed", data)
+    _post(client, url + "/apply", data)
     assert calls == [7]
     first, second, *_ = sorted(folder.glob("*.m4a"))
     edit = TIMED.replace("01.40", "01.50")
@@ -148,16 +148,15 @@ def test_stale_or_unavailable_batch_changes_no_files(client, cfg, change):  # no
     else:
         saved = sidecar.read(folder)
         assert saved is not None
-        pick = saved.lrclib["rt-1"].choice
-        assert pick is not None
+        pick = LyricVersion(7, "a" * 64)
         sidecar.write(
             folder,
-            replace(saved, lrclib={"rt-1": LyricDecision(rejected=(pick,))}),
+            replace(saved, lrclib={"rt-1": (pick,)}),
         )
     before = [p.read_bytes() for p in (first, second)]
-    response = _post(client, url + "/embed", data)
+    response = _post(client, url + "/apply", data)
     assert "album-write-accepted" not in response.headers.get("HX-Trigger", "")
-    assert response.headers["HX-Retarget"] == "#lyrics-embed-error"
+    assert response.headers["HX-Retarget"] == "#lyrics-apply-error"
     assert [p.read_bytes() for p in (first, second)] == before
     if change in ("local", "duplicate", "rejected"):
         assert not calls
@@ -210,7 +209,7 @@ def test_history_page_keeps_the_whole_lyrics_action(client, cfg):  # noqa: F811
     from harmonist import activity
 
     folder, url, data, _, _ = _choices(client, cfg)
-    _post(client, url + "/embed", data)
+    _post(client, url + "/apply", data)
     # The 200-row history window would cut off both backups.
     for i in range(197):
         activity.record(f"Later {i}", album_id="rel-lyrics")
@@ -231,9 +230,13 @@ def test_a_failed_backup_stops_the_whole_batch(client, cfg, monkeypatch):  # noq
         return record(event, **kwargs)
 
     monkeypatch.setattr(activity_store, "record_tag_changes", fail_second)
+    changes = json.loads(data["changes"])
+    changes[0]["reject"] = [7]
+    data["changes"] = json.dumps(changes)
     before = {p: p.read_bytes() for p in folder.glob("*.m4a")}
-    _post(client, url + "/embed", data)
+    _post(client, url + "/apply", data)
     assert "No files changed" in finished_message()
+    assert not sidecar.read(folder).lrclib
     assert all(p.read_bytes() == original for p, original in before.items())
     events = activity_store.album_history("rel-lyrics")
     assert any(e.message.startswith("lyrics.embed ") for e in events)
@@ -253,8 +256,8 @@ def test_album_edited_during_verification_is_rechecked(client, cfg):  # noqa: F8
         )
 
     _provider(client, editor)
-    _post(client, url + "/embed", data)
-    assert "saved choices changed" in finished_message()
+    _post(client, url + "/apply", data)
+    assert "lyrics or preferences changed" in finished_message()
     assert "©lyr" not in MP4(first)
     assert MP4(second)["©lyr"] == ["Edited while waiting"]
 
@@ -271,7 +274,7 @@ def test_another_file_at_the_same_path_during_backup_is_left_alone(client, cfg, 
         return record(event, **kwargs)
 
     monkeypatch.setattr(activity_store, "record_tag_changes", swap_track)
-    _post(client, url + "/embed", data)
+    _post(client, url + "/apply", data)
     assert first.read_bytes() == (FIXTURES_DIR / "sine-aac.m4a").read_bytes()
     assert MP4(second)["©lyr"] == ["My private words"]
 
@@ -287,7 +290,7 @@ def test_undo_after_partial_write_restores_only_the_completed_file(client, cfg, 
         write(path, before, after)
 
     monkeypatch.setattr(formats, "write_lyrics", fail_second)
-    _post(client, url + "/embed", data)
+    _post(client, url + "/apply", data)
     assert "Read-only file" in finished_message()
     assert MP4(first)["©lyr"] == [TIMED]
     assert MP4(second)["©lyr"] == ["My private words"]
@@ -295,3 +298,51 @@ def test_undo_after_partial_write_restores_only_the_completed_file(client, cfg, 
     _post(client, undo, form)
     assert "©lyr" not in MP4(first)
     assert MP4(second)["©lyr"] == ["My private words"]
+
+
+def test_apply_saves_flags_even_when_the_same_lyrics_are_already_embedded(client, cfg):  # noqa: F811
+    folder, url, data, calls, _ = _choices(client, cfg)
+    edits = json.loads(data["changes"])
+    edits[0]["reject"] = [7]
+    _post(client, url + "/apply", {"changes": json.dumps(edits)})
+    assert calls == [7, 8]
+    saved = sidecar.read(folder)
+    assert saved.lrclib == {"rt-1": (LyricVersion(7, edits[0]["seen"]["7"]),)}
+    undo, form = _undo(_html(client.get(url.removesuffix("/lyrics"))))
+    first = folder / "01 Track.m4a"
+    before = first.read_bytes()
+    key = _html(client.get(url)).select_one("input[name=track]")["value"]
+    _post(
+        client, url + "/apply", {"changes": json.dumps([{"track": key, "pick": 7, "reject": [8]}])}
+    )
+    assert len(sidecar.read(folder).lrclib["rt-1"]) == 2
+    assert first.read_bytes() == before
+    assert (
+        sum(
+            e.message.startswith("lyrics.track ")
+            for e in activity_store.album_history("rel-lyrics")
+        )
+        == 2
+    )
+    _post(client, undo, form)
+    assert "©lyr" not in MP4(first)
+    assert len(sidecar.read(folder).lrclib["rt-1"]) == 2
+
+
+def test_failed_preferences_report_completed_embeds_and_leave_undo(client, cfg, monkeypatch):  # noqa: F811
+    folder, url, data, _, _ = _choices(client, cfg)
+    edits = json.loads(data["changes"])
+    edits[0]["reject"] = [7]
+
+    def fail_write(*args):
+        raise OSError("Read-only sidecar")
+
+    monkeypatch.setattr(sidecar, "write", fail_write)
+    _post(client, url + "/apply", {"changes": json.dumps(edits)})
+    assert "Embedded lyrics in 2 tracks" in finished_message()
+    assert "preferences" in finished_message()
+    assert not sidecar.read(folder).lrclib
+    assert MP4(folder / "01 Track.m4a")["©lyr"] == [TIMED]
+    _post(client, *_undo(_html(client.get(url.removesuffix("/lyrics")))))
+    assert "©lyr" not in MP4(folder / "01 Track.m4a")
+    assert MP4(folder / "02 Track.m4a")["©lyr"] == ["My private words"]

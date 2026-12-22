@@ -384,7 +384,7 @@
     const writeOverlay = document.getElementById('tagging-{{ album.id }}');
     function albumWriteLabel(path) {
         if (/^\/(tags|artwork|lyrics)\/restore\//.test(path)) return 'Undoing…';
-        if (path.endsWith('/lyrics/embed')) return 'Embedding lyrics…';
+        if (path.endsWith('/lyrics/apply')) return 'Applying lyrics…';
         if (path.endsWith('/artwork/update')) return 'Applying artwork…';
         if (path.startsWith('/retag/') || path.startsWith('/confirm/')) return 'Tagging…';
         return null;

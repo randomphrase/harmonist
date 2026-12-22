@@ -156,7 +156,7 @@ a library tagged by Picard with composers and performers keeps them.
 | Performers, conductor, arranger, producer, engineer and the other relationship credits | Undecided | The relationships are already fetched for [composer, lyricist, writer and work](#composer-lyricist-writer-and-work), so the cost is no longer the request. What remains is how far to go: Picard's performer tags carry an instrument or role in the tag name, and each credit added is more for the update check to report as MusicBrainz is edited. |
 | Comment | Never | The user's; see above. |
 | Original album and original artist | Leaning no | Needs a second lookup per release group; the original date already covers what users sort on. |
-| Lyrics | Separate write | MusicBrainz has none. Only a listener’s saved [LRCLIB choice](external-services.md#lrclib) and an explicit request to embed it authorise a change. Keeping lyrics outside the owned set prevents a re-tag from clearing them and gives them [independent Undo](history.md#undoing-embedded-lyrics). |
+| Lyrics | Separate write | MusicBrainz has none. Only applying the reviewed [LRCLIB selections](external-services.md#lrclib) authorises a change. Keeping lyrics outside the owned set prevents a re-tag from clearing them and gives them [independent Undo](history.md#undoing-embedded-lyrics). |
 | BPM, key | No source | Would need audio analysis, which Harmonist doesn't do. |
 | AcoustID, MusicIP fingerprints | Never | [Audio inspection](external-services.md#acoustid) is independent of tagging. Existing fingerprint tags belong to the owner. |
 | Disc ID | Never | Comes from a physical CD's table of contents. |

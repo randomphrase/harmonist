@@ -1,5 +1,5 @@
-// Manual picks and Don't suggest are independent. Submit only changed controls so
-// decisions outside this search survive, including older revisions.
+// Apply all of Next, but only changes to Don’t suggest. Versions outside the
+// search (including earlier revisions) keep their preferences.
 (() => {
     const versions = panel => Array.from(panel.querySelectorAll('[data-version]'));
     const chosen = row => row.hasAttribute('data-picked');
@@ -26,7 +26,7 @@
     function show(panel, version = panel.querySelector('[data-version]:not([inert])')) {
         const action = panel.querySelector('.art-pick__for');
         action.toggleAttribute('data-done', chosen(version));
-        action.querySelector('[data-choose]').disabled = !version.querySelector('.lyrics-preview');
+        action.querySelector('[data-choose]').disabled = panel.hasAttribute('data-locked') || !version.querySelector('.lyrics-preview');
         const position = panel.querySelector('[data-position]');
         if (!position) return;
         const rows = versions(panel);
@@ -59,10 +59,9 @@
     function collect(chooser) {
         const changes = [];
         for (const panel of chooser.querySelectorAll('[data-lyric-panel]')) {
-            const saved = panel.querySelector('[data-saved]');
             const picked = panel.querySelector('[data-picked]');
             const edit = {track: panel.dataset.track, reject: [], allow: [], seen: {}};
-            if (picked !== saved) edit.pick = picked ? Number(picked.dataset.version) : 0;
+            if (picked) edit.pick = Number(picked.dataset.version);
             for (const row of versions(panel)) {
                 const box = row.querySelector('[data-dont-suggest]');
                 if (!box) continue;
@@ -73,12 +72,12 @@
                 const digest = row.querySelector('[data-digest]');
                 if (digest) edit.seen[id] = digest.dataset.digest;
             }
-            if (picked !== saved || edit.reject.length || edit.allow.length) changes.push(edit);
+            if (picked || edit.reject.length || edit.allow.length) changes.push(edit);
         }
         chooser.querySelector('#lyrics-changes').value = JSON.stringify(changes);
-        const save = chooser.querySelector('[data-save]');
-        // A preview may finish during save. HTMX owns the button until it returns.
-        if (!save.classList.contains('htmx-request')) save.disabled = !changes.length;
+        const apply = chooser.querySelector('[data-apply]');
+        // A preview may finish during Apply. HTMX owns the button until it returns.
+        if (!apply.classList.contains('htmx-request')) apply.disabled = !changes.length;
     }
 
     function update(chooser, changed) {
@@ -112,8 +111,8 @@
     document.addEventListener('htmx:afterSwap', event => {
         const target = event.detail.target;
         if (target.id === 'lyrics-finder') {
-            document.querySelector('#lyrics-save-error').textContent = '';
-            const chooser = target.querySelector('[data-lyrics-chooser]:has([data-save])');
+            document.querySelector('#lyrics-apply-error').textContent = '';
+            const chooser = target.querySelector('[data-lyrics-chooser]:has([data-apply])');
             if (chooser) restorePreferences(chooser);
         }
         if (target.matches('.lyrics-preview')) {
@@ -125,9 +124,9 @@
 
     document.addEventListener('change', event => {
         const input = event.target;
-        if (input.matches('input[form="lyrics-lookup"], input[form="lyrics-embed"]')) {
+        if (input.matches('input[form="lyrics-lookup"]')) {
             const grid = input.closest('.lyrics-summary');
-            input.form.querySelector('button').disabled = !grid.querySelector('input[form="' + input.form.id + '"]:checked');
+            input.form.querySelector('button').disabled = !grid.querySelector('input:checked');
         } else if (input.matches('#lyrics-pick input[name="row"]')) {
             previewActive(input.closest('[data-lyrics-chooser]'));
         } else if (input.matches('[data-dont-suggest]')) {

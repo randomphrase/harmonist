@@ -19,14 +19,14 @@ from . import (
     activity_store,
     album_files,
     audit,
-    background,
     formats,
-    lrclib,
+    lyric_choices,
     lyrics,
+    sidecar,
     tag_history,
     tagger,
 )
-from .formats.lyrics import Field
+from .formats.lyrics import Field, digest
 from .job_store import AlbumHistory
 from .lyric_choices import Stale
 from .models import Album
@@ -39,6 +39,7 @@ class Edit:
     track: lyrics.Track
     before: Field
     after: Field
+    record_id: int | None = None
 
 
 class Change(BaseModel):
@@ -87,42 +88,35 @@ def history_rows(history: AlbumHistory) -> dict[int, list[Restore]]:
     return result
 
 
-def _selection(album: Album, keys: Sequence[str]) -> list[lyrics.Track]:
-    selected = set(keys)
-    rows = [t for t in lyrics.read_album(album, external=False) if t.embed_key in selected]
-    if not keys or len(rows) != len(keys) or len(selected) != len(keys):
-        raise Stale("Tracks, lyrics or saved choices changed. Reload the album and try again.")
-    return rows
-
-
-async def prepare(
-    jobs: background.Jobs, provider: lrclib.Client, album: Album, keys: list[str]
-) -> dict[str, str]:
-    """Check every saved version once, outside the write reservation."""
-    rows = await jobs.io.run(lambda: _selection(album, keys))
-    verified: dict[int, lrclib.Preview] = {}
-    result = {}
-    for row in rows:
-        assert row.decision and row.decision.choice and row.embed_key
-        choice = row.decision.choice
-        if choice.record_id not in verified:
-            verified[choice.record_id] = await provider.preview(jobs, choice.record_id)
-        preview = verified[choice.record_id]
-        if preview.version != choice:
-            raise Stale(
-                f"Lyrics changed for {row.filename}. Search again to review the new version."
-            )
-        result[row.embed_key] = preview.content
-    return result
-
-
-def embed(album: Album, verified: dict[str, str]) -> int:
-    """Recheck local inputs, including timestamps and saved decisions, under ownership."""
+def apply(album: Album, decisions: dict[str, lyric_choices.Prepared]) -> tuple[int, bool]:
+    """Verify the batch under one reservation. A failed backup or file write
+    leaves the suggestion preferences intact."""
+    rows = {t.key: t for t in lyrics.read_album(album, external=False) if t.release_track_id}
+    if not decisions.keys() <= rows.keys():
+        raise Stale("Tracks, lyrics or preferences changed. Reload the album and try again.")
+    batch = [(rows[key], decision) for key, decision in decisions.items()]
     edits = []
-    for row in _selection(album, list(verified)):
-        assert row.lyric_field and row.embed_key
-        edits.append(Edit(row, row.lyric_field, row.lyric_field.with_text(verified[row.embed_key])))
-    return _write(album, edits, undo=False)
+    for row, decision in batch:
+        if not (preview := decision.pick):
+            continue
+        before = row.lyric_field
+        assert before is not None  # checked before lookup, fingerprint is part of the key
+        if before.text is not None and digest(before.text) == preview.version.digest:
+            continue
+        edits.append(
+            Edit(row, before, before.with_text(preview.content), preview.version.record_id)
+        )
+    count = _write(album, edits, undo=False)
+    try:
+        preferences = lyric_choices.save_rejections(album, batch)
+    except (OSError, sidecar.InvalidSidecarError, sidecar.UnsupportedSchemaVersionError) as error:
+        if not count:
+            raise
+        raise OSError(
+            f"Embedded lyrics in {count} track{'s' if count != 1 else ''}. "
+            "Couldn’t finish saving lyrics preferences. The file changes can be undone in History."
+        ) from error
+    return count, preferences
 
 
 def restore(album: Album, plan: Sequence[Restore]) -> tuple[int, list[str]]:
@@ -193,9 +187,7 @@ def _write(album: Album, edits: Sequence[Edit], *, undo: bool) -> int:
             album_id=album.id,
             file=row.filename,
             track=row.release_track_id,
-            lrclib=row.decision.choice.record_id
-            if not undo and row.decision and row.decision.choice
-            else None,
+            lrclib=edit.record_id,
             before=edit.before.timing,
             after=edit.after.timing,
             digest=edit.after.fingerprint,

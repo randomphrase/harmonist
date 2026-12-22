@@ -7,7 +7,7 @@
     {{ fold_heading('Lyrics', 'Reading lyrics…' if pending else lyrics_digest(lyric_tracks),
                     not pending and lyric_tracks | selectattr('errors') | list, digest_id='lyrics-digest') }}
     <div class="album-fold__body">
-    <p role="alert" id="lyrics-save-error" class="text-amber-700"></p>
+    <p role="alert" id="lyrics-apply-error" class="text-amber-700"></p>
     <div id="lyrics-finder" class="space-y-3">
         {% if pending %}
         <div id="lyrics-local" class="mt-3 text-muted">Reading lyrics…</div>

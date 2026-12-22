@@ -3,6 +3,7 @@
 import hashlib
 import json
 import shutil
+from dataclasses import replace
 
 import httpx
 import pytest
@@ -11,7 +12,8 @@ from mutagen.mp4 import MP4
 
 from harmonist import activity_store, sidecar
 from harmonist.formats.m4a import ATOM_MB_ALBUM_ID, ATOM_MB_RELEASE_TRACK_ID, ATOM_MB_TRACK_ID
-from harmonist.models import Sidecar
+from harmonist.models import LyricVersion, Sidecar
+from test.helpers import finish_writes, finished_message
 from test.test_web import _id_for, _make_album, cfg, client  # noqa: F401
 
 
@@ -272,7 +274,6 @@ def test_one_query_can_suggest_different_versions_for_each_file(client, cfg):  #
     assert [p.select_one("li")["data-version"] for p in panels] == ["6", "7"]
     assert len(html.select("[data-choose]")) == 2
     assert [v["data-version"] for v in html.select("[data-suggested]")] == ["6", "7"]
-    assert not html.select("[data-saved]")
     assert not html.select("[data-dont-suggest][checked]")
     for panel, key in zip(panels, keys, strict=True):
         assert panel.select_one('[data-version="6"] input')["data-dont-suggest"] == f"{key}:6"
@@ -412,11 +413,15 @@ def test_a_missing_folder_is_not_an_empty_album(client, cfg, monkeypatch):  # no
     assert failure.level == activity_store.Level.ERROR and failure.album_label
 
 
-def _save(browser, url, key, **changes):
-    return browser.post(url + "/save", data={"changes": json.dumps([{"track": key, **changes}])})
+def _apply(browser, url, key, **changes):
+    response = browser.post(
+        url + "/apply", data={"changes": json.dumps([{"track": key, **changes}])}
+    )
+    finish_writes(browser.app)
+    return response
 
 
-def test_choices_follow_release_tracks_and_only_exact_versions_are_rejected(client, cfg):  # noqa: F811
+def test_preferences_follow_release_tracks_and_only_exact_versions_are_rejected(client, cfg):  # noqa: F811
     folder, url = _album(cfg)
     words = "[00:01]First line\n[00:04]Last line"
     calls = []
@@ -432,22 +437,29 @@ def test_choices_follow_release_tracks_and_only_exact_versions_are_rejected(clie
     _provider(client, respond)
     key = _html(client.get(url)).select_one("input[checked]")["value"]
     before = {p: p.read_bytes() for p in folder.iterdir() if p.suffix != ".json"}
-    assert "Saved" in _html(_save(client, url, key, pick=7, reject=[7])).text
+    _html(_apply(client, url, key, pick=7, reject=[7]))
     assert calls == ["/api/get/7"]
-    assert {p: p.read_bytes() for p in before} == before
+    assert MP4(folder / "01 Track.m4a")["©lyr"] == [words]
+    assert all(
+        p.read_bytes() == content for p, content in before.items() if p.name != "01 Track.m4a"
+    )
     stored = sidecar.read(folder)
     assert stored.notes == "Keep me"
-    decision = stored.lrclib["rt-1"]
-    assert decision.choice.record_id == 7
-    assert decision.choice.digest == hashlib.sha256(words.encode()).hexdigest()
-    assert decision.rejected == (decision.choice,)
+    assert stored.lrclib["rt-1"] == (LyricVersion(7, hashlib.sha256(words.encode()).hexdigest()),)
     raw = sidecar.sidecar_path(folder).read_text()
+    assert json.loads(raw)["lrclib"] == {
+        "rt-1": {
+            "rejected": [{"record_id": 7, "digest": hashlib.sha256(words.encode()).hexdigest()}]
+        }
+    }
     assert "First line" not in raw and "01 Track" not in raw
     (folder / "01 Track.m4a").rename(folder / "01 Renamed.m4a")
-    key = _html(client.get(url)).select_one("input[checked]")["value"]
+    key = _html(client.get(url)).select_one("input[name=track]")["value"]
     assert len(calls) == 1
     unchanged = _html(client.post(url, data={"track": key}))
-    assert unchanged.select_one('[data-version="7"][data-picked] [data-dont-suggest][checked]')
+    assert unchanged.select_one(
+        '[data-version="7"]:not([data-picked]) [data-dont-suggest][checked]'
+    )
     assert calls == ["/api/get/7", "/api/v2/search", "/api/get/7"]
     words = words.replace("00:04", "00:05")
     corrected = _html(client.post(url, data={"track": key}))
@@ -455,11 +467,11 @@ def test_choices_follow_release_tracks_and_only_exact_versions_are_rejected(clie
     assert not corrected.select("[data-picked], [data-suggested]")
     assert "Updated" in corrected.text
     assert sidecar.read(folder) == stored
-    _html(_save(client, url, key, clear=True))
+    _html(_apply(client, url, key, clear=True))
     assert "lrclib" not in json.loads(sidecar.sidecar_path(folder).read_text())
 
 
-def test_saved_choices_and_rejections_take_priority_over_suggestions(client, cfg):  # noqa: F811
+def test_rejected_version_is_skipped_until_corrected(client, cfg):  # noqa: F811
     _, url = _album(cfg)
     match = _record(7, timed=True) | {"trackName": "Missing", "duration": 1}
     alternative = match | {"id": 8, "hasSyncedLyrics": False}
@@ -478,16 +490,13 @@ def test_saved_choices_and_rejections_take_priority_over_suggestions(client, cfg
     def search():
         return _html(client.post(url, data={"track": key()}))
 
-    _html(_save(client, url, key(), reject=[7]))
+    _html(_apply(client, url, key(), reject=[7]))
     assert search().select_one("[data-suggested]")["data-version"] == "8"
     words = "Correction"
     assert search().select_one("[data-suggested]")["data-version"] == "7"
-    _html(_save(client, url, key(), pick=7))
-    words = "Another correction"
-    assert not search().select("[data-picked], [data-suggested]")
 
 
-def test_save_cannot_substitute_new_words_or_clobber_a_concurrent_choice(client, cfg):  # noqa: F811
+def test_apply_cannot_substitute_new_words_or_clobber_a_concurrent_rejection(client, cfg):  # noqa: F811
     folder, url = _album(cfg)
     key = _html(client.get(url)).select_one("input[checked]")["value"]
     before = sidecar.read(folder)
@@ -501,28 +510,26 @@ def test_save_cannot_substitute_new_words_or_clobber_a_concurrent_choice(client,
     preview = _html(client.post(url + "/7", data={"track": key}))
     seen = {"7": preview.select_one("[data-digest]")["data-digest"]}
     words = "Correction"
-    failed = _save(client, url, key, reject=[7], seen=seen)
-    assert failed.headers["HX-Retarget"] == "#lyrics-save-error"
+    failed = _apply(client, url, key, reject=[7], seen=seen)
+    assert failed.headers["HX-Retarget"] == "#lyrics-apply-error"
     assert "changed" in failed.text
     assert sidecar.read(folder) == before
 
     # A second tab saves while this request is waiting on LRCLIB.
-    from dataclasses import replace
-
-    from harmonist.models import LyricDecision, LyricVersion
-
-    other = replace(before, lrclib={"rt-1": LyricDecision(LyricVersion(8, "a" * 64))})
+    other = replace(before, lrclib={"rt-1": (LyricVersion(8, "a" * 64),)})
 
     def concurrent(request):
         sidecar.write(folder, other)
         return respond(request)
 
     _provider(client, concurrent)
-    assert "changed" in _save(client, url, key, pick=7).text
+    _html(_apply(client, url, key, pick=7))
+    assert "changed" in finished_message()
+    assert "©lyr" not in MP4(folder / "01 Track.m4a")
     assert sidecar.read(folder) == other
     _provider(client, lambda request: pytest.fail("stale changes must stay local"))
-    assert "changed" in _save(client, url, key, reject=[7]).text
-    assert _save(client, url, key, pick=-1).status_code == 422
+    assert "changed" in _apply(client, url, key, reject=[7]).text
+    assert _apply(client, url, key, pick=-1).status_code == 422
     assert sidecar.read(folder) == other
 
 
@@ -537,28 +544,28 @@ def test_provider_failure_leaves_the_whole_batch_untouched(client, cfg):  # noqa
     )
     _provider(client, lambda request: next(answers))
     edits = [{"track": keys[0], "pick": 7}, {"track": keys[1], "reject": [8]}]
-    failed = client.post(url + "/save", data={"changes": json.dumps(edits)})
-    assert "Nothing saved" in failed.text
+    failed = client.post(url + "/apply", data={"changes": json.dumps(edits)})
+    assert "Nothing applied" in failed.text
+    assert "©lyr" not in MP4(folder / "01 Track.m4a")
     assert not sidecar.read(folder).lrclib
     [event] = _lyrics_events()
     assert "no longer available" in event.message
 
 
-def test_invalid_saved_versions_are_not_treated_as_new_decisions(tmp_path):
-    from harmonist.models import LyricDecision, LyricVersion
-
+def test_only_rejected_versions_are_read_and_validated(tmp_path):
     path = sidecar.sidecar_path(tmp_path)
     sidecar.write(tmp_path, Sidecar(mb_release_id="rel"))
     raw = json.loads(path.read_text())
     assert raw["schema_version"] == 1 and "lrclib" not in raw
     assert sidecar.read(tmp_path).lrclib == {}
+    raw["lrclib"] = {"rt": {"choice": {"record_id": 3, "digest": "b" * 64}}}
+    path.write_text(json.dumps(raw))
+    assert sidecar.read(tmp_path).lrclib == {}
     raw["lrclib"] = {"rt": {"rejected": [{"record_id": 3, "digest": "b" * 64}]}}
     path.write_text(json.dumps(raw))
-    assert sidecar.read(tmp_path).lrclib == {
-        "rt": LyricDecision(rejected=(LyricVersion(3, "b" * 64),))
-    }
+    assert sidecar.read(tmp_path).lrclib == {"rt": (LyricVersion(3, "b" * 64),)}
     for bad in ({"record_id": True, "digest": "a" * 64}, {"record_id": 3, "digest": "not-a-hash"}):
-        raw["lrclib"] = {"rt": {"choice": bad}}
+        raw["lrclib"] = {"rt": {"rejected": [bad]}}
         path.write_text(json.dumps(raw))
         with pytest.raises(sidecar.InvalidSidecarError):
             sidecar.read(tmp_path)
@@ -581,7 +588,7 @@ def test_decisions_write_only_the_owning_folder_and_audit_changes(client, cfg): 
             200, json=_record(7) | {"plainLyrics": "Secret words", "syncedLyrics": None}
         ),
     )
-    assert "Saved" in _html(_save(client, url, key, reject=[7])).text
+    _html(_apply(client, url, key, reject=[7]))
     assert sidecar.sidecar_path(first).read_bytes() == original
     assert sidecar.read(second).notes == "Disc two"
     assert list(sidecar.read(second).lrclib) == ["rt-2"]
@@ -593,7 +600,7 @@ def test_decisions_write_only_the_owning_folder_and_audit_changes(client, cfg): 
     inode = saved_path.stat().st_ino
     boxes = _html(client.get(url)).select("input[checked]")
     key = next(b["value"] for b in boxes if "Plain" in b.parent.text)
-    _html(_save(client, url, key, reject=[7]))
+    _html(_apply(client, url, key, reject=[7]))
     assert saved_path.stat().st_ino == inode
     events = activity_store.recent(50, source=activity_store.Source.AUDIT)
     changes = [e for e in events if "lrclib=" in e.message]
@@ -610,7 +617,7 @@ def test_vanished_rejected_version_does_not_block_a_new_candidate(client, cfg): 
             200, json=_record(7) | {"plainLyrics": "Old", "syncedLyrics": None}
         ),
     )
-    _html(_save(client, url, key, reject=[7]))
+    _html(_apply(client, url, key, reject=[7]))
     stored = sidecar.read(folder)
     key = _html(client.get(url)).select_one("input[checked]")["value"]
 
@@ -625,3 +632,33 @@ def test_vanished_rejected_version_does_not_block_a_new_candidate(client, cfg): 
     assert "no longer available" in result.select_one('[role="alert"]').text
     assert [item["data-version"] for item in result.select("[data-version]")] == ["8"]
     assert sidecar.read(folder) == stored
+
+
+def test_ambiguous_embedded_fields_only_allow_preferences(client, cfg):  # noqa: F811
+    folder, url = _album(cfg)
+    file = folder / "02 Track.m4a"
+    audio = MP4(file)
+    audio["©lyr"] = ["One", "Two"]
+    audio.save()
+    original = file.read_bytes()
+    record = _record(7, timed=True) | {"duration": 1}
+    calls = []
+
+    def respond(request):
+        calls.append(request.url.path)
+        if request.url.path == "/api/v2/search":
+            return httpx.Response(200, json=[record])
+        return httpx.Response(
+            200, json=record | {"syncedLyrics": "[00:01]New", "plainLyrics": None}
+        )
+
+    _provider(client, respond)
+    key = _html(client.get(url)).select("input[name=track]")[1]["value"]
+    result = _html(client.post(url, data={"track": key}))
+    assert result.select_one("[data-locked] [data-choose][disabled]")
+    assert not result.select("[data-picked]")
+    assert "HX-Retarget" in _apply(client, url, key, pick=7).headers
+    assert calls == ["/api/v2/search"]
+    _html(_apply(client, url, key, reject=[7]))
+    assert sidecar.read(folder).lrclib["rt-2"][0].record_id == 7
+    assert file.read_bytes() == original
