@@ -9,20 +9,31 @@ back to it unchanged.
 import os
 
 import pytest
-from test.e2e.conftest import review_dialog
+from test.e2e.conftest import _digital_server, _reset_demo_library, review_dialog
 
 pytestmark = pytest.mark.skipif(os.environ.get("RUN_E2E") != "1", reason="e2e disabled")
 pw = pytest.importorskip("playwright.sync_api")
 
 
-@pytest.mark.parametrize("digital_contribution_server", ["linked"], indirect=True)
+@pytest.fixture(scope="module")
+def linked_server(tmp_path_factory):
+    yield from _digital_server(tmp_path_factory.mktemp("mismatch"), "linked")
+
+
+@pytest.fixture
+def mismatch_server(linked_server):
+    """Reset the same linked catalogue before each input and viewport variant."""
+    _reset_demo_library(linked_server)
+    return linked_server
+
+
 @pytest.mark.parametrize("engine", ["chromium", "webkit"])
 @pytest.mark.parametrize("width", [1400, 390])
 @pytest.mark.parametrize("via", ["click", "keyboard"])
 def test_mismatch_review_opens_over_the_page(
-    browser_factory, digital_contribution_server, htmx_ready, engine, width, via
+    browser_factory, mismatch_server, htmx_ready, engine, width, via
 ):
-    server, _ = digital_contribution_server
+    server = mismatch_server
     browser = browser_factory(engine)
     page = browser.new_page(viewport={"width": width, "height": 720})
     page.goto(f"{server}/album/demo-rel-dingoes")

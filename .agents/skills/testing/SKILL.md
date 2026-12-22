@@ -1,6 +1,6 @@
 ---
 name: testing
-description: How Harmonist proves a change works — which rung of the ladder can actually see the bug, writing the failing test before the fix, mutation-checking the tests you wrote after it, and what makes a test worth keeping. Consult BEFORE writing or changing any test, before fixing a bug (the reproduction comes first), and before calling an implementation proven. Every escape this repo has paid for shipped with a green suite; the rules that make a suite mean something are collected here.
+description: Choose the right test layer for a Harmonist change, reproduce bugs, mutation-check tests and audit Playwright e2e coverage and runtime. Consult before writing or changing tests, fixing a bug or claiming a change is proven.
 ---
 
 # Testing: what would actually prove this?
@@ -166,9 +166,29 @@ of these tests in one run. Some races also need the parallel load, so run it
 four wide as CI does (`pytest test/e2e -n 4 --dist loadscope`), and more than
 once.
 
-Keep it a smoke layer. It exists to prove the wiring is live — that a click
-produces a request, that a dialog closes, that focus lands — not to re-assert
-what the Python suite already covers about the response.
+### Keeping the browser suite useful and fast
+
+Keep it a smoke layer. Check that a click sends the request, a dialog closes
+and focus lands. Leave response details to the route tests. Name the failure
+each browser, viewport or input variant can expose. Before moving a case down
+a rung, verify that the cheaper test fails on the same mutation.
+
+- Choose applicable scenarios at collection time. A skip inside a test has
+  already paid for its fixtures. See the indirect parametrisation of the
+  linked-only cases in `test/e2e/test_contributions.py`.
+- A fresh browser context still sees the server's files and caches. For a
+  fixed catalogue, consider a module server with `_reset_demo_library` before
+  each case, as in `test_mismatch_scroll.py`. Keep separate servers when the
+  test needs a cold cache, a different configuration or fresh process state.
+- When testing the UI's reaction to a file change, a shorter
+  `library.watch_settle_seconds` on that fixture can save repeated waits.
+  Keep the real watcher, scan and poll, and wait for the visible result.
+  Leave the quiet period intact when its duration is under test.
+
+For a speed comparison, use the [timing guide](../../../docs/development.md#browser-tests-and-timings)
+and compare the runnable case IDs. Break down setup, call and teardown.
+Distinguish elapsed time from summed worker time. If unchanged modules also
+sped up, check concurrent load before attributing the gain to the patch.
 
 ## 7. No sleeps for synchronization
 
@@ -185,7 +205,11 @@ Choose the evidence the next assertion actually needs:
   retrying assertion on the resulting DOM or an observed, scoped HTMX lifecycle
   event. If the expected value was already present, it cannot prove completion;
   track the specific replacement or event instead. `htmx_ready` scopes control
-  readiness after a swap; unrelated polling must not hold up an action.
+  readiness after a swap. For a filter that should survive a Library refresh,
+  mark `#library-page` before the refresh and wait for the morph to remove the
+  marker before reading the filter. Mutation-check by suppressing that swap
+  in `htmx:beforeSwap` while still delivering the response. Unrelated polling
+  must not hold up an action.
 - **UI state:** use Playwright's retrying `expect(locator)` assertions or a
   bounded `wait_for_function` for the actual condition. Wait for image loading,
   layout, or focus where that is what the assertion needs. A blanket

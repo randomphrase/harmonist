@@ -14,7 +14,11 @@ pw = pytest.importorskip("playwright.sync_api")
 @pytest.fixture(scope="module")
 def partial_server(tmp_path_factory):
     root = tmp_path_factory.mktemp("partial-artists")
-    for base in _run_demo_server(root, app_module="test.e2e.partial_artists_app:app"):
+    for base in _run_demo_server(
+        root,
+        app_module="test.e2e.partial_artists_app:app",
+        config_toml="[library]\nwatch_settle_seconds = 0.25\n",
+    ):
         yield base, root / "harmonist-demo"
 
 

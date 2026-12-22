@@ -27,7 +27,13 @@ def artists_root(tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def artists_server(artists_root):
-    yield from _run_demo_server(artists_root, app_module="test.e2e.artists_app:app")
+    # Exercise real watcher events and browser polls. Burst coalescing has
+    # its own tests in test_dir_watcher.py.
+    yield from _run_demo_server(
+        artists_root,
+        app_module="test.e2e.artists_app:app",
+        config_toml="[library]\nwatch_settle_seconds = 0.25\n",
+    )
 
 
 @pytest.fixture(scope="module")

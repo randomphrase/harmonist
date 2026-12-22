@@ -474,14 +474,18 @@ def background_write_server(tmp_path):
     yield from _run_demo_server(tmp_path, app_module="test.e2e.background_write_app:app")
 
 
-@pytest.fixture(params=["linked", "absent", "empty"])
-def digital_contribution_server(tmp_path, monkeypatch, request):
-    monkeypatch.setenv("HARMONIST_TEST_DIGITAL_CONTRIBUTION", request.param)
-    for base in _run_demo_server(
-        tmp_path,
+def _digital_server(root, scenario):
+    yield from _run_demo_server(
+        root,
         app_module="test.e2e.contribution_app:app",
         config_toml="[musicbrainz]\ncache_ttl_seconds = 0\n",
-    ):
+        child_env={"HARMONIST_TEST_DIGITAL_CONTRIBUTION": scenario},
+    )
+
+
+@pytest.fixture(params=["linked", "absent", "empty"])
+def digital_contribution_server(tmp_path, request):
+    for base in _digital_server(tmp_path, request.param):
         yield base, request.param
 
 
@@ -620,6 +624,7 @@ def _run_demo_server(
     *,
     config_toml: str | None = None,
     app_module: str = "test.e2e.demo_app:app",
+    child_env: dict[str, str] | None = None,
 ) -> Iterator[str]:
     """The body of the server fixtures, so one that needs a differently
     CONFIGURED server can have it without copying the launcher.
@@ -656,7 +661,7 @@ def _run_demo_server(
         port = listener.getsockname()[1]
         proc = subprocess.Popen(
             [sys.executable, "-m", "uvicorn", app_module, "--fd", str(listener.fileno())],
-            env=env,
+            env=env | (child_env or {}),
             cwd=Path(__file__).resolve().parents[2],
             pass_fds=[listener.fileno()],
         )

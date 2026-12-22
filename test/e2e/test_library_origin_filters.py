@@ -53,8 +53,11 @@ def test_origin_menu_navigation(browser_factory, library_filters_server, htmx_re
     pw.expect(page).to_have_url(re.compile("filter=origin-unknown&q=Rural"))
     pw.expect(trigger).to_have_text(re.compile(r"Origin: Unknown\s+1"))
     htmx_ready(trigger).wait_for(state="visible")
+    library = page.locator("#library-page")
+    library.evaluate("el => { el.dataset.beforeRefresh = 'yes' }")
     with page.expect_response(lambda r: "/library?" in r.url and "origin-unknown" in r.url):
         page.evaluate("document.body.dispatchEvent(new Event('library-refresh'))")
+    pw.expect(library).not_to_have_attribute("data-before-refresh", "yes")
     pw.expect(trigger).to_contain_text("Origin: Unknown")
     assert page.evaluate("window.originNoReload === true")
 

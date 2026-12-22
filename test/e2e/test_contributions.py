@@ -70,12 +70,11 @@ def test_digital_store_link_waits_for_siblings(browser_factory, digital_contribu
     page.context.close()
 
 
+@pytest.mark.parametrize("digital_contribution_server", ["linked"], indirect=True)
 def test_dismissed_store_match_does_not_offer_a_duplicate_url(
     browser_factory, digital_contribution_server, htmx_ready
 ):
-    server, scenario = digital_contribution_server
-    if scenario != "linked":
-        pytest.skip("requires another release linking the exact URL")
+    server, _ = digital_contribution_server
     browser = browser_factory("chromium")
     page = browser.new_page()
     page.goto(f"{server}/album/{ALBUM}")
@@ -105,14 +104,11 @@ def test_dismissed_store_match_does_not_offer_a_duplicate_url(
     page.context.close()
 
 
+@pytest.mark.parametrize("digital_contribution_server", ["linked"], indirect=True)
 def test_contribution_actions_and_review_progress_layout(
     browser_factory, digital_contribution_server
 ):
-    server, scenario = digital_contribution_server
-    if scenario != "linked":
-        # Browse and the release choices belong to the mismatch review (#618);
-        # a plain missing link shows only its edit, covered above.
-        pytest.skip("no release choices without a possible mismatch")
+    server, _ = digital_contribution_server
     browser = browser_factory("chromium")
     page = browser.new_page()
     page.goto(f"{server}/album/{ALBUM}")
@@ -136,30 +132,28 @@ def test_contribution_actions_and_review_progress_layout(
         action_bottom = browse.evaluate("el => el.getBoundingClientRect().bottom")
         padding = mismatch.evaluate("el => parseFloat(getComputedStyle(el).paddingBottom)")
         assert abs(bounds["y"] + bounds["height"] - action_bottom - padding - 1) <= 1
-    if scenario != "empty":
-        pending = []
 
-        def hold(route):
-            pending.append(route)
-            page.evaluate("window.reviewHeld = true")
+    pending = []
 
-        page.route("**/review/**", hold)
-        panel.get_by_role("button", name="Review", exact=True).first.click()
-        playwright_sync.expect(progress).to_be_visible()
-        # Progress shows before Playwright delivers the request here.
-        page.wait_for_function("window.reviewHeld === true")
-        assert len(pending) == 1
-        assert progress.evaluate("el => el.getBoundingClientRect().height") > 0
-        pending[0].continue_()
-        review = review_dialog(page)
-        playwright_sync.expect(
-            review.get_by_role("button", name="Cancel", exact=True)
-        ).to_be_visible()
-        page.unroute("**/review/**")
-        review.get_by_role("button", name="Cancel", exact=True).click()
-        playwright_sync.expect(review).to_have_count(0)
-        playwright_sync.expect(browse).to_be_visible()
-        assert progress.evaluate("el => el.getBoundingClientRect().height") == 0
+    def hold(route):
+        pending.append(route)
+        page.evaluate("window.reviewHeld = true")
+
+    page.route("**/review/**", hold)
+    panel.get_by_role("button", name="Review", exact=True).first.click()
+    playwright_sync.expect(progress).to_be_visible()
+    # Progress shows before Playwright delivers the request here.
+    page.wait_for_function("window.reviewHeld === true")
+    assert len(pending) == 1
+    assert progress.evaluate("el => el.getBoundingClientRect().height") > 0
+    pending[0].continue_()
+    review = review_dialog(page)
+    playwright_sync.expect(review.get_by_role("button", name="Cancel", exact=True)).to_be_visible()
+    page.unroute("**/review/**")
+    review.get_by_role("button", name="Cancel", exact=True).click()
+    playwright_sync.expect(review).to_have_count(0)
+    playwright_sync.expect(browse).to_be_visible()
+    assert progress.evaluate("el => el.getBoundingClientRect().height") == 0
     page.context.close()
 
 

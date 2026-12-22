@@ -41,8 +41,11 @@ def test_new_filter(browser_factory, library_filters_server, htmx_ready, engine,
     pw.expect(page.locator("#lib-demo-rel-rural-juror")).to_be_visible()
     assert parse_qs(urlsplit(page.url).query)["filter"] == ["new,no-artwork"]
     htmx_ready(new).wait_for(state="visible")
+    library = page.locator("#library-page")
+    library.evaluate("el => { el.dataset.beforeRefresh = 'yes' }")
     with page.expect_response(lambda r: "/library?" in r.url):
         page.evaluate("document.body.dispatchEvent(new Event('library-refresh'))")
+    pw.expect(library).not_to_have_attribute("data-before-refresh", "yes")
     pw.expect(new).to_have_attribute("aria-pressed", "true")
     page.get_by_role("searchbox").fill("no-such-album")
     htmx_ready(page.get_by_role("button", name="Search", exact=True)).click()
@@ -107,8 +110,11 @@ def test_combined_filters(browser_factory, library_filters_server, htmx_ready, e
     htmx_ready(page.get_by_label("Show", exact=True)).select_option("40")
     pw.expect(page.locator("#library-page")).to_have_attribute("data-limit", "40")
     htmx_ready(trigger).wait_for(state="visible")
+    library = page.locator("#library-page")
+    library.evaluate("el => { el.dataset.beforeRefresh = 'yes' }")
     with page.expect_response(lambda r: "/library?" in r.url):
         page.evaluate("document.body.dispatchEvent(new Event('library-refresh'))")
+    pw.expect(library).not_to_have_attribute("data-before-refresh", "yes")
     pw.expect(trigger).to_contain_text("Format: MP3 · Mixed")
     htmx_ready(no_art).click()
     htmx_ready(page.get_by_role("link", name="Any artwork status", exact=True)).click()
