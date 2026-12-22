@@ -30,18 +30,24 @@ HTMX = {"HX-Request": "true"}
 
 
 @pytest.fixture
-def sync_server(sync_progress_server: str) -> str:
-    """Each sync changes which purchases still need linking or downloading."""
+def sync_inbox(browser_factory, sync_progress_server: str, htmx_complete):
+    """Open the reset Inbox and let its initial reconciliation finish."""
     _reset_demo_library(sync_progress_server)
-    return sync_progress_server
+    page = browser_factory("chromium").new_page()
+    page.goto(sync_progress_server)
+    # The first /status can report idle before /tasks starts reconciliation.
+    # Only a poll started after that Inbox render can tell us it is safe to sync.
+    expect(page.locator("#task-list")).not_to_contain_text("Loading…")
+    with htmx_complete(page, "app-status"):
+        pass
+    expect(page.locator("#app-status")).to_have_attribute("data-reconcile", "idle", timeout=15_000)
+    return page, sync_progress_server
 
 
 def test_a_sync_holds_only_its_own_sections_and_says_how_far_along_it_is(
-    browser_factory, sync_server: str
+    sync_inbox,
 ) -> None:
-    base = sync_server
-    page = browser_factory("chromium").new_page()
-    page.goto(base)
+    page, base = sync_inbox
     linking = page.locator("#group-NEEDS_SYNC .grid").first
     expect(linking).to_be_attached()
     expect(linking).not_to_have_attribute("inert", "")
@@ -78,14 +84,12 @@ def test_a_sync_holds_only_its_own_sections_and_says_how_far_along_it_is(
 
 
 def test_potential_downloads_cannot_be_decided_in_bulk_during_a_sync(
-    browser_factory, sync_server: str
+    sync_inbox,
 ) -> None:
     """The heading's All shown and its two buttons sit outside the held cards.
     They must stay off for the whole sync, whether or not something was ticked
     before it began, and a selection made before it comes back after it."""
-    base = sync_server
-    page = browser_factory("chromium").new_page()
-    page.goto(base)
+    page, base = sync_inbox
     # A sync lists the demo's potential downloads; the Inbox redraws as it ends.
     assert page.request.post(f"{base}/sync", headers=HTMX).ok
     group = page.locator("#potential-download-group")
