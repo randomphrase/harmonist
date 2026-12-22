@@ -7,6 +7,7 @@ import json
 import re
 from collections.abc import Iterable
 from dataclasses import astuple, dataclass, field, replace
+from enum import IntFlag, auto
 from typing import Any, Literal
 
 
@@ -69,6 +70,34 @@ def parse(tag: str, text: str, language: str = "", description: str = "") -> Sou
 
 def embedded(tag: str, values: Iterable[str]) -> tuple[Source, ...]:
     return tuple(dict.fromkeys(source for value in values if (source := parse(tag, value))))
+
+
+class Local(IntFlag):
+    """Combine local evidence without retaining words in the Library scan."""
+
+    EMPTY = 0
+    LABEL = auto()
+    TEXT = auto()
+    WORD_SYNCED = auto()
+    UNREADABLE = auto()
+
+    @classmethod
+    def of(cls, sources: Iterable[Source]) -> Local:
+        found = cls.EMPTY
+        for source in sources:
+            if source.text.casefold().strip(" .\n[]()♪") in {
+                "instrumental",
+                "instrumental version",
+                "instrumental track",
+                "no lyrics",
+                "music",
+            }:
+                found |= cls.LABEL
+                continue
+            found |= cls.TEXT
+            if source.timing == "Word-synced":
+                found |= cls.WORD_SYNCED
+        return found
 
 
 def digest(text: str) -> str:

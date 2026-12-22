@@ -333,6 +333,13 @@ of the music. [LRCLIB](https://lrclib.net/docs) supplies candidates for a
 listener to compare. A search cannot change a MusicBrainz match or establish
 ownership of a tag.
 
+The Library can suggest where to look without sending a collection to
+LRCLIB. A language or lyricist on a performed work is evidence of words,
+but an instrumental recording can perform the same work. An album can
+also mix songs and instrumentals. This makes the specific release track
+the right scope for a likely gap. Silence in the cached relationships
+leaves that question open, and a listener can still search manually.
+
 The beta summary search keeps the words out of a search response. It sends
 the title and track artist from the files, since the album artist on a
 compilation might be Various Artists. Using the album as a filter would

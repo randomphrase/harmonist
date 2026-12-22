@@ -64,6 +64,17 @@ An empty result means no readable words were found on disk. A recording can
 still have vocals. An instrumental label from LRCLIB describes only that
 particular search result.
 
+The Library counts an album if any track qualifies. **Has lyrics** includes
+local text in any timing format and skips labels such as “Instrumental”.
+**Likely missing lyrics** looks for an empty track where the cached
+MusicBrainz work has a language indicating words or credits a lyricist or
+librettist. Instrumental performances, works marked “No lyrics” and
+inconclusive matches stay out of that list.
+
+**Can upgrade lyrics** finds plain or line-synced text on tracks eligible
+for replacement. Only a search can tell whether a word-synced version is
+available. All three filters work offline.
+
 An optional [LRCLIB search](design/external-services.md#lrclib) sends the
 title and track artist of each selected song. Only files with a unique
 MusicBrainz release track ID on the matched release are eligible. Tracks

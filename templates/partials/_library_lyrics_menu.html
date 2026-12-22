@@ -1,0 +1,13 @@
+{% from 'partials/_library_filter_controls.html' import choice, unrestricted, chevron %}
+{% set selected = lyrics_filters | selectattr('active') | first %}
+<button type="button" id="library-lyrics-button" popovertarget="library-lyrics-menu"
+        class="library-update-button {{ chip_on if selected else chip_off }}">
+    <span>{{ selected.label if selected else 'Lyrics' }}</span>
+    {% if selected %}<span class="font-normal tabular-nums">{{ selected.count }}</span>{% endif %}
+    {{ chevron() }}
+</button>
+<nav id="library-lyrics-menu" popover aria-label="Lyrics filters" class="library-update-menu">
+    {{ unrestricted('Any lyrics status', selected, clear_facets.lyrics, limit, q) }}
+    <hr class="library-update-divider">
+    {% for option in lyrics_filters %}{{ choice(option, limit, q) }}{% endfor %}
+</nav>

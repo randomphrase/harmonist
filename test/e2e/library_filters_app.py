@@ -37,6 +37,7 @@ def mixed_formats(music_dir, spec):
     tags = tagsets_for(demo.MB_RELEASES[ALBUM_ID], TaggingChoices())[0]
     formats.write_tags(target, tags, None)
     source.unlink()
+    target.with_suffix(".lrc").write_text("[00:01.00]Demo line")
 
 
 patch.setattr(demo, "_materialise", mixed_formats)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import stat
 from collections import Counter, defaultdict
@@ -11,9 +12,12 @@ from pathlib import Path
 from typing import NamedTuple
 
 from . import album_files, formats, sidecar
-from .formats.lyrics import Field, Source, parse
+from .formats.lyrics import Field, Local, Source, parse
 from .formats.owned import Owned
 from .models import Album, LyricVersion, Sidecar
+
+log = logging.getLogger(__name__)
+EXTENSIONS = {".lrc", ".elrc"}
 
 
 class Track(NamedTuple):
@@ -85,6 +89,30 @@ def _read(path: Path) -> str:
     return data.decode("utf-16" if data.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig")
 
 
+def _adjacent(files: Sequence[Path]) -> tuple[list[Source], list[str]]:
+    sources = []
+    errors = []
+    for file in sorted(files):
+        try:
+            source = parse(file.suffix, _read(file))
+        except OSError, UnicodeError:
+            log.exception("Could not read lyrics file %s", file)
+            errors.append(f"Couldn’t read {file.name}")
+            continue
+        if source:
+            sources.append(source)
+    return sources, errors
+
+
+def scan_adjacent(tags: formats.ScanFields, files: Sequence[Path]) -> formats.ScanFields:
+    """Keep cached audio facts independent of changes to neighbouring files."""
+    if not files:
+        return tags
+    sources, errors = _adjacent(files)
+    local = tags.lyrics | Local.of(sources)
+    return tags._replace(lyrics=local | Local.UNREADABLE if errors else local)
+
+
 def read_album(album: Album, *, external: bool = True) -> list[Track]:
     """Check the actual owner of each file before a lookup or decision."""
     audio = [(p, formats.read_tags(p)) for p in album_files.for_paths(album.folders)]
@@ -110,7 +138,7 @@ def tracks(
     for directory in directories:
         try:
             for entry in directory.iterdir():
-                if entry.suffix.lower() in {".lrc", ".elrc"}:
+                if entry.suffix.lower() in EXTENSIONS:
                     adjacent[entry.with_suffix("")].append(entry)
         except OSError:
             unavailable.add(directory)
@@ -124,14 +152,9 @@ def tracks(
             errors.append("Couldn’t read embedded tags")
         if path.parent in unavailable:
             errors.append("Couldn’t check for lyrics files")
-        for file in sorted(adjacent.get(path.with_suffix(""), [])):
-            try:
-                source = parse(file.suffix, _read(file))
-            except OSError, UnicodeError:
-                errors.append(f"Couldn’t read {file.name}")
-                continue
-            if source:
-                sources.append(source)
+        neighbours, failures = _adjacent(adjacent.get(path.with_suffix(""), []))
+        sources.extend(neighbours)
+        errors.extend(failures)
         owner = owners[path.parent] if owners is not None else matched
         track_id = tags.release_track_id
         if not (

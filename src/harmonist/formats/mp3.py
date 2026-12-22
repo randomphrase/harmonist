@@ -253,6 +253,8 @@ def read_scan_fields(path: Path) -> ScanFields:
         album_id=_txxx(tags, TXXX_ALBUM_ID),
         release_group_id=_txxx(tags, TXXX_RELEASE_GROUP_ID),
         artist=_text(tags, "TPE1"),
+        lyrics=lyrics.Local.of(_lyrics(tags)),
+        lyric_target=bool((_text(tags, "TIT2") or "").strip()) and _lyric_field(tags) is not None,
         codec="MP3",
         has_cover=bool(tags and tags.getall("APIC")),
         art=EmbeddedArt.of(*cover) if (cover := _cover_of(tags)) else None,

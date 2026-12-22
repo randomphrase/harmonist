@@ -97,6 +97,7 @@ from harmonist import (
     live_counts,
     lrclib,
     lyric_choices,
+    lyric_coverage,
     lyric_writes,
     lyrics,
     match,
@@ -360,6 +361,12 @@ _LIBRARY_ARTWORK = {
     "artwork-oversize": "Oversize artwork",
 }
 
+_LIBRARY_LYRICS = {
+    lyric_coverage.Finding.PRESENT: "Has lyrics",
+    lyric_coverage.Finding.MISSING: "Likely missing lyrics",
+    lyric_coverage.Finding.UPGRADE: "Can upgrade lyrics",
+}
+
 
 # Stable URL slugs, independent of the labels shown on the album page.
 _LIBRARY_ORIGINS = {
@@ -409,6 +416,8 @@ def _library_facet(slug: str) -> str:
         return "updates"
     if slug in _LIBRARY_ARTWORK:
         return "artwork"
+    if slug in _LIBRARY_LYRICS:
+        return "lyrics"
     if slug in _LIBRARY_ARTWORK_UPDATES:
         return "artwork_updates"
     if slug in _LIBRARY_GAPS:
@@ -446,6 +455,16 @@ def _library_filters(
     def has_finding(finding: acoustid.Finding) -> Callable[[Album], bool]:
         return lambda album: findings is not None and finding in findings.get(album.id, ())
 
+    coverage: dict[int, frozenset[lyric_coverage.Finding]] = {}
+
+    def has_lyrics_finding(finding: lyric_coverage.Finding) -> Callable[[Album], bool]:
+        def matches(album: Album) -> bool:
+            if id(album) not in coverage:
+                coverage[id(album)] = lyric_coverage.findings(album)
+            return finding in coverage[id(album)]
+
+        return matches
+
     operations: dict[int, artwork.Operation | None] = {}
 
     def artwork_operation(album: Album) -> artwork.Operation | None:
@@ -479,6 +498,10 @@ def _library_filters(
             "Oversize artwork",
             lambda a: a.artwork_local is not None and a.artwork_local.oversize,
         ),
+        **{
+            finding.value: (label, has_lyrics_finding(finding))
+            for finding, label in _LIBRARY_LYRICS.items()
+        },
         "artwork-available": ("Artwork updates", lambda a: artwork_operation(a) is not None),
         "artwork-addition": (
             "Addition",
@@ -2484,6 +2507,7 @@ def _library_page_vars(
             "codec",
             "updates",
             "artwork",
+            "lyrics",
             "artwork_updates",
             "gaps",
             "acoustid",
@@ -2550,6 +2574,7 @@ def _library_page_vars(
             and f["slug"] not in _LIBRARY_ORIGINS
             and f["slug"] not in _LIBRARY_CODECS
             and f["slug"] not in _LIBRARY_ACOUSTID
+            and f["slug"] not in _LIBRARY_LYRICS
             and f["slug"] not in _LIBRARY_ARTWORK_UPDATES
             # The artwork menu stands where No artwork would, and the gaps menu
             # where its roll-up would; their other options live only inside them.
@@ -2568,6 +2593,7 @@ def _library_page_vars(
         ],
         "update_filter_active": (any(_library_facet(slug) == "updates" for slug in selected)),
         "artwork_filters": [f for f in filters if f["slug"] in _LIBRARY_ARTWORK],
+        "lyrics_filters": [f for f in filters if f["slug"] in _LIBRARY_LYRICS],
         "artwork_filter_active": any(_library_facet(slug) == "artwork" for slug in selected),
         "artwork_update_filters": [f for f in filters if f["slug"] in _LIBRARY_ARTWORK_UPDATES],
         "artwork_update_filter_active": any(
@@ -7611,7 +7637,14 @@ def _register_routes(app: FastAPI) -> None:
         runner: ScanRunner = request.app.state.scan_runner
         if runner.is_engaged():
             return runner.albums()
-        return await runner.jobs.io.run(lambda: _albums(request))
+        albums = await runner.jobs.io.run(lambda: _albums(request))
+        # Without a background scanner there is no retained release evidence.
+        # Only the Library grid needs it for albums without a known origin.
+        if request.url.path in {"/", "/library"}:
+            for i, album in enumerate(albums):
+                if album.state in _TERMINAL_STATES and not contributions.assess(album).eligible:
+                    albums[i] = await contributions.warm_async(album, runner.jobs.store)
+        return albums
 
     async def _library_audio(
         request: Request, albums: list[Album] = Depends(_scanned_albums)

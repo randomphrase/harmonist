@@ -185,6 +185,12 @@ def _total_int(value: str | None) -> int | None:
         return None
 
 
+def _lyrics(tags: Any) -> tuple[lyrics.Source, ...]:
+    return lyrics.embedded("LYRICS", tags.get("LYRICS") or []) + lyrics.embedded(
+        "UNSYNCEDLYRICS", tags.get("UNSYNCEDLYRICS") or []
+    )
+
+
 def _first_int(value: str | None) -> int | None:
     """The leading integer of a "5" / "5/12" Vorbis comment, or None.
 
@@ -302,6 +308,9 @@ class VorbisTagger:
 
         return ScanFields(
             album_title=first(KEY_ALBUM),
+            lyrics=lyrics.Local.of(_lyrics(tags)),
+            lyric_target=bool((first(KEY_TITLE) or "").strip())
+            and lyrics.text_field(tags, "LYRICS") is not None,
             art=art,
             # Vorbis field names are case-insensitive, and so is `tags.get`.
             provenance=ProvenanceTags(
@@ -385,8 +394,7 @@ class VorbisTagger:
             duration_ms=duration,
             comment=first(KEY_COMMENT),
             lyric_field=lyrics.text_field(tags, "LYRICS"),
-            lyrics=lyrics.embedded("LYRICS", every("LYRICS"))
-            + lyrics.embedded("UNSYNCEDLYRICS", every("UNSYNCEDLYRICS")),
+            lyrics=_lyrics(tags),
             release_track_id=first(KEY_RELEASE_TRACK_ID),
             # Every owned field too, off the tag block already read — see the
             # m4a note and #295. Covers FLAC, Ogg and Opus in one place, since

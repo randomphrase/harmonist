@@ -318,6 +318,9 @@ def read_scan_fields(path: Path) -> ScanFields:
         album_id=_binary_atom_str(audio, ATOM_MB_ALBUM_ID),
         release_group_id=_binary_atom_str(audio, ATOM_MB_RELEASE_GROUP_ID),
         artist=_text_atom(audio, ATOM_ARTIST),
+        lyrics=lyrics.Local.of(lyrics.embedded("©lyr", _text_atom_list(audio, "©lyr"))),
+        lyric_target=bool((_text_atom(audio, ATOM_TITLE) or "").strip())
+        and lyrics.text_field(audio.tags, "©lyr") is not None,
         codec=codec,
         has_cover=bool(audio.get(ATOM_COVER)),
         art=EmbeddedArt.of(*cover) if (cover := _cover_of(audio)) else None,

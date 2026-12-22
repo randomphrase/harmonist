@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import os
+from collections import defaultdict
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -28,6 +29,7 @@ from . import (
     disc_ids,
     formats,
     id_registry,
+    lyrics,
     pregaps,
     provenance,
     url_recovery,
@@ -59,7 +61,10 @@ class FileStamp(NamedTuple):
 # tag reads when just the sidecar/cover moved (see resolve_album / the scan
 # runner). The covers go by name as well as mtime because a rename keeps the
 # mtime (#907), and the name is which file the album's cover is.
-AlbumSignature = tuple[tuple[FileStamp, ...], int | None, tuple[tuple[str, int], ...]]
+# Neighbouring lyrics change the Library findings without invalidating audio tags.
+AlbumSignature = tuple[
+    tuple[FileStamp, ...], int | None, tuple[tuple[str, int], ...], tuple[tuple[str, str], ...]
+]
 # Persistent {album_dir: (full_signature, Album, fields)} threaded across scans.
 # Two-level: a FULL-signature hit returns the cached Album with zero I/O; when
 # only the sidecar/cover changed (audio signature == cached audio signature) the
@@ -183,8 +188,18 @@ def read_dir(album_dir: Path, names: Sequence[str] | None = None) -> DirContents
     video: list[tuple[Path, FileStamp]] = []
     sidecar_mtime: int | None = None
     covers: list[tuple[str, int]] = []
+    adjacent: list[tuple[str, str]] = []
     for name in entries:
         f = album_dir / name
+        if f.suffix.lower() in lyrics.EXTENSIONS:
+            # Never follow links. A failed stat still leaves a named source
+            # for the bounded reader to report, instead of a false gap.
+            try:
+                version = album_files.signature(f.lstat())
+            except OSError:
+                version = "unavailable"
+            adjacent.append((name, version))
+            continue
         try:
             st = f.stat()
         except OSError:
@@ -221,6 +236,7 @@ def read_dir(album_dir: Path, names: Sequence[str] | None = None) -> DirContents
         tuple(stamp for _, stamp in [*audio, *video]),
         sidecar_mtime,
         tuple(sorted(covers)),
+        tuple(sorted(adjacent)),
     )
     return DirContents([e[0] for e in audio], [e[0] for e in video], signature)
 
@@ -313,7 +329,9 @@ def resolve_dir(
     if entry is None or (cached is not None and entry.album is cached[1]):
         return entry
     try:
-        album = contributions.warm(entry.album)
+        # Only a retained scan supplies Library filters. One-off scans also
+        # locate files on request paths that must await their own cache reads.
+        album = contributions.warm(entry.album, include_lyrics=album_cache is not None)
     except Exception as e:
         # The same per-directory boundary as file preparation: one malformed
         # provider answer must not prevent the rest of the library being read.
@@ -387,10 +405,13 @@ def _read_dir(
             audio_bytes=_audio_bytes(signature, audio_files),
         )
         album = build_album(album_dir, audio_files, io, _written_at(signature))
+        neighbours: dict[str, list[Path]] = defaultdict(list)
+        for name, _ in signature[3]:
+            neighbours[Path(name).stem].append(album_dir / name)
         album = replace(
             album,
             scanned_audio=tuple(
-                (path, stamp.signature, tags)
+                (path, stamp.signature, lyrics.scan_adjacent(tags, neighbours.get(path.stem, ())))
                 for path, stamp, tags in zip(
                     audio_files, signature[0][: len(audio_files)], io.fields, strict=True
                 )

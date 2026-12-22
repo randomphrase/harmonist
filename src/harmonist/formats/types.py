@@ -16,6 +16,7 @@ from mutagen import MutagenError
 
 from ..images import Size, digest, dimensions, mime_of
 from .lyrics import Field as LyricField
+from .lyrics import Local as LocalLyrics
 from .lyrics import Source as LyricSource
 from .quality import AudioQuality
 
@@ -136,6 +137,10 @@ class ScanFields(NamedTuple):
     album_artist_sort: str | None = None
     # Disambiguates repeated recordings when the release-track ID is absent.
     track_num: int | None = None
+    # Compact facts from the same open. The chooser also needs an artist and
+    # a unique release track, checked against the whole album after merging.
+    lyrics: LocalLyrics = LocalLyrics.EMPTY
+    lyric_target: bool = False
 
 
 @dataclass

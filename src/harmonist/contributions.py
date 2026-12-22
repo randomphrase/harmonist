@@ -17,7 +17,7 @@ from datetime import datetime
 from typing import Any, Literal
 from urllib.parse import urlsplit, urlunsplit
 
-from . import barcodes, mb_cache, mb_lookup, provenance
+from . import barcodes, lyric_coverage, mb_cache, mb_lookup, provenance
 from .job_store import JobStore
 from .models import Album, MismatchDismissal, Release
 
@@ -36,6 +36,8 @@ class Observation:
     # releases it said the group has. None when it was never browsed.
     group: tuple[Release, ...] | None = None
     group_total: int = 0
+    # Another use of this full-release snapshot, independent of provenance.
+    expected_lyrics: frozenset[tuple[str, str]] = frozenset()
 
 
 # Memoization belongs to the classifier, never to a published observation.
@@ -535,6 +537,7 @@ def _observe(
         release.get("barcode"),
         group,
         total,
+        expected_lyrics=lyric_coverage.expected_tracks(release),
     )
     return replace(album, contribution_observation=observation)
 
@@ -553,11 +556,12 @@ def observe_group(album: Album, releases: list[Release], total: int) -> Album:
     return album
 
 
-def warm(album: Album) -> Album:
+def warm(album: Album, *, include_lyrics: bool = False) -> Album:
     """Rebuild from the durable current-includes cache without network I/O."""
-    if not assess(album).eligible:
+    if not album.sidecar or not album.sidecar.mb_release_id:
         return album
-    assert album.sidecar is not None and album.sidecar.mb_release_id is not None
+    if not include_lyrics and not _eligible(album):
+        return album
     mbid = album.sidecar.mb_release_id
     snapshot = mb_cache.stored_release_snapshot(mbid)
     if snapshot is not None:
@@ -566,10 +570,9 @@ def warm(album: Album) -> Album:
 
 
 async def warm_async(album: Album, store: JobStore) -> Album:
-    """Rebuild eligible scan observations from owned storage, never the network."""
-    if not assess(album).eligible:
+    """Lyrics need only a release match. Group browsing still requires provenance."""
+    if not album.sidecar or not album.sidecar.mb_release_id:
         return album
-    assert album.sidecar is not None and album.sidecar.mb_release_id is not None
     snapshot = await mb_cache.stored_release_snapshot_async(album.sidecar.mb_release_id, store)
     if snapshot is None:
         return album
