@@ -73,6 +73,9 @@ def calls(monkeypatch):
         response = responses.pop(0)
         if isinstance(response, Exception):
             raise response
+        if isinstance(response, httpx.Response):
+            response.request = req
+            return response
         return httpx.Response(200, json=response, request=req)
 
     monkeypatch.setattr(acoustid, "calculate", calculate)
@@ -314,11 +317,43 @@ def test_decode_failure_survives_reload_and_retry_checks_only_missing_fingerprin
         assert "1 track couldn’t be compared" in page.text
         assert "Same recording" in page.text
     assert "private details" not in caplog.text
+    (event,) = [
+        e
+        for e in activity_store.album_history("rel-inspect")
+        if e.source == activity_store.Source.ACTIVITY
+    ]
+    assert event.album_label and "Inspect" in event.album_label
+    assert "01 Track.m4a" in event.message and "invalid data" in event.message
+    assert "private details" not in event.message
     assert len(decoded) == 2 and len(sent) == 1
     assert _counts(client) == {"Check failed": 1}
     assert "Both tracks are consistent" in client.post(URL).text
     assert decoded == [str(album / "01 Track.m4a"), str(second), str(album / "01 Track.m4a")]
     assert _counts(client) == {"All agree": 1}
+
+
+@pytest.mark.parametrize(
+    ("failure", "reason"),
+    [
+        (httpx.ReadTimeout("userXYZ"), "timed out"),
+        (httpx.ConnectError("userXYZ"), "connect to AcoustID"),
+        (httpx.Response(502, text="userXYZ"), "HTTP 502"),
+        ({"status": "ok", "results": "userXYZ"}, "invalid response"),
+    ],
+)
+def test_manual_lookup_failure_links_activity_and_history(client, album, calls, failure, reason):
+    from bs4 import BeautifulSoup
+
+    _enable(client)
+    calls[2][:] = [failure]
+    for page in (client.post(URL), client.get(URL)):
+        assert reason in page.text and "userXYZ" not in page.text
+    feed = BeautifulSoup(client.get("/activity").text, "html.parser")
+    link = feed.select_one(f'a[href="{ALBUM}"]')
+    assert link and "Inspect" in link.text
+    assert reason in link.parent.text and "01 Track.m4a" in link.parent.text
+    assert "userXYZ" not in link.parent.text
+    assert reason in client.get(ALBUM).text
 
 
 def test_legacy_failure_explains_a_new_check_is_needed(client, album, calls, monkeypatch):

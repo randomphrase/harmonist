@@ -417,6 +417,10 @@ If AcoustID rejects a lookup, check your personal key in Settings. If the
 server overrides Harmonist's application key, check that override too.
 If the service is busy, wait before trying again.
 
+A timeout or an invalid response means the lookup failed. Neither says
+anything about the condition of the audio. The background check retries
+failed files after a day. A manual check can retry sooner.
+
 A fingerprinting failure happens on the server, before the lookup. Tags
 can be readable even when the audio decoder fails. An empty fingerprint
 can mean there was too little audio to analyse. A decoding error alone

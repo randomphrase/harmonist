@@ -14,7 +14,7 @@ versions follow [semantic versioning](https://semver.org).
 - **Background audio checks** can gradually check matched albums with AcoustID. Harmonist keeps agreements across its own retags (#1279).
 - **Filter the Library by AcoustID** to find possible track mismatches, missing links or matches, failed checks, unchecked files and albums where all tracks agree (#1278).
 - **Find lyrics** suggests a clear match in **Next**, previews versions as you browse and offers corrected versions even if you declined the originals (#1275, #1281, #1291).
-- **Check audio with AcoustID** on a matched album to see possible mismatches and inconclusive results. Expand any matching track’s alternatives. Both the AcoustID and fanart.tv personal keys are under **Services** in Settings (#1263).
+- **Check audio with AcoustID** on a matched album to see possible mismatches and inconclusive results. Expand any matching track’s alternatives. Failed checks link to the album from Activity and appear in its History. Both the AcoustID and fanart.tv personal keys are under **Services** in Settings (#1263).
 - **The album page** shows each track above its lyrics preview and the source below, with arrows to browse multiple copies and a link to the full text (#1270, #1275, #1287, #1307).
 
 ### Changed

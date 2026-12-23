@@ -12,7 +12,7 @@ import httpx
 import pytest
 from mutagen.mp4 import MP4
 
-from harmonist import acoustid, activity_store, background, config, scanner, tagger
+from harmonist import acoustid, activity, activity_store, background, config, scanner, tagger
 from harmonist import acoustid_gardener as gardener
 from harmonist.models import AlbumState
 from test.test_acoustid import EXPECTED, OTHER, _release, _result
@@ -91,6 +91,39 @@ def test_pass_resumes_changed_and_partial_albums_and_reuses_saved_fingerprints(l
             await jobs.close()
 
     asyncio.run(run())
+
+
+def test_failures_follow_each_album_in_one_batch(library, cfg, monkeypatch):
+    activity.install_log_handler()
+    _make_tagged_album(cfg, "Another", mbid="rel-another", tagged_at=datetime.now(UTC))
+    albums = scanner.scan(cfg.paths.music_dir)
+    assert len(albums) == 2
+
+    async def fail(path):
+        if path.parent.name == "Another":
+            raise PermissionError("private detail")
+        raise acoustid.InspectionError("Invalid audio data.")
+
+    monkeypatch.setattr(acoustid, "calculate", fail)
+
+    async def run():
+        jobs = background.Jobs()
+        try:
+            await gardener.sweep(jobs, acoustid.Inspector(), albums, KEYS)
+        finally:
+            await jobs.close()
+
+    asyncio.run(run())
+    for album in albums:
+        events = [
+            e
+            for e in activity_store.album_history(album.id)
+            if e.source == activity_store.Source.ACTIVITY
+        ]
+        assert len(events) == len(album.scanned_audio)
+        reason = "permission" if album.path.name == "Another" else "Invalid audio data."
+        assert all(e.album_label == album.label and reason in e.message for e in events)
+        assert all("private detail" not in e.message for e in events)
 
 
 def test_retry_waits_across_restart_and_missing_links_refresh_sooner(library, monkeypatch):

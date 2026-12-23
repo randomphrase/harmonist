@@ -12,7 +12,7 @@ import gzip
 import logging
 import os
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -102,6 +102,25 @@ class InspectionError(Exception):
 
 class ServiceUnavailable(InspectionError):
     """The next file would hit the same failure. Stop the album here."""
+
+
+def _check_error(exc: OSError | httpx.HTTPError | ValueError) -> str:
+    """Keep exception text and response bodies out of Activity and the cache."""
+    if isinstance(exc, PermissionError):
+        return "Harmonist doesn’t have permission to read the file."
+    if isinstance(exc, FileNotFoundError):
+        return "Harmonist couldn’t find the file."
+    if isinstance(exc, OSError):
+        return "Harmonist couldn’t access the file. Check that the music folder is available."
+    if isinstance(exc, httpx.TimeoutException):
+        return "Lookup failed. The request timed out."
+    if isinstance(exc, httpx.ConnectError):
+        return "Lookup failed. Harmonist couldn’t connect to AcoustID."
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f"Lookup failed. AcoustID returned HTTP {exc.response.status_code}."
+    if isinstance(exc, ValueError):
+        return "Lookup failed. AcoustID returned an invalid response."
+    return "Lookup failed. The request to AcoustID didn’t complete."
 
 
 # Only recognised diagnostics may reach the album, Activity or database.
@@ -588,7 +607,8 @@ class Inspector:
         async with self._busy:
             cache = await jobs.store.audio_observations([str(p) for p in targets])
             try:
-                await self._check(jobs, list(targets), cache, keys, {}, current=current)
+                files = ((path, album) for path, (album, _) in targets.items())
+                await self._check(jobs, files, cache, keys, {}, current=current)
             finally:
                 self._invalidate({album.id for album, _ in targets.values()})
 
@@ -620,7 +640,13 @@ class Inspector:
             raise ServiceUnavailable("AcoustID is busy. Try again later.")
         if response.status_code in (401, 403):
             raise ServiceUnavailable(_KEY_ERROR)
-        payload = response.json()
+        try:
+            payload = response.json()
+        except ValueError:
+            # An HTTP error may have a plain-text or HTML body instead of
+            # AcoustID's usual JSON error. Keep the status in that case.
+            response.raise_for_status()
+            raise
         if isinstance(payload, dict) and payload.get("status") == "error":
             detail = payload.get("error")
             if isinstance(detail, dict) and detail.get("code") in (4, 5, 21):
@@ -634,7 +660,7 @@ class Inspector:
     async def _check(
         self,
         jobs: Jobs,
-        paths: list[Path],
+        files: Iterable[tuple[Path, Album]],
         cache: AudioCache,
         keys: AcoustIDConfig,
         errors: dict[Path, str],
@@ -643,7 +669,7 @@ class Inspector:
     ) -> str | None:
         # Client construction loads the TLS certificate bundle from disk.
         async with await jobs.local_io.run(lambda: httpx.AsyncClient(timeout=15)) as client:
-            for path in paths:
+            for path, album in files:
                 # Retain the scanner's version for a failed stat so an
                 # inaccessible file cannot take a slot in every batch.
                 signature = current(path) if current else None
@@ -686,20 +712,28 @@ class Inspector:
                     cache.saved[str(path)] = updated
                     cache.failures.pop((str(path), signature), None)
                     continue
-                except InspectionError as exc:
+                except (InspectionError, OSError, httpx.HTTPError, ValueError) as exc:
+                    if isinstance(exc, InspectionError):
+                        errors[path] = str(exc)
+                        emit = log.warning
+                        stop = isinstance(exc, ServiceUnavailable)
+                    else:
+                        errors[path] = _check_error(exc)
+                        emit = log.exception
+                        stop = current is not None and isinstance(exc, httpx.HTTPError)
+                    # A batch can span albums, including copies of one release.
+                    # Use the scanner's own identity for this particular file.
+                    name = path.name if len(album.folders) == 1 else path
                     await activity.log_async(
                         jobs.store.events,
-                        partial(log.warning, "Audio inspection failed for %s: %s", path, exc),
+                        partial(
+                            emit,
+                            "AcoustID · %s · %s",
+                            name,
+                            errors[path],
+                            extra={"album_id": album.id, "album_label": album.label},
+                        ),
                     )
-                    errors[path] = str(exc)
-                    stop = isinstance(exc, ServiceUnavailable)
-                except (OSError, httpx.HTTPError, ValueError) as exc:
-                    await activity.log_async(
-                        jobs.store.events,
-                        partial(log.exception, "AcoustID check failed for %s", path),
-                    )
-                    errors[path] = "Lookup failed. Try checking the audio again."
-                    stop = current is not None and isinstance(exc, httpx.HTTPError)
                 if signature is not None:
                     await jobs.store.remember_audio_failure(str(path), signature, errors[path])
                 if stop:
@@ -721,7 +755,8 @@ class Inspector:
             async with self._manual, self._busy:
                 cache = await jobs.store.audio_observations([str(p) for p in paths])
                 try:
-                    warning = await self._check(jobs, paths, cache, keys, errors)
+                    files = ((path, album) for path in paths)
+                    warning = await self._check(jobs, files, cache, keys, errors)
                 finally:
                     self._invalidate({album.id})
         else:
