@@ -6,12 +6,13 @@ import asyncio
 import shutil
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi.testclient import TestClient
 from mutagen.mp4 import MP4
 
-from harmonist import background
+from harmonist import background, scanner
 from harmonist import sidecar as sc
 from harmonist.config import (
     BandcampConfig,
@@ -22,9 +23,11 @@ from harmonist.config import (
     TestConfig,
 )
 from harmonist.tagger import ATOM_COMMENT, ATOM_MB_ALBUM_ID
+from harmonist.web import dir_watcher
 from harmonist.web.main import create_app
 from harmonist.web.reconcile_runner import ReconcileRunner
 from test.async_reconcile import reconcile_pending_orphans
+from test.helpers import settle_startup
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 SINE_M4A = FIXTURES_DIR / "sine.m4a"
@@ -245,8 +248,6 @@ def test_reconcile_records_transitions_to_activity(tmp_path):
 def test_reconcile_reuses_snapshot_without_rescanning(tmp_path, monkeypatch):
     """When handed an album snapshot, reconcile must NOT re-walk the library —
     that second scan was the multi-minute silent gap on a large tree."""
-    from harmonist import scanner
-
     music = tmp_path / "music"
     _make_album(music, "ManualOrphan", mbid="rel-man")  # → Library
     snapshot = scanner.scan(music)  # build it once, up front
@@ -260,9 +261,8 @@ def test_reconcile_reuses_snapshot_without_rescanning(tmp_path, monkeypatch):
 
 
 def test_every_count_is_classed_as_a_write_or_not(tmp_path):
-    """#891: the runner rescans only when a write count is non-zero, so a count
-    added to the result must be placed on one side or the other. Forgetting to
-    list a new kind of write would leave the snapshot stale after it."""
+    """A pass without a snapshot relies on these counts to request a scan
+    after any write (#891, #1337)."""
     from harmonist.web.reconcile_runner import _WRITE_COUNTS
 
     stats = reconcile_pending_orphans(tmp_path, fetch_urls=lambda mbid: [], albums=[])
@@ -405,13 +405,45 @@ def test_pass_that_wrote_nothing_does_not_rescan(client, tmp_path, monkeypatch):
     assert writes.ended() == before  # no folder reservation or targeted refresh either
 
 
-def test_pass_that_wrote_a_sidecar_rescans(client, tmp_path, monkeypatch):
-    """The counterpart: a sidecar written means the snapshot is stale."""
+def test_write_without_a_scan_snapshot_requests_a_scan(client, tmp_path, monkeypatch):
+    """Before the first scan completes there is no snapshot to refresh in place."""
     d = _make_album(tmp_path / "music", "Tagged", mbid="rel-1")
     scans = _count_scans(client, monkeypatch)
     _run_pass(client)
     assert sc.has_sidecar(d)
     assert scans == [1]
+
+
+@pytest.mark.parametrize("refresh", ["success", "incomplete", "error"])
+def test_startup_retag_only_rescans_if_targeted_refresh_fails(
+    client, tmp_path, monkeypatch, refresh
+):
+    """#1337: count walks, since a redundant scan leaves the snapshot sequence unchanged."""
+    from test.test_external_retag import _album
+
+    app = client.app
+    runner = app.state.scan_runner
+    written = datetime.now(UTC).replace(microsecond=0)
+    folder = _album(tmp_path / "music", tagged_at=written - timedelta(days=1), files_at=written)
+    monkeypatch.setattr(dir_watcher, "watch_music_dir", AsyncMock())
+    walks = Mock(wraps=scanner.iter_album_dirs)
+    monkeypatch.setattr(scanner, "iter_album_dirs", walks)
+    targeted = AsyncMock(wraps=runner.refresh_album_async)
+    if refresh == "incomplete":
+        targeted.return_value = False
+    elif refresh == "error":
+        targeted.side_effect = OSError("refresh failed")
+    monkeypatch.setattr(runner, "refresh_album_async", targeted)
+
+    async def run():
+        async with app.router.lifespan_context(app):
+            await settle_startup(app)
+            targeted.assert_awaited_once_with((folder,), notify=True)
+            (album,) = runner.albums()
+            assert album.sidecar.tagged_at == written
+            assert walks.call_count == (1 if refresh == "success" else 2)
+
+    asyncio.run(run())
 
 
 def test_pass_that_dies_partway_still_rescans(client, monkeypatch):

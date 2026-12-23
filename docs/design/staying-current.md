@@ -32,10 +32,15 @@ times. So the interval is a constant, since a setting would only invite tuning
 something nobody should have to think about. It's also invisible: a scan the user
 started shows progress and locks the Inbox against clicks landing on a list being
 rebuilt, but a timed one that did that would just freeze the Inbox under the
-user's cursor. It never runs during a sync or reconcile, because reading a
-half-downloaded album would record it as a new one; those finish with a scan of
-their own anyway. And it only refreshes the page when the result actually
-differs.
+user's cursor. It only refreshes the page when the result actually differs.
+
+The hourly scan stands aside during sync and reconciliation. A sync can leave
+an album half-downloaded until it finishes, then needs a scan to discover new
+folders. Reconciliation changes sidecars in known folders. Refreshing those
+folders keeps the library current without another walk of the whole tree,
+which can take tens of seconds on a NAS even with cached tags. A full scan
+remains the fallback when a folder refresh fails or there is no snapshot to
+refresh.
 
 **The album page re-reads its own album** before drawing it. That's where the
 user decides whether to re-tag, and deciding against a stale reading is the

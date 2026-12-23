@@ -23,6 +23,7 @@ from harmonist import (
     wikimedia,
 )
 from harmonist.artist_store import ArtistStore
+from test.helpers import settle_startup
 from test.test_artist_create_nfo import undo
 from test.test_artist_fill_new import (
     CAROL,
@@ -34,7 +35,6 @@ from test.test_artist_fill_new import (
     artist_client,
     library,
     outcomes,
-    settled,
     tick,
 )
 from test.test_artist_web import ALICE
@@ -174,7 +174,7 @@ def test_an_image_put_there_since_the_scan_is_passed_over_too(library, services)
 
     async def run():
         async with app.router.lifespan_context(app):
-            await settled(app)
+            await settle_startup(app)
             nfo = app.state.scan_runner.nfo_inventory().for_artist(ALICE).profile.path
             (nfo.parent / "cover.jpg").write_bytes(JPEG)
             await tick(app)

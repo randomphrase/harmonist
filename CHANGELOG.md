@@ -6,6 +6,7 @@ versions follow [semantic versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **Startup** skips a second library scan when reconciliation successfully refreshes the affected albums (#1337).
 - **Background AcoustID checks** skip tracks with confirmed decoding gaps
   until the file changes (#1329).
 - **Word-synced lyrics** from LRCLIB keep their word timings when embedded (#1331).

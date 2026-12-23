@@ -1098,15 +1098,7 @@ def create_app(
     forgotten_paths: set[Path] = set()
 
     async def reconcile_runner_fn(status_updater: Callable[..., None]) -> None:
-        # Scan ONCE, when the whole pass is done — not mid-pass. Rebuilding the
-        # snapshot repeatedly while reconcile runs means a full filesystem walk
-        # every few seconds, which is punishing on a network mount. The status
-        # bar (reading reconcile.status directly) carries live progress
-        # meanwhile; the inbox/library counts snap to correct on completion.
-        # Reuse the scanner's just-completed snapshot instead of re-walking the
-        # whole library again (that second scan was minutes of silent, wasted
-        # work + a second copy of the snapshot in RAM). Fall back to an internal
-        # scan only if the background scanner hasn't produced one yet.
+        # A manual pass can start before the initial scan has finished.
         snapshot = scan_runner.albums() if scan_runner.has_completed() else None
         try:
             stats = await reconcile_pending_orphans_async(
@@ -1120,11 +1112,11 @@ def create_app(
             # Died partway: whatever it wrote before then is unknown, so refresh.
             scan_runner.request_scan()
             raise
-        # Only when it wrote (#891): a pass that changed nothing on disk has the
-        # snapshot it started from, and rescanning walks the whole library to
-        # find that out — after every startup and every sync.
-        if wrote_anything(stats):
-            scan_runner.request_scan()  # sidecars written → refresh the snapshot
+        # Each reservation refreshes its folders and ScanRunner requests a full
+        # scan if that fails (#1337). Without an initial snapshot, a write may
+        # have landed after the scanner passed its folder but before publication.
+        if snapshot is None and wrote_anything(stats):
+            scan_runner.request_scan()
 
     reconcile_runner = ReconcileRunner(runner_fn=reconcile_runner_fn, jobs=scan_runner.jobs)
 
@@ -5663,9 +5655,8 @@ def _periodic_rescan_if_idle(
     about a transient. Reconcile is milder, since sidecar writes are atomic, but
     it is actively invalidating the snapshot the rescan would build.
 
-    Skipping the tick is enough, and better than deferring it: the next one
-    comes round soon, and both runners request a scan of their own when they
-    finish, so nothing is waiting on this one.
+    Skipping the tick is enough. Sync requests a scan when it finishes and
+    reconciliation refreshes each album it changes.
     """
     if sync_runner.is_running or reconcile_runner.is_running:
         log.info("Skipping periodic rescan: sync or reconcile in progress")

@@ -31,6 +31,25 @@ def finish_writes(app: Any) -> None:
     asyncio.run(app.state.scan_runner.jobs.wait_idle())
 
 
+async def settle_startup(app: Any) -> None:
+    """Wait for the initial scan, reconciliation, and any follow-up scans and jobs."""
+    runner = app.state.scan_runner
+
+    async def quiet() -> None:
+        while True:
+            task = runner._task
+            if task is not None and not task.done():
+                await asyncio.shield(task)
+                continue
+            await runner.jobs.wait_idle()
+            # A job may have asked for another scan on its way out.
+            task = runner._task
+            if task is None or task.done():
+                return
+
+    await asyncio.wait_for(quiet(), 10)
+
+
 async def start_file_write(
     jobs: Any, folders: Iterable[Path], fn: Callable[[], object]
 ) -> str | None:

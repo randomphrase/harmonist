@@ -7220,9 +7220,7 @@ def test_an_album_that_appears_on_disk_is_picked_up_without_being_announced(cfg,
     _make_album(cfg, "Present")
 
     with TestClient(create_app(cfg), headers={"HX-Request": "true"}) as client:
-        # Wait for startup to go quiet first — the reconcile pass kicked at the
-        # end of the first scan requests a scan of its own, and mistaking that
-        # for the periodic one would pass this test with none running at all.
+        # Wait for startup to go quiet so only the timer can pick up the new album.
         for _ in range(200):
             scan = client.get("/scan/status").json()
             reconcile = client.get("/reconcile/status").json()

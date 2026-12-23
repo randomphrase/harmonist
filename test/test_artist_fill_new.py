@@ -32,6 +32,7 @@ from harmonist.artist_store import ArtistStore
 from harmonist.config import GardenerConfig
 from harmonist.formats.owned import Significance
 from harmonist.web import artist_work, main
+from test.helpers import settle_startup
 from test.test_artist_create_nfo import album, flash, undo
 from test.test_artist_web import ALICE, artist_client
 from test.test_artist_write_boundary import JPEG
@@ -136,38 +137,11 @@ class Library:
         return {e.message: found[e.id] for e in page.context["history"] if e.id in found}
 
 
-async def settled(app) -> None:
-    """Wait for what starting up sets going to finish: the first scan, the
-    reconcile it starts, the rescan that reconcile asks for, and the reads and
-    checks each scan starts, all on the scan runner's jobs.
-
-    A tick comes ten minutes after startup, by when all of that has long
-    finished. Waiting for the first scan alone let a slow machine still be at
-    it when a test's tick fired: its jobs shared the status bar with the
-    filling in, and its rescan's publication made `refresh_nfo` leave a
-    touched file to the next scan, after the read had judged it as it was."""
-    runner = app.state.scan_runner
-
-    async def quiet() -> None:
-        while True:
-            task = runner._task
-            if task is not None and not task.done():
-                await asyncio.shield(task)
-                continue
-            await runner.jobs.wait_idle()
-            # A job may have asked for another scan on its way out.
-            task = runner._task
-            if task is None or task.done():
-                return
-
-    await asyncio.wait_for(quiet(), 10)
-
-
 async def tick(app) -> None:
     """One tick, once startup has settled, through to the end of the pass it
     starts. The stand-ins are for the sync and the reconcile, which it would
     otherwise stand aside for."""
-    await settled(app)
+    await settle_startup(app)
     runner = app.state.scan_runner
     main._update_check_if_idle(app, _stub_runner(), _stub_runner(), runner)
     await asyncio.wait_for(runner.jobs.wait_idle(), 10)
@@ -948,7 +922,7 @@ def test_the_tick_stands_aside_for_a_sync(library):
 
     async def run():
         async with app.router.lifespan_context(app):
-            await settled(app)
+            await settle_startup(app)
             runner = app.state.scan_runner
             reason = main._update_check_if_idle(
                 app, _stub_runner(running=True), _stub_runner(), runner
