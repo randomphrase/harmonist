@@ -27,29 +27,36 @@ async def running(client):
             await client.close()
 
 
+def controlled_clock(monkeypatch):
+    """Give the running loop a clock that only sleeping moves, and return it.
+
+    A stall between a request's admission and a test's stamp then cannot shorten
+    the measured gap, while a request that skips its wait shows as a gap under a
+    second. Overlapping sleeps end at their own deadlines.
+    """
+    now = 0.0
+    yield_once = asyncio.sleep
+
+    async def sleep(delay):
+        nonlocal now
+        deadline = now + delay
+        await yield_once(0)
+        now = max(now, deadline)
+
+    monkeypatch.setattr(asyncio.get_running_loop(), "time", lambda: now)
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    return lambda: now
+
+
 def test_sync_async_redirects_and_retries_share_one_request_budget(monkeypatch):
     async def run():
-        # Only sleeping moves this clock, so a stall between admission and the
-        # stamp below cannot shorten a gap. A request that skips its wait shows
-        # as a gap under a second. Overlapping sleeps end at their own deadlines.
-        loop = asyncio.get_running_loop()
-        now = 0.0
-        yield_once = asyncio.sleep
-
-        async def sleep(delay):
-            nonlocal now
-            deadline = now + delay
-            await yield_once(0)
-            now = max(now, deadline)
-
-        monkeypatch.setattr(loop, "time", lambda: now)
-        monkeypatch.setattr(asyncio, "sleep", sleep)
+        clock = controlled_clock(monkeypatch)
         attempts = []
         redirected = 0
 
         async def respond(request):
             nonlocal redirected
-            attempts.append((loop.time(), request))
+            attempts.append((clock(), request))
             if request.url.path.endswith("/old"):
                 return httpx.Response(301, headers={"Location": "/ws/2/release/new?fmt=json"})
             if request.url.path.endswith("/new"):
@@ -207,10 +214,11 @@ def test_settings_update_keeps_client_budget_and_environment_cannot_change_endpo
     monkeypatch.setenv("MUSICBRAINZPY_PASSWORD", "unexpected")
 
     async def run():
+        clock = controlled_clock(monkeypatch)
         requests = []
 
         async def respond(request):
-            requests.append((asyncio.get_running_loop().time(), request))
+            requests.append((clock(), request))
             return httpx.Response(200, json={"id": "artist"})
 
         client = mb_client.Client(USER_AGENT, transport=httpx.MockTransport(respond))
