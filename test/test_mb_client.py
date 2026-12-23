@@ -27,14 +27,29 @@ async def running(client):
             await client.close()
 
 
-def test_sync_async_redirects_and_retries_share_one_request_budget():
+def test_sync_async_redirects_and_retries_share_one_request_budget(monkeypatch):
     async def run():
+        # Only sleeping moves this clock, so a stall between admission and the
+        # stamp below cannot shorten a gap. A request that skips its wait shows
+        # as a gap under a second. Overlapping sleeps end at their own deadlines.
+        loop = asyncio.get_running_loop()
+        now = 0.0
+        yield_once = asyncio.sleep
+
+        async def sleep(delay):
+            nonlocal now
+            deadline = now + delay
+            await yield_once(0)
+            now = max(now, deadline)
+
+        monkeypatch.setattr(loop, "time", lambda: now)
+        monkeypatch.setattr(asyncio, "sleep", sleep)
         attempts = []
         redirected = 0
 
         async def respond(request):
             nonlocal redirected
-            attempts.append((asyncio.get_running_loop().time(), request))
+            attempts.append((loop.time(), request))
             if request.url.path.endswith("/old"):
                 return httpx.Response(301, headers={"Location": "/ws/2/release/new?fmt=json"})
             if request.url.path.endswith("/new"):
