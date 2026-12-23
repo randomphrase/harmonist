@@ -7,10 +7,6 @@
         {% if not active %}
         {{ summary_grid(lyric_tracks, results=results) }}
         {% else %}
-        <template data-no-lyrics>
-            <div class="lyric-heading" data-next-marker><span class="art-row__who">No lyrics</span></div>
-            <div class="art-row__facts"><span class="art-row__meta-plain">Track language · zxx</span></div>
-        </template>
         <form id="lyrics-pick" class="art-compare art-compare--pick">
             <div class="art-rows">
                 <div class="art-rows__head"><div>Current</div><div>Next</div></div>
@@ -49,22 +45,28 @@
                     {% endif %}
                 </div>
                 {% if found %}
+                {% set show_marker = track.can_mark_no_lyrics and (track.no_lyrics_work or not result.candidates) %}
                 <div class="art-pick__picker" data-lyric-panel="{{ number }}" data-track="{{ track.key }}" data-title="{{ title }}"
                      {% if not track.lyric_field %}data-locked{% endif %} style="--art-pick-row: {{ number + 1 }}">
                     {% call controls.row_controls() %}
-                        {% if result.candidates %}
                         {{ controls.use_for(number, title, "Put this version in Next for " ~ title,
-                                            "Already in Next for " ~ title, submit=false, disabled=not track.lyric_field or not result.candidates[0].previewable) }}
-                        {% endif %}
+                                            "Already in Next for " ~ title, submit=false,
+                                            disabled=not track.lyric_field or (not show_marker and not result.candidates[0].previewable)) }}
                     {% endcall %}
-                    {% if result.candidates %}
                     {% set track_key = track.key %}
                     {% set suggestion = result.suggestion %}
                     <ul class="grid">
+                        {% if track.can_mark_no_lyrics %}
+                        <li data-mark {% if track.no_lyrics_work %}data-picked data-suggested{% endif %} {% if not show_marker %}inert{% endif %}
+                            class="col-start-1 row-start-1 min-w-0 space-y-2">
+                            <div class="lyric-heading"><span class="art-row__who">No lyrics</span></div>
+                            <div class="art-row__facts"><span class="art-row__meta-plain">Track language · zxx</span></div>
+                        </li>
+                        {% endif %}
                         {% for item in result.candidates %}
                         {% set preview = result.checked.get(item.id) %}
                         {% set rejected = preview and preview.version in track.rejected %}
-                        <li data-version="{{ item.id }}" {% if item is sameas suggestion %}data-picked data-suggested{% endif %} {% if not loop.first %}inert{% endif %} class="col-start-1 row-start-1 min-w-0 space-y-2 wrap-anywhere">
+                        <li data-version="{{ item.id }}" {% if item is sameas suggestion %}data-picked data-suggested{% endif %} {% if show_marker or not loop.first %}inert{% endif %} class="col-start-1 row-start-1 min-w-0 space-y-2 wrap-anywhere">
                             {{ track_heading(item.track_name, item.artist_name, item.duration) }}
                             {% if item.previewable %}
                             <div class="lyrics-preview">
@@ -91,13 +93,7 @@
                         </li>
                         {% endfor %}
                     </ul>
-                    {{ version_nav(result.candidates|length) }}
-                    {% endif %}
-                    {% if track.can_mark_no_lyrics %}
-                    <button type="button" data-mark {% if track.no_lyrics_work %}data-picked data-suggested{% endif %}
-                            title="Set the track language to zxx (no linguistic content) in Next"
-                            class="font-semibold text-accent hover:underline disabled:text-muted disabled:no-underline">Mark as no lyrics</button>
-                    {% endif %}
+                    {{ version_nav(result.candidates|length, has_marker=track.can_mark_no_lyrics) }}
                 </div>
                 {% endif %}
                 {% endfor %}

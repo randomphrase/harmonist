@@ -2658,13 +2658,6 @@ dialog::backdrop {
 #lyrics-pick .art-row__drop { position: absolute; top: 0; right: 0; margin: 0; }
 #lyrics-pick .art-row__slot span { display: none; }
 #lyrics-pick [data-compact] .art-row__slot { height: 2.75rem; margin-top: 0; }
-#lyrics-pick [data-mark] { width: 100%; }
-#lyrics-pick [data-lyric-panel] ul + [data-mark],
-#lyrics-pick [data-lyric-panel] .art-pick__nav + [data-mark] {
-  margin-top: .5rem;
-  border-top: 1px solid var(--color-line);
-  padding-top: .5rem;
-}
 #album-lyrics .art-row__meta-plain { font-variant-numeric: tabular-nums; }
 /* Keep the previews level across Current, Next and the picker. */
 #lyrics-pick [data-current] .art-row__art--none { display: none; }
@@ -2675,6 +2668,9 @@ dialog::backdrop {
 /* Versions share a grid cell, like artwork slides. The longest caption
    sets the height and only the displayed version is interactive. */
 #album-lyrics :is([data-version], [data-copy])[inert] { visibility: hidden; }
+/* The wordless choice needs no space for an excerpt or provider controls. */
+#lyrics-pick [data-mark][inert],
+#lyrics-pick [data-mark]:not([inert]) ~ [data-version] { display: none; }
 /* Keep the arrows alongside Full lyrics, outside its button. */
 .lyric-current {
   display: grid;
@@ -2695,7 +2691,19 @@ dialog::backdrop {
 #lyrics-pick .art-pick__picker { display: none; grid-row: auto; }
 #lyrics-pick .art-row:has(:checked) + .art-pick__picker,
 #lyrics-pick .art-pick__for { display: block; }
-#lyrics-pick [data-lyric-panel] .art-pick__nav { position: static; gap: .4rem; margin-top: .25rem; }
+#lyrics-pick [data-lyric-panel] .art-pick__nav {
+  position: static;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  gap: .4rem;
+  margin-top: .25rem;
+}
+#lyrics-pick [data-step="1"] { justify-self: end; }
+#lyrics-pick [data-step]:has([data-mark-label]:not([hidden])) {
+  width: max-content;
+  gap: .15rem;
+  padding-inline: .35rem .55rem;
+}
 #lyrics-pick .art-pick__check {
   border-top: 1px solid var(--color-line);
   padding-top: .65rem;
@@ -2731,16 +2739,17 @@ dialog::backdrop {
     align-self: start;
     min-height: 0;
   }
-  #lyrics-pick .art-pick__picker:not(:has([data-version])) {
+  #lyrics-pick .art-pick__picker:has([data-mark]:not([inert])) {
     min-height: var(--excerpt-height);
-    align-content: center;
+    padding-bottom: .25rem;
   }
   #lyrics-pick .art-pick__ctl {
     top: calc(.85rem - 1.5px + var(--excerpt-offset));
     bottom: auto;
     height: var(--excerpt-height);
   }
-  #lyrics-pick :is([data-marked], [data-compact]:has([data-next][hidden])) + .art-pick__picker .art-pick__ctl {
+  #lyrics-pick :is([data-marked], [data-compact]:has([data-next][hidden])) + .art-pick__picker .art-pick__ctl,
+  #lyrics-pick .art-pick__picker:has([data-mark]:not([inert])) .art-pick__ctl {
     top: -1.5px;
   }
 }

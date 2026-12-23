@@ -197,8 +197,10 @@ def test_empty_search_and_service_errors_are_distinct(client, cfg, answer, messa
     assert ("No results" in html.text) == (message == "No results")
     assert html.find("button", string="Cancel")["hx-get"] == url
     assert html.select_one("[data-apply][hidden]")
-    assert html.select_one("[data-lyric-panel='1'] button[data-mark]")
-    assert not html.select("[data-picked], [data-choose]")
+    panel = html.select_one("[data-lyric-panel='1']")
+    assert panel.select_one("li[data-mark]:not([inert])")
+    assert panel.select_one("button[data-choose]:not([disabled])")
+    assert not html.select("[data-picked], [data-step], button[data-mark]")
     rows = html.select("[data-current]")
     assert len(rows) == 4 and message in rows[0].text
     assert "Not searched" in rows[1].text and "My private words" in rows[1].text
@@ -215,7 +217,7 @@ def test_word_timing_and_instrumentals_are_evidence_not_selections(client, cfg):
     )
     key = _keys(client, url)[0]
     result = _html(client.post(url, data={"track": key}))
-    rows = result.select("li")
+    rows = result.select("li[data-version]")
     assert len(rows) == 3
     assert "Word-synced" in rows[0].text
     assert "Line-synced" in rows[1].text
@@ -288,14 +290,14 @@ def test_one_query_can_suggest_different_versions_for_each_file(client, cfg):  #
     assert len(calls) == 1
     panels = html.select("[data-lyric-panel]")
     assert len(panels) == 2
-    assert [p.select_one("li")["data-version"] for p in panels] == ["6", "7"]
+    assert [p.select_one("li:not([inert])")["data-version"] for p in panels] == ["6", "7"]
     assert len(html.select("[data-choose]")) == 2
     assert [v["data-version"] for v in html.select("[data-suggested]")] == ["6", "7"]
     assert not html.select("[data-dont-suggest][checked]")
     for panel, key in zip(panels, keys, strict=True):
         assert panel.select_one('[data-version="6"] input')["data-dont-suggest"] == f"{key}:6"
     assert not html.select(".lyrics-preview [data-read]")
-    assert all(len(p.select("li")) == 4 for p in panels)
+    assert all(len(p.select("[data-version]")) == 4 for p in panels)
 
 
 def test_suggestions_need_a_clear_match_and_an_improvement(client, cfg):  # noqa: F811

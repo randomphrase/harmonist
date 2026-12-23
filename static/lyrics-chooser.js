@@ -1,7 +1,8 @@
 // Apply all of Next, but only changes to Don’t suggest. Versions outside the
 // search (including earlier revisions) keep their preferences.
 (() => {
-    const versions = panel => Array.from(panel.querySelectorAll('[data-version], [data-copy]'));
+    const versions = panel => Array.from(panel.querySelectorAll('[data-mark], [data-version], [data-copy]'));
+    const visibleChoice = panel => panel.querySelector(':is([data-mark], [data-version]):not([inert])');
     const chosen = row => row.hasAttribute('data-picked');
 
     function clearPick(row) {
@@ -26,18 +27,26 @@
         }, 150);
     }
 
-    function show(panel, version = panel.querySelector('[data-version]:not([inert])')) {
+    function show(panel, version = visibleChoice(panel)) {
+        const marked = version.hasAttribute('data-mark');
         const action = panel.querySelector('.art-pick__for');
         if (action) {
             action.toggleAttribute('data-done', chosen(version));
-            action.querySelector('[data-choose]').disabled = panel.hasAttribute('data-locked') || !version.querySelector('.lyrics-preview');
+            action.querySelector('[data-choose]').disabled = panel.hasAttribute('data-locked') ||
+                (!marked && !version.querySelector('.lyrics-preview'));
         }
         const position = panel.querySelector('[data-position]');
         if (!position) return;
         const rows = versions(panel);
         const index = rows.indexOf(version);
         rows.forEach(row => { row.inert = row !== version; });
-        position.textContent = `${index + 1} of ${rows.length}`;
+        // No lyrics precedes the first result without changing LRCLIB numbering.
+        const offset = rows[0].hasAttribute('data-mark') ? 1 : 0;
+        if (offset) panel.querySelector('[data-mark-label]').hidden = index !== 1;
+        const count = rows.length - offset;
+        position.textContent = marked
+            ? `${count} LRCLIB result${count === 1 ? '' : 's'}`
+            : `${index + 1 - offset} of ${count}`;
         panel.querySelector('[data-step="-1"]').disabled = index === 0;
         panel.querySelector('[data-step="1"]').disabled = index === rows.length - 1;
     }
@@ -48,9 +57,7 @@
         const selected = panel.querySelector('[data-picked]');
         track.querySelector('[data-empty]').hidden = !!selected;
         track.querySelector('[data-next]').hidden = !selected;
-        const mark = panel.querySelector('[data-mark]');
-        const marked = !!mark && selected === mark;
-        if (mark) mark.disabled = marked;
+        const marked = !!selected?.hasAttribute('data-mark');
         track.toggleAttribute('data-marked', marked);
         const words = track.querySelector('[data-next-words]');
         words.hidden = marked;
@@ -60,9 +67,8 @@
         heading.replaceChildren();
         facts.replaceChildren();
         if (!selected) return;
-        const source = marked ? chooser.querySelector('template[data-no-lyrics]').content : selected;
-        heading.append(source.querySelector('.lyric-heading').cloneNode(true));
-        facts.append(source.querySelector('.art-row__facts').cloneNode(true));
+        heading.append(selected.querySelector('.lyric-heading').cloneNode(true));
+        facts.append(selected.querySelector('.art-row__facts').cloneNode(true));
         if (marked) return;
         const excerpt = selected.querySelector('[data-read]');
         const preview = words.querySelector('[data-next-preview]');
@@ -111,7 +117,7 @@
     // in its usual order, even if every version has been turned down.
     function restorePreferences(chooser) {
         for (const panel of chooser.querySelectorAll('[data-lyric-panel]')) {
-            const first = panel.querySelector('[data-version][data-suggested]') ||
+            const first = panel.querySelector('[data-suggested]') ||
                 panel.querySelector('[data-version]:has([data-dont-suggest]:not(:checked))');
             if (first) show(panel, first);
         }
@@ -236,11 +242,10 @@
             update(chooser, panel);
             return;
         }
-        if (button.matches('[data-choose], [data-mark]')) {
+        if (button.matches('[data-choose]')) {
             const panel = button.closest('[data-lyric-panel]');
             panel.querySelectorAll('[data-picked]').forEach(clearPick);
-            const pick = button.matches('[data-mark]') ? button : panel.querySelector('[data-version]:not([inert])');
-            pick.setAttribute('data-picked', '');
+            visibleChoice(panel).setAttribute('data-picked', '');
             update(chooser, panel);
         }
     });

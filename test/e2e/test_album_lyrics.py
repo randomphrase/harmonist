@@ -324,6 +324,10 @@ def test_picker_skips_unmatched_tracks_and_loads_queued_choices(lyrics_server, b
     current = rows.last.locator("[data-current]")
     pw.expect(current.get_by_role("link", name="No lyrics")).to_be_visible()
     pw.expect(current.locator(".art-row__art--none")).to_have_count(0)
+    panel = finder.locator("[data-lyric-panel]:visible")
+    pw.expect(panel.locator("[data-mark]")).to_be_visible()
+    pw.expect(panel.get_by_role("img", name="Already in Next")).to_be_visible()
+    pw.expect(panel.get_by_role("checkbox")).to_have_count(0)
     draft = rows.last.locator("[data-next]")
     pw.expect(draft).to_be_visible()
     pw.expect(draft).to_contain_text("No lyrics")
@@ -334,11 +338,14 @@ def test_picker_skips_unmatched_tracks_and_loads_queued_choices(lyrics_server, b
     rows.last.get_by_role("button", name="Remove choice for").click()
     pw.expect(draft).to_be_hidden()
     assert rows.last.bounding_box()["height"] == compact
-    finder.get_by_role("button", name="Mark as no lyrics").click()
+    panel.get_by_role("button", name="Use for").click()
     pw.expect(draft).to_be_visible()
     pw.expect(finder.locator("[data-counts]")).to_have_text("1 chosen · 1 suggested")
     # Pick a different record while the first request is in flight. Leave
     # its row before the words arrive. It should load without another click.
+    panel.get_by_role("button", name="Next version").click()
+    pw.expect(panel.locator("[data-position]")).to_have_text("1 of 3")
+    pw.expect(draft).to_contain_text("No lyrics")
     finder.get_by_role("button", name="Next version").click()
     finder.get_by_role("button", name="Use for").click()
     finder.get_by_role("button", name="Previous row").click()
@@ -516,9 +523,26 @@ def test_lyrics_choices_and_suggestions_are_independent_per_track(
     rows.first.locator(".art-row__select").click()
     beside(0)
     assert current_positions() == before
+    # No lyrics sits before the first numbered result. Visiting it alone
+    # must leave Next untouched, and Use works just like any other slide.
+    pw.expect(panel.get_by_role("button", name="Mark as no lyrics")).to_have_count(0)
+    pw.expect(previous.get_by_text("No lyrics")).to_be_visible()
+    previous.press("Enter")
+    pw.expect(panel.locator("[data-mark]")).to_be_visible()
     pw.expect(previous).to_be_disabled()
+    pw.expect(following).to_be_focused()
+    pw.expect(rows.first.locator("[data-next]")).to_be_hidden()
+    choose.click()
+    pw.expect(rows.first.locator("[data-next]")).to_contain_text("No lyrics")
+    pw.expect(rows.first.locator("[data-next]")).to_contain_text("zxx")
+    pw.expect(rows.first.locator("[data-next-words]")).to_be_hidden()
+    following.click()
+    pw.expect(position).to_have_text("1 of 3")
+    pw.expect(choose).to_be_enabled()
+    clear_next()
     following.click()
     pw.expect(position).to_have_text("2 of 3")
+    pw.expect(previous.get_by_text("No lyrics")).to_be_hidden()
     pw.expect(panel.locator("[data-version]:visible [data-read]")).to_contain_text(
         "Can you hear us"
     )

@@ -153,9 +153,10 @@ def test_no_lyrics_work_in_summary_search_and_cancel(client, cfg, monkeypatch): 
     key = summary.select_one('input[name="track"]')["value"]
     editor = _html(client.post(url, data={"track": key}))
     check(editor.select_one("#lyrics-pick"))
-    assert editor.select_one('[data-version="9"]')
+    assert editor.select_one('li[data-mark] + li[data-version="9"][inert]')
+    assert editor.select_one('button[data-step="1"]')  # One result plus No lyrics.
     assert editor.select_one("[data-choose]:not([disabled])")
-    assert editor.select_one("[data-mark][data-picked][data-suggested]")
+    assert editor.select_one("li[data-mark][data-picked][data-suggested]:not([inert])")
     assert not editor.select("[data-version][data-picked]")
     _provider(client, lambda _: httpx.Response(200, json=[]))
     assert _html(client.post(url, data={"track": key})).select_one("[data-mark][data-suggested]")

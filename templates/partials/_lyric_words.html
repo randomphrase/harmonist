@@ -44,11 +44,14 @@
 </div>
 {% endmacro %}
 
-{% macro version_nav(count, label='version') %}
-{% if count > 1 %}
+{% macro version_nav(count, label='version', has_marker=false) %}
+{% if count > 1 or (count and has_marker) %}
 {% from 'partials/_artwork_images.html' import arrow %}
 <div class="art-pick__nav">
-    <button type="button" data-step="-1" class="art-arrow" aria-label="Previous {{ label }}" disabled>{{ arrow('left') }}</button>
+    <button type="button" data-step="-1" class="art-arrow" disabled>
+        {{ arrow('left') }}<span class="sr-only">Previous {{ label }}</span>
+        {% if has_marker %}<span data-mark-label hidden>No lyrics</span>{% endif %}
+    </button>
     <span data-position class="art-full__count" aria-live="polite" aria-atomic="true">1 of {{ count }}</span>
     <button type="button" data-step="1" class="art-arrow" aria-label="Next {{ label }}">{{ arrow('right') }}</button>
 </div>
