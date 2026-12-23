@@ -14770,14 +14770,14 @@ def test_an_album_with_no_release_asks_the_archive_nothing(client, cfg):
     assert f"/album/{album_id}/artwork?check=1" not in rendered
 
 
-def test_a_check_that_failed_does_not_ask_the_page_to_try_again(client, cfg, monkeypatch):
+def test_a_check_that_failed_does_not_ask_the_page_to_try_again(client, cfg, monkeypatch, caplog):
     """The loop this feature could have been: a failed check leaves the stored
     answer stale, and a section that re-triggered on staleness alone would ask
     the archive forever, once per response, for as long as it stayed down."""
     from harmonist import cover_art
 
     def boom(mbid, **kw):
-        raise cover_art.CoverArtError("the archive is down")
+        raise cover_art.ArchiveRequestError("CAA listing returned HTTP 503")
 
     monkeypatch.setattr(cover_art, "check_front", boom)
     d = _make_tagged_album(cfg, "Downed", mbid="rel-downed", tagged_at=datetime.now(UTC))
@@ -14791,6 +14791,9 @@ def test_a_check_that_failed_does_not_ask_the_page_to_try_again(client, cfg, mon
     assert r.status_code == 200
     assert "not yet" in rendered
     assert f"/album/{album_id}/artwork?check=1" not in rendered
+    (warning,) = [r for r in caplog.records if "Cover Art Archive check failed" in r.message]
+    assert warning.levelno == logging.WARNING and not warning.exc_info
+    assert "HTTP 503" in warning.message and "rel-downed" in warning.message
     # ...and the FEED is part of the UI (#464). This assertion is what the
     # comment above always claimed and never checked: the report went out at
     # ERROR, so `_ActivityLogHandler` mirrored it into the feed and the banner

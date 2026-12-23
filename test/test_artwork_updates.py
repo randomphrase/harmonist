@@ -510,8 +510,11 @@ def test_background_failures_and_recovery_are_logged_not_posted(failing_archive,
     assert activity.recent() == []
     failures = [r for r in caplog.records if r.name == "harmonist.artwork_updates"]
     assert len(failures) == 7
-    assert all(r.levelno == logging.WARNING and r.exc_info for r in failures)
-    assert "500" in str(failures[-1].exc_info[1])
+    assert all(r.levelno == logging.WARNING and not r.exc_info for r in failures)
+    for record, mbid in zip(failures, calls, strict=True):
+        assert mbid in record.message and "HTTP 500" in record.message
+    assert "at least 10 minutes" in failures[0].message
+    assert "at least 60 minutes" in failures[-1].message
 
     failing[0] = False
     assert sweep(albums, limit=1) == 1

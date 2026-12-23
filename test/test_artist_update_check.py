@@ -184,6 +184,8 @@ def test_musicbrainz_failing_on_an_artist_counts_toward_giving_up(tmp_path, capl
     assert (calls, result.failed, result.gave_up) == ([DAVE], 1, True)
     (line,) = [r for r in caplog.records if "could not read artist" in r.getMessage()]
     assert line.levelno == logging.WARNING and line._diagnostic is True
+    assert not line.exc_info and DAVE in line.message and "MusicBrainz" in line.message
+    assert ("unavailable" if str(failure) else "timed out") in line.message
     assert any("giving up" in r.getMessage() for r in caplog.records)
 
 

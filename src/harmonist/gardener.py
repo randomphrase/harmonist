@@ -85,6 +85,7 @@ from . import (
     request_load,
     tag_history,
     tagger,
+    upstream,
 )
 from .config import GardenerConfig, ReviewFrom
 from .formats import owned
@@ -1110,10 +1111,14 @@ async def _ask_about_artist(
         log.info("%s: MusicBrainz has no artist %s", doing, mbid)
         _consecutive_failures = 0
         return _ArtistAnswer(gone=True)
-    except mb_lookup.MBError, TimeoutError:
+    except (mb_lookup.MBError, TimeoutError) as error:
         # Out of the Activity feed, as a release's failed fetch is.
         log.warning(
-            "%s: could not read artist %s", doing, mbid, exc_info=True, extra={"_diagnostic": True}
+            "%s: could not read artist %s: %s",
+            doing,
+            mbid,
+            upstream.musicbrainz_failure(error),
+            extra={"_diagnostic": True},
         )
         gave_up = await activity.log_async(jobs.store.events, partial(_failed, doing))
         return _ArtistAnswer(failed=True, gave_up=gave_up)
@@ -1284,15 +1289,15 @@ async def sweep(
             gone += 1
             _consecutive_failures = 0
             continue
-        except mb_lookup.MBError:
+        except mb_lookup.MBError as error:
             failed += 1
             # Kept out of the Activity feed (`_diagnostic`): nothing was lost,
             # the next pass retries, and a MusicBrainz wobble is not the user's
-            # to act on. The log still has it, with the traceback.
+            # to act on. Only a sustained outage reaches the feed.
             log.warning(
-                "update check: could not fetch release %s",
+                "update check: could not fetch release %s: %s",
                 mbid,
-                exc_info=True,
+                upstream.musicbrainz_failure(error),
                 extra={"_diagnostic": True},
             )
             if await activity.log_async(jobs.store.events, partial(_failed, _CHECKING)):
@@ -1874,11 +1879,11 @@ async def _browse_siblings(
         releases, total = await jobs.read(
             lambda: mb_cache.fetch_release_group_editions_async(str(group_id), jobs.store)
         )
-    except mb_lookup.MBError:
+    except mb_lookup.MBError as error:
         log.warning(
-            "update check: could not browse release group %s",
+            "update check: could not browse release group %s: %s",
             group_id,
-            exc_info=True,
+            upstream.musicbrainz_failure(error),
             extra={"_diagnostic": True},
         )
         return group

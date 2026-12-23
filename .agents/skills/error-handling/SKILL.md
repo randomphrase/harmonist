@@ -1,6 +1,6 @@
 ---
 name: error-handling
-description: How Harmonist handles failures — what may be caught, what must propagate, and how loud to be. Consult BEFORE writing any `except` clause, before adding a fallback/default return on error, and whenever you catch `Exception` broadly. Harmonist runs unattended on someone's NAS for months at a time, so a swallowed error is not a small sin: nobody is watching the terminal, and a failure that returns an empty list is indistinguishable from a genuine empty result.
+description: Handle failures in Harmonist. Consult before writing an except clause or fallback, and when deciding how upstream outages and internal faults should appear in server logs, Activity and History.
 ---
 
 # Error handling
@@ -48,9 +48,8 @@ fail. Propagate, and let the route turn it into a visible error. A half-done
 tagging run that reports success is worse than one that stops.
 
 **Incidental to that work** (recording an activity line, warming a cache,
-firing a progress callback) — may be caught, so a logging failure can't abort
-the operation being logged. But it must be **loud**: `log.exception(...)` or
-`log.error(..., exc_info=True)`, never `debug`, never bare `pass`.
+firing a progress callback) may fail independently. Let the main operation
+continue where safe and log the failure at the boundary that handles it.
 
 **Genuinely moot** — the rare case where nothing is wrong and nothing is lost.
 `request_scan()` after the event loop has closed is the model: the app is
@@ -58,18 +57,36 @@ shutting down, a rescan is meaningless, and the no-op is *the correct
 behaviour*, not a swallowed failure. These need a comment saying why the
 operation is moot; if you can't write that sentence, it's category two.
 
-## 3. Be loud in the log, because the log is all there is
+## 3. Keep expected failures visible and reserve tracebacks for faults
 
-Nobody is watching. The UI is not a channel for anything that happens while the
-user is away.
+**An [upstream service](../../../docs/design/external-services.md) can be
+unavailable.** For a handled timeout, failed connection, TLS verification
+failure or busy server, log one WARNING line per failed check. Include the
+operation, service, affected ID, reason and retry delay if known. Log at
+the boundary that handles the failure so a client's internal retries don't
+all repeat it. Keep backoff and recovery messages. Preserve the last good
+answer and its timestamp. A service's documented “no result” is a separate
+outcome.
 
-- `log.exception()` in an `except` block — it captures the traceback, and the
-  traceback is the thing you'll want in three weeks.
-- **ERROR for anything that lost data or stopped working.** WARNING for
-  something recovered. DEBUG is for things nobody ever needs to know, which is
-  almost never true of a failure.
-- In a loop, log the first failure and a count — not N identical tracebacks that
-  bury everything else.
+- Use an HTTP status or a safe transport reason. Some HTTPX exceptions
+  have an empty message, so include the exception type when needed. Keep
+  credentials, signed URLs, response bodies, fingerprints and lyrics out
+  of diagnostics. See `upstream.py` and `artwork_updates.sweep` (#1310).
+- Keep the cause with `raise ... from ...`. Omit `exc_info` for expected
+  request failures. A blanket rule for a whole exception family can hide
+  a defect. For instance, `CoverArtError` also covers a local cache file
+  that couldn't be removed.
+- **Unexpected faults need a traceback** where safe. Use `log.exception()`
+  or pass the exception as `exc_info` when logging later. Use ERROR for
+  lost data, failed writes and work that stopped. In a loop, keep the first
+  traceback and count repeated faults. If a user action fails, report the
+  outcome even when the cause was a routine outage.
+
+Check the [Activity mirror](../event-recording/SKILL.md#1-two-sinks--pick-deliberately)
+separately. A self-recovering check may deliberately use `_diagnostic` to
+stay out of Activity. Preserve any escalation for a prolonged outage and
+avoid duplicate entries on a repeat poll. Test the warning and the stored
+outcome independently, with a local fault as a control for the traceback.
 
 ## 4. Catch the exception you mean
 

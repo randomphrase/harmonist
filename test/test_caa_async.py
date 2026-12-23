@@ -1,10 +1,12 @@
 """Real async archive transport with offline responses and deterministic barriers."""
 
 import asyncio
+import logging
 import threading
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import httpx
 import pytest
@@ -158,8 +160,68 @@ def test_a_loaded_listing_can_fall_back_to_the_group_while_the_file_worker_is_bu
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(
+    ("failure", "reason"),
+    [
+        (httpx.ConnectError(""), "ConnectError"),
+        (
+            httpx.ConnectError("[SSL: CERTIFICATE_VERIFY_FAILED] Hostname mismatch"),
+            "hostname mismatch",
+        ),
+        (httpx.ReadTimeout(""), "ReadTimeout"),
+        (httpx.Response(503), "HTTP 503"),
+    ],
+)
+def test_background_archive_warning_names_the_failure_and_retry(tmp_path, caplog, failure, reason):
+    album = _tagged(tmp_path / "music", _release(mbid=MBID))
+    prior = activity_store.CachedCoverArt(fetched_at=datetime.now(UTC) - timedelta(days=30))
+    activity_store.store_cover_art(MBID, prior)
+    calls = []
+
+    def serve(request):
+        calls.append(request.url.path)
+        if isinstance(failure, httpx.HTTPError):
+            raise failure
+        return failure
+
+    async def run():
+        async with archive_for(serve) as archive:
+            assert await artwork_updates.sweep([album], archive=archive) == 0
+
+    asyncio.run(run())
+    assert calls == [f"/release/{MBID}"] and caa_cache.stored(MBID) == prior
+    (warning,) = [r for r in caplog.records if r.name == artwork_updates.log.name]
+    assert warning.levelno == logging.WARNING and warning._diagnostic
+    assert not warning.exc_info and len(warning.message.splitlines()) == 1
+    assert "CAA" in warning.message and MBID in warning.message
+    assert reason.lower() in warning.message.lower()
+    assert "at least 10 minutes" in warning.message
+
+
+def test_background_cache_failure_keeps_its_traceback(tmp_path, monkeypatch, caplog):
+    album = _tagged(tmp_path / "music", _release(mbid=MBID))
+    path = cover_art.cache_image(MBID, png_bytes(10, 10), "image/png")
+    unlink = Path.unlink
+
+    def deny(candidate, *args, **kwargs):
+        if candidate == path:
+            raise PermissionError("read-only cache")
+        return unlink(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", deny)
+
+    async def run():
+        async with archive_for(lambda request: httpx.Response(404)) as archive:
+            assert await artwork_updates.sweep([album], archive=archive) == 0
+
+    asyncio.run(run())
+    (warning,) = [r for r in caplog.records if r.name == artwork_updates.log.name]
+    assert warning.exc_info and isinstance(warning.exc_info[1].__cause__, PermissionError)
+    assert "read-only cache" in caplog.text
+
+
 @pytest.mark.parametrize("failure_at", ["listing", "range", "download"])
-def test_errors_and_interrupted_streams_never_publish_partial_images(failure_at):
+def test_errors_and_interrupted_streams_never_publish_partial_images(failure_at, caplog):
     prior = activity_store.CachedCoverArt(fetched_at=datetime.now(UTC) - timedelta(days=30))
     activity_store.store_cover_art(MBID, prior)
     closed = []
@@ -191,6 +253,8 @@ def test_errors_and_interrupted_streams_never_publish_partial_images(failure_at)
                 answer = await archive.front(MBID, keep_if_wider_than=-1)
                 assert answer.width == 100 and answer.digest is None
                 assert caa_cache.stored(MBID) == answer
+                (warning,) = [r for r in caplog.records if r.name == cover_art.log.name]
+                assert not warning.exc_info and "ReadError" in warning.message
             else:
                 with pytest.raises(cover_art.CoverArtError):
                     await archive.front(MBID, keep_if_wider_than=-1)

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import logging
 import re
 import shutil
 import threading
@@ -25,9 +26,11 @@ import pytest
 from mutagen.mp4 import MP4
 
 from harmonist import (
+    activity,
     activity_store,
     gardener,
     mb_cache,
+    mb_client,
     mb_lookup,
     progress,
     request_load,
@@ -2257,6 +2260,29 @@ def test_a_merged_release_is_not_asked_about_again_next_pass(tmp_path, monkeypat
 
     assert asked == ["rel-aaa"]
     assert album.update_available is True  # the id in the files no longer matches
+
+
+def test_busy_musicbrainz_logs_one_warning_without_the_response_body(tmp_path, monkeypatch, caplog):
+    activity_store.init(tmp_path / "activity.db")
+    album = _tagged(tmp_path, _release())
+    activity.install_log_handler()
+    before = activity.recent()
+    calls = []
+
+    def busy(mbid, **kwargs):
+        calls.append(mbid)
+        raise mb_client.ResponseError("HTTP 503: busy\nprivate response body")
+
+    monkeypatch.setattr(mb_client, "get_release_by_id", busy)
+    result = sweep([album], limit=1)
+    assert result.failed == 1 and calls == ["rel-aaa"]
+    assert activity.recent() == before
+    (warning,) = [
+        r for r in caplog.records if r.name == gardener.log.name and r.levelno >= logging.WARNING
+    ]
+    assert warning.levelno == logging.WARNING and not warning.exc_info
+    assert "MusicBrainz" in warning.message and "rel-aaa" in warning.message
+    assert "HTTP 503" in warning.message and "private response" not in caplog.text
 
 
 def test_a_musicbrainz_outage_stops_the_pass_rather_than_grinding_through_it(tmp_path, monkeypatch):

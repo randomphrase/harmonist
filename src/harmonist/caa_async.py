@@ -24,6 +24,7 @@ from . import (
     cover_art,
     images,
     timing,
+    upstream,
 )
 from .models import Release
 
@@ -53,12 +54,12 @@ class Archive:
         try:
             return await self.jobs.read(partial(self.http.get, url, headers=headers))
         except httpx.HTTPError as error:
-            raise cover_art.CoverArtError(f"CAA request failed for {url}: {error}") from error
+            raise cover_art.ArchiveRequestError(f"CAA {upstream.http_failure(error)}") from error
 
     async def fetch_bytes(self, url: str) -> tuple[bytes, str]:
         response = await self._get(url)
         if not response.is_success:
-            raise cover_art.CoverArtError(f"CAA returned {response.status_code} for {url}")
+            raise cover_art.ArchiveRequestError(f"CAA image returned HTTP {response.status_code}")
         mime = (
             "image/png"
             if "png" in response.headers.get("content-type", "").lower()
@@ -69,7 +70,7 @@ class Archive:
     async def fetch_head(self, url: str) -> tuple[bytes, int | None, str | None]:
         response = await self._get(url, headers={"Range": f"bytes=0-{cover_art.MEASURE_BYTES - 1}"})
         if not response.is_success:
-            raise cover_art.CoverArtError(f"CAA returned {response.status_code} for {url}")
+            raise cover_art.ArchiveRequestError(f"CAA image returned HTTP {response.status_code}")
         return (
             response.content,
             cover_art._total_length(response),
@@ -175,9 +176,10 @@ class Archive:
                 self.jobs.store.events,
                 partial(
                     cover_art.log.warning,
-                    "could not fetch the archive image for %s",
+                    "could not fetch the archive image for %s: %s",
                     mbid,
-                    exc_info=error,
+                    error,
+                    exc_info=error.exc_info,
                 ),
             )
             return None
@@ -216,7 +218,9 @@ class Archive:
             if listing.status_code == 404:
                 continue
             if not listing.is_success:
-                raise cover_art.CoverArtError(f"CAA returned {listing.status_code} for {key}")
+                raise cover_art.ArchiveRequestError(
+                    f"CAA listing returned HTTP {listing.status_code}"
+                )
             # The HTTP response is already in memory, as in fetch_listing.
             url = cover_art._front_url(listing)
             if url is None:

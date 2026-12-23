@@ -19,6 +19,7 @@ versions follow [semantic versioning](https://semver.org).
 
 ### Changed
 
+- **Artwork and MusicBrainz checks** report connection and server errors in one warning line with the reason and any known retry delay (#1310).
 - **The album page is shorter**: every section folds to a one-line summary, and
   opens by itself when it has something to look at (#1277).
 - **The Inbox stays usable during a sync, scan or reconcile.** Only

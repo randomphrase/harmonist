@@ -585,16 +585,18 @@ embedded in your files, so most albums don't need it.
 
 ### The log says a background artwork check failed
 
-Each warning carries the error and its traceback. An HTTP 500 response means the
-Cover Art Archive returned a server error; it does not mean the release has no
-artwork. These checks discover updates and do not change your music files, so
-the failures stay out of Activity.
+The warning names the release, explains what went wrong and gives the
+minimum wait before the next background check. An HTTP 500 means the Cover
+Art Archive returned a server error. A connection failure can happen before
+the archive answers at all. Either can delay discovery of new artwork.
+These checks leave your music files alone, so the failures stay out of
+Activity.
 
 Harmonist retries automatically, increasing the delay between failed attempts
-up to an hour, and logs the first successful check afterwards. Artwork updates
-are found later than usual while it waits. An album's Artwork section shows when
-the archive was last asked, and a failed check leaves that time unchanged. For a
-failure that persists, include the traceback when reporting the problem.
+up to an hour. It logs the first successful check afterwards, which may be for
+a different release. An album's Artwork section keeps the previous answer
+and its date if the archive doesn't respond. For a persistent problem, include
+the warning lines, their times and any accompanying traceback in your report.
 
 ### Plex or Navidrome shows no cover, or the wrong one
 

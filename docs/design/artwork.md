@@ -348,7 +348,9 @@ replacing the last observation.
 A failure delays the worker across releases, because a delay for one release
 alone merely sends an outage to the next album. Successful checks restore the
 normal pace. Failures and the recovery that follows them go to the container
-log, with every attempt's traceback, and never to Activity. Nothing is lost,
+log, outside Activity. One line per failed request keeps the cause and retry
+delay together. A traceback helps diagnose a local cache fault, but repeated
+network tracebacks bury the sequence of failures and recoveries. Nothing is lost,
 the worker never gives up, and an archive outage offers the user nothing to do.
 Summarising failures in the feed was tried: under an archive that failed
 intermittently for days, the summaries crowded out everything else there.

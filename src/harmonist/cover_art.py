@@ -18,7 +18,7 @@ from pathlib import Path
 
 import httpx
 
-from . import activity_store, images
+from . import activity_store, images, upstream
 from .storage_usage import file_bytes
 
 CAA_BASE = "https://coverartarchive.org"
@@ -27,7 +27,14 @@ log = logging.getLogger(__name__)
 
 
 class CoverArtError(Exception):
-    pass
+    @property
+    def exc_info(self) -> CoverArtError | None:
+        """Keep tracebacks for local faults, including failure to retire cached bytes."""
+        return None if isinstance(self, ArchiveRequestError) else self
+
+
+class ArchiveRequestError(CoverArtError):
+    """An upstream failure with a log-safe reason. Local cache failures stay distinct."""
 
 
 #: The folder-cover names, in the order `cached_cover` prefers them.
@@ -246,7 +253,7 @@ def check_front(
             try:
                 listing = http.get(f"{CAA_BASE}/{kind}/{mbid}", headers=headers)
             except httpx.HTTPError as e:
-                raise CoverArtError(f"CAA listing request failed for {mbid}: {e}") from e
+                raise ArchiveRequestError(f"CAA listing {upstream.http_failure(e)}") from e
 
             if listing.status_code == 304 and known is not None:
                 # Unchanged since we last looked. The measurement still stands;
@@ -259,7 +266,7 @@ def check_front(
             if listing.status_code == 404:
                 continue  # this listing has nothing; the next one may
             if not listing.is_success:
-                raise CoverArtError(f"CAA returned {listing.status_code} for {mbid}")
+                raise ArchiveRequestError(f"CAA listing returned HTTP {listing.status_code}")
 
             url = _front_url(listing)
             if url is None:
@@ -275,9 +282,9 @@ def check_front(
             try:
                 head = http.get(url, headers={"Range": f"bytes=0-{MEASURE_BYTES - 1}"})
             except httpx.HTTPError as e:
-                raise CoverArtError(f"CAA image request failed for {mbid}: {e}") from e
+                raise ArchiveRequestError(f"CAA image {upstream.http_failure(e)}") from e
             if not head.is_success:
-                raise CoverArtError(f"CAA returned {head.status_code} for {url}")
+                raise ArchiveRequestError(f"CAA image returned HTTP {head.status_code}")
             size = images.dimensions(head.content)
             digest = None
             if keep_if_wider_than is not None and (
@@ -362,9 +369,9 @@ def fetch_image(release_mbid: str, url: str, *, client: httpx.Client | None = No
         try:
             resp = http.get(url)
         except httpx.HTTPError as e:
-            raise CoverArtError(f"CAA image request failed for {release_mbid}: {e}") from e
+            raise ArchiveRequestError(f"CAA image {upstream.http_failure(e)}") from e
         if not resp.is_success:
-            raise CoverArtError(f"CAA returned {resp.status_code} for {url}")
+            raise ArchiveRequestError(f"CAA image returned HTTP {resp.status_code}")
         return cache_image(release_mbid, resp.content, resp.headers.get("content-type"))
     finally:
         if owns_client:
@@ -379,8 +386,12 @@ def _fetch_and_cache(
     not the measurement that was the point of the check."""
     try:
         full = http.get(url)
-    except httpx.HTTPError:
-        log.warning("could not fetch the archive image for %s", release_mbid, exc_info=True)
+    except httpx.HTTPError as error:
+        log.warning(
+            "could not fetch the archive image for %s: %s",
+            release_mbid,
+            upstream.http_failure(error),
+        )
         return None
     if not full.is_success:
         log.warning("archive image for %s returned %s", release_mbid, full.status_code)
@@ -453,7 +464,7 @@ def fetch_listing(kind: str, mbid: str, *, client: httpx.Client | None = None) -
         try:
             resp = http.get(f"{CAA_BASE}/{kind}/{mbid}")
         except httpx.HTTPError as e:
-            raise CoverArtError(f"CAA listing request failed for {kind}/{mbid}: {e}") from e
+            raise ArchiveRequestError(f"CAA listing {upstream.http_failure(e)}") from e
         return _listing_answer(resp, kind, mbid)
     finally:
         if owns_client:
@@ -465,7 +476,7 @@ def _listing_answer(resp: httpx.Response, kind: str, mbid: str) -> list[Candidat
     if resp.status_code == 404:
         return []
     if not resp.is_success:
-        raise CoverArtError(f"CAA returned {resp.status_code} for {kind}/{mbid}")
+        raise ArchiveRequestError(f"CAA listing returned HTTP {resp.status_code}")
     try:
         payload = resp.json()
     except ValueError as e:

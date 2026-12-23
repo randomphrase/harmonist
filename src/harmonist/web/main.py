@@ -12936,7 +12936,7 @@ def _register_routes(app: FastAPI) -> None:
             await archive.listing("release", mbid, max_age=max_age)
             if isinstance(group, str):
                 await archive.listing("release-group", group, max_age=max_age)
-        except cover_art.CoverArtError:
+        except cover_art.CoverArtError as error:
             # `_LOG_ONLY`, because the docstring above is the design and the feed
             # is part of the UI (#464). At ERROR this was mirrored into the
             # Activity tab by `_ActivityLogHandler` — so the banner this function
@@ -12946,17 +12946,11 @@ def _register_routes(app: FastAPI) -> None:
             #
             # WARNING, not ERROR: nothing was lost and nothing stopped working.
             # The stored answer is intact and the check will be re-asked.
-            #
-            # The wording says what happened rather than what Harmonist didn't
-            # do. "Could not ask" is this module's term of art for keeping "I
-            # could not ask" apart from "the archive has nothing" — a
-            # distinction the CODE needs when deciding whether to overwrite a
-            # stored answer, and one no reader shares. `exc_info` carries the
-            # status and URL, which is the detail that message dropped.
             log.warning(
-                "Cover Art Archive check failed for release %s — the stored answer is unchanged",
+                "Cover Art Archive check failed for release %s: %s. The stored answer is unchanged",
                 mbid,
-                exc_info=True,
+                error,
+                exc_info=error.exc_info,
                 extra=_LOG_ONLY,
             )
         await artwork_updates.observe_async(mbid, archive.jobs)

@@ -36,6 +36,7 @@ from . import (
     mb_cache,
     mb_lookup,
     progress,
+    upstream,
 )
 from .config import ArtworkReviewFrom, GardenerConfig
 from .models import Album, AlbumState
@@ -772,16 +773,23 @@ async def sweep(
             break
         except (cover_art.CoverArtError, mb_lookup.MBError) as error:
             _failures.failed()
-            # Kept out of the Activity feed (`_diagnostic`, see `_Failures`);
-            # the log keeps every attempt's traceback.
+            # Every attempt stays in the log. A local cache failure still needs
+            # its traceback, even though it also stops this pass.
+            if isinstance(error, mb_lookup.MBError):
+                reason = upstream.musicbrainz_failure(error)
+                trace = None
+            else:
+                reason = str(error)
+                trace = error.exc_info
             await activity.log_async(
                 archive.jobs.store.events,
                 partial(
                     log.warning,
-                    "background artwork check failed for %s; next attempt in at least %d minutes",
+                    "background artwork check failed for %s: %s. Next check in at least %d minutes",
                     mbid,
+                    reason,
                     _failures.delay // 60,
-                    exc_info=error,
+                    exc_info=trace,
                     extra={"_diagnostic": True},
                 ),
             )
