@@ -170,6 +170,9 @@
                     if (!preview?.querySelector('button[hx-post]')) continue;
                     preview.replaceChildren(...target.cloneNode(true).childNodes);
                 }
+                // A summary describes availability. The preview is what Apply writes.
+                row.querySelector('[data-timing]').textContent =
+                    preview.querySelector('[data-preview-timing]').dataset.previewTiming;
                 if (chosen(row)) renderNext(row.closest('[data-lyric-panel]'));
             }
             collect(chooser);

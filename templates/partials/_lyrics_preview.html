@@ -1,6 +1,6 @@
 {% from 'partials/_lyric_words.html' import excerpt, loading_preview %}
 {% if preview %}
-<span hidden data-digest="{{ preview.version.digest }}"></span>
+<span hidden data-digest="{{ preview.version.digest }}" data-preview-timing="{{ preview.source.timing }}"></span>
 {{ excerpt(preview.source, 'LRCLIB #' ~ record_id) }}
 {% else %}
 {% if warning %}<p role="alert" class="mb-1 text-amber-700">{{ warning }}</p>{% endif %}

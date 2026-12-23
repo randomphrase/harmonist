@@ -22,6 +22,7 @@ dependencies = [
     "pillow",
     "pydantic",
     "python-multipart",
+    "pyyaml>=6.0.3",
     "tomlkit",
     "uvicorn[standard]",
     "watchfiles",
@@ -95,7 +96,7 @@ files = ["src", "test"]
 # following them entirely so their symbols are treated as Any — the honest
 # stance for a dependency we can't type-check anyway.
 [[tool.mypy.overrides]]
-module = ["mutagen.*", "bandcampsync.*"]
+module = ["mutagen.*", "bandcampsync.*", "yaml.*"]
 ignore_missing_imports = true
 follow_imports = "skip"
 follow_imports_for_stubs = true

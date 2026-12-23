@@ -1685,6 +1685,13 @@ button.library-update-option:focus-visible { background: var(--color-surface); c
   color: var(--color-muted);
   text-align: right;
 }
+/* Earlier lyrics entries only know the filename. Line up the changes beside
+   it on desktop and give the pair its own line when space is tight. */
+.tag-changes__line--file { grid-template-columns: 12rem minmax(0, 1fr); }
+.tag-changes__line--file .tag-changes__num { text-align: left; overflow-wrap: anywhere; }
+@media (width < 55rem) {
+  .tag-changes__line--file { grid-template-columns: minmax(0, 1fr); margin-block: .25rem; }
+}
 /* The rest of a long field's tracks, behind its own disclosure. <details>, so
    the keyboard and accessibility semantics come from the platform. Indented to
    the values, so it reads as part of the list rather than a new row. */

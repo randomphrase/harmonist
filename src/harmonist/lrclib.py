@@ -14,7 +14,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 from pydantic.alias_generators import to_camel
 
-from . import background, lyrics
+from . import background, lyrics, lyricsfile
 from .formats.lyrics import Source, digest, parse
 from .models import LyricVersion
 
@@ -45,7 +45,7 @@ class Candidate(BaseModel):
 
     @property
     def previewable(self) -> bool:
-        return not self.instrumental and (self.has_synced_lyrics or self.has_plain_lyrics)
+        return self.timed or (not self.instrumental and self.has_plain_lyrics)
 
     @property
     def timed(self) -> bool:
@@ -131,6 +131,20 @@ class _Record(BaseModel):
     instrumental: bool
     synced_lyrics: str | None
     plain_lyrics: str | None
+    has_word_sync: bool = False
+    lyricsfile: object = None
+
+    def word_timed_text(self) -> str | None:
+        try:
+            return lyricsfile.enhanced_lrc(self.lyricsfile)
+        except TypeError, ValueError:
+            # Validation errors can contain lyrics. Report only the affected ID.
+            log.warning(
+                "Unusable word timings for LRCLIB #%d. Checking line and plain lyrics.",
+                self.id,
+                extra={"_activity": True},
+            )
+            return None
 
 
 @dataclass(frozen=True)
@@ -154,11 +168,10 @@ class Result:
 
     @property
     def suggestion(self) -> Candidate | None:
-        """An editable draft for a gap or a timing upgrade. Leave ties for review."""
+        """The first eligible draft in picker order, including when ranks tie."""
         track = self.track
         if not track.lyric_field or not track.can_suggest:
             return None
-        best = None
         for item in self.candidates:
             if not item.previewable or (track.sources and not item.timed):
                 continue
@@ -167,12 +180,8 @@ class Result:
             preview = self.checked.get(item.id)
             if preview and preview.version in track.rejected:
                 continue
-            if best:
-                if item.order_for(track) == best.order_for(track):
-                    return None
-                break
-            best = item
-        return best
+            return item
+        return None
 
 
 def _retry_delay(response: httpx.Response) -> float:
@@ -270,7 +279,7 @@ class Client:
                                 if item.id not in previews:
                                     if stopped:
                                         raise Unavailable("Not checked after the LRCLIB error.")
-                                    previews[item.id] = await self._preview(client, item.id)
+                                    previews[item.id] = await self._preview(jobs, client, item.id)
                                 checked[item.id] = previews[item.id]
                     results.append(Result(track, versions, warning, checked))
                 except ValidationError:
@@ -290,9 +299,11 @@ class Client:
 
     async def preview(self, jobs: background.Jobs, record_id: int) -> Preview:
         async with await jobs.local_io.run(self._client) as client:
-            return await self._preview(client, record_id)
+            return await self._preview(jobs, client, record_id)
 
-    async def _preview(self, client: httpx.AsyncClient, record_id: int) -> Preview:
+    async def _preview(
+        self, jobs: background.Jobs, client: httpx.AsyncClient, record_id: int
+    ) -> Preview:
         data = await self._read(client, f"get/{record_id}")
         try:
             record = _Record.model_validate_json(data)
@@ -302,10 +313,11 @@ class Client:
             raise Unavailable("LRCLIB returned a different record. Search again.")
         if record.instrumental:
             raise Unavailable("LRCLIB now lists this track as instrumental.")
-        for text in (record.synced_lyrics, record.plain_lyrics):
+        words = await jobs.local_io.run(record.word_timed_text) if record.has_word_sync else None
+        for text in (words, record.synced_lyrics, record.plain_lyrics):
             if text and (source := parse("LRCLIB", text)):
                 # The display parser strips timestamps. Fingerprint the
-                # original LRC (or plain fallback), including offsets and cues.
+                # exact text to be embedded, including offsets and word cues.
                 if "\x00" in text:
                     raise Unavailable("LRCLIB returned invalid lyric text.")
                 return Preview(source, LyricVersion(record_id, digest(text)), text)

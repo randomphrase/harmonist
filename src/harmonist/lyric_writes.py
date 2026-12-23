@@ -57,6 +57,7 @@ class Restore:
     track_id: str
     file: str
     change: Change
+    position: str | None
 
 
 def history_rows(history: AlbumHistory) -> dict[int, list[Restore]]:
@@ -81,10 +82,19 @@ def history_rows(history: AlbumHistory) -> dict[int, list[Restore]]:
                     extra={"_activity": True},
                 )
                 break
-            rows.append(Restore(record.track_ref, record.file, change))
+            rows.append(Restore(record.track_ref, record.file, change, record.position))
         else:
             if rows:
                 result[anchor] = rows
+    return result
+
+
+def history_summary(history: AlbumHistory) -> dict[int, tuple[tag_history.FieldChange]]:
+    """Show only the timings of completed writes. Keep the backups private to Undo."""
+    result = {}
+    for anchor, rows in history_rows(history).items():
+        entries = [(r.file, r.position, r.change.before.timing, r.change.timing) for r in rows]
+        result[anchor] = (tag_history.field_change("Lyrics", entries, total=None),)
     return result
 
 
@@ -203,10 +213,14 @@ def _write(album: Album, edits: Sequence[Edit], *, undo: bool) -> int:
             after=edit.after.timing,
             digest=edit.after.fingerprint,
         )
+        position = str(row.number) if row.number is not None else None
+        if position and row.disc and row.disc > 1:
+            position = f"{row.disc}-{position}"
         if event is None or not activity_store.record_tag_changes(
             event,
             file=row.filename,
             track_ref=row.release_track_id,
+            position=position,
             changes={
                 "lyrics": {
                     "release": album.sidecar.mb_release_id,

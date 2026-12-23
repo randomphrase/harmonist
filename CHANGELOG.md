@@ -8,6 +8,9 @@ versions follow [semantic versioning](https://semver.org).
 
 - **Background AcoustID checks** skip tracks with confirmed decoding gaps
   until the file changes (#1329).
+- **Word-synced lyrics** from LRCLIB keep their word timings when embedded (#1331).
+- **Lyrics changes in History** use the same compact track list as tag updates (#1332).
+- **Find lyrics** suggests the first eligible version in picker order when matches tie (#1334).
 
 ## [1.38.0] - 2026-12-23
 

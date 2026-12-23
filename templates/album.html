@@ -278,14 +278,9 @@
                     {% endif %}
                     </div>
                     {% if e.id in lyric_changes %}
-                    <dl class="tag-changes">
-                        <dt>Lyrics</dt>
-                        <dd>
-                            {% for item in lyric_changes[e.id] %}
-                            <div>{{ item.file }} · {{ item.change.before.timing }} → {{ item.change.timing }}</div>
-                            {% endfor %}
-                        </dd>
-                    </dl>
+                    {% with changes = lyric_changes[e.id], anchor_id = e.id %}
+                    {% include 'partials/_tag_changes.html' %}
+                    {% endwith %}
                     {% endif %}
                     {# What this tagging actually changed, field by field (#86).
                        Hangs off the tagging's ACTIVITY entry ("Re-tagged"), not

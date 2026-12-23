@@ -13,6 +13,7 @@ from mutagen.mp4 import MP4
 
 from harmonist import activity_store, formats, sidecar
 from harmonist.formats.lyrics import Local
+from harmonist.formats.m4a import ATOM_MB_RELEASE_TRACK_ID
 from harmonist.models import LyricVersion
 from test.helpers import finish_writes, finished_message
 from test.test_formats import FIXTURES_DIR, _tagset
@@ -22,6 +23,17 @@ from test.test_web import cfg, client  # noqa: F401
 TIMED = "[offset:-100]\n[00:01.00]<00:01.00>Rain <00:01.40>falls"
 PLAIN = "À la fenêtre\nAnother line"
 LANGUAGE = "----:com.apple.iTunes:LANGUAGE"
+LYRICSFILE = """version: '1.0'
+lines:
+  - start_ms: 67234
+    end_ms: 69000
+    text: Go on
+    words:
+      - {start_ms: 67234, text: 'Go '}
+      - {start_ms: 68009, text: on}
+  - {start_ms: 70520, text: Encore!}
+"""
+ENHANCED = "[01:07.234]<01:07.234>Go <01:08.009>on<01:09.000>\n[01:10.520]Encore!"
 
 
 def _choices(browser, config, texts=(TIMED, PLAIN), *, record_ids=(7, 8)):
@@ -67,6 +79,101 @@ def _undo(page):
     assert button is not None
     assert not page.select_one('.album-history button[hx-post^="/tags/restore/"]')
     return button["hx-post"], json.loads(button["hx-vals"])
+
+
+def test_word_sync_preview_apply_and_undo_share_one_version(client, cfg):  # noqa: F811
+    folder, url = _album(cfg)
+    second = folder / "02 Track.m4a"
+    # The provider's two transcriptions can even break the lines differently.
+    record = {
+        "id": 7,
+        "instrumental": False,
+        "hasWordSync": True,
+        "lyricsfile": LYRICSFILE,
+        "syncedLyrics": "[01:07.23]Go on, encore!",
+        "plainLyrics": "Go on, encore!",
+    }
+    _provider(client, lambda request: httpx.Response(200, json=record))
+    key = _keys(client, url)[1]
+    preview = _html(client.post(url + "/7", data={"track": key}))
+    assert preview.select_one("[data-full]").text == "Go on\nEncore!"
+    seen = preview.select_one("[data-digest]")["data-digest"]
+    assert seen == hashlib.sha256(ENHANCED.encode()).hexdigest()
+    apply = {"changes": json.dumps([{"track": key, "pick": 7, "seen": {"7": seen}}])}
+    record["lyricsfile"] = LYRICSFILE.replace("68009", "68010")
+    assert "changed since the preview" in _post(client, url + "/apply", apply).text
+    assert MP4(second)["©lyr"] == ["My private words"]
+    record["lyricsfile"] = LYRICSFILE
+    _post(client, url + "/apply", apply)
+    assert MP4(second)["©lyr"] == [ENHANCED]
+    assert formats.read_tags(second).lyrics[0].timing == "Word-synced"
+    history = _html(client.get(url.removesuffix("/lyrics")))
+    assert history.select_one(".album-history .tag-changes__after").text == "Word-synced"
+    _post(client, *_undo(history))
+    assert MP4(second)["©lyr"] == ["My private words"]
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        None,
+        "version: [private",
+        "version: '1.0'\nlines: &lines [*lines]",
+        "version: '1.0'\nlines: " + "[" * 1000 + "]" * 1000,
+        LYRICSFILE.replace("68009", "-1"),
+        LYRICSFILE.replace("Go on", "private"),
+        LYRICSFILE.replace("1.0", "9.0"),
+    ],
+)
+def test_bad_word_timings_show_the_actual_fallback(client, cfg, bad, caplog):  # noqa: F811
+    _, url = _album(cfg)
+    record = {
+        "id": 7,
+        "instrumental": False,
+        "hasWordSync": True,
+        "lyricsfile": bad,
+        "syncedLyrics": "[00:01]Line fallback",
+        "plainLyrics": "Other",
+    }
+    _provider(client, lambda request: httpx.Response(200, json=record))
+    preview = _html(client.post(url + "/7", data={"track": _keys(client, url)[0]}))
+    assert preview.select_one("[data-full]").text == "Line fallback"
+    assert preview.select_one("[data-digest]")["data-preview-timing"] == "Line-synced"
+    assert "LRCLIB #7" in caplog.text
+    assert "private" not in caplog.text
+
+
+def test_lyrics_history_groups_uniform_changes_and_folds_mixed_ones(client, cfg):  # noqa: F811
+    folder, url, _, _, _ = _choices(client, cfg)
+    for number in range(1, 7):
+        path = folder / f"0{number} Track.m4a"
+        if not path.exists():
+            shutil.copyfile(folder / "01 Track.m4a", path)
+        audio = MP4(path)
+        audio["trkn"] = [(number, 6)]
+        audio["©nam"] = [f"Track {number}"]
+        audio[ATOM_MB_RELEASE_TRACK_ID] = [f"rt-{number}".encode()]
+        audio.save()
+
+    def update(record):
+        picks = [{"track": key, "pick": record} for key in _keys(client, url)]
+        assert len(picks) == 6
+        _post(client, url + "/apply", {"changes": json.dumps(picks)})
+        return _html(client.get(url.removesuffix("/lyrics"))).select_one(
+            ".album-history .tag-changes"
+        )
+
+    mixed = update(7)
+    assert mixed.select_one("dt").text == "Lyrics"
+    assert [n.text for n in mixed.select(".tag-changes__num")] == list("123456")
+    assert mixed.select_one(".tag-changes__num")["title"] == "01 Track.m4a"
+    assert mixed.select(".tag-changes__before")[1].text == "Plain text"
+    assert mixed.select_one("summary").text == "and 3 more tracks"
+    assert len(mixed.select(".tag-changes__more .tag-changes__line")) == 3
+    uniform = update(8)
+    assert [n.text for n in uniform.select(".tag-changes__before")] == ["Word-synced"]
+    assert [n.text for n in uniform.select(".tag-changes__after")] == ["Plain text"]
+    assert uniform.select_one(".tag-changes__reach").text == "6 tracks"
 
 
 def test_mark_no_lyrics_then_override_and_undo_both(client, cfg):  # noqa: F811

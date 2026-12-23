@@ -10880,7 +10880,7 @@ def _register_routes(app: FastAPI) -> None:
             history_unavailable=history_unavailable,
             contribution=contributions.assess(album),
             tag_changes=tag_changes,
-            lyric_changes=lyric_writes.history_rows(history_read) if history_read else {},
+            lyric_changes=lyric_writes.history_summary(history_read) if history_read else {},
             restorable=restorable,
             revertable=revertable,
             rematch_undo=rematch_undo,

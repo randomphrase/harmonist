@@ -95,10 +95,10 @@ have timed lyrics. Both tags and a unique MusicBrainz release track ID on
 the matched release are required. Other tracks stay visible for comparison.
 
 After a search, **Next** can fill a gap or suggest timed lyrics in place
-of plain text. The title and artist must match, the running times must be
-within two seconds, and there must be a single best result.
-Ties and tracks with timed lyrics stay under manual control. The picker
-and **Next** load previews automatically, one at a time. Recordings of
+of plain text. The title and artist must match and the running times must
+be within two seconds. When versions tie, the first eligible one in picker
+order goes into **Next**. Tracks with timed lyrics stay under manual control.
+The picker and **Next** load previews automatically, one at a time. Recordings of
 similar length can have different intros that put every line out of time.
 
 **Apply lyrics** embeds everything in **Next**, including suggestions.
@@ -115,9 +115,10 @@ available to preview and choose manually. On a later search, Harmonist
 compares its record ID and fingerprint. Corrected words or timing make
 it eligible again, even when LRCLIB reuses the same ID.
 
-The file gets the original LRC text with its line and any inline word timings,
-or plain text when that’s all the record supplies. A word-synced listing can
-have additional timing available only in LRCLIB’s separate Lyricsfile format.
+Harmonist embeds word-synced lyrics as enhanced LRC, with timestamps
+beside the words. When word timings are missing or unusable, it falls back
+to line-synced LRC or plain text. The loaded preview shows which timing
+will be written.
 Harmonist leaves neighbouring files alone. Ordinary tagging and background
 updates never change lyrics.
 

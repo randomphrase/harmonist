@@ -211,6 +211,13 @@ def test_explicit_search_previews_and_stages_the_timed_upgrade(
     before = summary[375]
     assert not calls
     pending = []
+
+    def advertised_word_sync(route):
+        # The summary advertises word timing but the full record has only lines.
+        response = route.fetch()
+        route.fulfill(response=response, body=response.text().replace("Line-synced", "Word-synced"))
+
+    page.route("**/lyrics", advertised_word_sync, times=1)
     page.route("**/lyrics/1", lambda route: pending.append(route), times=1)
     with page.expect_request("**/lyrics/1"):
         search.press("Enter")
@@ -221,9 +228,13 @@ def test_explicit_search_previews_and_stages_the_timed_upgrade(
     pw.expect(finder.locator(".lyrics-preview:visible [role=status]")).to_be_visible()
     pw.expect(finder.locator("[data-next]:visible [role=status]:visible")).to_have_count(2)
     pw.expect(finder.get_by_role("button", name="Preview")).to_have_count(0)
+    timing = finder.locator("[data-lyric-panel]:visible [data-version]:not([inert]) [data-timing]")
+    pw.expect(timing).to_have_text("Word-synced")
     pending.pop().continue_()
     words = finder.locator(".lyrics-preview:visible [data-read]")
     pw.expect(words).to_contain_text("The house lights dim")
+    pw.expect(timing).to_have_text("Line-synced")
+    pw.expect(rows.locator("[data-next] [data-timing]")).to_have_text(["Line-synced"] * 2)
     pw.expect(finder.locator("[data-counts]")).to_have_text("2 suggested")
     apply = finder.get_by_role("button", name="Apply lyrics")
     pw.expect(apply).to_be_enabled()
@@ -693,6 +704,15 @@ def test_apply_lyrics_and_undo_from_history(browser_factory, lyrics_server):
     history = page.locator(".album-history")
     if not history.locator("details[data-fold=history]").evaluate("el => el.open"):
         history.locator("summary").first.click()
+    changes = history.locator(".tag-changes").filter(has_text="Lyrics").first
+    lines = changes.locator(".tag-changes__line")
+    pw.expect(lines).to_have_count(3)
+    pw.expect(lines.last).to_contain_text("No lyrics (zxx)")
+    for width in (1280, 375):
+        page.set_viewport_size({"width": width, "height": 800})
+        assert changes.evaluate("el => el.scrollWidth <= el.clientWidth")
+        assert lines.evaluate_all("""rows => rows.slice(1).every((row, i) =>
+            row.getBoundingClientRect().top >= rows[i].getBoundingClientRect().bottom)""")
     history.get_by_role("button", name="Undo this lyrics change").click()
     current = section.locator("#lyrics-local [data-current]")
     pw.expect(current.first).to_contain_text("No local lyrics")

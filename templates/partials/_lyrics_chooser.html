@@ -76,7 +76,7 @@
                             <span class="art-row__art art-row__art--none">None</span>
                             {% endif %}
                             <div class="art-row__facts">
-                                <span class="art-row__meta-plain"><span data-timing>{{ item.timing }}</span> · LRCLIB #{{ item.id }}{% if preview and not rejected %} · Updated{% endif %}</span>
+                                <span class="art-row__meta-plain"><span data-timing>{{ preview.source.timing if preview else item.timing }}</span> · LRCLIB #{{ item.id }}{% if preview and not rejected %} · Updated{% endif %}</span>
                                 {% set difference = item.difference(track.duration_ms) %}
                                 {% if item.album_name or difference %}
                                 <span class="art-row__meta-plain">

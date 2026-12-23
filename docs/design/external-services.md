@@ -361,10 +361,12 @@ line-synced or word-synced lyrics are available. An explicit album search
 includes already timed tracks so the whole album can be reviewed together.
 The active version in the picker takes priority over pending previews in
 Next. This keeps browsing responsive without fetching every alternative.
-A preview displays
-the words from its LRC or plain text. Word-level
-timing in LRCLIB’s separate [Lyricsfile format](https://lrclib.net/lyricsfile)
-remains with the provider.
+The summary describes availability. The preview and Apply use the same
+transcription, including its timing. LRCLIB's [Lyricsfile](https://lrclib.net/lyricsfile)
+can divide words and lines differently from the line-synced LRC in the
+same record. Keeping its words and cues together in enhanced LRC avoids
+attaching timings to the wrong words. When those cues are unusable, the
+preview shows the timing of the available LRC or plain text instead.
 
 The client identifies Harmonist by version and project URL. Searches and
 previews share a request budget across tabs. One malformed entry in a list
@@ -386,8 +388,9 @@ a search can need different timings.
 
 The same ranking can supply a draft for review when a track has no lyrics
 or would gain timing. This requires matching names, a known duration within
-tolerance and a unique best previewable result after excluding declined
-versions. A tie leaves the choice open. A single unambiguous work
+tolerance and a previewable result after excluding declined versions.
+Equally ranked versions keep their picker order. The first eligible one
+is a draft the listener can change before applying. A single unambiguous work
 marked [No lyrics](https://musicbrainz.org/doc/Style/Work) takes priority
 over an LRCLIB match, which can belong to a different recording. That work
 can suggest the track language `zxx` only where local lyrics and language
@@ -403,8 +406,8 @@ As with [artwork](artwork.md), declining a version keeps it out of suggestions
 while leaving it available for manual use. The listener can choose it and
 decline future suggestions of it independently. There are no automatic
 upgrades. On a repeat search, a previously declined record is checked once
-per batch. A digest covers the original LRC including timestamps, falling
-back to plain text when necessary. Only line endings are normalised. This
+per batch. A digest covers the text ready to embed, including every
+line and word timestamp. Only line endings are normalised. This
 distinguishes a correction even when the summary and the displayed words
 look identical. A new ID or changed digest is eligible again.
 

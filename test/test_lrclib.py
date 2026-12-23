@@ -300,13 +300,13 @@ def test_one_query_can_suggest_different_versions_for_each_file(client, cfg):  #
     assert all(len(p.select("[data-version]")) == 4 for p in panels)
 
 
-def test_suggestions_need_a_clear_match_and_an_improvement(client, cfg):  # noqa: F811
+def test_suggestions_take_the_first_eligible_improvement_in_picker_order(client, cfg):  # noqa: F811
     folder, url = _album(cfg)
     before = sidecar.read(folder)
     keys = _keys(client, url)
     plain = _record(1) | {"trackName": "Missing", "duration": 1}
     timed = plain | {"id": 2, "hasSyncedLyrics": True}
-    other = timed | {"id": 3}
+    other = timed | {"id": 3, "duration": 2.5}
 
     def suggestions(track, *records):
         _provider(client, lambda request: httpx.Response(200, json=records))
@@ -316,7 +316,9 @@ def test_suggestions_need_a_clear_match_and_an_improvement(client, cfg):  # noqa
 
     assert suggestions(0, plain) == ["1"]
     assert suggestions(0, plain, timed) == ["2"]
-    assert suggestions(0, timed, other) == []
+    # Equally ranked within the two-second window, even with different deltas.
+    assert suggestions(0, timed, other) == ["2"]
+    assert suggestions(0, other, timed) == ["3"]
     assert suggestions(0, timed | {"instrumental": True}, other | {"duration": 9}) == []
     assert (
         suggestions(0, timed | {"artistName": "Solo"}, other | {"trackName": "Missing (Live)"})
@@ -493,7 +495,7 @@ def test_preferences_follow_release_tracks_and_only_exact_versions_are_rejected(
 def test_rejected_version_is_skipped_until_corrected(client, cfg):  # noqa: F811
     _, url = _album(cfg)
     match = _record(7, timed=True) | {"trackName": "Missing", "duration": 1}
-    alternative = match | {"id": 8, "hasSyncedLyrics": False}
+    alternative = match | {"id": 8}
     words = "Draft"
 
     def respond(request):

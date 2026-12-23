@@ -193,7 +193,8 @@ class FieldChange:
     #: How many of the tagging's files carried this change, and how many files
     #: it touched in total. `tracks == total` is the ordinary case.
     tracks: int
-    total: int
+    #: Lyrics record only the selected files, so the album total is unknown.
+    total: int | None
     #: True when the values are digests rather than anything a person reads —
     #: artwork. The row states what happened ("replaced") instead of reciting
     #: 128 hex characters that would dominate every row around it. The digests
@@ -279,8 +280,11 @@ class FieldChange:
         if self.cover is not None and not self.tracks:
             return self.cover
         named = [p for p in self.positions if p is not None]
-        if self.uniform and self.tracks < self.total and len(named) == self.tracks <= NAMED_TRACKS:
+        partial = self.total is None or self.tracks < self.total
+        if self.uniform and partial and len(named) == self.tracks <= NAMED_TRACKS:
             reach = f"track {named[0]}" if len(named) == 1 else f"tracks {', '.join(named)}"
+        elif self.total is None:
+            reach = "1 track" if self.tracks == 1 else f"{self.tracks} tracks"
         elif self.tracks < self.total:
             reach = f"{self.tracks} of {self.total} tracks"
         elif self.scope is Scope.ALBUM:
@@ -587,7 +591,7 @@ def summarise(records: Sequence[Any]) -> tuple[FieldChange, ...]:
                 continue
             by_field.setdefault(field, []).append((record.file, record.position, *pair))
 
-    rows = [_row(field, entries, total) for field, entries in by_field.items()]
+    rows = [field_change(field, entries, total) for field, entries in by_field.items()]
     return tuple(sorted(rows, key=lambda r: (_ORDER.get(r.field, len(_ORDER)), r.label)))
 
 
@@ -598,7 +602,9 @@ def _is_track(file: str) -> bool:
     return formats.is_supported(Path(file))
 
 
-def _row(field: str, entries: list[tuple[str, str | None, Any, Any]], total: int) -> FieldChange:
+def field_change(
+    field: str, entries: Sequence[tuple[str, str | None, Any, Any]], total: int | None
+) -> FieldChange:
     """One field's row: the representative change, and the outliers if any."""
     pairs = [(display(b), display(a)) for _, _, b, a in entries]
     before, after = _representative(pairs)

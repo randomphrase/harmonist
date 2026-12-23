@@ -5,7 +5,9 @@
    position, then its own pair. The file name is the number's tooltip, for a
    track with no position or two that share one. #}
 {% macro track_line(c, v, reach=none) -%}
-<li class="tag-changes__line"><span class="tag-changes__num" title="{{ v.file }}">{{ v.position or '—' }}</span><span class="tag-changes__pair">{{ pair(c, v.before, v.after, v.before_runs, v.after_runs) }}
+{# Older lyrics writes recorded filenames alone. #}
+{% set filename = c.field == 'Lyrics' and not v.position -%}
+<li class="tag-changes__line{% if filename %} tag-changes__line--file{% endif %}"><span class="tag-changes__num" title="{{ v.file }}">{{ v.file if filename else v.position or '—' }}</span><span class="tag-changes__pair">{{ pair(c, v.before, v.after, v.before_runs, v.after_runs) }}
 {%- if reach %}<span class="tag-changes__reach">{{ reach }}</span>{% endif %}</span></li>
 {%- endmacro %}
 
