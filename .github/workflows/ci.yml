@@ -108,7 +108,7 @@ jobs:
           retention-days: 14
 
   # Dependabot tracks FROM in a Dockerfile. Actions needs the image before
-  # the browser job can check out the repository, so read it in a separate job.
+  # either browser job can check out the repository, so read it in a separate job.
   playwright-image:
     runs-on: ubuntu-24.04
     outputs:
@@ -139,13 +139,16 @@ jobs:
 
   # The browser suite (test/e2e/), which `check` collects and skips: the only
   # layer that sees whether a click produced a request, where focus landed, or
-  # what an HTMX poll did to the page around it. Its own job so a browser
-  # failure reads as one, on one Python — the browser layer doesn't vary by
-  # interpreter.
+  # what an HTMX poll did to the page around it. Both shards use the same
+  # Python version because the browser layer doesn't vary by interpreter.
   e2e:
     needs: playwright-image
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     container:
       image: ${{ needs.playwright-image.outputs.image }}
       options: --ipc=host
@@ -200,20 +203,21 @@ jobs:
           print(f"Playwright {installed}: using browsers and system libraries from the CI image")
           PY
 
-      # `loadscope` keeps each module on one worker, so a module-scoped server
-      # boots once. Report slow setup/call/teardown phases as well as retaining
-      # full per-test timings, including on successful runs.
+      # Split whole modules between runners, then keep each on one xdist worker.
+      # Each module-scoped server still boots once.
       - name: Browser tests
         env:
           RUN_E2E: "1"
           E2E_TRACE_DIR: test-results
-        run: .venv/bin/python -m pytest test/e2e -q -rs -n 4 --dist loadscope --durations=30 --junitxml=e2e-results.xml
+        run: >-
+          .venv/bin/python -m pytest test/e2e -q -rs --e2e-shard=${{ matrix.shard }}
+          -n 4 --dist loadscope --durations=30 --junitxml=e2e-results.xml
 
       - name: Upload browser test results and timings
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: e2e-results
+          name: e2e-results-${{ matrix.shard }}
           path: e2e-results.xml
           if-no-files-found: ignore
           retention-days: 14
@@ -224,7 +228,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: e2e-traces
+          name: e2e-traces-${{ matrix.shard }}
           path: test-results/
           if-no-files-found: ignore
           retention-days: 14

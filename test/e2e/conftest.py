@@ -13,19 +13,19 @@ import os
 import re
 import shutil
 import socket
-import subprocess
-import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import warnings
+from collections import Counter
 from collections.abc import Generator, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 import pytest
+from test.e2e.server import start_server
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("RUN_E2E") != "1", reason="e2e disabled (set RUN_E2E=1)"
@@ -38,6 +38,36 @@ playwright_sync = pytest.importorskip("playwright.sync_api")
 # `playwright show-trace <zip>`.
 _TRACE_DIR = os.environ.get("E2E_TRACE_DIR")
 _CALL_REPORT = pytest.StashKey[pytest.TestReport]()
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption(
+        "--e2e-shard",
+        type=int,
+        choices=(1, 2),
+        help="Run one of the two CI browser jobs. Omit to run every selected test.",
+    )
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Balance the two runners without starting a module's server on both."""
+    shard = config.getoption("--e2e-shard", default=None)
+    if shard is None:
+        return
+
+    # Assign large modules first. Every xdist worker must make the same choice,
+    # including when modules have the same number of parametrized cases.
+    counts = Counter(item.path for item in items)
+    loads = {1: 0, 2: 0}
+    assignment = {}
+    for path in sorted(counts, key=lambda path: (-counts[path], path)):
+        runner = min(loads, key=loads.__getitem__)
+        assignment[path] = runner
+        loads[runner] += counts[path]
+
+    deselected = [item for item in items if assignment[item.path] != shard]
+    items[:] = [item for item in items if assignment[item.path] == shard]
+    config.hook.pytest_deselected(items=deselected)
 
 
 # Every server under test listens on loopback; anything else is the internet,
@@ -659,12 +689,7 @@ def _run_demo_server(
         listener.bind(("127.0.0.1", 0))
         listener.listen()
         port = listener.getsockname()[1]
-        proc = subprocess.Popen(
-            [sys.executable, "-m", "uvicorn", app_module, "--fd", str(listener.fileno())],
-            env=env | (child_env or {}),
-            cwd=Path(__file__).resolve().parents[2],
-            pass_fds=[listener.fileno()],
-        )
+        proc = start_server(app_module, listener, env | (child_env or {}))
     base = f"http://127.0.0.1:{port}"
     try:
         # Requests queue on the socket until the app has started; a server
@@ -678,7 +703,12 @@ def _run_demo_server(
         yield base
     finally:
         proc.terminate()
-        proc.wait(timeout=10)
+        proc.join(timeout=10)
+        if proc.is_alive():
+            proc.kill()
+            proc.join(timeout=5)
+            pytest.fail(f"{app_module} did not shut down within 10 seconds")
+        proc.close()
 
 
 def _reset_demo_library(base: str) -> None:

@@ -143,12 +143,12 @@ the worker's existing driver. Its browsers are offline: a request for anything b
 A test that needs an outside answer fulfils it with `page.route`. The web fonts
 are Harmonist's own (#1029), so text is drawn in Inter, as users see it.
 
-CI runs them in its own `e2e` job, four workers wide (`-n 4 --dist
-loadscope`), so a red browser test there is a real failure, not noise to rerun
-past — and a test that only fails in parallel is usually a race the slower
-machine would hit too. The job keeps a Playwright trace of each
-failing test in its `e2e-traces` artifact; `E2E_TRACE_DIR=test-results make e2e`
-does the same locally, and `playwright show-trace` opens one. Still run `make e2e` yourself after any change
+CI divides whole modules between two parallel browser jobs. Each runs
+`-n 4 --dist loadscope` and saves failing Playwright traces in
+`e2e-traces-1` or `e2e-traces-2`. A test that fails only in parallel usually
+exposes a race a slower machine could hit too. Investigate it before rerunning.
+`E2E_TRACE_DIR=test-results make e2e` traces the full suite locally, and
+`playwright show-trace` opens a trace. Still run `make e2e` yourself after any change
 under `templates/` that alters *behaviour* (a trigger, a handler, a control's
 lifecycle) rather than wording or styling: CI tells you after the push, and the
 full run takes minutes you'd rather spend before it.
@@ -186,7 +186,8 @@ a rung, verify that the cheaper test fails on the same mutation.
   Leave the quiet period intact when its duration is under test.
 
 For a speed comparison, use the [timing guide](../../../docs/development.md#browser-tests-and-timings)
-and compare the runnable case IDs. Break down setup, call and teardown.
+and compare the runnable case IDs. The two CI reports together must cover the
+unsharded collection exactly once. Break down setup, call and teardown.
 Distinguish elapsed time from summed worker time. If unchanged modules also
 sped up, check concurrent load before attributing the gain to the patch.
 

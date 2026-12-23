@@ -218,16 +218,16 @@ scripts with external requests blocked as well as the app's normal interactions.
 
 ## Browser tests and timings
 
-CI runs the browser job in a digest-pinned Playwright image containing the
+CI runs both browser jobs in a digest-pinned Playwright image containing the
 browser builds and their system libraries, with Python 3.15 selected separately
 by `setup-python`. It does not install OS packages or download browsers per run.
-Python dependency caches are separate for each test job and interpreter, so the
-small CSS install cannot populate the cache used by the test suites.
+The browser jobs share a Python dependency cache. The CSS install and each
+Python test interpreter use separate caches.
 
 Dependabot groups the Python Playwright update (`pyproject.toml` and `uv.lock`)
 with the image tag and digest in [the browser Dockerfile](../.github/playwright/Dockerfile)
 in a weekly PR. CI reads its single `FROM` line and checks the tag against the
-Python pin before starting the browser job. The job also checks the installed
+Python pin before starting the browser jobs. Each job also checks the installed
 package against the driver version inside the image.
 
 If the two releases arrive at different times, or for a manual upgrade, the
@@ -246,8 +246,12 @@ playwright install --with-deps chromium webkit
 E2E_TRACE_DIR=/tmp/e2e-traces make e2e
 ```
 
-`make e2e` uses the same four-worker scheduling as CI. To save a JUnit timing
-report as well:
+`make e2e` runs the whole suite on four workers. CI splits it across two
+parallel runners, each with four workers. Each runner collects the same tests,
+then assigns whole modules in descending order of case count to the runner
+with fewer cases so far. This keeps each module's demo server on one worker.
+To reproduce one CI job, add `--e2e-shard=1` or `--e2e-shard=2` to the
+following command. Omitting the option runs all selected cases.
 
 ```sh
 RUN_E2E=1 E2E_TRACE_DIR=/tmp/e2e-traces pytest test/e2e -q -rs \
@@ -255,16 +259,21 @@ RUN_E2E=1 E2E_TRACE_DIR=/tmp/e2e-traces pytest test/e2e -q -rs \
 ```
 
 The duration report separates slow setup, test calls, and teardown. JUnit times
-include all three phases. CI retains the `e2e-results` artifact on successful
-and failed runs, and `e2e-traces` contains traces of failing tests. Summed test
-times are worker time, not elapsed time: four tests can run concurrently.
-Compare the same revision, dependency versions, worker count, and tracing mode.
+include all three phases. CI retains `e2e-results-1` and `e2e-results-2` on
+successful and failed runs. Each failing job uploads its own `e2e-traces-1`
+or `e2e-traces-2`. Combine both reports when comparing case IDs. The browser
+stage ends when the last runner finishes. Summing test durations measures
+worker time because tests run concurrently. Compare the same revision,
+dependency versions, worker count, and tracing mode.
 
 Each worker reuses its Playwright driver and browser processes through
 `browser_factory`. Each `browser.new_page(...)` creates an isolated context;
 the fixture closes contexts even after a failed assertion. Passing tests drain
 active route handlers; failed tests discard abandoned callbacks so cleanup cannot
-deadlock behind the failure. Server lifetimes and library resets remain fixture-scoped.
+deadlock behind the failure. A separate Python fork server per worker preloads
+the web stack. Each demo server still starts in a fresh process with its own
+configuration, temporary directory and listening socket. The application and
+fixture-specific patches are created only in the child.
 
 Waits observe requests, DOM conditions, or scoped HTMX lifecycle events.
 `htmx_complete` arms an observation before an action and follows that request
