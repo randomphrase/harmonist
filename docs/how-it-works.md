@@ -540,7 +540,10 @@ decoder tries to read the whole track on your server. Harmonist reports
 a gap only if the decoder can read some of the audio and identify
 an unreadable section with a start time and a positive duration. A failed
 lookup, a short track or a zero-duration error at the end of a file won’t
-trigger a warning on its own.
+trigger a warning on its own. Some Apple Lossless files have an extra
+packet after the music ends. If that packet is the only error and the
+second decoder confirms every sample is present, Harmonist can still
+use the fingerprint to check the track.
 
 The times survive restarts and stay available even if AcoustID is later
 turned off. Muting the warning removes it from the Inbox. The album still

@@ -109,6 +109,21 @@ class ServiceUnavailable(InspectionError):
 class DecodeError(InspectionError):
     """A local read failed. A separate decoder may be able to locate it."""
 
+    def __init__(self, message: str, *, output: bytes = b"") -> None:
+        super().__init__(message)
+        self._output = output
+
+    def verified_fingerprint(self, complete: audio_damage.CompleteAudio) -> Fingerprint | None:
+        if not self._output:
+            return None
+        try:
+            candidate = Fingerprint.model_validate_json(self._output)
+        except ValidationError:
+            # No usable fingerprint. The original read error still applies.
+            return None
+        # fpcalc prints seconds rounded to two decimal places.
+        return candidate if candidate.duration == round(complete.duration, 2) else None
+
 
 def _check_error(exc: OSError | httpx.HTTPError | ValueError) -> str:
     """Keep exception text and response bodies out of Activity and the cache."""
@@ -163,12 +178,13 @@ _FPCALC_REASONS: Final = {
 }
 
 
-def _fingerprint_error(code: int, diagnostics: bytes) -> InspectionError:
+def _fingerprint_error(code: int, diagnostics: bytes, output: bytes) -> InspectionError:
     if code < 0:
         return InspectionError(f"Fingerprinting stopped unexpectedly (signal {-code}).")
     # A read or decode error can be followed by "Empty fingerprint".
     # Report the underlying problem first.
-    for line in diagnostics.splitlines():
+    lines = diagnostics.splitlines()
+    for line in lines:
         if not line.startswith(b"ERROR: "):
             continue
         stage, _, detail = line.removeprefix(b"ERROR: ").partition(b" (")
@@ -177,8 +193,11 @@ def _fingerprint_error(code: int, diagnostics: bytes) -> InspectionError:
             reason = _FPCALC_REASONS.get(detail.removesuffix(b")"))
             if reason == "invalid data":
                 if stage == b"Error reading from the audio source":
+                    # Even a partial read can produce valid JSON. Only this
+                    # single read error is eligible for independent verification.
                     return DecodeError(
-                        "Fingerprinting stopped because the decoder found invalid audio data."
+                        "Fingerprinting stopped because the decoder found invalid audio data.",
+                        output=output if code == 3 and len(lines) == 1 else b"",
                     )
                 if stage in {b"Error decoding audio frame", b"Error decoding the audio source"}:
                     return DecodeError(f"Harmonist {message} (invalid data).")
@@ -213,9 +232,8 @@ async def calculate(path: Path) -> Fingerprint:
         if process.returncode is None:
             process.kill()
             await process.wait()
-    # fpcalc may still print a partial fingerprint after a decoding error.
     if process.returncode:
-        raise _fingerprint_error(process.returncode, diagnostics)
+        raise _fingerprint_error(process.returncode, diagnostics, output)
     try:
         return Fingerprint.model_validate_json(output)
     except ValidationError as exc:
@@ -351,21 +369,25 @@ def _signature(path: Path) -> str:
     return album_files.signature(path.stat())
 
 
-async def _locate_gaps(jobs: Jobs, path: Path, signature: str) -> bool:
-    """Whether diagnosis completed, including when there were no timed gaps."""
+async def _diagnose(
+    jobs: Jobs, path: Path, signature: str, error: DecodeError
+) -> Fingerprint | None:
+    """Record timed gaps or recover a fingerprint verified by a full decode."""
     try:
         saved = (await jobs.store.audio_gaps()).get(path)
         if saved and saved[0] == signature:
-            return True
-        gaps = await audio_damage.inspect(path)
-        if gaps:
+            return None
+        diagnosis = await audio_damage.inspect(path)
+        if isinstance(diagnosis, audio_damage.CompleteAudio):
+            return error.verified_fingerprint(diagnosis)
+        if diagnosis:
             if await jobs.io.run(partial(_signature, path)) != signature:
-                return False
-            await jobs.store.remember_gaps(path, signature, gaps)
-        return True
-    except OSError, ValueError, sqlite3.Error, activity_store.StoreUnavailableError:
+                raise InspectionError("File changed during the check. Try again.")
+            await jobs.store.remember_gaps(path, signature, diagnosis)
+        return None
+    except (OSError, ValueError, sqlite3.Error, activity_store.StoreUnavailableError) as exc:
         log.exception("Could not locate audio gaps in %s", path, extra={"_diagnostic": True})
-        return False
+        raise DecodeError(f"{error} Couldn’t check for playback gaps.") from exc
 
 
 def _tracks(
@@ -713,11 +735,10 @@ class Inspector:
                         try:
                             result = await calculate(path)
                         except DecodeError as error:
-                            if not await _locate_gaps(jobs, path, signature):
-                                raise DecodeError(
-                                    f"{error} Couldn’t check for playback gaps."
-                                ) from error
-                            raise
+                            verified = await _diagnose(jobs, path, signature, error)
+                            if verified is None:
+                                raise
+                            result = verified
                         if await jobs.io.run(partial(_signature, path)) != signature:
                             errors[path] = "File changed during the check. Try again."
                             continue

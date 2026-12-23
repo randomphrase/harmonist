@@ -1,21 +1,28 @@
 """A failed fingerprint is a reason to check the audio, never itself a finding."""
 
 import asyncio
+import gzip
 import shutil
+import struct
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import parse_qs
 
 import httpx
 import pytest
 from bs4 import BeautifulSoup
+from mutagen.mp4 import MP4
 
 from harmonist import acoustid, activity_store, album_files
-from test.test_acoustid import ALBUM, URL, _enable, album, calls
+from test.test_acoustid import ALBUM, EXPECTED, URL, _enable, _result, album, calls
 from test.test_web import _make_mixed_format_album, cfg, client
 
 __all__ = ["album", "calls", "cfg", "client"]
 MUTE = ALBUM + "/audio-warning"
 SAMPLE = Path(__file__).parent / "fixtures/sine-aac.m4a"
+READ_ERROR = (
+    b"ERROR: Error reading from the audio source (Invalid data found when processing input)\n"
+)
 
 
 def _broken(path):
@@ -25,6 +32,110 @@ def _broken(path):
     path.write_bytes(data)
 
 
+def _alac(path, *, trailer=False, broken_frame=None):
+    """Repeat the sine fixture long enough to fingerprint, with an optional untimed packet."""
+    import av
+
+    with (
+        av.open(str(SAMPLE.with_name("sine.m4a"))) as source,
+        av.open(str(path), "w", format="mp4", options={"use_editlist": "0"}) as dest,
+    ):
+        audio = source.streams.audio[0]
+        stream = dest.add_stream_from_template(audio)
+        frames = [bytes(p) for p in source.demux(audio=0) if p.duration == 4096]
+        for i in range(160 + int(trailer)):
+            data = frames[i % len(frames)]
+            if i == 160:
+                data = bytes(8)
+            elif i == 120 and broken_frame is not None:
+                data = bytes([broken_frame]) * len(data)
+            packet = av.Packet(data)
+            packet.pts = packet.dts = i * 4096
+            packet.duration = 4096 if i < 160 else 0
+            packet.time_base = audio.time_base
+            packet.stream = stream
+            dest.mux(packet)
+    if trailer:
+        # Leave the final packet in the size table but omit its time-to-sample entry.
+        content = bytearray(path.read_bytes())
+        struct.pack_into(">I", content, content.index(b"stts") + 8, 1)
+        path.write_bytes(content)
+
+
+@pytest.mark.skipif(not shutil.which("fpcalc"), reason="requires Chromaprint")
+def test_alac_trailer_uses_the_complete_fingerprint_for_lookup(client, album, monkeypatch):
+    _enable(client)
+    path = album / "01 Track.m4a"
+    tags = dict(MP4(path))
+    _alac(path)
+    clean = asyncio.run(acoustid.calculate(path))
+    _alac(path, trailer=True)
+    audio = MP4(path)
+    audio.update(tags)
+    audio.save()
+    store = client.app.state.scan_runner.jobs.store
+    client.portal.call(
+        store.remember_audio_failure, str(path), album_files.signature(path.stat()), "Old failure"
+    )
+    assert "Old failure" in client.get(URL).text
+    requests = []
+
+    async def post(self, url, **kwargs):
+        requests.append(parse_qs(gzip.decompress(kwargs["content"]).decode()))
+        return httpx.Response(200, json=_result(EXPECTED), request=self.build_request("POST", url))
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    page = client.post(URL)
+    assert requests == [
+        {
+            "duration": [str(round(clean.duration))],
+            "fingerprint": [clean.fingerprint],
+            "meta": ["recordings"],
+        }
+    ]
+    assert "Same recording" in page.text
+    reloaded = client.get(URL)
+    assert "Same recording" in reloaded.text and "Old failure" not in reloaded.text
+    assert "Audio decoding errors" not in client.get(ALBUM).text
+    assert len(requests) == 1
+
+
+@pytest.mark.parametrize("broken_frame", [None, 0, 255])
+def test_alac_trailer_requires_every_frame(client, album, calls, monkeypatch, broken_frame):
+    _enable(client)
+    _alac(album / "01 Track.m4a", trailer=True, broken_frame=broken_frame)
+
+    # The same valid-looking output can accompany a partial read. Exercise
+    # the real second decoder even on test hosts without Chromaprint.
+    async def failed_read(path):
+        output = b'{"duration":14.86,"fingerprint":"AQAAsecret"}'
+        raise acoustid._fingerprint_error(3, READ_ERROR, output)
+
+    monkeypatch.setattr(acoustid, "calculate", failed_read)
+    page = client.post(URL)
+    assert len(calls[1]) == (1 if broken_frame is None else 0)
+    assert ("invalid audio data" in page.text) == (broken_frame is not None)
+    # Invalid data in a timed packet is a finding. An empty frame alone isn't.
+    assert ("Audio decoding errors" in client.get(ALBUM).text) == (broken_frame == 0)
+
+
+def test_complete_audio_still_requires_a_usable_fingerprint_and_one_read_error():
+    from harmonist import audio_damage
+
+    output = b'{"duration":15.0,"fingerprint":"AQAAsecret"}'
+    complete = audio_damage.CompleteAudio(duration=15)
+    for code, diagnostic, candidate in [
+        (3, READ_ERROR, b"not-json"),
+        (3, READ_ERROR, output.replace(b"15.0", b"12.0")),
+        (3, READ_ERROR + b"ERROR: Empty fingerprint\n", output),
+        (2, READ_ERROR, output),
+    ]:
+        error = acoustid._fingerprint_error(code, diagnostic, candidate)
+        assert isinstance(error, acoustid.DecodeError)
+        assert error.verified_fingerprint(complete) is None
+        assert "AQAAsecret" not in str(error)
+
+
 def test_decode_finds_localised_gaps_in_a_real_stream(tmp_path):
     from harmonist import audio_damage
 
@@ -32,6 +143,7 @@ def test_decode_finds_localised_gaps_in_a_real_stream(tmp_path):
     _broken(path)
     assert asyncio.run(audio_damage.inspect(SAMPLE)) == []
     gaps = asyncio.run(audio_damage.inspect(path))
+    assert isinstance(gaps, list)
     assert [gap.start_ms for gap in gaps] == [70]
     assert gaps[0].duration_ms == 23
 
@@ -65,6 +177,7 @@ def test_alac_packet_errors_survive_decoder_recovery_and_a_truncated_tail(tmp_pa
     assert tail is not None
     path.write_bytes(data[: tail + 170])
     gaps = asyncio.run(audio_damage.inspect(path))
+    assert isinstance(gaps, list)
     assert [(g.start_ms, g.duration_ms) for g in gaps] == [(93, 279), (650, 350)]
 
 

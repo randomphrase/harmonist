@@ -52,6 +52,18 @@ class Gap(BaseModel):
 SPANS = TypeAdapter(list[Gap])
 
 
+class CompleteAudio(BaseModel):
+    """Every ALAC sample decoded before a single rejected, untimed trailer."""
+
+    duration: float = Field(gt=0, allow_inf_nan=False)
+
+
+# An empty gap list is inconclusive. Only the decoder subprocess can certify
+# complete audio, and that evidence is never stored as a damage finding.
+type Diagnosis = list[Gap] | CompleteAudio
+_DIAGNOSIS = TypeAdapter(Diagnosis)
+
+
 def intervals(packets: Iterable[tuple[float, float]]) -> list[Gap]:
     """Combine adjacent frames before rounding to milliseconds."""
     merged: list[tuple[float, float]] = []
@@ -71,7 +83,7 @@ def intervals(packets: Iterable[tuple[float, float]]) -> list[Gap]:
     ]
 
 
-def _decode(path: Path) -> list[Gap]:
+def _decode(path: Path) -> Diagnosis:
     import av
 
     # Only allow local input. A file with a misleading extension must not
@@ -82,24 +94,70 @@ def _decode(path: Path) -> list[Gap]:
     ):
         stream = source.streams.audio[0]
         alac = stream.name == "alac"
+        # ALAC has one frame per packet. Require exact sample accounting,
+        # independent of whether a failure qualifies as a timed gap below.
+        next_sample: int | None = None
+        trailer = False
+        if (
+            alac
+            and len(source.streams.audio) == 1
+            and stream.start_time == 0
+            and stream.duration
+            and stream.duration > 0
+            and stream.time_base
+            and stream.time_base * stream.codec_context.sample_rate == 1
+        ):
+            next_sample = 0
         rejected: list[tuple[float, float]] = []
         decoded = False
         failed_until: int | None = None
         for packet in source.demux(stream):
+            invalid = False
             try:
                 frames = packet.decode()
             except av.error.InvalidDataError:
                 invalid = True
+                frames = []
             except av.error.PatchWelcomeError:
                 # A misaligned ALAC packet can look like an unsupported feature.
                 # Unsupported features alone are not evidence of corruption.
-                invalid = False
+                frames = []
             else:
-                if frames:
-                    decoded = True
-                    failed_until = None
+                # PyAV sends an empty packet to flush the decoder at EOF.
+                if not packet.size and packet.pts is None and not frames:
                     continue
-                invalid = False
+
+            if next_sample is not None:
+                if (
+                    trailer
+                    or packet.is_corrupt
+                    or packet.is_discard
+                    or packet.pts != next_sample
+                    or packet.time_base != stream.time_base
+                ):
+                    next_sample = None
+                elif (
+                    len(frames) == 1
+                    and not frames[0].is_corrupt
+                    and frames[0].pts == next_sample
+                    and frames[0].time_base == stream.time_base
+                    and 0 < frames[0].samples == packet.duration
+                ):
+                    next_sample += frames[0].samples
+                elif (
+                    invalid
+                    and packet.size
+                    and packet.duration == 0
+                    and next_sample == stream.duration
+                ):
+                    trailer = True
+                else:
+                    next_sample = None
+
+            if frames:
+                decoded = True
+                failed_until = None
+                continue
 
             duration = packet.duration or 0
             if packet.pts is None or packet.pts < 0 or not packet.time_base or duration <= 0:
@@ -126,10 +184,12 @@ def _decode(path: Path) -> list[Gap]:
                 end = float(((stream.start_time or 0) + stream.duration) * stream.time_base)
                 length = max(length, end - start)
             rejected.append((start, length))
+        if trailer and next_sample is not None and stream.time_base:
+            return CompleteAudio(duration=float(next_sample * stream.time_base))
         return intervals(rejected) if decoded else []
 
 
-async def inspect(path: Path) -> list[Gap]:
+async def inspect(path: Path) -> Diagnosis:
     """Isolate native decoding of suspect files and bound it even on a stalled NAS."""
     process = await asyncio.create_subprocess_exec(
         sys.executable,
@@ -149,7 +209,7 @@ async def inspect(path: Path) -> list[Gap]:
             await process.wait()
     if process.returncode:
         raise OSError(f"Audio diagnosis exited with code {process.returncode}")
-    return SPANS.validate_json(output)
+    return _DIAGNOSIS.validate_json(output)
 
 
 @dataclass(frozen=True)
@@ -196,4 +256,4 @@ def finding(album: Album, observations: Observations) -> Finding | None:
 
 
 if __name__ == "__main__":
-    sys.stdout.buffer.write(SPANS.dump_json(_decode(Path(sys.argv[1]))))
+    sys.stdout.buffer.write(_DIAGNOSIS.dump_json(_decode(Path(sys.argv[1]))))

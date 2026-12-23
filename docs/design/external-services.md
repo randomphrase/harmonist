@@ -319,6 +319,13 @@ service stops the pass and delays the next attempt. Small batches leave
 time for other work on the server. Dated observations double as restart
 checkpoints, so no cursor depends on the order of the library.
 
+A fingerprint can survive a decoder error even if part of the track is
+missing. The absence of a timed gap alone gives no assurance of completeness.
+Apple Lossless packets each carry one frame, so an independent decoder can
+account for every sample. That lets a lookup proceed when the only failure
+is a zero-duration packet after the declared audio ends and the fingerprint
+duration agrees.
+
 An unchanged file can reuse its fingerprint even after a failed lookup.
 An agreement has no expiry because the current MusicBrainz assignment can
 be compared locally against the saved links. A new link can resolve a gap,
