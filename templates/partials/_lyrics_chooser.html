@@ -1,7 +1,8 @@
 {% import 'partials/_picker_controls.html' as controls %}
-{% from 'partials/_lyric_words.html' import current, declined_versions, loading_preview, summary_grid, track_heading, version_nav %}
+{% from 'partials/_lyric_words.html' import current, declined_versions, history_warning, loading_preview, record_link, summary_grid, track_heading, version_nav %}
 {% set active = results.values() | selectattr('has_choices') | first %}
 <div data-lyrics-chooser {% if results.values()|selectattr('interrupted')|first %}data-interrupted{% endif %}>
+    {% if lyrics_history_unavailable %}{{ history_warning() }}{% endif %}
     <h3 class="absolute right-0 -top-5.5 -translate-y-1/2 font-bold text-ink"><a class="mbid" href="https://lrclib.net/" target="_blank" rel="noopener noreferrer">LRCLIB ↗</a>{% if demo_mode %} · Demo{% endif %}</h3>
     <div{% if active %} class="art-layout art-layout--pick" style="--art-layout-rows: {{ lyric_tracks|length + 2 }}"{% endif %}>
         {% if not active %}
@@ -76,7 +77,7 @@
                             <span class="art-row__art art-row__art--none">None</span>
                             {% endif %}
                             <div class="art-row__facts">
-                                <span class="art-row__meta-plain"><span data-timing>{{ preview.source.timing if preview else item.timing }}</span> · LRCLIB #{{ item.id }}{% if preview and not rejected %} · Updated{% endif %}</span>
+                                <span class="art-row__meta-plain"><span data-timing>{{ preview.source.timing if preview else item.timing }}</span> · <span data-lyric-credit>{{ record_link(item.id) }}</span>{% if preview and not rejected %} · Updated{% endif %}</span>
                                 {% set difference = item.difference(track.duration_ms) %}
                                 {% if item.album_name or difference %}
                                 <span class="art-row__meta-plain">

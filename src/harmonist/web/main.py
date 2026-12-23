@@ -10373,6 +10373,13 @@ def _register_routes(app: FastAPI) -> None:
             ),
         )
 
+    async def _lyric_credits(jobs: background.Jobs, album: Album) -> lyrics.Credits | None:
+        try:
+            return await lyric_writes.credits(album, jobs.store)
+        except activity_store.StoreUnavailableError:
+            # History is incidental to reading and searching the local tracks.
+            return None
+
     @app.get("/album/{album_id}/lyrics", response_class=HTMLResponse)
     @app.post("/album/{album_id}/lyrics", response_class=HTMLResponse)
     async def find_lyrics(
@@ -10392,8 +10399,9 @@ def _register_routes(app: FastAPI) -> None:
 
         results = []
         warning = ""
+        credits = await _lyric_credits(jobs, album)
         try:
-            tracks = await jobs.io.run(lambda: lyrics.read_album(album))
+            tracks = await jobs.io.run(lambda: lyrics.read_album(album, credits=credits))
         except OSError, sidecar_mod.InvalidSidecarError, sidecar_mod.UnsupportedSchemaVersionError:
             await _log_lyrics_exception(jobs, album, "Cannot read tracks for lyrics search")
             tracks = []
@@ -10427,6 +10435,7 @@ def _register_routes(app: FastAPI) -> None:
                     lyric_tracks=tracks,
                     results={r.track.release_track_id: r for r in results},
                     lyrics_warning=warning,
+                    lyrics_history_unavailable=credits is None,
                 ),
                 headers={"Cache-Control": "no-store"},
             )
@@ -11305,6 +11314,7 @@ def _register_routes(app: FastAPI) -> None:
                     sc.mb_release_id,
                     cached,
                     lookup,
+                    credits=await _lyric_credits(jobs, album),
                     prepared=prepared,
                     assessment=assessment,
                     caa_reads=caa_reads,
@@ -11321,6 +11331,7 @@ def _register_routes(app: FastAPI) -> None:
         cached: activity_store.CachedRelease | None,
         lookup: Release | mb_lookup.MBError | None,
         *,
+        credits: lyrics.Credits | None,
         prepared: activity_store.CachedRelease | None,
         assessment: gardener.Assessment | None,
         caa_reads: caa_cache.Reads,
@@ -11359,6 +11370,7 @@ def _register_routes(app: FastAPI) -> None:
                 album,
                 mbid,
                 cached.payload,
+                credits=credits,
                 assessment=assessment,
                 caa_reads=caa_reads,
                 ignored=ignored,
@@ -11417,7 +11429,8 @@ def _register_routes(app: FastAPI) -> None:
                     # album, and a deleted release is no reason to stop showing
                     # the user their own artwork — the same argument #228 makes
                     # for still showing them their own tags.
-                    lyric_tracks=lyrics.tracks(album, gone_reads[0]),
+                    lyric_tracks=lyrics.tracks(album, gone_reads[0], credits=credits),
+                    lyrics_history_unavailable=credits is None,
                     artwork=gone_artwork,
                     # …and the archive is still asked (#436). It is keyed by the
                     # MBID, not by whether MusicBrainz still serves the release —
@@ -11441,6 +11454,7 @@ def _register_routes(app: FastAPI) -> None:
                     album,
                     mbid,
                     prepared.payload,
+                    credits=credits,
                     assessment=assessment,
                     read_at=prepared.fetched_at,
                     caa_reads=caa_reads,
@@ -11476,7 +11490,8 @@ def _register_routes(app: FastAPI) -> None:
                     request,
                     album=album,
                     error=str(e),
-                    lyric_tracks=lyrics.tracks(album, audio),
+                    lyric_tracks=lyrics.tracks(album, audio, credits=credits),
+                    lyrics_history_unavailable=credits is None,
                     artwork=failed_artwork,
                     # …and the archive is still asked (#436): a different
                     # service, and MusicBrainz being unreachable is no reason to
@@ -11491,6 +11506,7 @@ def _register_routes(app: FastAPI) -> None:
             album,
             mbid,
             release,
+            credits=credits,
             assessment=assessment,
             read_at=prepared.fetched_at,
             caa_reads=caa_reads,
@@ -11504,6 +11520,7 @@ def _register_routes(app: FastAPI) -> None:
         mbid: str,
         release: Release,
         *,
+        credits: lyrics.Credits | None,
         assessment: gardener.Assessment,
         read_at: datetime,
         caa_reads: caa_cache.Reads,
@@ -11630,7 +11647,8 @@ def _register_routes(app: FastAPI) -> None:
             contribution=contributions.assess(album),
             comparison=comparison,
             tracklist=tracks,
-            lyric_tracks=lyrics.tracks(album, reads[0]),
+            lyric_tracks=lyrics.tracks(album, reads[0], credits=credits),
+            lyrics_history_unavailable=credits is None,
             assignment_review=assignment_review,
             absent_media=_absent_media_summary(album, release),
             shape_mismatch=_shape_mismatch(album, release),

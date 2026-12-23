@@ -425,6 +425,31 @@ class JobStore:
                 "could not read this album's history"
             ) from exc
 
+    async def lyric_history(self, album_id: str) -> list[tuple[str, activity_store.TagChanges]]:
+        """Only completed writes for this copy, including those beyond the History page.
+
+        The LRCLIB ID is on the audit line. Its attached detail identifies
+        the release, track and exact field. Never load private lyric backups.
+        """
+
+        async def read(conn: aiosqlite.Connection) -> list[tuple[str, activity_store.TagChanges]]:
+            async with conn.execute(
+                """SELECT e.message, t.event_id, t.file, t.track_ref, t.rec_ref, t.position, t.changes
+                   FROM events e JOIN tag_changes t ON t.event_id = e.id
+                   WHERE e.album_id = ? AND e.source = ? AND e.message GLOB 'lyrics.track *'
+                   ORDER BY e.id DESC""",
+                (album_id, activity_store.Source.AUDIT),
+            ) as cursor:
+                rows = await cursor.fetchall()
+            detail = activity_store.tag_changes_from_rows(row[1:] for row in rows)
+            return [(row[0], detail[row[1]]) for row in rows if row[1] in detail]
+
+        try:
+            return await self._db.run(read, write=False)
+        except sqlite3.Error as exc:
+            log.exception("job_store lyric_history(%s) failed", album_id, extra=_LOG_ONLY)
+            raise activity_store.StoreUnavailableError("could not read lyrics history") from exc
+
     async def artwork_backup_rows(self) -> list[tuple[Any, ...]]:
         """Read fresh retention evidence; the file worker parses and groups it.
 

@@ -11,7 +11,7 @@ from mutagen import File
 from mutagen.id3 import USLT
 from mutagen.mp4 import MP4
 
-from harmonist import activity_store, formats, sidecar
+from harmonist import activity, activity_store, formats, sidecar
 from harmonist.formats.lyrics import Local
 from harmonist.formats.m4a import ATOM_MB_RELEASE_TRACK_ID
 from harmonist.models import LyricVersion
@@ -312,6 +312,7 @@ def test_embed_and_undo_follow_release_tracks_and_keep_other_edits(client, cfg):
     assert "©lyr" not in MP4(first)
     assert MP4(second)["©lyr"] == ["My private words"]
     assert MP4(second)["©cmt"] == ["Independent edit"]
+    assert not _html(client.get(url)).select("[data-current] a")
     _post(client, undo, form)
     events = activity_store.album_history("rel-lyrics")
     assert sum(e.message.startswith("lyrics.track ") for e in events) == 4
@@ -320,6 +321,51 @@ def test_embed_and_undo_follow_release_tracks_and_keep_other_edits(client, cfg):
     _post(client, *_undo(_html(client.get(url.removesuffix("/lyrics")))))
     assert MP4(first)["©lyr"] == [TIMED]
     assert MP4(second)["©lyr"] == [PLAIN]
+    assert {a["href"] for a in _html(client.get(url)).select("[data-current] a")} == {
+        "https://lrclib.net/tracks/7",
+        "https://lrclib.net/tracks/8",
+    }
+
+
+def test_current_links_require_the_written_track_and_exact_embedded_field(client, cfg):  # noqa: F811
+    folder, url, data, calls, _ = _choices(client, cfg)
+    _post(client, url + "/apply", data)
+    first, second, third, _ = sorted(folder.glob("*.m4a"))
+    # Neither another track nor a neighbouring LRC inherits an embedded credit.
+    audio = MP4(third)
+    audio["©lyr"] = [TIMED]
+    audio.save()
+    first.with_suffix(".lrc").write_text(TIMED)
+    # Only the timing changed, so the visible words still agree.
+    audio = MP4(second)
+    audio["©lyr"] = ["[00:01]" + PLAIN]
+    audio.save()
+    for i in range(201):
+        activity.record(f"Later {i}", album_id="rel-lyrics")
+
+    page = _html(client.get(url))
+    copies = page.select("[data-current]")[0].select("[data-copy]")
+    assert len(copies) == 2
+    assert copies[0].select_one("a")["href"] == "https://lrclib.net/tracks/7"
+    assert not copies[1].select("a")
+    assert len(page.select("[data-current] a")) == 1
+    assert calls == [7, 8]
+
+
+def test_unavailable_lyric_history_keeps_local_lyrics_readable(client, cfg, monkeypatch):  # noqa: F811
+    from unittest.mock import AsyncMock
+
+    _, url, data, calls, _ = _choices(client, cfg)
+    _post(client, url + "/apply", data)
+    store = client.app.state.scan_runner.jobs.store
+    monkeypatch.setattr(
+        store, "lyric_history", AsyncMock(side_effect=activity_store.StoreUnavailableError)
+    )
+    page = _html(client.get(url))
+    assert "Lyrics history unavailable" in page.select_one('[role="alert"]').text
+    assert "Rain falls" in page.select_one("[data-current]").text
+    assert not page.select("[data-current] a")
+    assert calls == [7, 8]
 
 
 def test_rechecked_once_and_undo_skips_even_a_timing_only_edit(client, cfg):  # noqa: F811
@@ -414,8 +460,6 @@ def test_id3_stays_in_its_language_and_refuses_ambiguous_targets(tmp_path):
 
 
 def test_history_page_keeps_the_whole_lyrics_action(client, cfg):  # noqa: F811
-    from harmonist import activity
-
     folder, url, data, _, _ = _choices(client, cfg)
     _post(client, url + "/apply", data)
     # The 200-row history window would cut off both backups.

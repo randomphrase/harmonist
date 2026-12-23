@@ -11,6 +11,7 @@ versions follow [semantic versioning](https://semver.org).
 - **Word-synced lyrics** from LRCLIB keep their word timings when embedded (#1331).
 - **Lyrics changes in History** use the same compact track list as tag updates (#1332).
 - **Find lyrics** suggests the first eligible version in picker order when matches tie (#1334).
+- **LRCLIB links** open the source record for proposed lyrics and for embedded lyrics that still match a write in History (#1333).
 
 ## [1.38.0] - 2026-12-23
 

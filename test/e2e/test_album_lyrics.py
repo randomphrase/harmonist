@@ -5,6 +5,7 @@ import os
 import pytest
 from mutagen.id3 import ID3, USLT
 from mutagen.mp4 import MP4
+from test.e2e.conftest import _reset_demo_library, _run_demo_server
 
 from harmonist.formats.m4a import ATOM_MB_RELEASE_TRACK_ID
 
@@ -17,6 +18,84 @@ LONG_TITLE = "Pavlov's Bell (Live at the Sunnydale High School Auditorium)"
 def lyrics_server(public_demo_server, reset_public_demo_server):
     """Keep edited tags, LRC files and preferences local to one browser case."""
     return reset_public_demo_server, public_demo_server[1]
+
+
+@pytest.fixture(scope="module")
+def record_links_server(tmp_path_factory):
+    root = tmp_path_factory.mktemp("lyrics-links")
+    for base in _run_demo_server(root, app_module="test.e2e.lyrics_links_app:app"):
+        yield base, root / "harmonist-demo"
+
+
+@pytest.mark.parametrize("engine", ["chromium", "webkit"])
+def test_record_links_follow_the_excerpt_and_keep_the_draft(
+    browser_factory, record_links_server, engine
+):
+    base, root = record_links_server
+    _reset_demo_library(base)
+    audio = MP4(next(root.glob("Dingoes*/Little*/01 Pavlov's Bell.m4a")))
+    audio["©lyr"] = ["Local words"]
+    audio.save()
+    context = browser_factory(engine).new_context()
+    page = context.new_page()
+    visits = []
+
+    def record_page(route):
+        visits.append(route.request.url)
+        route.fulfill(content_type="text/html", body="Record")
+
+    context.route("https://lrclib.net/**", record_page)
+    page.goto(f"{base}/album/demo-rel-dingoes")
+    section = page.locator("#album-lyrics")
+    section.get_by_role("button", name="Find lyrics").click()
+    row = section.locator("[data-lyric-row]").first
+    draft = row.locator("[data-next]")
+    picker = section.locator("[data-lyric-panel]:visible")
+    pw.expect(draft.locator("[data-read]")).to_be_visible()
+    picker.get_by_role("button", name="Next version").click()
+    offered = picker.locator("[data-version]:visible")
+    pw.expect(offered.locator("[data-read]")).to_contain_text("Can you hear us")
+    # Each pending preview adds its digest to the draft when it arrives.
+    pending = section.locator("[data-picked] .lyrics-preview button[hx-post]")
+    pw.expect(pending).to_have_count(0)
+    changes = section.locator("#lyrics-changes")
+    before = changes.input_value()
+    assert not visits
+
+    def follow(source, record):
+        link = source.get_by_role("link", name=f"LRCLIB #{record}")
+        pw.expect(link).to_be_visible()
+        with context.expect_page() as opened:
+            link.click()
+        pw.expect(opened.value).to_have_url(f"https://lrclib.net/tracks/{record}")
+        opened.value.close()
+        assert changes.input_value() == before
+
+    follow(offered, 2)
+    follow(draft, 1)
+    dialog = section.get_by_role("dialog")
+    for source, record in [(offered, 2), (draft, 1)]:
+        source.locator("[data-read]").click()
+        follow(dialog, record)
+        dialog.get_by_role("button", name="Close").click()
+    row.locator("[data-current] [data-read]").click()
+    pw.expect(dialog).to_contain_text("Local words")
+    pw.expect(dialog.get_by_role("link")).to_have_count(0)
+    dialog.get_by_role("button", name="Close").click()
+    assert visits == [f"https://lrclib.net/tracks/{i}" for i in (2, 1, 2, 1)]
+
+    section.get_by_role("button", name="Apply lyrics").click()
+    current = section.locator("[data-current]").first
+    pw.expect(current.get_by_role("link", name="LRCLIB #1")).to_be_visible()
+    section.get_by_role("button", name="Find lyrics").click()
+    pw.expect(picker).to_be_visible()
+    pw.expect(pending).to_have_count(0)
+    before = changes.input_value()
+    follow(current, 1)
+    current.locator("[data-read]").click()
+    pw.expect(dialog).to_contain_text("Embedded")
+    follow(dialog, 1)
+    context.close()
 
 
 @pytest.mark.parametrize("engine", ["chromium", "webkit"])
@@ -233,6 +312,7 @@ def test_explicit_search_previews_and_stages_the_timed_upgrade(
     pending.pop().continue_()
     words = finder.locator(".lyrics-preview:visible [data-read]")
     pw.expect(words).to_contain_text("The house lights dim")
+    pw.expect(finder.locator('a[href^="https://lrclib.net/tracks/"]')).to_have_count(0)
     pw.expect(timing).to_have_text("Line-synced")
     pw.expect(rows.locator("[data-next] [data-timing]")).to_have_text(["Line-synced"] * 2)
     pw.expect(finder.locator("[data-counts]")).to_have_text("2 suggested")

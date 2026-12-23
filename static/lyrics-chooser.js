@@ -203,7 +203,10 @@
         if (button.matches('#album-lyrics [data-read]')) {
             const dialog = button.closest('#album-lyrics').querySelector('[data-lyrics-dialog]');
             dialog.querySelector('h3').textContent = button.closest('[data-title]').dataset.title;
-            dialog.querySelector('[data-credit]').textContent = button.dataset.credit;
+            // The picker may have moved on since the user staged Next.
+            const source = button.closest('[data-copy], [data-version], [data-next]');
+            const credit = source.querySelector('[data-lyric-credit]');
+            dialog.querySelector('[data-credit]').replaceChildren(credit.cloneNode(true));
             dialog.querySelector('[data-body]').textContent = button.querySelector('[data-full]').textContent;
             dialog.showModal();
             dialog.scrollTop = 0;

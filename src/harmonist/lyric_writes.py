@@ -27,7 +27,7 @@ from . import (
     tagger,
 )
 from .formats.lyrics import Field, digest
-from .job_store import AlbumHistory
+from .job_store import AlbumHistory, JobStore
 from .lyric_choices import Stale
 from .models import Album
 
@@ -58,6 +58,28 @@ class Restore:
     file: str
     change: Change
     position: str | None
+
+
+async def credits(album: Album, store: JobStore) -> lyrics.Credits:
+    """Newest direct write of each exact value, so Undo can recover an older credit."""
+    if not album.sidecar or not album.sidecar.mb_release_id:
+        return {}
+    result: lyrics.Credits = {}
+    for message, row in await store.lyric_history(album.id):
+        change = row.changes.get("lyrics")
+        if not (
+            row.track_ref
+            and isinstance(change, dict)
+            and change.get("release") == album.sidecar.mb_release_id
+            and isinstance(after := change.get("after"), str)
+        ):
+            continue
+        # Read from the right. A filename can itself contain ' lrclib='.
+        # Undo and language-only writes have lrclib=-.
+        record = message.rpartition(" lrclib=")[2].partition(" ")[0]
+        if record.isascii() and record.isdecimal() and len(record) <= 19 and int(record) > 0:
+            result.setdefault((row.track_ref, after), int(record))
+    return result
 
 
 def history_rows(history: AlbumHistory) -> dict[int, list[Restore]]:

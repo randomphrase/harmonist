@@ -127,6 +127,10 @@ def test_album_search_sends_all_eligible_tracks_and_preview_is_separate(client, 
     details = result.select_one('[data-version="9"] .art-row__facts')
     assert details.select_one("[data-album]").text == "Other release"
     assert "Line-synced" in details.text and "+" in details.text
+    link = details.select_one("a")
+    assert link["href"] == "https://lrclib.net/tracks/9"
+    assert "LRCLIB #9" in link.text
+    assert link["target"] == "_blank" and set(link["rel"]) == {"noopener", "noreferrer"}
     previews = result.select(".lyrics-preview button[hx-post]")
     assert [button["hx-post"] for button in previews] == [url + "/9", url + "/7"]
     assert "First" not in result.text

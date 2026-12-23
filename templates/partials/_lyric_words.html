@@ -9,13 +9,24 @@
     {%- if source.description %} · {{ source.description }}{% endif %}
 {%- endmacro %}
 
+{% macro record_link(id) -%}
+    {% if demo_mode %}LRCLIB #{{ id }}{% else -%}
+    <a class="mbid relative z-1 whitespace-nowrap" href="https://lrclib.net/tracks/{{ id }}"
+       target="_blank" rel="noopener noreferrer">LRCLIB #{{ id }} ↗</a>
+    {%- endif %}
+{%- endmacro %}
+
+{% macro history_warning() -%}
+    <p role="alert" class="text-amber-700">Lyrics history unavailable. Can’t verify sources for embedded lyrics.</p>
+{%- endmacro %}
+
 {% macro loading_preview() -%}
     {% from 'partials/_reread_icons.html' import reread_spinner %}
     <span data-loading role="status" class="art-row__art items-center justify-center gap-1 text-muted">{{ reread_spinner() }} Loading preview…</span>
 {%- endmacro %}
 
 {% macro excerpt(source, credit, title=none) -%}
-    <button type="button" data-read data-credit="{{ credit }}" aria-haspopup="dialog"
+    <button type="button" data-read aria-haspopup="dialog"
             aria-label="Read full lyrics{% if title %} for {{ title }}{% endif %} · {{ credit }}"
             class="art-row__art lyric-excerpt text-start">
         {% for line in source.preview.splitlines() if line %}
@@ -72,7 +83,9 @@
     <div data-copy {% if not loop.first %}inert{% endif %}>
         {% set credit = local_credit(source) %}
         {{ excerpt(source, credit, title) }}
-        <span class="art-row__meta-plain">{{ credit }}</span>
+        <span class="art-row__meta-plain" data-lyric-credit>
+            {{ credit }}{% if track.embedded_record and source.tag == track.lyric_field.tag %} · {{ record_link(track.embedded_record) }}{% endif %}
+        </span>
     </div>
     {% endfor %}
     {{ version_nav(track.sources|length, 'local lyrics for ' ~ title) }}

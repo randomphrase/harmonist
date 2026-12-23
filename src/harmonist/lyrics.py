@@ -18,6 +18,7 @@ from .models import Album, LyricVersion, Sidecar
 
 log = logging.getLogger(__name__)
 EXTENSIONS = {".lrc", ".elrc"}
+type Credits = dict[tuple[str, str], int]  # (release track ID, field fingerprint) → LRCLIB ID
 
 
 class Track(NamedTuple):
@@ -36,6 +37,7 @@ class Track(NamedTuple):
     lyric_field: Field | None
     path: Path
     no_lyrics_work: str | None = None
+    embedded_record: int | None = None
 
     @property
     def key(self) -> str:
@@ -136,11 +138,13 @@ def scan_adjacent(tags: formats.ScanFields, files: Sequence[Path]) -> formats.Sc
     return tags._replace(lyrics=local | Local.UNREADABLE if errors else local)
 
 
-def read_album(album: Album, *, external: bool = True) -> list[Track]:
+def read_album(
+    album: Album, *, external: bool = True, credits: Credits | None = None
+) -> list[Track]:
     """Check the actual owner of each file before a lookup or decision."""
     audio = [(p, formats.read_tags(p)) for p in album_files.for_paths(album.folders)]
     owners = {folder: sidecar.read(folder) for folder in album.folders}
-    return tracks(album, audio, owners=owners, external=external)
+    return tracks(album, audio, owners=owners, external=external, credits=credits)
 
 
 def tracks(
@@ -149,6 +153,7 @@ def tracks(
     *,
     owners: dict[Path, Sidecar | None] | None = None,
     external: bool = True,
+    credits: Credits | None = None,
 ) -> list[Track]:
     """Keep external lyrics independent of the audio tag cache. One directory
     listing per folder avoids two failed file opens per track on a NAS."""
@@ -202,6 +207,9 @@ def tracks(
             carried = tags.owned.get(Owned.MB_TRACK_ID)
             if not carried or carried == recording:
                 no_lyrics_work = work
+        embedded_record = None
+        if credits and track_id and tags.lyric_field and tags.lyric_field.text:
+            embedded_record = credits.get((track_id, tags.lyric_field.fingerprint))
         rows.append(
             Track(
                 names.name_of(path),
@@ -219,6 +227,7 @@ def tracks(
                 tags.lyric_field,
                 path,
                 no_lyrics_work,
+                embedded_record,
             )
         )
     return rows

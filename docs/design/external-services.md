@@ -419,6 +419,13 @@ need ongoing storage in the sidecar. The words stay out of the sidecar
 and the audit log. The only text needed in
 [History](history.md#undoing-embedded-lyrics) is what a write would destroy.
 
+The source credit belongs to the completed write. The album’s audit record
+identifies the LRCLIB entry, and the attached change identifies the release,
+release track and exact embedded field. Matching all three lets Undo recover
+an earlier credit and prevents an edit to the timing alone from inheriting
+one. The link opens the provider’s current record, which may have changed
+since Apply. A copy of the music folder without its History loses this credit.
+
 ## Bandcamp
 
 Harmonist needs the purchases on one fan account and the download offered

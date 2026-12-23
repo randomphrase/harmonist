@@ -1,4 +1,4 @@
-{% from 'partials/_lyric_words.html' import summary_grid %}
+{% from 'partials/_lyric_words.html' import history_warning, summary_grid %}
 {% set searchable = lyric_tracks | selectattr('searchable') | list %}
 {% if oob %}
 {% from 'partials/_album_fold.html' import fold_digest %}
@@ -7,6 +7,7 @@
 {% endif %}
 <div id="lyrics-local" class="mt-3" {% if oob %}hx-swap-oob="true"{% endif %}>
     {% if lyrics_warning %}<p role="alert" class="text-amber-700">{{ lyrics_warning }}</p>{% endif %}
+    {% if lyrics_history_unavailable %}{{ history_warning() }}{% endif %}
     {% if searchable %}
     <form class="absolute right-0 -top-5.5 -translate-y-1/2 group/lookup"
           hx-post="/album/{{ album.id }}/lyrics" hx-target="#lyrics-finder" hx-swap="innerHTML settle:0ms"
