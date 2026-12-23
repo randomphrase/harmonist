@@ -40,6 +40,7 @@ Harmonist writes:
   Opus.
 - **Artwork** embedded in those files and, if that setting is on, a `cover.jpg`
   beside them.
+- **Lyrics** embedded in those files, when you [apply them](#lyrics).
 - A small **`.harmonist.json`** file in each album folder (the *sidecar*),
   recording which release the album is matched to and which purchase it came
   from.
@@ -332,9 +333,10 @@ suggestion to confirm.
 Albums with nothing to decide are in the **Library**. Its filters narrow the
 collection by origin or audio format, or find albums that could be better.
 Filters combine: an album must match every selected filter, as well as any
-artist or album search. Origin, codec, artwork observations, tag updates and
-artwork updates each have one choice at a time, so changing origin keeps the
-other restrictions. Counts describe albums, not individual images or tag fields.
+artist or album search. Origin, codec, artwork observations, tag updates,
+artwork updates, lyrics and AcoustID results each have one choice at a time, so
+changing origin keeps the other restrictions. Counts describe albums, not
+individual images or tag fields.
 
 ![The Library: a search box, then filter chips with counts (All 9, Incomplete
 1, Partially tagged 0, No artwork 0, Mixed formats 0, Update available 1,
@@ -351,6 +353,7 @@ marked "New".](images/library.png)
 | **Audio** | contain a file of the selected codec. **Mixed formats only** finds albums with more than one codec, such as one MP3 among FLACs. **Decoding errors only** finds albums with [saved audio gaps](#audio-integrity), including muted warnings. These filters combine at album level, so the gap can be on a different track. |
 | **Tag updates** | have tag changes waiting for review, including missing metadata and differences from MusicBrainz or the current tagging settings. Updates can be narrowed to **Structure**, **Identity**, **Enrichment**, **Cosmetic** or **Settings**; [keeping tags up to date](#keeping-tags-up-to-date) explains each. |
 | **Artwork updates** | have an **Addition** or **Replacement** waiting for review. An addition fills empty places; a replacement overwrites at least one existing image and may also fill gaps. |
+| **Lyrics** | have a track with lyrics, one that's likely missing them, or one whose lyrics could be upgraded. See [lyrics](#lyrics). |
 | **AcoustID** | have a particular [audio check result](#checking-audio-with-acoustid) or files still to check. Available when AcoustID is configured. |
 | **Possible mismatch** | may be matched to the wrong release. See [when the match might be wrong](#when-the-match-might-be-wrong). |
 | **MB contributions** | have a release that's missing something you could add. See [giving back to MusicBrainz](#giving-back-to-musicbrainz). |

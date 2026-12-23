@@ -16,6 +16,8 @@ and review substantial changes.**
   from the same release group.
 - [Keep your own folders and formats](docs/how-it-works.md#what-harmonist-changes-and-what-it-never-touches):
   FLAC, MP3, AAC, ALAC, Ogg Vorbis or Opus.
+- [Spot tracks that may be playing the wrong song](docs/how-it-works.md#checking-audio-with-acoustid),
+  even when their tags look right, by checking the audio with AcoustID.
 - [Check audio integrity](docs/how-it-works.md#audio-integrity) to see which
   tracks may be damaged and where to listen for skips or clicks.
 - [Link your albums to MusicBrainz](docs/getting-started.md#matching-whats-in-the-inbox)
@@ -139,10 +141,7 @@ doesn't manage.
 
 Some ideas for where it could go next:
 
-- Artist biographies and related data kept current, with pictures
 - Genres from MusicBrainz, without churning the genres already in your files
-- Lyrics, including synchronized lyrics, from a source other than MusicBrainz
-  (which doesn't carry them), reviewed before they're written
 - Picard-compatible file renaming
 - Purchase sync from more stores
 - More metadata sources, such as Discogs and AllMusic

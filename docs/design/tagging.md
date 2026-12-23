@@ -157,7 +157,7 @@ a library tagged by Picard with composers and performers keeps them.
 | Comment | Never | The user's; see above. |
 | Original album and original artist | Leaning no | Needs a second lookup per release group; the original date already covers what users sort on. |
 | Lyrics and track language | Separate write | Only applying the reviewed [lyrics choices](external-services.md#lrclib) authorises a change. Keeping them outside the owned set prevents a re-tag from clearing them and gives them [independent Undo](history.md#undoing-embedded-lyrics). |
-| BPM, key | No source | Would need audio analysis, which Harmonist doesn't do. |
+| BPM, key | No source | Would need tempo and key analysis, which Harmonist doesn't do. The AcoustID check only fingerprints the audio. |
 | AcoustID, MusicIP fingerprints | Never | [Audio inspection](external-services.md#acoustid) is independent of tagging. Existing fingerprint tags belong to the owner. |
 | Disc ID | Never | Comes from a physical CD's table of contents. |
 | Album and title sort | Nothing to write | MusicBrainz has sort names for artists only, which are written. |

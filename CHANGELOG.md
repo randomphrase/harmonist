@@ -6,42 +6,58 @@ versions follow [semantic versioning](https://semver.org).
 
 ## [Unreleased]
 
+## [1.38.0] - 2026-12-23
+
 ### Added
 
-- The lyrics carousel offers **No lyrics** before the first result, with suggestions from MusicBrainz and Undo for the `zxx` language tag (#1321, #1325).
-- **Audio decoding errors** in the Inbox link to affected tracks, with start and end times for longer gaps. The Library’s **Audio** menu groups codec filters with **Decoding errors only**, which also finds muted warnings (#126, #1320).
-- **Artist images arrive in the background** for NFOs created from the Inbox, a few an hour. The Artists page shows **Image queued** until then, and its Artwork filter counts and lists those waiting (#1303, #1316).
-- **Filter the Library by lyrics** to find albums with lyrics, likely gaps or tracks that could take a word-synced upgrade (#1301).
-- **Apply lyrics** embeds the lyrics in **Next** and saves **Don’t suggest** preferences together. Album History can undo the file changes (#1299).
-- **Background audio checks** can gradually check matched albums with AcoustID. Harmonist keeps agreements across its own retags (#1279).
-- **Filter the Library by AcoustID** to find possible track mismatches, missing links or matches, failed checks, unchecked files and albums where all tracks agree (#1278).
-- **Find lyrics** searches all eligible tracks in one click, loads previews automatically, and offers corrections to declined versions for review before **Apply lyrics** or **Cancel** (#1275, #1281, #1291, #1298).
-- **Check audio with AcoustID** on a matched album to see every track, with possible mismatches highlighted and **Show identifiers** above the table. Expand any matching track’s alternatives. Failed checks appear beside the track and in album History, with a link from Activity. Both the AcoustID and fanart.tv personal keys are under **Services** in Settings (#1263, #126, #1326).
-- **The album page** shows each track above its lyrics preview and the source below, with arrows to browse multiple copies and a link to the full text (#1270, #1275, #1287, #1307).
+- **Find lyrics for a whole album on LRCLIB and embed them**, with line or word
+  timing when available, and Undo in the album's History (#1275, #1281, #1291,
+  #1298, #1299).
+- **The album page shows the lyrics you already have**, embedded or in an
+  `.lrc` or `.elrc` file beside the track (#1270, #1287, #1307).
+- **Mark a track as having no words** with **No lyrics**, suggested where
+  MusicBrainz says so (#1321, #1325).
+- **Filter the Library by lyrics**: albums that have them, are likely missing
+  them, or could upgrade them (#1301).
+- **Check an album's audio with AcoustID** to spot tracks that may be playing
+  the wrong song. It needs a personal key, under **Services** in Settings, and
+  outside Docker, Chromaprint's `fpcalc` (#1263).
+- **AcoustID can check matched albums in the background**, turned on under
+  **Background Updates** in Settings (#1279).
+- **Filter the Library by AcoustID result**, such as **Possible track
+  mismatch** (#1278).
+- **Audio that won't decode is listed in the Inbox** when an AcoustID check
+  finds it, with the times to listen to; **Decoding errors only** in the
+  Library's **Audio** menu finds it too (#126).
+- **Artists whose NFOs were created from the Inbox now get images**, usually
+  within a day; the **Image queued** filter on the Artists page lists those
+  still waiting (#1303, #1316).
 
 ### Changed
 
-- **Artwork and MusicBrainz checks** report connection and server errors in one warning line with the reason and any known retry delay (#1310).
+- **The Inbox stays usable during a sync, scan or reconcile**; only
+  **Potential downloads** and **Needs Linking** wait for a sync to finish
+  (#1260).
+- **The status bar says how far along a sync is** (#1260).
 - **The album page is shorter**: every section folds to a one-line summary, and
   opens by itself when it has something to look at (#1277).
-- **The Inbox stays usable during a sync, scan or reconcile.** Only
-  **Potential downloads** and **Needs Linking**, which a sync works through,
-  wait for it to finish (#1260).
-- **The status bar says how far along a sync is**, as the purchase it is on
-  out of how many, and keeps saying so while it tags what it downloaded
-  (#1260).
+- **The fanart.tv key is under Services in Settings**, beside AcoustID's
+  (#1262).
+- **A failed artwork or MusicBrainz check takes one line in the log**, with the
+  reason and any retry delay (#1310).
 
 ### Fixed
 
-- A background refresh no longer swallows a click on **Next** or **Previous** in the Inbox (#1266).
-- On a narrow screen, the artwork an album would get no longer covers its own
-  caption (#1283).
-- A card being written said what its Inbox section was for, such as "albums
-  that need an MBID", instead of **Tagging…** (#1260).
-- On a phone, an Inbox card's MusicBrainz and store badges sit beneath its
-  title rather than covering it (#1229).
-- Potential downloads' titles are no longer cut to a few characters on a
-  phone; the Download buttons go under the title (#1230).
+- **Undo covers every track of an older change**, where a long album History
+  could make it miss some (#1299).
+- **Next and Previous in the Inbox no longer miss a click** during a background
+  refresh (#1266).
+- **Badges and Download buttons no longer crowd out an Inbox card's title** on a
+  phone (#1229, #1230).
+- **An Inbox card being tagged says "Tagging…"**, not what its section is for
+  (#1260).
+- **Artwork an album would get no longer covers its caption** on a narrow
+  screen (#1283).
 
 ## [1.37.0] - 2026-12-19
 

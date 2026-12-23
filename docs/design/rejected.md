@@ -5,8 +5,9 @@ oversight, and reversing one is a design change.
 
 **A general-purpose tagger.** Editing arbitrary tags, fixing one file by hand,
 scripting what gets written: that's Picard's job, and Harmonist is built to
-coexist with it rather than replace it. Harmonist's writes are limited to what
-MusicBrainz states (see [tagging](tagging.md)).
+coexist with it rather than replace it. The tags Harmonist writes are limited to
+what MusicBrainz states (see [tagging](tagging.md)), apart from lyrics, which
+MusicBrainz doesn't carry and which come from [LRCLIB](external-services.md#lrclib).
 
 **Per-album exceptions to MusicBrainz.** There's no way to say "keep my title for
 this album". The correction belongs on MusicBrainz, and an exception can't be
