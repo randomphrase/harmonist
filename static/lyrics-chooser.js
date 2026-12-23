@@ -1,7 +1,7 @@
 // Apply all of Next, but only changes to Don’t suggest. Versions outside the
 // search (including earlier revisions) keep their preferences.
 (() => {
-    const versions = panel => Array.from(panel.querySelectorAll('[data-version]'));
+    const versions = panel => Array.from(panel.querySelectorAll('[data-version], [data-copy]'));
     const chosen = row => row.hasAttribute('data-picked');
 
     function clearPick(row) {
@@ -25,8 +25,10 @@
 
     function show(panel, version = panel.querySelector('[data-version]:not([inert])')) {
         const action = panel.querySelector('.art-pick__for');
-        action.toggleAttribute('data-done', chosen(version));
-        action.querySelector('[data-choose]').disabled = panel.hasAttribute('data-locked') || !version.querySelector('.lyrics-preview');
+        if (action) {
+            action.toggleAttribute('data-done', chosen(version));
+            action.querySelector('[data-choose]').disabled = panel.hasAttribute('data-locked') || !version.querySelector('.lyrics-preview');
+        }
         const position = panel.querySelector('[data-position]');
         if (!position) return;
         const rows = versions(panel);
@@ -151,6 +153,15 @@
             dialog.scrollTop = 0;
             return;
         }
+        if (button.matches('#album-lyrics [data-step]')) {
+            const panel = button.closest('[data-current], [data-lyric-panel]');
+            const rows = versions(panel);
+            const index = rows.findIndex(row => !row.inert);
+            show(panel, rows[index + Number(button.dataset.step)]);
+            if (button.disabled && event.detail === 0) panel.querySelector('[data-step]:enabled').focus();
+            if (panel.matches('[data-lyric-panel]')) previewActive(panel.closest('[data-lyrics-chooser]'));
+            return;
+        }
         const chooser = button.closest('[data-lyrics-chooser]');
         if (!chooser) return;
         // The shared row step has selected the next radio. Its panel has its
@@ -183,13 +194,7 @@
             update(chooser);
             return;
         }
-        if (button.matches('[data-step]')) {
-            const panel = button.closest('[data-lyric-panel]');
-            const rows = versions(panel);
-            const index = rows.findIndex(row => !row.inert);
-            show(panel, rows[index + Number(button.dataset.step)]);
-            previewActive(chooser);
-        } else if (button.matches('[data-choose]')) {
+        if (button.matches('[data-choose]')) {
             const panel = button.closest('[data-lyric-panel]');
             panel.querySelectorAll('[data-picked]').forEach(clearPick);
             panel.querySelector('[data-version]:not([inert])').setAttribute('data-picked', '');

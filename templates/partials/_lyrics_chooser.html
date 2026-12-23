@@ -1,6 +1,5 @@
 {% import 'partials/_picker_controls.html' as controls %}
-{% from 'partials/_artwork_images.html' import arrow %}
-{% from 'partials/_lyric_words.html' import caption, current, preview_label, summary_grid %}
+{% from 'partials/_lyric_words.html' import caption, current, preview_label, summary_grid, version_nav %}
 {% set active = results | selectattr('candidates') | first %}
 <div data-lyrics-chooser {% if results|selectattr('interrupted')|first %}data-interrupted{% endif %} class="space-y-3">
     <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
@@ -86,13 +85,7 @@
                         </li>
                         {% endfor %}
                     </ul>
-                    {% if found|length > 1 %}
-                    <div class="art-pick__nav">
-                        <button type="button" data-step="-1" class="art-arrow" aria-label="Previous version" disabled>{{ arrow('left') }}</button>
-                        <span data-position class="art-full__count" aria-live="polite" aria-atomic="true">1 of {{ found|length }}</span>
-                        <button type="button" data-step="1" class="art-arrow" aria-label="Next version">{{ arrow('right') }}</button>
-                    </div>
-                    {% endif %}
+                    {{ version_nav(found|length) }}
                 </div>
                 {% endif %}
                 {% endfor %}

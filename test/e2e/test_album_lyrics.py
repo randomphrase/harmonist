@@ -3,6 +3,7 @@
 import os
 
 import pytest
+from mutagen.id3 import ID3, USLT
 from mutagen.mp4 import MP4
 
 pytestmark = pytest.mark.skipif(os.environ.get("RUN_E2E") != "1", reason="e2e disabled")
@@ -46,15 +47,16 @@ def test_local_lyrics_land_in_their_own_section(browser_factory, lyrics_server, 
     pw.expect(rows).to_have_count(3)
     pw.expect(rows.first).to_contain_text("Pavlov's Bell")
     pw.expect(rows.first).to_contain_text("Line-synced")
-    pw.expect(rows.nth(1)).to_contain_text("Hellmouth Lullaby")
-    pw.expect(rows.nth(1)).to_contain_text("Plain text")
-    pw.expect(rows.nth(1)).to_contain_text("Embedded")
-    pw.expect(rows.nth(1)).to_contain_text("Word-synced")
-    pw.expect(rows.nth(1)).to_contain_text("LRC file")
+    copies = rows.nth(1)
+    title = copies.locator(".art-row__who")
+    pw.expect(title).to_have_text("Hellmouth Lullaby")
+    pw.expect(rows.first.get_by_role("button")).to_have_count(1)
     pw.expect(rows.last).to_contain_text("No local lyrics")
     pw.expect(rows.last.get_by_role("button")).to_have_count(0)
-    excerpts = section.locator("[data-current] [data-read]")
-    pw.expect(excerpts).to_have_count(3)
+    excerpts = section.locator("[data-current] [data-read]:visible")
+    pw.expect(excerpts).to_have_count(2)
+    previous = copies.get_by_role("button", name="Previous local lyrics")
+    following = copies.get_by_role("button", name="Next local lyrics")
     dialog = section.get_by_role("dialog")
     for width in (1280, 768, 640, 360):
         page.set_viewport_size({"width": width, "height": 850})
@@ -78,8 +80,7 @@ def test_local_lyrics_land_in_their_own_section(browser_factory, lyrics_server, 
         for box in boxes:
             assert abs(box["width"] - boxes[0]["width"]) < 1
             assert box["width"] > 2 * box["height"]
-        assert boxes[1]["x"] == boxes[2]["x"]
-        assert boxes[1]["y"] + boxes[1]["height"] < boxes[2]["y"]
+        assert boxes[1]["y"] + boxes[1]["height"] < title.bounding_box()["y"]
         preview = rows.first.inner_text()
         assert "A bell rings\nThe hallway clears\nI count the echoes" in preview
         assert "disappears" not in preview and "[00:" not in preview and "[ar:" not in preview
@@ -88,10 +89,64 @@ def test_local_lyrics_land_in_their_own_section(browser_factory, lyrics_server, 
         pw.expect(dialog).to_contain_text("I count the echoes\n\nThen the last one disappears")
         page.keyboard.press("Escape")
         pw.expect(excerpts.first).to_be_focused()
+        pw.expect(previous).to_be_disabled()
+        assert "Plain text · Embedded · ©lyr" in copies.inner_text()
+        assert "LRC file" not in copies.inner_text()
+        before = title.bounding_box()
+        following.press("Enter")
+        pw.expect(following).to_be_disabled()
+        pw.expect(previous).to_be_focused()
+        pw.expect(copies.get_by_text("2 of 2")).to_be_visible()
+        assert "Word-synced · LRC file" in copies.inner_text()
+        assert "Embedded" not in copies.inner_text()
+        assert title.bounding_box() == before
+        pw.expect(excerpts.last).to_contain_text("The moon hangs low")
         excerpts.last.click()
+        pw.expect(dialog).to_contain_text("Word-synced · LRC file")
         pw.expect(dialog).to_contain_text("Have somewhere to go")
         assert dialog.evaluate("el => el.scrollWidth <= el.clientWidth")
         dialog.get_by_role("button", name="Close").click()
+        previous.click()
+        pw.expect(copies.get_by_text("1 of 2")).to_be_visible()
+        pw.expect(excerpts.last).to_have_accessible_name(
+            "Read full lyrics for Hellmouth Lullaby · Plain text · Embedded · ©lyr"
+        )
+    page.context.close()
+
+
+def test_local_copies_browse_independently_of_the_lyrics_picker(browser_factory, lyrics_server):
+    base, root = lyrics_server
+    folder = root / "Stillwater" / "Fever Dog"
+    for path in sorted(folder.glob("*.mp3"))[:2]:
+        tags = ID3(path)
+        for lang in ("eng", "XXX"):
+            tags.add(USLT(encoding=3, lang=lang, desc="", text="Same words in both copies"))
+        tags.save()
+
+    page = browser_factory().new_page()
+    page.goto(f"{base}/album/demo-rel-fever-std")
+    finder = page.locator("#lyrics-finder")
+    finder.locator("#lyrics-search > summary").click()
+    finder.get_by_role("button", name="Search LRCLIB").click()
+    picker = finder.locator("[data-lyric-panel]:visible")
+    pw.expect(picker.locator("[data-read]:visible")).to_be_visible()
+    current = finder.locator("[data-current]")
+    second = current.nth(1)
+    credit = second.locator("[data-copy]:not([inert]) .art-row__meta-plain")
+    before = credit.inner_text()
+    second.get_by_role("button", name="Next local lyrics").click()
+    assert {before, credit.inner_text()} == {
+        "Plain text · Embedded · USLT · eng",
+        "Plain text · Embedded · USLT · XXX",
+    }
+    pw.expect(current.first.get_by_role("radio")).to_be_checked()
+    pw.expect(current.first.locator("[data-position]")).to_have_text("1 of 2")
+    pw.expect(picker.locator("[data-position]")).to_have_text("1 of 3")
+    pw.expect(picker.locator("[data-choose]")).to_be_disabled()
+    pw.expect(finder.locator("[data-counts]")).to_have_text("1 suggested")
+    picker.get_by_role("button", name="Next version").click()
+    pw.expect(picker.locator("[data-position]")).to_have_text("2 of 3")
+    pw.expect(second.locator("[data-position]")).to_have_text("2 of 2")
     page.context.close()
 
 
@@ -121,7 +176,7 @@ def test_explicit_search_previews_and_stages_the_timed_upgrade(
         return local.evaluate("""el => {
             const rect = el.getBoundingClientRect();
             const section = el.closest('#album-lyrics').getBoundingClientRect();
-            const caption = el.nextElementSibling;
+            const caption = el.closest('[data-current]').querySelector('.art-row__facts');
             return [rect.x - section.x, rect.y - section.y, rect.width, rect.height,
                     getComputedStyle(el).fontSize, getComputedStyle(el).padding,
                     getComputedStyle(el).backgroundColor, caption.innerText,

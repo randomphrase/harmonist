@@ -15,7 +15,7 @@ versions follow [semantic versioning](https://semver.org).
 - **Filter the Library by AcoustID** to find possible track mismatches, missing links or matches, failed checks, unchecked files and albums where all tracks agree (#1278).
 - **Find lyrics** suggests a clear match in **Next**, previews versions as you browse and offers corrected versions even if you declined the originals (#1275, #1281, #1291).
 - **Check audio with AcoustID** on a matched album to see possible mismatches and inconclusive results. Expand any matching track’s alternatives. Both the AcoustID and fanart.tv personal keys are under **Services** in Settings (#1263).
-- **The album page** shows lyrics in a grid with the same previews, sources and timing as the chooser. Each preview opens the full text (#1270, #1275, #1287).
+- **The album page** shows lyrics in a grid with the same previews, sources and timing as the chooser. Each preview opens the full text, and arrows let you browse multiple copies for a track (#1270, #1275, #1287, #1307).
 
 ### Changed
 

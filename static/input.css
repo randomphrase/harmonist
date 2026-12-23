@@ -2624,7 +2624,11 @@ dialog::backdrop {
   width: 100%;
   height: var(--excerpt-height);
 }
-.lyric-excerpt { padding: .5rem .75rem; }
+.lyric-excerpt {
+  display: flex;
+  flex-direction: column;
+  padding: .625rem .75rem;
+}
 /* Next borrows the selected version's request, including its loading state. */
 #lyrics-pick :is(.lyrics-preview .htmx-request,
     .art-row:has(+ [data-lyric-panel] [data-picked] .htmx-request) [data-next-preview]) {
@@ -2643,11 +2647,30 @@ dialog::backdrop {
 }
 /* Versions share a grid cell, like artwork slides. The longest caption
    sets the height and only the displayed version is interactive. */
-#lyrics-pick [data-version][inert] { visibility: hidden; }
+#album-lyrics :is([data-version], [data-copy])[inert] { visibility: hidden; }
+/* Each local copy supplies the excerpt and source, with one track caption
+   between them. Keep the arrows alongside Full lyrics, outside its button. */
+.lyric-copies {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  row-gap: .18rem;
+  align-content: start;
+}
+.lyric-copies [data-copy] { display: contents; }
+.lyric-copies .lyric-excerpt { grid-area: 1 / 1; }
+.lyric-copies .art-row__facts { grid-area: 2 / 1; margin-top: .32rem; }
+.lyric-copies [data-copy] > .art-row__meta-plain { grid-area: 3 / 1; }
+.lyric-copies .art-pick__nav {
+  position: static;
+  grid-area: 1 / 1;
+  place-self: end;
+  z-index: 2;
+  margin: 0 .5rem .25rem;
+}
 #lyrics-pick .art-pick__picker { display: none; grid-row: auto; }
 #lyrics-pick .art-row:has(:checked) + .art-pick__picker,
 #lyrics-pick .art-pick__for { display: block; }
-#lyrics-pick .art-pick__nav { position: static; gap: .4rem; margin-top: .25rem; }
+#lyrics-pick [data-lyric-panel] .art-pick__nav { position: static; gap: .4rem; margin-top: .25rem; }
 #lyrics-pick .art-pick__check {
   border-top: 1px solid var(--color-line);
   padding-top: .65rem;
