@@ -27,8 +27,10 @@
     </button>
 {%- endmacro %}
 
-{% macro caption(title, artist, album, seconds, number=none, checked=false, track_no='', difference='', selection=none) %}
-    <div>
+{% macro track_heading(title, artist, seconds, number=none, checked=false, track_no='', selection=none) %}
+<div class="lyric-heading">
+    {% if track_no %}<span class="art-row__meta-plain shrink-0">{{ track_no }}</span>{% endif %}
+    <div class="grow truncate" title="{{ title }}{% if artist %} · {{ artist }}{% endif %}">
         {% if number %}
         <label class="art-row__who art-row__select">
             <input type="radio" name="row" value="{{ number }}" class="art-row__radio" {% if checked %}checked{% endif %}>
@@ -45,14 +47,8 @@
         {% endif %}
         {% if artist %}<span class="art-row__title"> · {{ artist }}</span>{% endif %}
     </div>
-    {% if album or track_no or seconds is not none %}
-    <div class="art-row__meta-plain">
-        {% if album %}<span data-album>{{ album }}</span>{% endif %}
-        {% if track_no %}{{ ' · ' if album }}Track {{ track_no }}{% endif %}
-        {% if seconds is not none %}{{ ' · ' if album or track_no }}{{ duration(seconds) }}{% endif %}
-        {% if difference %} · {{ difference }}{% endif %}
-    </div>
-    {% endif %}
+    {% if seconds is not none %}<span class="art-row__meta-plain shrink-0">{{ duration(seconds) }}</span>{% endif %}
+</div>
 {% endmacro %}
 
 {% macro version_nav(count, label='version') %}
@@ -66,10 +62,14 @@
 {% endif %}
 {% endmacro %}
 
-{# Share the excerpt and caption between the summary and the Current column. #}
+{# The track heading stays put as the excerpt and its source change together. #}
 {% macro current(track, result=none, number=none, checked=false, selectable=false) %}
 {% set title = track.title or track.filename %}
-<div data-current class="min-w-0 {% if track.sources %}lyric-copies{% else %}space-y-2{% endif %}">
+{% set disc = track.disc ~ '.' if track.disc is not none else '' %}
+{% set track_no = disc ~ track.number if track.number is not none else '' %}
+<div data-current class="min-w-0 lyric-current">
+    {{ track_heading(title, track.artist, track.duration_ms / 1000 if track.duration_ms is not none else none,
+                     number, checked, track_no, selection=track if selectable and track.searchable else none) }}
     {% if track.sources %}
     {% for source in track.sources %}
     <div data-copy {% if not loop.first %}inert{% endif %}>
@@ -79,16 +79,10 @@
     </div>
     {% endfor %}
     {{ version_nav(track.sources|length, 'local lyrics for ' ~ title) }}
-    {% elif number %}
-    <span class="art-row__art art-row__art--none" aria-hidden="true"></span>
+    {% else %}
+    {% if number %}<span class="art-row__art art-row__art--none" aria-hidden="true"></span>{% endif %}
+    {% if not track.errors %}<span class="art-row__meta-plain">No local lyrics</span>{% endif %}
     {% endif %}
-    <div class="art-row__facts">
-        {% set disc = track.disc ~ '.' if track.disc is not none else '' %}
-        {% set track_no = disc ~ track.number if track.number is not none else '' %}
-        {{ caption(title, track.artist, track.album, track.duration_ms / 1000 if track.duration_ms is not none else none,
-                   number, checked, track_no, selection=track if selectable and track.searchable else none) }}
-        {% if not track.sources and not track.errors %}<span class="art-row__meta-plain">No local lyrics</span>{% endif %}
-    </div>
     {% for error in track.errors %}<span class="block text-amber-700">{{ error }}</span>{% endfor %}
     {% if result and result.error %}<span role="alert" class="block text-amber-700">{{ result.error }}</span>
     {% elif result and not result.candidates %}<span class="block art-row__meta-plain">No results</span>{% endif %}

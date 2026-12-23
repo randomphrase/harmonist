@@ -57,6 +57,9 @@ def test_local_lyrics_land_in_their_own_section(browser_factory, lyrics_server, 
     pw.expect(excerpts).to_have_count(2)
     previous = copies.get_by_role("button", name="Previous local lyrics")
     following = copies.get_by_role("button", name="Next local lyrics")
+    assert folder.name not in copies.inner_text()
+    heading = copies.locator(".lyric-heading")
+    pw.expect(heading).to_contain_text("1.2 Hellmouth Lullaby · Dingoes Ate My Baby 0:01")
     dialog = section.get_by_role("dialog")
     for width in (1280, 768, 640, 360):
         page.set_viewport_size({"width": width, "height": 850})
@@ -80,7 +83,15 @@ def test_local_lyrics_land_in_their_own_section(browser_factory, lyrics_server, 
         for box in boxes:
             assert abs(box["width"] - boxes[0]["width"]) < 1
             assert box["width"] > 2 * box["height"]
-        assert boxes[1]["y"] + boxes[1]["height"] < title.bounding_box()["y"]
+        # A long title must not push its preview down, even in a single column.
+        offsets = [box["y"] - cells[i]["y"] for i, box in enumerate(boxes)]
+        assert abs(offsets[0] - offsets[1]) < 1
+        for row, box in zip(rows.all()[:2], boxes, strict=True):
+            header = row.locator(".lyric-heading").bounding_box()
+            credit = row.locator("[data-copy]:not([inert]) .art-row__meta-plain").bounding_box()
+            assert header["y"] + header["height"] < box["y"]
+            assert box["y"] + box["height"] < credit["y"]
+            assert header["height"] == heading.bounding_box()["height"]
         preview = rows.first.inner_text()
         assert "A bell rings\nThe hallway clears\nI count the echoes" in preview
         assert "disappears" not in preview and "[00:" not in preview and "[ar:" not in preview
@@ -176,7 +187,7 @@ def test_explicit_search_previews_and_stages_the_timed_upgrade(
         return local.evaluate("""el => {
             const rect = el.getBoundingClientRect();
             const section = el.closest('#album-lyrics').getBoundingClientRect();
-            const caption = el.closest('[data-current]').querySelector('.art-row__facts');
+            const caption = el.closest('[data-current]').querySelector('.lyric-heading');
             return [rect.x - section.x, rect.y - section.y, rect.width, rect.height,
                     getComputedStyle(el).fontSize, getComputedStyle(el).padding,
                     getComputedStyle(el).backgroundColor, caption.innerText,
@@ -235,6 +246,10 @@ def test_explicit_search_previews_and_stages_the_timed_upgrade(
     assert "crowd" not in words.inner_text()
     next_words = finder.locator("[data-next] [data-read]")
     pw.expect(next_words).to_contain_text("The house lights dim")
+    for side in ("[data-next]", "[data-version]:visible"):
+        pw.expect(finder.locator(side).locator(".art-row__facts [data-album]")).to_have_text(
+            "Demo sessions"
+        )
     current = finder.locator("[data-current] [data-read]")
     for width in (375, 768, 1024, 1280):
         page.set_viewport_size({"width": width, "height": 860})
@@ -246,10 +261,12 @@ def test_explicit_search_previews_and_stages_the_timed_upgrade(
         for side in ("[data-current]", "[data-next]", "[data-version]:visible"):
             cell = finder.locator(side)
             preview_box = cell.locator("[data-read]").bounding_box()
-            facts_box = cell.locator(".art-row__facts").bounding_box()
-            assert preview_box and facts_box
+            heading = cell.locator(".lyric-heading").bounding_box()
+            credit = cell.locator(".art-row__meta-plain:visible").last.bounding_box()
+            assert preview_box and heading and credit
             assert preview_box["width"] > 2 * preview_box["height"]
-            assert facts_box["y"] >= preview_box["y"] + preview_box["height"]
+            assert heading["y"] + heading["height"] < preview_box["y"]
+            assert preview_box["y"] + preview_box["height"] < credit["y"]
         lines = current.locator("[data-line]")
         pw.expect(lines).to_have_text([long_line, "Line two", "Line three"])
         assert lines.first.evaluate(
@@ -382,7 +399,7 @@ def test_lyrics_choices_and_suggestions_are_independent_per_track(
             """cells => {
                 const top = cells[0].closest('form').querySelector('.art-rows__head')
                     .getBoundingClientRect().top;
-                return cells.map(cell => [cell, cell.querySelector('.art-row__facts')]
+                return cells.map(cell => [cell, cell.querySelector('.lyric-heading')]
                     .map(el => el.getBoundingClientRect().top - top));
             }"""
         )
@@ -424,10 +441,13 @@ def test_lyrics_choices_and_suggestions_are_independent_per_track(
     chosen = rows.first.locator("[data-next] .art-row__facts")
     assert "LRCLIB #1" in offered.inner_text()
     assert chosen.inner_text() == offered.inner_text()
-    current = rows.first.locator("[data-current] .art-row__facts")
-    # Keep all three captions level even when Current has no words to show.
-    for caption in (current, offered):
-        assert abs(caption.bounding_box()["y"] - chosen.bounding_box()["y"]) < 2
+    # Keep all three headings level even when Current has no words to show.
+    current = rows.first.locator("[data-current] .lyric-heading")
+    next_heading = rows.first.locator("[data-next] .lyric-heading")
+    candidate = panel.locator("[data-version]:visible .lyric-heading")
+    assert next_heading.inner_text() == candidate.inner_text()
+    for caption in (current, candidate):
+        assert abs(caption.bounding_box()["y"] - next_heading.bounding_box()["y"]) < 2
     pw.expect(finder.get_by_role("status").filter(has_text="1 chosen")).to_be_visible()
     following.click()
     dont_suggest.check()

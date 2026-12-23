@@ -2576,7 +2576,18 @@ dialog::backdrop {
    and the link to the full text even before a preview has been fetched. */
 .art-pick__for[data-done] .art-pick__use--go { display: none; }
 .art-pick__for[data-done] .art-pick__use--done { display: block; }
-#album-lyrics { --excerpt-height: 5.75rem; }
+#album-lyrics {
+  --excerpt-height: 5.75rem;
+  --lyric-heading-height: 1.25rem;
+  --excerpt-offset: calc(var(--lyric-heading-height) + .5rem);
+}
+.lyric-heading {
+  display: flex;
+  align-items: baseline;
+  gap: .5rem;
+  height: var(--lyric-heading-height);
+  line-height: var(--lyric-heading-height);
+}
 /* Local tracks fill the same space that Current, Next and the carousel
    occupy during comparison. Keep the editor's inset and excerpt height. */
 .lyrics-summary {
@@ -2597,17 +2608,18 @@ dialog::backdrop {
   }
 }
 /* Selecting a track leaves its title and preview where they were. */
+.lyrics-summary .lyric-heading { position: relative; }
 .lyric-select { pointer-events: none; }
 .lyric-select input { display: none; }
 #lyrics-search[open] ~ .lyrics-summary .lyric-select {
-  position: relative;
   cursor: pointer;
   pointer-events: auto;
 }
 #lyrics-search[open] ~ .lyrics-summary .lyric-select input {
   display: block;
   position: absolute;
-  top: .1rem;
+  top: 50%;
+  translate: 0 -50%;
   left: -1.2rem;
 }
 #lyrics-search[open] ~ .lyrics-summary .lyric-select:has(:checked) {
@@ -2640,29 +2652,28 @@ dialog::backdrop {
 #lyrics-pick .art-row__drop { position: absolute; top: 0; right: 0; margin: 0; }
 #lyrics-pick .art-row__slot span { display: none; }
 #album-lyrics .art-row__meta-plain { font-variant-numeric: tabular-nums; }
-/* An empty frame only serves to line up captions beside an actual choice. */
+/* Keep the previews level across Current, Next and the picker. */
 #lyrics-pick [data-current] .art-row__art--none { display: none; }
 @media (min-width: 40rem) {
+  #lyrics-pick .art-row__slot { margin-top: var(--excerpt-offset); }
   #lyrics-pick .art-row:has([data-next]:not([hidden])) [data-current] .art-row__art--none { display: block; }
 }
 /* Versions share a grid cell, like artwork slides. The longest caption
    sets the height and only the displayed version is interactive. */
 #album-lyrics :is([data-version], [data-copy])[inert] { visibility: hidden; }
-/* Each local copy supplies the excerpt and source, with one track caption
-   between them. Keep the arrows alongside Full lyrics, outside its button. */
-.lyric-copies {
+/* Keep the arrows alongside Full lyrics, outside its button. */
+.lyric-current {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  row-gap: .18rem;
+  row-gap: .5rem;
   align-content: start;
 }
-.lyric-copies [data-copy] { display: contents; }
-.lyric-copies .lyric-excerpt { grid-area: 1 / 1; }
-.lyric-copies .art-row__facts { grid-area: 2 / 1; margin-top: .32rem; }
-.lyric-copies [data-copy] > .art-row__meta-plain { grid-area: 3 / 1; }
-.lyric-copies .art-pick__nav {
+.lyric-current [data-copy] { display: contents; }
+.lyric-current .lyric-excerpt { grid-area: 2 / 1; }
+.lyric-current [data-copy] > .art-row__meta-plain { grid-area: 3 / 1; }
+.lyric-current .art-pick__nav {
   position: static;
-  grid-area: 1 / 1;
+  grid-area: 2 / 1;
   place-self: end;
   z-index: 2;
   margin: 0 .5rem .25rem;
@@ -2688,11 +2699,9 @@ dialog::backdrop {
 }
 @media (min-width: 64rem) {
   [data-lyrics-chooser] .art-layout--pick { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
-  /* The empty Next slot needs the same space even when its row is idle.
-     A track without words only needs room for its caption and that slot. */
+  /* The empty Next slot needs the same space even when its row is idle. */
   #lyrics-pick .art-row:has([data-empty]:not([hidden])) [data-current] {
-    min-height: var(--excerpt-height);
-    align-content: center;
+    min-height: calc(var(--excerpt-offset) + var(--excerpt-height));
   }
   /* Span the remaining rows, like the artwork picker's spacer. The flexible
      last grid track catches any overhang at the end of the album. */
@@ -2703,7 +2712,7 @@ dialog::backdrop {
     min-height: 0;
   }
   #lyrics-pick .art-pick__ctl {
-    top: calc(.85rem - 1.5px);
+    top: calc(.85rem - 1.5px + var(--excerpt-offset));
     bottom: auto;
     height: var(--excerpt-height);
   }

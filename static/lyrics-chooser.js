@@ -47,9 +47,12 @@
         track.querySelector('[data-next]').hidden = !selected;
         const words = track.querySelector('[data-next-words]');
         words.querySelector('[data-read]')?.remove();
+        const heading = track.querySelector('[data-next-heading]');
         const facts = track.querySelector('[data-next-facts]');
+        heading.replaceChildren();
         facts.replaceChildren();
         if (!selected) return;
+        heading.append(selected.querySelector('.lyric-heading').cloneNode(true));
         facts.append(selected.querySelector('.art-row__facts').cloneNode(true));
         const excerpt = selected.querySelector('[data-read]');
         const preview = words.querySelector('[data-next-preview]');

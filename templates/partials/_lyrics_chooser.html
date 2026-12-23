@@ -1,5 +1,5 @@
 {% import 'partials/_picker_controls.html' as controls %}
-{% from 'partials/_lyric_words.html' import caption, current, preview_label, summary_grid, version_nav %}
+{% from 'partials/_lyric_words.html' import current, preview_label, summary_grid, track_heading, version_nav %}
 {% set active = results | selectattr('candidates') | first %}
 <div data-lyrics-chooser {% if results|selectattr('interrupted')|first %}data-interrupted{% endif %} class="space-y-3">
     <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
@@ -41,13 +41,14 @@
                         {% endif %}
                     </div>
                     <div data-next hidden class="min-w-0 space-y-2">
+                        <div class="relative pr-7">
+                            <div data-next-heading></div>
+                            {{ controls.drop("Remove choice for " ~ title, "Keep the current lyrics for " ~ title) }}
+                        </div>
                         <div data-next-words>
                             <button type="button" data-next-preview class="art-row__art font-semibold text-accent">{{ preview_label() }}</button>
                         </div>
-                        <div class="relative pr-7">
-                            <div data-next-facts></div>
-                            {{ controls.drop("Remove choice for " ~ title, "Keep the current lyrics for " ~ title) }}
-                        </div>
+                        <div data-next-facts></div>
                     </div>
                     {% endif %}
                 </div>
@@ -65,6 +66,7 @@
                         {% set preview = result.checked.get(item.id) %}
                         {% set rejected = preview and preview.version in track.rejected %}
                         <li data-version="{{ item.id }}" {% if item is sameas suggestion %}data-picked data-suggested{% endif %} {% if not loop.first %}inert{% endif %} class="col-start-1 row-start-1 min-w-0 space-y-2 wrap-anywhere">
+                            {{ track_heading(item.track_name, item.artist_name, item.duration) }}
                             {% if item.previewable %}
                             <div class="lyrics-preview">
                                 {% with record_id = item.id %}{% include 'partials/_lyrics_preview.html' %}{% endwith %}
@@ -73,9 +75,14 @@
                             <span class="art-row__art art-row__art--none">None</span>
                             {% endif %}
                             <div class="art-row__facts">
-                                {{ caption(item.track_name, item.artist_name, item.album_name, item.duration,
-                                           difference=item.difference(track.duration_ms)) }}
                                 <span class="art-row__meta-plain"><span data-timing>{{ item.timing }}</span> · LRCLIB #{{ item.id }}{% if preview and not rejected %} · Updated{% endif %}</span>
+                                {% set difference = item.difference(track.duration_ms) %}
+                                {% if item.album_name or difference %}
+                                <span class="art-row__meta-plain">
+                                    {% if item.album_name %}<span data-album>{{ item.album_name }}</span>{% endif %}
+                                    {% if difference %}{{ ' · ' if item.album_name }}{{ difference }}{% endif %}
+                                </span>
+                                {% endif %}
                             </div>
                             {% if item.previewable %}
                             <label class="art-pick__check">

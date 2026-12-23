@@ -113,8 +113,12 @@ def test_only_the_selected_track_is_sent_and_preview_is_separate(client, cfg):  
     assert calls[0].url.path == "/api/v2/search"
     assert dict(calls[0].url.params) == {"artist_name": "Solo & Guest", "track_name": "Plain"}
     assert "Harmonist/" in calls[0].headers["User-Agent"]
-    assert "Line-synced" in result.text and "Local release" in result.text
-    assert "Other release" in result.text and "+" in result.text
+    current = result.select_one("[data-current]")
+    assert current.select_one(".art-row__who").get_text(strip=True) == "Plain"
+    assert "Solo & Guest" in current.text and "Local release" not in current.text
+    details = result.select_one('[data-version="9"] .art-row__facts')
+    assert details.select_one("[data-album]").text == "Other release"
+    assert "Line-synced" in details.text and "+" in details.text
     previews = result.select(".lyrics-preview button[hx-post]")
     assert [button["hx-post"] for button in previews] == [url + "/9", url + "/7"]
     assert "First" not in result.text
