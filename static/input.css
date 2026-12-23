@@ -2631,24 +2631,6 @@ dialog::backdrop {
     column-gap: 4rem;
   }
 }
-/* Selecting a track leaves its title and preview where they were. */
-.lyrics-summary .lyric-heading { position: relative; }
-.lyric-select { pointer-events: none; }
-.lyric-select input { display: none; }
-#lyrics-search[open] ~ .lyrics-summary .lyric-select {
-  cursor: pointer;
-  pointer-events: auto;
-}
-#lyrics-search[open] ~ .lyrics-summary .lyric-select input {
-  display: block;
-  position: absolute;
-  top: 50%;
-  translate: 0 -50%;
-  left: -1.2rem;
-}
-#lyrics-search[open] ~ .lyrics-summary .lyric-select:has(:checked) {
-  color: var(--color-mb-purple);
-}
 #lyrics-pick .art-row:not(:has(.art-row__select)) { cursor: default; }
 #lyrics-pick .art-pick__use:disabled { cursor: default; }
 #lyrics-pick :is(.art-rows__head, .art-row) {
@@ -2665,13 +2647,13 @@ dialog::backdrop {
   flex-direction: column;
   padding: .625rem .75rem;
 }
-/* Next borrows the selected version's request, including its loading state. */
+/* Next shares the picker's request. Only a paused queue needs manual controls. */
+#lyrics-pick [data-loading] { display: none; }
+[data-lyrics-chooser]:not([data-interrupted]) #lyrics-pick :is(.lyrics-preview button[hx-post], [data-next-preview]),
 #lyrics-pick :is(.lyrics-preview .htmx-request,
     .art-row:has(+ [data-lyric-panel] [data-picked] .htmx-request) [data-next-preview]) {
-  cursor: progress;
-  opacity: 1;
-  & [data-preview-label] { display: none; }
-  & [data-loading] { display: inline-flex; }
+  display: none;
+  &:not([hidden]) + [data-loading] { display: flex; }
 }
 #lyrics-pick .art-row__drop { position: absolute; top: 0; right: 0; margin: 0; }
 #lyrics-pick .art-row__slot span { display: none; }

@@ -9,10 +9,9 @@
     {%- if source.description %} · {{ source.description }}{% endif %}
 {%- endmacro %}
 
-{% macro preview_label(retry=false) -%}
+{% macro loading_preview() -%}
     {% from 'partials/_reread_icons.html' import reread_spinner %}
-    <span data-preview-label>{{ "Try again" if retry else "Preview" }}</span>
-    <span data-loading role="status" class="hidden items-center gap-1 text-muted">{{ reread_spinner() }} Loading preview…</span>
+    <span data-loading role="status" class="art-row__art items-center justify-center gap-1 text-muted">{{ reread_spinner() }} Loading preview…</span>
 {%- endmacro %}
 
 {% macro excerpt(source, credit, title=none) -%}
@@ -27,19 +26,13 @@
     </button>
 {%- endmacro %}
 
-{% macro track_heading(title, artist, seconds, number=none, checked=false, track_no='', selection=none) %}
+{% macro track_heading(title, artist, seconds, number=none, checked=false, track_no='') %}
 <div class="lyric-heading">
     {% if track_no %}<span class="art-row__meta-plain shrink-0">{{ track_no }}</span>{% endif %}
     <div class="grow truncate" title="{{ title }}{% if artist %} · {{ artist }}{% endif %}">
         {% if number %}
         <label class="art-row__who art-row__select">
             <input type="radio" name="row" value="{{ number }}" class="art-row__radio" {% if checked %}checked{% endif %}>
-            {{ title }}
-        </label>
-        {% elif selection %}
-        <label class="art-row__who lyric-select">
-            <input type="checkbox" name="track" form="lyrics-lookup" value="{{ selection.key }}" class="accent-mb-purple"
-                   {% if selection.search_default %}checked{% endif %}>
             {{ title }}
         </label>
         {% else %}
@@ -63,13 +56,14 @@
 {% endmacro %}
 
 {# The track heading stays put as the excerpt and its source change together. #}
-{% macro current(track, result=none, number=none, checked=false, selectable=false) %}
+{% macro current(track, results=none, number=none, checked=false) %}
+{% set result = results.get(track.release_track_id) if results else none %}
 {% set title = track.title or track.filename %}
 {% set disc = track.disc ~ '.' if track.disc is not none else '' %}
 {% set track_no = disc ~ track.number if track.number is not none else '' %}
 <div data-current class="min-w-0 lyric-current">
     {{ track_heading(title, track.artist, track.duration_ms / 1000 if track.duration_ms is not none else none,
-                     number, checked, track_no, selection=track if selectable and track.searchable else none) }}
+                     number, checked, track_no) }}
     {% if track.sources %}
     {% for source in track.sources %}
     <div data-copy {% if not loop.first %}inert{% endif %}>
@@ -85,7 +79,10 @@
     {% endif %}
     {% for error in track.errors %}<span class="block text-amber-700">{{ error }}</span>{% endfor %}
     {% if result and result.error %}<span role="alert" class="block text-amber-700">{{ result.error }}</span>
-    {% elif result and not result.candidates %}<span class="block art-row__meta-plain">No results</span>{% endif %}
+    {% elif result and not result.candidates %}<span class="block art-row__meta-plain">No results</span>
+    {% elif results and not result %}
+    <span class="block art-row__meta-plain">Not searched{% if not track.release_track_id %} · No unique release track match{% elif not track.searchable %} · Needs title and artist{% endif %}</span>
+    {% endif %}
 </div>
 {% endmacro %}
 
@@ -101,12 +98,11 @@
 </div>
 {% endmacro %}
 
-{% macro summary_grid(rows, album_id, selectable=false, searched=false) %}
+{% macro summary_grid(tracks, album_id, results=none) %}
 <ol class="lyrics-summary">
-    {% for row in rows %}
-    {% set track = row.track if searched else row %}
+    {% for track in tracks %}
     <li class="min-w-0 space-y-2 wrap-anywhere" data-title="{{ track.title or track.filename }}">
-        {{ current(track, result=row if searched else none, selectable=selectable) }}
+        {{ current(track, results) }}
         {% if track.rejected %}{{ declined_versions(track, album_id) }}{% endif %}
     </li>
     {% endfor %}

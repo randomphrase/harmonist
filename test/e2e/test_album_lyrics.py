@@ -6,6 +6,8 @@ import pytest
 from mutagen.id3 import ID3, USLT
 from mutagen.mp4 import MP4
 
+from harmonist.formats.m4a import ATOM_MB_RELEASE_TRACK_ID
+
 pytestmark = pytest.mark.skipif(os.environ.get("RUN_E2E") != "1", reason="e2e disabled")
 pw = pytest.importorskip("playwright.sync_api")
 LONG_TITLE = "Pavlov's Bell (Live at the Sunnydale High School Auditorium)"
@@ -146,8 +148,7 @@ def test_local_copies_browse_independently_of_the_lyrics_picker(browser_factory,
     page = browser_factory().new_page()
     page.goto(f"{base}/album/demo-rel-fever-std")
     finder = page.locator("#lyrics-finder")
-    finder.locator("#lyrics-search > summary").click()
-    finder.get_by_role("button", name="Search LRCLIB").click()
+    finder.get_by_role("button", name="Find lyrics").click()
     picker = finder.locator("[data-lyric-panel]:visible")
     pw.expect(picker.locator("[data-read]:visible")).to_be_visible()
     current = finder.locator("[data-current]")
@@ -188,7 +189,7 @@ def test_explicit_search_previews_and_stages_the_timed_upgrade(
     )
     page.goto(f"{base}/album/demo-rel-barryjive")
     finder = page.locator("#lyrics-finder")
-    toggle = finder.locator("#lyrics-search > summary")
+    search = finder.get_by_role("button", name="Find lyrics")
     local = finder.locator("[data-current] [data-read]").nth(1)
     pw.expect(local).to_be_visible()
 
@@ -208,41 +209,29 @@ def test_explicit_search_previews_and_stages_the_timed_upgrade(
         page.set_viewport_size({"width": width, "height": 860})
         summary[width] = preview_layout()
     before = summary[375]
-    toggle.press("Enter")
-    boxes = finder.get_by_role("checkbox")
-    pw.expect(boxes).to_have_count(3)
-    pw.expect(boxes.first).not_to_be_checked()
-    pw.expect(boxes.nth(1)).to_be_checked()
-    pw.expect(boxes.last).to_be_checked()
-    pw.expect(boxes.nth(1)).to_have_accessible_name("Wednesday Night")
-    assert before == preview_layout()
-    toggle.press("Enter")
-    pw.expect(boxes).to_have_count(0)
-    assert before == preview_layout()
-    toggle.click()
-    boxes.last.uncheck()
-    boxes.nth(1).uncheck()
-    search = finder.get_by_role("button", name="Search LRCLIB")
-    pw.expect(search).to_be_disabled()
-    boxes.nth(1).check()
     assert not calls
     pending = []
     page.route("**/lyrics/1", lambda route: pending.append(route), times=1)
     with page.expect_request("**/lyrics/1"):
-        search.click()
-    for cell in (".lyrics-preview:visible", "[data-next]:visible"):
-        loading = finder.locator(f"{cell} [role=status]")
-        pw.expect(loading).to_be_visible()
-        pw.expect(loading).to_contain_text("Loading")
+        search.press("Enter")
+    rows = finder.locator("[data-lyric-row]")
+    pw.expect(rows).to_have_count(3)
+    pw.expect(rows.first.get_by_role("radio")).to_be_checked()
+    pw.expect(rows.first.locator("[data-next]")).to_be_hidden()
+    pw.expect(finder.locator(".lyrics-preview:visible [role=status]")).to_be_visible()
+    pw.expect(finder.locator("[data-next]:visible [role=status]:visible")).to_have_count(2)
+    pw.expect(finder.get_by_role("button", name="Preview")).to_have_count(0)
     pending.pop().continue_()
-    words = finder.locator(".lyrics-preview [data-read]")
+    words = finder.locator(".lyrics-preview:visible [data-read]")
     pw.expect(words).to_contain_text("The house lights dim")
-    pw.expect(finder.locator("[data-counts]")).to_have_text("1 suggested")
+    pw.expect(finder.locator("[data-counts]")).to_have_text("2 suggested")
     pw.expect(finder.get_by_role("button", name="Apply", exact=True)).to_be_enabled()
-    assert "Wednesday Night" in finder.inner_text()
-    assert "Last Orders" not in finder.inner_text()
+    pw.expect(rows.last.get_by_role("radio", name="One More for the Road")).to_be_visible()
+    finder.get_by_role("button", name="Next row").click()
+    row = rows.nth(1)
+    pw.expect(row.get_by_role("radio", name="Wednesday Night")).to_be_checked()
     # The same current excerpt and caption, now beside Next.
-    local = finder.locator("[data-current] [data-read]")
+    local = row.locator("[data-current] [data-read]")
     assert preview_layout()[2:] == before[2:]
     assert len(calls) == 2 and calls[1].endswith("/lyrics/1")
     assert "crowd" not in words.inner_text()
@@ -253,13 +242,16 @@ def test_explicit_search_previews_and_stages_the_timed_upgrade(
     pw.expect(dialog).to_be_hidden()
     pw.expect(words).to_be_focused()
     assert "crowd" not in words.inner_text()
-    next_words = finder.locator("[data-next] [data-read]")
+    next_words = row.locator("[data-next] [data-read]")
     pw.expect(next_words).to_contain_text("The house lights dim")
-    for side in ("[data-next]", "[data-version]:visible"):
-        pw.expect(finder.locator(side).locator(".art-row__facts [data-album]")).to_have_text(
-            "Demo sessions"
-        )
-    current = finder.locator("[data-current] [data-read]")
+    sides = (
+        row.locator("[data-current]"),
+        row.locator("[data-next]"),
+        finder.locator("[data-version]:visible"),
+    )
+    for cell in sides[1:]:
+        pw.expect(cell.locator(".art-row__facts [data-album]")).to_have_text("Demo sessions")
+    current = local
     for width in (375, 768, 1024, 1280):
         page.set_viewport_size({"width": width, "height": 860})
         # Moving the excerpt into Current should preserve its line endings
@@ -267,8 +259,7 @@ def test_explicit_search_previews_and_stages_the_timed_upgrade(
         layout = preview_layout()
         assert abs(layout[2] - summary[width][2]) < 1
         assert layout[3:] == summary[width][3:]
-        for side in ("[data-current]", "[data-next]", "[data-version]:visible"):
-            cell = finder.locator(side)
+        for cell in sides:
             preview_box = cell.locator("[data-read]").bounding_box()
             heading = cell.locator(".lyric-heading").bounding_box()
             credit = cell.locator(".art-row__meta-plain:visible").last.bounding_box()
@@ -285,8 +276,6 @@ def test_explicit_search_previews_and_stages_the_timed_upgrade(
         )
         assert lines.nth(1).bounding_box()["y"] > lines.first.bounding_box()["y"]
         assert finder.evaluate("el => el.scrollWidth <= el.clientWidth")
-    finder.get_by_text("Change tracks", exact=True).click()
-    finder.get_by_text("Cancel", exact=True).click()
     next_words.click()
     pw.expect(dialog).to_contain_text("crowd")
     dialog.get_by_role("button", name="Close").click()
@@ -296,13 +285,51 @@ def test_explicit_search_previews_and_stages_the_timed_upgrade(
     page.keyboard.press("Escape")
     finder.get_by_role("button", name="Remove choice for Wednesday Night").click()
     pw.expect(next_words).to_have_count(0)
+    rows.last.get_by_role("button", name="Remove choice for").click()
     pw.expect(finder.get_by_role("button", name="Apply", exact=True)).to_be_disabled()
     assert len(calls) == 2
     pw.expect(words).to_be_visible()
     finder.get_by_role("button", name="Close search").click()
-    pw.expect(toggle).to_be_visible()
+    pw.expect(search).to_be_visible()
     pw.expect(finder.locator("[data-current]")).to_have_count(3)
     assert len(calls) == 2
+    page.context.close()
+
+
+def test_picker_skips_unmatched_tracks_and_loads_queued_choices(lyrics_server, browser_factory):
+    base, root = lyrics_server
+    folder = root / "Dingoes Ate My Baby" / "Little Bit o' Hoot, Whole Lotta Nanny"
+    middle = MP4(sorted(folder.glob("*.m4a"))[1])
+    del middle[ATOM_MB_RELEASE_TRACK_ID]
+    middle["©lyr"] = ["Local words"]
+    middle.save()
+    page = browser_factory().new_page()
+    page.goto(f"{base}/album/demo-rel-dingoes")
+    finder = page.locator("#lyrics-finder")
+    held = []
+    requests = []
+    page.route("**/lyrics/1", lambda route: held.append(route), times=1)
+    page.on("request", lambda r: requests.append(r.url) if "/lyrics/" in r.url else None)
+    with page.expect_request("**/lyrics/1"):
+        finder.get_by_role("button", name="Find lyrics").click()
+    rows = finder.locator("[data-lyric-row]")
+    pw.expect(rows.nth(1)).to_contain_text("Local words")
+    pw.expect(rows.nth(1)).to_contain_text("Not searched")
+    finder.get_by_role("button", name="Next row").click()
+    pw.expect(rows.last.get_by_role("radio")).to_be_checked()
+    # Pick a different record while the first request is in flight. Leave
+    # its row before the words arrive. It should load without another click.
+    finder.get_by_role("button", name="Next version").click()
+    finder.get_by_role("button", name="Use for").click()
+    finder.get_by_role("button", name="Previous row").click()
+    pw.expect(rows.first.get_by_role("radio")).to_be_checked()
+    pw.expect(rows.last.locator("[data-next] [role=status]")).to_be_visible()
+    assert len(requests) == 1
+    held.pop().continue_()
+    pw.expect(rows.first.locator("[data-next] [data-read]")).to_contain_text("The house lights dim")
+    pw.expect(rows.last.locator("[data-next] [data-read]")).to_contain_text("Can you hear us")
+    assert [url.rsplit("/", 1)[-1] for url in requests] == ["1", "2"]
+    pw.expect(rows.first.get_by_role("radio")).to_be_checked()
     page.context.close()
 
 
@@ -314,9 +341,8 @@ def test_auto_preview_leaves_failed_versions_for_manual_retry(
     page.clock.install()
     page.goto(f"{base}/album/demo-rel-rural-juror")
     finder = page.locator("#lyrics-finder")
-    finder.locator("#lyrics-search > summary").click()
     panel = finder.locator("[data-lyric-panel]:visible")
-    finder.get_by_role("button", name="Search LRCLIB").click()
+    finder.get_by_role("button", name="Find lyrics").click()
     pw.expect(panel.locator("[data-read]")).to_be_visible()
     button = panel.locator('[data-version="2"] .lyrics-preview button')
     markup = button.evaluate("el => el.outerHTML").replace("Preview", "Try again")
@@ -355,8 +381,7 @@ def test_lyrics_choices_and_suggestions_are_independent_per_track(
     page = browser_factory(engine).new_page(viewport={"width": 1280, "height": 860})
     page.goto(f"{base}/album/demo-rel-rural-juror")
     finder = page.locator("#lyrics-finder")
-    finder.locator("#lyrics-search > summary").click()
-    search = finder.get_by_role("button", name="Search LRCLIB")
+    search = finder.get_by_role("button", name="Find lyrics")
     search.click()
     panel = finder.locator("[data-lyric-panel]:visible")
     tracks = finder.get_by_role("radio")
@@ -377,7 +402,9 @@ def test_lyrics_choices_and_suggestions_are_independent_per_track(
     pw.expect(finder.locator("[data-counts]")).to_have_text("3 suggested")
     pw.expect(rows.locator("[data-next]:visible")).to_have_count(3)
     pw.expect(rows.first.locator("[data-next] [data-read]")).to_be_visible()
-    pw.expect(finder.locator(".lyrics-preview [data-read]")).to_have_count(1)
+    # Suggestions on other rows should fill in without moving the picker.
+    pw.expect(rows.locator("[data-next] [data-read]")).to_have_count(3)
+    pw.expect(finder.locator(".lyrics-preview [data-read]")).to_have_count(3)
     dont_suggest.check()
     pw.expect(rows.first.locator("[data-empty]")).to_be_visible()
     pw.expect(finder.locator("[data-counts]")).to_have_text("2 suggested")
@@ -525,8 +552,6 @@ def test_lyrics_choices_and_suggestions_are_independent_per_track(
     pw.expect(current).to_contain_text("Can you hear us")
     pw.expect(finder).to_contain_text("Don’t suggest · LRCLIB")
     page.reload()
-    finder.locator("#lyrics-search > summary").click()
-    finder.locator('input[name="track"]').first.check()
     search.click()
     pw.expect(finder.locator("[data-counts]")).to_have_text("2 suggested")
     pw.expect(rows.first.locator("[data-next]")).to_be_hidden()
@@ -545,8 +570,6 @@ def test_lyrics_choices_and_suggestions_are_independent_per_track(
     apply.click()
     pw.expect(finder).to_contain_text("Don’t suggest · LRCLIB #2")
     pw.expect(current).to_contain_text("Can you hear us")
-    finder.locator("#lyrics-search > summary").click()
-    finder.locator('input[name="track"]').first.check()
     search.click()
     pw.expect(tracks.first).to_be_checked()
     pw.expect(position).to_have_text("1 of 3")
@@ -570,8 +593,7 @@ def test_apply_lyrics_and_undo_from_history(browser_factory, lyrics_server):
     section = page.locator("#album-lyrics")
     if not section.locator("[data-fold=lyrics]").evaluate("el => el.open"):
         section.locator("[data-fold=lyrics] > summary").click()
-    section.locator("#lyrics-search > summary").click()
-    section.get_by_role("button", name="Search LRCLIB").click()
+    section.get_by_role("button", name="Find lyrics").click()
     apply = section.get_by_role("button", name="Apply", exact=True)
     pw.expect(apply).to_be_enabled()
     assert "©lyr" not in MP4(first)

@@ -450,7 +450,7 @@ errors only** in the Library. You can restore the warning on the album page.
 
 ### A song has no lyrics results
 
-If a file is missing from **Find lyrics**, check that its MusicBrainz
+If **Find lyrics** skips a file, check that its MusicBrainz
 album ID matches the release and its release track ID belongs to just one
 file on the album. A recording ID alone can refer to several tracks.
 Unmatched files still show their local lyrics.
@@ -465,9 +465,9 @@ rest of the album. **Activity** and the album’s history show
 search, preview and verification failures. The server log can identify a
 malformed field without printing the lyrics.
 
-If LRCLIB is busy or unavailable, wait before searching again. Tracks
-marked **Not searched** were skipped after an error. You can select just
-those tracks and the one that failed.
+If LRCLIB is busy or unavailable, wait before searching the album again.
+Earlier results stay visible. A failed preview pauses automatic loading
+until you retry it or start a new search.
 
 If applying lyrics reports that it couldn’t save preferences after writing
 the files, the embedded lyrics are already in place. Album History can

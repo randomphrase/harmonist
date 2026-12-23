@@ -75,18 +75,18 @@ inconclusive matches stay out of that list.
 for replacement. Only a search can tell whether a word-synced version is
 available. All three filters work offline.
 
-An optional [LRCLIB search](design/external-services.md#lrclib) sends the
-title and track artist of each selected song. Only files with a unique
-MusicBrainz release track ID on the matched release are eligible. Tracks
-with no lyrics or only plain text start selected. Opening the album stays
-local. A song can have several recordings of similar length, and a different
-intro can put every line out of time.
+Opening the album stays local. **Find lyrics** sends the title and track
+artist of every eligible song on the album to
+[LRCLIB](design/external-services.md#lrclib), including songs that already
+have timed lyrics. Both tags and a unique MusicBrainz release track ID on
+the matched release are required. Other tracks stay visible for comparison.
 
 After a search, **Next** can fill a gap or suggest timed lyrics in place
 of plain text. The title and artist must match, the running times must be
 within two seconds, and there must be a single best result.
 Ties and tracks with timed lyrics stay under manual control. The picker
-loads the displayed version’s preview as you browse.
+and **Next** load previews automatically, one at a time. Recordings of
+similar length can have different intros that put every line out of time.
 
 **Apply** embeds everything in **Next**, including suggestions. An empty
 **Next** leaves the track’s lyrics alone. Before making any changes,

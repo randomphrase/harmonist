@@ -15,7 +15,7 @@ from harmonist import activity_store, formats, sidecar
 from harmonist.models import LyricVersion
 from test.helpers import finish_writes, finished_message
 from test.test_formats import FIXTURES_DIR, _tagset
-from test.test_lrclib import _album, _html, _provider
+from test.test_lrclib import _album, _html, _keys, _provider
 from test.test_web import cfg, client  # noqa: F401
 
 TIMED = "[offset:-100]\n[00:01.00]<00:01.00>Rain <00:01.40>falls"
@@ -41,14 +41,14 @@ def _choices(browser, config, texts=(TIMED, PLAIN), *, record_ids=(7, 8)):
         )
 
     _provider(browser, respond)
-    fields = _html(browser.get(url)).select("input[checked]")
+    keys = _keys(browser, url)[:2]
     changes = [
         {
-            "track": field["value"],
+            "track": key,
             "pick": record,
             "seen": {str(record): hashlib.sha256(text.encode()).hexdigest()},
         }
-        for field, record, text in zip(fields, record_ids, texts, strict=True)
+        for key, record, text in zip(keys, record_ids, texts, strict=True)
     ]
     return folder, url, {"changes": json.dumps(changes)}, calls, replies
 
@@ -83,9 +83,7 @@ def test_embed_and_undo_follow_release_tracks_and_keep_other_edits(client, cfg):
     assert third.with_suffix(".lrc").read_bytes() == other
     history = _html(client.get(url.removesuffix("/lyrics")))
     assert "My private words" not in history.select_one(".album-history").text
-    assert (
-        "Word-synced" in _html(client.get(url + "?summary=true")).select_one("[data-current]").text
-    )
+    assert "Word-synced" in _html(client.get(url)).select_one("[data-current]").text
     undo, form = _undo(history)
     events = activity_store.album_history("rel-lyrics")
     writes = [e for e in events if e.message.startswith("lyrics.track ")]
@@ -311,7 +309,7 @@ def test_apply_saves_flags_even_when_the_same_lyrics_are_already_embedded(client
     undo, form = _undo(_html(client.get(url.removesuffix("/lyrics"))))
     first = folder / "01 Track.m4a"
     before = first.read_bytes()
-    key = _html(client.get(url)).select_one("input[name=track]")["value"]
+    key = _keys(client, url)[0]
     _post(
         client, url + "/apply", {"changes": json.dumps([{"track": key, "pick": 7, "reject": [8]}])}
     )

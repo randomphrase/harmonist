@@ -9,17 +9,20 @@
         row.removeAttribute('data-suggested');
     }
 
-    // Let quick arrow presses settle. Request only the visible version, once.
-    // The replacement is either the excerpt or an explicit retry.
+    // Keep just one request in flight. Re-read the current choices after each
+    // response so browsing takes priority and a discarded draft leaves the queue.
     let pending;
-    function previewActive(chooser) {
+    function previewNext(chooser) {
+        if (!chooser?.isConnected) return;
         clearTimeout(pending);
         pending = setTimeout(() => {
-            const preview = chooser.querySelector(
-                '.art-row:has(:checked) + [data-lyric-panel] [data-version]:not([inert]) .lyrics-preview'
-            );
-            if (!preview?.getClientRects().length || preview.querySelector('[role="alert"]')) return;
-            preview.querySelector('button[hx-post]:enabled')?.click();
+            if (!chooser.getClientRects().length || chooser.hasAttribute('data-interrupted') ||
+                chooser.querySelector('.htmx-request')) return;
+            const waiting = '.lyrics-preview:not(:has([role="alert"])) button[hx-post]:enabled';
+            const active = '.art-row:has(:checked) + [data-lyric-panel] [data-version]:not([inert])';
+            const button = chooser.querySelector(`${active} ${waiting}`) ||
+                chooser.querySelector(`[data-picked] ${waiting}`);
+            button?.click();
         }, 150);
     }
 
@@ -110,8 +113,23 @@
             if (first) show(panel, first);
         }
         update(chooser);
-        if (!chooser.hasAttribute('data-interrupted')) previewActive(chooser);
+        previewNext(chooser);
     }
+
+    document.addEventListener('toggle', event => {
+        if (!event.target.matches('[data-fold="lyrics"][open]')) return;
+        const chooser = event.target.querySelector('[data-lyrics-chooser]');
+        if (chooser) previewNext(chooser);
+    }, true);
+
+    document.addEventListener('htmx:afterRequest', event => {
+        const {target, elt, failed} = event.detail;
+        if (failed && target?.matches('.lyrics-preview')) {
+            target.closest('[data-lyrics-chooser]')?.setAttribute('data-interrupted', '');
+        }
+        // An unsuccessful Apply leaves the chooser open and re-enables previews.
+        if (elt?.matches('[data-apply]')) previewNext(elt.closest('[data-lyrics-chooser]'));
+    });
 
     document.addEventListener('htmx:afterSwap', event => {
         const target = event.detail.target;
@@ -121,19 +139,35 @@
             if (chooser) restorePreferences(chooser);
         }
         if (target.matches('.lyrics-preview')) {
-            const panel = target.closest('[data-lyric-panel]');
-            if (chosen(target.closest('[data-version]'))) renderNext(panel);
-            collect(panel.closest('[data-lyrics-chooser]'));
+            const chooser = target.closest('[data-lyrics-chooser]');
+            if (!chooser?.isConnected) return;
+            if (target.querySelector('[role="alert"]')) {
+                chooser.setAttribute('data-interrupted', '');
+                return;
+            }
+            // One LRCLIB record may be offered on several tracks. Share the
+            // words and digest, keeping each track's decisions independent.
+            const id = target.closest('[data-version]').dataset.version;
+            for (const row of chooser.querySelectorAll(`[data-version="${id}"]`)) {
+                const preview = row.querySelector('.lyrics-preview');
+                if (preview !== target) {
+                    if (!preview?.querySelector('button[hx-post]')) continue;
+                    preview.replaceChildren(...target.cloneNode(true).childNodes);
+                }
+                if (chosen(row)) renderNext(row.closest('[data-lyric-panel]'));
+            }
+            collect(chooser);
+            if (!chooser.querySelector('.lyrics-preview [role="alert"]')) {
+                chooser.removeAttribute('data-interrupted');
+                previewNext(chooser);
+            }
         }
     });
 
     document.addEventListener('change', event => {
         const input = event.target;
-        if (input.matches('input[form="lyrics-lookup"]')) {
-            const grid = input.closest('.lyrics-summary');
-            input.form.querySelector('button').disabled = !grid.querySelector('input:checked');
-        } else if (input.matches('#lyrics-pick input[name="row"]')) {
-            previewActive(input.closest('[data-lyrics-chooser]'));
+        if (input.matches('#lyrics-pick input[name="row"]')) {
+            previewNext(input.closest('[data-lyrics-chooser]'));
         } else if (input.matches('[data-dont-suggest]')) {
             const chooser = input.closest('[data-lyrics-chooser]');
             const suggestion = input.closest('[data-suggested]');
@@ -162,7 +196,7 @@
             const index = rows.findIndex(row => !row.inert);
             show(panel, rows[index + Number(button.dataset.step)]);
             if (button.disabled && event.detail === 0) panel.querySelector('[data-step]:enabled').focus();
-            if (panel.matches('[data-lyric-panel]')) previewActive(panel.closest('[data-lyrics-chooser]'));
+            if (panel.matches('[data-lyric-panel]')) previewNext(panel.closest('[data-lyrics-chooser]'));
             return;
         }
         const chooser = button.closest('[data-lyrics-chooser]');

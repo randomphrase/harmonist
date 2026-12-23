@@ -59,7 +59,7 @@ class Track(NamedTuple):
         return bool(self.release_track_id and self.title and self.title.strip() and self.artist)
 
     @property
-    def search_default(self) -> bool:
+    def can_suggest(self) -> bool:
         return self.searchable and not self.errors and self.timing in ("", "Plain text")
 
     @property

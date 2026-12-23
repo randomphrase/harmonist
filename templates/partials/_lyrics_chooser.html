@@ -1,7 +1,10 @@
 {% import 'partials/_picker_controls.html' as controls %}
-{% from 'partials/_lyric_words.html' import current, preview_label, summary_grid, track_heading, version_nav %}
-{% set active = results | selectattr('candidates') | first %}
-<div data-lyrics-chooser {% if results|selectattr('interrupted')|first %}data-interrupted{% endif %} class="space-y-3">
+{% from 'partials/_lyric_words.html' import current, declined_versions, loading_preview, summary_grid, track_heading, version_nav %}
+{% set active = results.values() | selectattr('candidates') | first %}
+<button type="button" class="absolute right-0 -top-5.5 -translate-y-1/2 rounded border border-line bg-white px-3 py-1.5 font-bold hover:bg-surface"
+        hx-get="/album/{{ album.id }}/lyrics" hx-target="#lyrics-finder" hx-swap="innerHTML settle:0ms"
+        hx-disabled-elt="this" aria-label="Close search">Close<span class="hidden sm:inline"> search</span></button>
+<div data-lyrics-chooser {% if results.values()|selectattr('interrupted')|first %}data-interrupted{% endif %} class="space-y-3">
     <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
         <h3 class="font-bold text-ink"><a class="mbid" href="https://lrclib.net/" target="_blank" rel="noopener noreferrer">LRCLIB ↗</a>{% if demo_mode %} · Demo{% endif %}</h3>
         {% if active %}
@@ -19,19 +22,19 @@
         {% endif %}
     </div>
     {% if not active %}
-    {{ summary_grid(results, album.id, searched=true) }}
+    {{ summary_grid(lyric_tracks, album.id, results) }}
     {% else %}
-    <div class="art-layout art-layout--pick" style="--art-layout-rows: {{ results|length + 1 }}">
+    <div class="art-layout art-layout--pick" style="--art-layout-rows: {{ lyric_tracks|length + 1 }}">
         <form id="lyrics-pick" class="art-compare art-compare--pick">
             <div class="art-rows">
                 <div class="art-rows__head"><div>Current</div><div>Next</div></div>
-                {% for result in results %}
-                {% set track = result.track %}
-                {% set found = result.candidates %}
+                {% for track in lyric_tracks %}
+                {% set result = results.get(track.release_track_id) %}
+                {% set found = result and result.candidates %}
                 {% set number = loop.index %}
                 {% set title = track.title or track.filename %}
                 <div class="art-row wrap-anywhere" data-lyric-row="{{ number }}" data-title="{{ title }}">
-                    {{ current(track, result, number if found else none, result is sameas active) }}
+                    {{ current(track, results, number if found else none, result is sameas active) }}
                     {% if found %}
                     <div data-empty>
                         {% if track.lyric_field %}
@@ -46,10 +49,13 @@
                             {{ controls.drop("Remove choice for " ~ title, "Keep the current lyrics for " ~ title) }}
                         </div>
                         <div data-next-words>
-                            <button type="button" data-next-preview class="art-row__art font-semibold text-accent">{{ preview_label() }}</button>
+                            <button type="button" data-next-preview class="art-row__art font-semibold text-accent">Preview</button>
+                            {{ loading_preview() }}
                         </div>
                         <div data-next-facts></div>
                     </div>
+                    {% elif track.rejected %}
+                    {{ declined_versions(track, album.id) }}
                     {% endif %}
                 </div>
                 {% if found %}

@@ -17,7 +17,7 @@ the configured MusicBrainz User-Agent, including its contact address.
 | [MusicBrainz](#musicbrainz) WS/2 JSON | Public lookup by ID, store URL or search terms | One request per second including retries and redirects | Release and artist snapshots stay fresh for an hour. Searches stay live. |
 | [Cover Art Archive](#the-cover-art-archive) and Internet Archive | Public listings by release or group ID and image downloads | Two connections on the shared async client. Background checks back off on failure. | Listings and cover checks for a week, including misses. 1 GB image cache. |
 | [AcoustID](#acoustid) fingerprint lookup | Fingerprint, duration, application and personal keys | Manual and opt-in background checks share one queue, up to three requests per second with backoff | File fingerprints and dated recording links |
-| [LRCLIB](#lrclib) search, preview and embedding | Title and track artist for a search, record ID for preview or verification. No key. | Explicit selection only, one request at a time with at least 750 ms between requests | Identical queries or record IDs within one selection |
+| [LRCLIB](#lrclib) search, preview and embedding | Title and track artist for a search, record ID for preview or verification. No key. | Explicit album search or Apply, one request at a time with at least 750 ms between requests | Identical queries or record IDs within a search or Apply |
 | [Bandcamp](#bandcamp) via bandcampsync | Login cookies, fan ID, paging token and purchase requests | One purchase at a time, up to five automatic downloads per sync | Collection checkpoint and purchase decisions |
 | [Wikidata](#wikidata-and-wikipedia) Action API | Public lookup by item ID | One query for all preferred languages, a separate one for the fallback picture | Biography lookup outcome by item and language preferences |
 | [Wikipedia](#wikidata-and-wikipedia) Action API | Public lookup by article title and language | One request for introduction and revision | Text with the artist until applied, then in the NFO |
@@ -345,9 +345,11 @@ the title and track artist from the files, since the album artist on a
 compilation might be Various Artists. Using the album as a filter would
 hide versions on other releases. The album name and duration stay local,
 along with paths, audio and existing lyrics. LRCLIB reports whether plain,
-line-synced or word-synced lyrics are available. The picker requests the
-active version by ID as it comes into view. This lets the listener compare
-words without fetching every version of every song. A preview displays
+line-synced or word-synced lyrics are available. An explicit album search
+includes already timed tracks so the whole album can be reviewed together.
+The active version in the picker takes priority over pending previews in
+Next. This keeps browsing responsive without fetching every alternative.
+A preview displays
 the words from its LRC or plain text. Word-level
 timing in LRCLIB’s separate [Lyricsfile format](https://lrclib.net/lyricsfile)
 remains with the provider.

@@ -10388,16 +10388,14 @@ def _register_routes(app: FastAPI) -> None:
         request: Request,
         album_id: AlbumRouteId,
         track: list[str] = Form(default=[]),
-        summary: bool = False,
     ) -> Response:
-        """Opening the chooser is local. Only selected, still-current tags leave it."""
+        """Find lyrics sends only the eligible tracks shown when the button was pressed."""
         request.state.skip_rescan = True
         jobs: background.Jobs = request.app.state.scan_runner.jobs
         provider: lrclib.Client = request.app.state.lrclib
 
         album = await jobs.io.run(partial(_find_album, request, album_id))
 
-        chosen = set(track)
         results = []
         warning = ""
         try:
@@ -10406,14 +10404,11 @@ def _register_routes(app: FastAPI) -> None:
             await _log_lyrics_exception(jobs, album, "Cannot read tracks for lyrics search")
             tracks = []
             warning = "Couldn’t read the album’s files."
-        if tracks and request.method == "GET":
-            chosen = {t.key for t in tracks if t.search_default}
-        elif tracks:
+        if tracks and request.method == "POST":
+            chosen = set(track)
             selected = [t for t in tracks if t.searchable and t.key in chosen]
-            if not chosen:
-                warning = "Select at least one track."
-            elif len(selected) != len(chosen):
-                warning = "The tracks have changed. Check the selection and search again."
+            if not chosen or len(selected) != len(chosen):
+                warning = "The tracks have changed. Search again to use the current tracks."
             else:
                 results = await provider.search(jobs, selected)
                 # One outcome for the selection. A service failure takes priority
@@ -10431,17 +10426,13 @@ def _register_routes(app: FastAPI) -> None:
         return await jobs.io.run(
             lambda: _templates(request).TemplateResponse(
                 request,
-                "partials/_lyrics.html"
-                if request.method == "GET" and summary and not warning
-                else "partials/_lyrics_search.html",
+                "partials/_lyrics_chooser.html" if results else "partials/_lyrics.html",
                 _ctx(
                     request,
                     album=album,
                     lyric_tracks=tracks,
-                    tracks=[t for t in tracks if t.release_track_id],
-                    chosen=chosen,
-                    results=results,
-                    warning=warning,
+                    results={r.track.release_track_id: r for r in results},
+                    lyrics_warning=warning,
                 ),
                 headers={"Cache-Control": "no-store"},
             )

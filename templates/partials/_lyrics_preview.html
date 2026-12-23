@@ -1,4 +1,4 @@
-{% from 'partials/_lyric_words.html' import excerpt, preview_label %}
+{% from 'partials/_lyric_words.html' import excerpt, loading_preview %}
 {% if preview %}
 <span hidden data-digest="{{ preview.version.digest }}"></span>
 {{ excerpt(preview.source, 'LRCLIB #' ~ record_id) }}
@@ -8,6 +8,7 @@
         hx-target="closest .lyrics-preview" hx-swap="innerHTML settle:0ms" hx-disabled-elt="this" hx-params="track"
         hx-vals='{{ {"track": track_key} | tojson }}'
         class="art-row__art font-semibold text-accent">
-    {{ preview_label(warning) }}<span class="sr-only"> LRCLIB #{{ record_id }}</span>
+    {{ "Try again" if warning else "Preview" }}<span class="sr-only"> LRCLIB #{{ record_id }}</span>
 </button>
+{{ loading_preview() }}
 {% endif %}

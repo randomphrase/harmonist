@@ -152,7 +152,7 @@ class Result:
     def suggestion(self) -> Candidate | None:
         """An editable draft for a gap or a timing upgrade. Leave ties for review."""
         track = self.track
-        if not track.lyric_field or not track.search_default:
+        if not track.lyric_field or not track.can_suggest:
             return None
         best = None
         for item in self.candidates:
