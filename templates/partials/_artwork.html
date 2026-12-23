@@ -641,8 +641,7 @@
        this section was drawn from (#472, #659). #}
     <input type="hidden" name="use" value="{{ artwork.use }}">
     <button type="submit"
-            class="text-2xs uppercase tracking-widest font-bold px-3 py-1.5 rounded
-                   border border-mb-purple bg-mb-purple text-white hover:bg-mb-purple/90 transition"
+            class="{{ controls.apply_class }}"
             title="Write what the After Apply column shows. No tags are touched."
             aria-label="Apply this album's artwork">
         <span class="artwork-apply__idle">Apply artwork</span>

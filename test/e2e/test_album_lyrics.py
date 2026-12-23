@@ -225,7 +225,8 @@ def test_explicit_search_previews_and_stages_the_timed_upgrade(
     words = finder.locator(".lyrics-preview:visible [data-read]")
     pw.expect(words).to_contain_text("The house lights dim")
     pw.expect(finder.locator("[data-counts]")).to_have_text("2 suggested")
-    pw.expect(finder.get_by_role("button", name="Apply", exact=True)).to_be_enabled()
+    apply = finder.get_by_role("button", name="Apply lyrics")
+    pw.expect(apply).to_be_enabled()
     pw.expect(rows.last.get_by_role("radio", name="One More for the Road")).to_be_visible()
     finder.get_by_role("button", name="Next row").click()
     row = rows.nth(1)
@@ -286,10 +287,10 @@ def test_explicit_search_previews_and_stages_the_timed_upgrade(
     finder.get_by_role("button", name="Remove choice for Wednesday Night").click()
     pw.expect(next_words).to_have_count(0)
     rows.last.get_by_role("button", name="Remove choice for").click()
-    pw.expect(finder.get_by_role("button", name="Apply", exact=True)).to_be_disabled()
+    pw.expect(apply).to_be_hidden()
     assert len(calls) == 2
     pw.expect(words).to_be_visible()
-    finder.get_by_role("button", name="Close search").click()
+    finder.get_by_role("button", name="Cancel").click()
     pw.expect(search).to_be_visible()
     pw.expect(finder.locator("[data-current]")).to_have_count(3)
     assert len(calls) == 2
@@ -405,11 +406,35 @@ def test_lyrics_choices_and_suggestions_are_independent_per_track(
     # Suggestions on other rows should fill in without moving the picker.
     pw.expect(rows.locator("[data-next] [data-read]")).to_have_count(3)
     pw.expect(finder.locator(".lyrics-preview [data-read]")).to_have_count(3)
+    cancel = finder.get_by_role("button", name="Cancel")
+    apply = finder.get_by_role("button", name="Apply lyrics")
+    pw.expect(cancel).to_be_visible()
+    pw.expect(finder.get_by_role("button", name="Reset choices")).to_have_count(0)
     dont_suggest.check()
     pw.expect(rows.first.locator("[data-empty]")).to_be_visible()
     pw.expect(finder.locator("[data-counts]")).to_have_text("2 suggested")
-    dont_suggest.uncheck()
-    finder.get_by_role("button", name="Reset choices").click()
+    following.click()
+    choose.click()
+    pw.expect(rows.first.locator("[data-next]")).to_contain_text("LRCLIB #2")
+    # Cancel discards both the manual choice and the unsaved preference.
+    page.set_viewport_size({"width": 375, "height": 667})
+    cancel.click()
+    pw.expect(search).to_be_focused()
+    pw.expect(search).to_be_in_viewport()
+    pw.expect(finder).not_to_contain_text("Don’t suggest · LRCLIB")
+    page.set_viewport_size({"width": 1280, "height": 860})
+    search.press("Enter")
+    pw.expect(finder.locator("[data-counts]")).to_have_text("3 suggested")
+    pw.expect(rows.first.locator("[data-next]")).to_contain_text("LRCLIB #1")
+    pw.expect(dont_suggest).not_to_be_checked()
+
+    def clear_next():
+        drops = finder.get_by_role("button", name="Remove choice for")
+        for _ in range(drops.count()):
+            drops.first.click()
+        pw.expect(rows.locator("[data-next]:visible")).to_have_count(0)
+
+    clear_next()
 
     def beside(index):
         pw.expect(tracks.nth(index)).to_be_checked()
@@ -457,6 +482,10 @@ def test_lyrics_choices_and_suggestions_are_independent_per_track(
     assert current_positions() == before
     down.click()
     beside(2)
+    # The desktop picker can extend past the final row without pushing Cancel down.
+    footer = cancel.bounding_box()
+    last = rows.last.bounding_box()
+    assert 0 < footer["y"] - last["y"] - last["height"] < 32
     assert current_positions() == before
     pw.expect(down).to_be_disabled()
     up.click()
@@ -527,6 +556,16 @@ def test_lyrics_choices_and_suggestions_are_independent_per_track(
     for width in (1280, 768, 375):
         page.set_viewport_size({"width": width, "height": 860})
         assert finder.evaluate("el => el.scrollWidth <= el.clientWidth")
+        last = rows.last.bounding_box()
+        primary = apply.bounding_box()
+        secondary = cancel.bounding_box()
+        assert last and primary and secondary
+        assert 0 <= primary["y"] - last["y"] - last["height"] < 32
+        if width >= 1024:
+            current_cell = rows.last.locator("[data-current]").bounding_box()
+            assert abs(primary["x"] - current_cell["x"]) < 1
+        assert abs(primary["y"] - secondary["y"]) < 2
+        assert primary["x"] + primary["width"] <= secondary["x"]
         if width < 1024:
             down.click()
             row = rows.nth(1).bounding_box()
@@ -534,10 +573,10 @@ def test_lyrics_choices_and_suggestions_are_independent_per_track(
             assert row and card and 0 <= card["y"] - row["y"] - row["height"] < 16
             assert card["y"] + card["height"] <= rows.nth(2).bounding_box()["y"]
             up.click()
-    finder.get_by_role("button", name="Reset choices").click()
+    clear_next()
     pw.expect(dont_suggest).to_be_checked()
     pw.expect(choose).to_be_enabled()
-    pw.expect(finder.get_by_role("status").filter(has_text="0 chosen")).to_be_visible()
+    pw.expect(apply).to_be_visible()  # A preference alone is still a change.
     choose.click()
     down.click()
     rows.first.locator(".art-row__select").click()
@@ -546,7 +585,6 @@ def test_lyrics_choices_and_suggestions_are_independent_per_track(
     # Apply a manual choice and both rejections together.
     previous.click()
     dont_suggest.check()
-    apply = finder.get_by_role("button", name="Apply", exact=True)
     apply.click()
     current = finder.locator("[data-current]").first
     pw.expect(current).to_contain_text("Can you hear us")
@@ -555,8 +593,9 @@ def test_lyrics_choices_and_suggestions_are_independent_per_track(
     search.click()
     pw.expect(finder.locator("[data-counts]")).to_have_text("2 suggested")
     pw.expect(rows.first.locator("[data-next]")).to_be_hidden()
-    finder.get_by_role("button", name="Reset choices").click()
-    pw.expect(apply).to_be_disabled()
+    clear_next()
+    pw.expect(apply).to_be_hidden()
+    pw.expect(cancel).to_be_visible()
     pw.expect(position).to_have_text("3 of 3")
     pw.expect(dont_suggest).not_to_be_checked()
     previous.click()
@@ -594,7 +633,7 @@ def test_apply_lyrics_and_undo_from_history(browser_factory, lyrics_server):
     if not section.locator("[data-fold=lyrics]").evaluate("el => el.open"):
         section.locator("[data-fold=lyrics] > summary").click()
     section.get_by_role("button", name="Find lyrics").click()
-    apply = section.get_by_role("button", name="Apply", exact=True)
+    apply = section.get_by_role("button", name="Apply lyrics")
     pw.expect(apply).to_be_enabled()
     assert "©lyr" not in MP4(first)
     apply.click()

@@ -195,6 +195,8 @@ def test_empty_search_and_service_errors_are_distinct(client, cfg, answer, messa
     html = _html(client.post(url, data={"track": selected}))
     assert message in html.text
     assert ("No results" in html.text) == (message == "No results")
+    assert html.find("button", string="Cancel")["hx-get"] == url
+    assert not html.select("[data-apply]")
     rows = html.select(".lyrics-summary [data-current]")
     assert len(rows) == 4 and message in rows[0].text
     assert "Not searched" in rows[1].text and "My private words" in rows[1].text
@@ -507,6 +509,15 @@ def test_rejected_version_is_skipped_until_corrected(client, cfg):  # noqa: F811
     assert search().select_one("[data-suggested]")["data-version"] == "8"
     words = "Correction"
     assert search().select_one("[data-suggested]")["data-version"] == "7"
+
+    # Clearing all saved preferences writes immediately. It belongs only in
+    # the summary, even if this search has no candidates for that track.
+    _provider(client, lambda request: httpx.Response(200, json=[]))
+    clear = 'button[aria-label^="Clear declined versions"]'
+    assert _html(client.get(url)).select_one(clear)
+    empty = search()
+    assert "Don’t suggest · LRCLIB #7" in empty.text
+    assert not empty.select_one(clear)
 
 
 def test_apply_cannot_substitute_new_words_or_clobber_a_concurrent_rejection(client, cfg):  # noqa: F811

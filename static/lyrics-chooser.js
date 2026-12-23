@@ -83,13 +83,10 @@
             if (picked || edit.reject.length || edit.allow.length) changes.push(edit);
         }
         chooser.querySelector('#lyrics-changes').value = JSON.stringify(changes);
-        const apply = chooser.querySelector('[data-apply]');
-        // A preview may finish during Apply. HTMX owns the button until it returns.
-        if (!apply.classList.contains('htmx-request')) apply.disabled = !changes.length;
+        chooser.querySelector('[data-apply]').hidden = !changes.length;
     }
 
     function update(chooser, changed) {
-        // A decision affects one track. Only Reset touches every list.
         for (const panel of changed ? [changed] : chooser.querySelectorAll('[data-lyric-panel]')) {
             renderNext(panel);
             show(panel);
@@ -97,10 +94,9 @@
         const choices = chooser.querySelectorAll('[data-picked]:not([data-suggested])').length;
         const suggestions = chooser.querySelectorAll('[data-suggested]').length;
         chooser.querySelector('[data-counts]').textContent = [
-            choices || !suggestions ? `${choices} chosen` : '',
+            choices ? `${choices} chosen` : '',
             suggestions ? `${suggestions} suggested` : '',
         ].filter(Boolean).join(' · ');
-        chooser.querySelector('[data-reset]').disabled = !(choices || suggestions);
         collect(chooser);
     }
 
@@ -135,6 +131,13 @@
         const target = event.detail.target;
         if (target.id === 'lyrics-finder') {
             document.querySelector('#lyrics-apply-error').textContent = '';
+            // Cancel can shrink several screens of rows to a single line.
+            // WebKit can focus Find lyrics without bringing it back into view.
+            if (event.detail.requestConfig?.verb === 'get') {
+                const find = target.querySelector('#lyrics-local button[type="submit"]');
+                find?.focus({preventScroll: true});
+                find?.scrollIntoView({block: 'nearest'});
+            }
             const chooser = target.querySelector('[data-lyrics-chooser]:has([data-apply])');
             if (chooser) restorePreferences(chooser);
         }
@@ -224,11 +227,6 @@
             clearPick(selected);
             track.querySelector('input').focus();
             update(chooser, panel);
-            return;
-        }
-        if (button.matches('[data-reset]')) {
-            chooser.querySelectorAll('[data-picked]').forEach(clearPick);
-            update(chooser);
             return;
         }
         if (button.matches('[data-choose]')) {

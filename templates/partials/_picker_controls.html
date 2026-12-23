@@ -1,6 +1,7 @@
 {# Shared by the artwork and lyrics comparisons. A checked row anchors the
    picker. artwork-viewer.js moves the row radio within its own form. #}
 {% from 'partials/_artwork_images.html' import arrow %}
+{% set apply_class = 'text-2xs uppercase tracking-widest font-bold px-3 py-1.5 rounded border border-mb-purple bg-mb-purple text-white hover:bg-mb-purple/90 transition' %}
 {% macro position(row, index) -%}
 {{ row }} :is(.art-pick__picker, .art-pick__ghost) { --art-pick-row: {{ index + 1 }}; }
 {{ row }} .art-pick__for[data-row="{{ index }}"] { display: block; }

@@ -86,19 +86,21 @@
 </div>
 {% endmacro %}
 
-{% macro declined_versions(track, album_id) %}
-{% set title = track.title or track.filename %}
+{% macro declined_versions(track, album_id=none) %}
 <div class="art-row__facts">
     <span class="art-row__meta-plain">Don’t suggest · LRCLIB #{{ track.rejected|map(attribute='record_id')|unique|join(', #') }}</span>
+    {# Only the local summary offers this immediate write. Edits go through Apply. #}
+    {% if album_id %}
     {% set clear = [{"track": track.key, "clear": true}] | tojson %}
     <button type="button" hx-post="/album/{{ album_id }}/lyrics/apply" hx-params="changes"
             hx-vals='{{ {"changes": clear} | tojson }}' hx-disabled-elt="this"
             hx-swap="none"
-            aria-label="Clear declined versions for {{ title }}" class="self-start text-left text-accent hover:underline">Clear declined versions</button>
+            aria-label="Clear declined versions for {{ track.title or track.filename }}" class="self-start text-left text-accent hover:underline">Clear declined versions</button>
+    {% endif %}
 </div>
 {% endmacro %}
 
-{% macro summary_grid(tracks, album_id, results=none) %}
+{% macro summary_grid(tracks, album_id=none, results=none) %}
 <ol class="lyrics-summary">
     {% for track in tracks %}
     <li class="min-w-0 space-y-2 wrap-anywhere" data-title="{{ track.title or track.filename }}">

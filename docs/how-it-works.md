@@ -88,15 +88,16 @@ Ties and tracks with timed lyrics stay under manual control. The picker
 and **Next** load previews automatically, one at a time. Recordings of
 similar length can have different intros that put every line out of time.
 
-**Apply** embeds everything in **Next**, including suggestions. An empty
-**Next** leaves the track’s lyrics alone. Before making any changes,
+**Apply lyrics** embeds everything in **Next**, including suggestions.
+An empty **Next** leaves the track’s lyrics alone. Before making any changes,
 Harmonist checks each selected or newly declined version with LRCLIB.
 An unavailable version or a change since preview stops the batch.
 Files with multiple embedded versions or native ID3 synchronised lyrics
 can be searched, but can’t be selected for replacement.
 
 The same action saves **Don’t suggest** preferences in the album’s
-`.harmonist.json`, keyed by release track ID. A declined version stays
+`.harmonist.json`, keyed by release track ID. **Cancel** discards both
+the selections and any unsaved preference changes. A declined version stays
 available to preview and choose manually. On a later search, Harmonist
 compares its record ID and fingerprint. Corrected words or timing make
 it eligible again, even when LRCLIB reuses the same ID.
