@@ -188,6 +188,8 @@ def test_inspect_only_on_request_then_reuse_audio_and_rejudge_links(client, albu
 
 
 def test_independent_results_repeated_recordings_and_retry(client, album, calls):
+    from bs4 import BeautifulSoup
+
     _enable(client)
     second = album / "02 Track.m4a"
     shutil.copy(album / "01 Track.m4a", second)
@@ -198,7 +200,12 @@ def test_independent_results_repeated_recordings_and_retry(client, album, calls)
     decoded, _, responses = calls
     responses[:] = [httpx.ReadTimeout("offline"), _result(EXPECTED)]
     result = client.post(URL).text
-    assert "Lookup failed" in result and "Check failed" in result
+    page = BeautifulSoup(result, "html.parser")
+    first, second_row = page.select("#audio-table tbody")
+    assert "Lookup failed" in first.select_one(".audio-detected").text
+    assert "Check failed" not in first.text
+    assert not second_row.select_one("[role=alert]")
+    assert len(page.select("[role=alert]")) == 1
     assert "Same recording" in result and "1 track couldn’t be compared." in result
     assert "Different recording" not in result
     responses.extend([_result(EXPECTED), _result(EXPECTED)])
@@ -318,6 +325,7 @@ def test_decode_failure_survives_reload_and_retry_checks_only_missing_fingerprin
     monkeypatch.setattr(httpx.AsyncClient, "post", post)
     for page in (client.post(URL), client.get(URL)):
         assert "couldn’t decode an audio frame (invalid data)" in page.text
+        assert "AcoustID checked" in page.text and "Last lookup" not in page.text
         assert "private details" not in page.text
         assert "1 track couldn’t be compared" in page.text
         assert "Same recording" in page.text
@@ -450,6 +458,8 @@ def test_busy_service_backs_off_across_requests(client, album, monkeypatch):
 
 
 def test_failed_refresh_keeps_evidence_and_reports_failure(client, album, calls):
+    from bs4 import BeautifulSoup
+
     _enable(client)
     _, _, responses = calls
     assert AID in client.post(URL).text
@@ -457,6 +467,8 @@ def test_failed_refresh_keeps_evidence_and_reports_failure(client, album, calls)
     retry = client.post(URL)
     assert "Lookup failed" in retry.text and AID in retry.text
     assert "Showing the result from" in retry.text
+    alert = BeautifulSoup(retry.text, "html.parser").select_one(".audio-detected [role=alert]")
+    assert alert and "Lookup failed" in alert.text and "Showing the result from" in alert.text
     assert "is consistent with its MusicBrainz recording" not in retry.text
     assert "1 track couldn’t be compared." in retry.text
 

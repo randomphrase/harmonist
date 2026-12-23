@@ -1,7 +1,14 @@
-{# The ↻ that reads something from MusicBrainz again, and the spinner shown in
-   its place while it does: an album's release (`_checked_at.html`) and an
-   artist (`_artist_checked.html`, #1022) look the same. `.mb-reread` hides the
-   arrow while the `.mb-refreshing` beside it is the request's indicator. #}
+{# Service check times and refresh controls on album and artist pages. #}
+{% macro checked_time(label, stamp, description) -%}
+    <dt class="text-2xs text-muted uppercase tracking-widest">{{ label }}</dt>
+    {% if stamp %}
+    <dd class="text-ink tabular-nums whitespace-nowrap"
+        title="{{ description }} {{ local_stamp(stamp) }}">{{ ago(stamp) }}</dd>
+    {% else %}
+    <dd class="text-muted italic whitespace-nowrap">not yet</dd>
+    {% endif %}
+{%- endmacro %}
+
 {% macro reread_icon() -%}
 <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor"
      stroke-width="2.5" aria-hidden="true">

@@ -46,6 +46,12 @@ def test_audio_warning_stacks_and_can_be_restored(browser_factory, damage_server
     htmx_ready(check).click()
     expect(evidence).to_be_visible()
     expect(page.locator("#album-audio-warning")).to_have_count(1)
+    section = page.locator("#album-acoustid")
+    expect(section.locator(".audio-detected [role=alert]")).to_have_count(2)
+    expect(section.get_by_role("alert")).to_have_count(2)
+    expect(section.get_by_text("AcoustID checked", exact=True)).to_be_visible()
+    expect(section.locator('a[href="#album-audio-warning"]')).to_have_count(0)
+    expect(section).not_to_contain_text("0:12.571")
 
     def inbox():
         page.goto(damage_server + "/?tab=inbox")
@@ -59,6 +65,7 @@ def test_audio_warning_stacks_and_can_be_restored(browser_factory, damage_server
         page.set_viewport_size({"width": width, "height": 850})
         expect(mismatch).to_be_visible()
         assert warning.evaluate("e => e.scrollWidth <= e.clientWidth")
+        assert section.evaluate("e => e.scrollWidth <= e.clientWidth")
     with page.expect_response(lambda r: r.url.endswith("/audio-warning")) as saved:
         box.check()
     assert saved.value.ok

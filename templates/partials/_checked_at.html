@@ -5,15 +5,9 @@
    Morphed, not replaced, so the button is the same element after the swap
    (#775); its id pins the match rather than leaving it to idiomorph's guess. A click while the page's own comparison loads is queued behind it by
    `hx-sync`, and htmx drops a queued request whose element has left the page. #}
-{% from 'partials/_reread_icons.html' import reread_icon, reread_spinner %}
+{% from 'partials/_reread_icons.html' import checked_time, reread_icon, reread_spinner %}
 <dl id="album-checked-{{ album.id }}" class="flex items-center gap-2 text-xs"{% if oob %} hx-swap-oob="morph"{% endif %}>
-    <dt class="text-2xs text-muted uppercase tracking-widest">MB checked</dt>
-    {% if mb_read_at %}
-    <dd class="text-ink tabular-nums whitespace-nowrap"
-        title="MusicBrainz release last read {{ local_stamp(mb_read_at) }}">{{ ago(mb_read_at) }}</dd>
-    {% else %}
-    <dd class="text-muted italic whitespace-nowrap">not yet</dd>
-    {% endif %}
+    {{ checked_time('MB checked', mb_read_at, 'MusicBrainz release last read') }}
     <dd class="flex items-center">
         <button type="button" id="mb-reread-{{ album.id }}"
                 hx-get="/library/{{ album.id }}/compare?reread=1"

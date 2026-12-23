@@ -1,4 +1,4 @@
-{% from 'partials/_reread_icons.html' import reread_icon, reread_spinner %}
+{% from 'partials/_reread_icons.html' import checked_time, reread_icon, reread_spinner %}
 {% if refresh_damage|default(false) %}{% include 'partials/_audio_warning.html' %}{% endif %}
 {% macro recording_link(id, label) -%}
     <a class="mbid" href="https://musicbrainz.org/recording/{{ id }}"
@@ -17,29 +17,27 @@
 {{ fold_digest(audio.warning or (audio.summary if audio.checked or failed) or 'Not checked',
                failed or audio.rows | selectattr('lists_assigned', 'false') | list,
                id='acoustid-digest', oob=true) }}
-<div class="flex flex-wrap gap-2 items-center text-xs">
-    <span id="audio-progress" role="status" class="mb-refreshing items-center gap-1 text-muted">
-        {{ reread_spinner() }} Checking audio…
-    </span>
-    {% if audio.checked %}
-    <span class="text-muted" title="Latest successful lookup {{ local_stamp(audio.checked) }}">Last lookup {{ ago(audio.checked) }}</span>
-    {% endif %}
-    {# A user's click takes precedence over an in-flight cache read. #}
-    <button type="button" id="check-audio" hx-post="/album/{{ album.id }}/acoustid"
-            hx-target="#acoustid-results" hx-swap="morph:innerHTML settle:0ms" hx-sync="#acoustid-results:replace"
-            hx-disabled-elt="this" hx-indicator="#audio-progress"
-            {% if audio.checked %}
-            class="inline-flex items-center justify-center w-5 h-5 rounded-full text-muted hover:text-mb-purple hover:bg-mb-purple/10"
-            aria-label="Check audio again with AcoustID" title="Check audio again with AcoustID">{{ reread_icon() }}
-            {% else %}
-            class="sm:-my-1.5 px-3 py-1.5 bg-white hover:bg-surface border border-line rounded font-bold">Check audio
-            {% endif %}
-    </button>
-</div>
+<dl class="flex items-center gap-2 text-xs">
+    {{ checked_time('AcoustID checked', audio.checked, 'Latest successful AcoustID lookup for any track on this album') }}
+    <dd class="flex items-center">
+        {# A user's click takes precedence over an in-flight cache read. #}
+        <button type="button" id="check-audio" hx-post="/album/{{ album.id }}/acoustid"
+                hx-target="#acoustid-results" hx-swap="morph:innerHTML settle:0ms" hx-sync="#acoustid-results:replace"
+                hx-disabled-elt="this" hx-indicator="#audio-progress"
+                {% if audio.checked %}
+                class="mb-reread inline-flex items-center justify-center w-4 h-4 rounded-full text-muted hover:text-mb-purple hover:bg-mb-purple/10 transition"
+                aria-label="Check audio again with AcoustID"
+                title="Refresh AcoustID matches and retry failed checks. Unchanged files keep their fingerprints.">{{ reread_icon() }}
+                {% else %}
+                class="sm:-my-1.5 px-3 py-1.5 bg-white hover:bg-surface border border-line rounded font-bold">Check audio
+                {% endif %}
+        </button>
+        <span id="audio-progress" role="status" class="mb-refreshing w-4 h-4 items-center justify-center text-muted">
+            {{ reread_spinner() }}<span class="sr-only">Checking audio…</span>
+        </span>
+    </dd>
+</dl>
 {% if audio.warning %}<p role="alert" class="w-full text-xs text-amber-700">{{ audio.warning }}</p>{% endif %}
-{% for row in audio.rows if row.error and row.error != audio.warning %}
-<p role="alert" class="w-full text-xs text-amber-700 break-words">{{ row.file }} · {{ row.error }}{% if row.checked %} Showing the result from {{ ago(row.checked) }}.{% endif %}</p>
-{% endfor %}
 {% if audio.rows %}
 {% set agreed = audio.agreements %}
 {% set all_agree = agreed == audio.rows|length %}
@@ -77,6 +75,7 @@
     {% set expected = row.track.expected %}
     {% set listed = row.lists_assigned %}
     {% set agrees = audio.agrees(row) %}
+    {% set track_error = row.error if row.error != audio.warning else none %}
     <tbody{% if listed is false %} class="audio-different"{% elif agrees %} class="audio-consistent"{% endif %}>
     {% for match in matches or [none] %}
         <tr>
@@ -92,7 +91,7 @@
                         <span class="track-title">{{ row.track.title }}</span>
                         <span class="track-filename">{{ row.file }}</span>
                         {% if row.track.artist %}<span class="block font-normal text-muted">{{ row.track.artist }}</span>{% endif %}
-                        {% if row.checked and (row.error or audio.warning) %}<span class="block text-muted">Checked {{ ago(row.checked) }}</span>{% endif %}
+                        {% if row.checked and audio.warning and not track_error %}<span class="block text-muted">Checked {{ ago(row.checked) }}</span>{% endif %}
                     </div>
                 </div>
             </th>
@@ -123,6 +122,12 @@
             </td>
             <td class="audio-detected">
                 <span class="audio-label">Linked by AcoustID</span>
+                {% if loop.first and track_error %}
+                <div role="alert" class="text-muted">
+                    {{ track_error }}
+                    {% if row.checked %}Showing the result from {{ ago(row.checked) }}.{% endif %}
+                </div>
+                {% endif %}
                 {% if match %}
                 {% set alternatives = loop.first and agrees and (matches|length > 1 or match.recordings|length > 1) %}
                 {% for recording in match.recordings %}
@@ -147,8 +152,8 @@
                 {% else %}Audio matched, no recording linked{% endfor %}
                 {% if listed is false and match.recordings %}<span class="audio-flag">≠ Different recording</span>{% endif %}
                 {% elif row.answer %}No matching fingerprint
-                {% elif row.error %}Check failed
-                {% else %}Not checked{% endif %}
+                {% elif not row.error %}Not checked
+                {% elif not track_error %}Check failed{% endif %}
             </td>
         {% if loop.first %}
             <td rowspan="{{ matches|length or 1 }}" class="audio-expected">
