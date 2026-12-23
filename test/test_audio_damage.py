@@ -36,6 +36,82 @@ def test_decode_finds_localised_gaps_in_a_real_stream(tmp_path):
     assert gaps[0].duration_ms == 23
 
 
+def test_alac_packet_errors_survive_decoder_recovery_and_a_truncated_tail(tmp_path):
+    import av
+
+    from harmonist import audio_damage
+
+    path = tmp_path / "broken.m4a"
+    # Put the packet index before the audio so truncating it leaves the timing intact.
+    with (
+        av.open(str(SAMPLE.with_name("sine.m4a"))) as source,
+        av.open(str(path), "w", format="mp4", options={"movflags": "+faststart"}) as dest,
+    ):
+        stream = dest.add_stream_from_template(source.streams.audio[0])
+        for packet in source.demux(audio=0):
+            if packet.dts is not None:
+                packet.stream = stream
+                dest.mux(packet)
+    with av.open(str(path)) as source:
+        packets = list(source.demux(audio=0))
+    data = bytearray(path.read_bytes())
+    # Invalid data, no frame, then PatchWelcomeError. Packet 4 decodes normally.
+    # The isolated unsupported packet at 5 must not create a separate warning.
+    for index, byte in [(1, 0), (2, 255), (3, 128), (5, 128), (7, 0)]:
+        packet = packets[index]
+        assert packet.pos is not None
+        data[packet.pos : packet.pos + packet.size] = bytes([byte]) * packet.size
+    tail = packets[7].pos
+    assert tail is not None
+    path.write_bytes(data[: tail + 170])
+    gaps = asyncio.run(audio_damage.inspect(path))
+    assert [(g.start_ms, g.duration_ms) for g in gaps] == [(93, 279), (650, 350)]
+
+
+def test_unsupported_or_empty_alac_packets_alone_never_prove_damage(tmp_path):
+    import av
+
+    from harmonist import audio_damage
+
+    sample = SAMPLE.with_name("sine.m4a")
+    with av.open(str(sample)) as source:
+        packets = list(source.demux(audio=0))
+    data = bytearray(sample.read_bytes())
+    for index, byte in [(1, 128), (2, 255)]:
+        packet = packets[index]
+        assert packet.pos is not None
+        data[packet.pos : packet.pos + packet.size] = bytes([byte]) * packet.size
+    path = tmp_path / "unsupported.m4a"
+    path.write_bytes(data)
+    assert asyncio.run(audio_damage.inspect(path)) == []
+
+
+def test_failed_diagnosis_is_visible_with_the_original_error(client, album, monkeypatch):
+    _enable(client)
+
+    async def broken(path):
+        raise acoustid.DecodeError("The decoder found invalid audio data.")
+
+    async def unavailable(path):
+        raise OSError("private diagnostic")
+
+    monkeypatch.setattr(acoustid, "calculate", broken)
+    monkeypatch.setattr(acoustid.audio_damage, "inspect", unavailable)
+    for page in (client.post(URL), client.get(URL)):
+        assert "invalid audio data" in page.text
+        assert "Couldn’t check for playback gaps" in page.text
+        assert "private diagnostic" not in page.text
+    (event,) = [
+        e
+        for e in activity_store.album_history("rel-inspect")
+        if e.source == activity_store.Source.ACTIVITY
+    ]
+    assert "invalid audio data" in event.message
+    assert "Couldn’t check for playback gaps" in event.message
+    assert "private diagnostic" not in event.message
+    assert "Audio decoding errors" not in client.get("/tasks").text
+
+
 def test_gaps_require_timed_failed_packets_and_join_neighbours():
     from harmonist import audio_damage
 
@@ -45,6 +121,16 @@ def test_gaps_require_timed_failed_packets_and_join_neighbours():
     assert [(g.stamp, g.duration_ms) for g in gaps] == [("0:00.000", 46), ("1:00.001", 23)]
     assert audio_damage.intervals([(45.047, 0.0)]) == []
     assert audio_damage.intervals([(78.2744, 0.02322)])[0].duration_ms == 23
+
+
+def test_gap_durations_round_across_minutes_without_changing_the_times():
+    from harmonist.audio_damage import Gap
+
+    gap = Gap(start_ms=500, duration_ms=59_750)
+    assert gap.duration_label == "≈1 min"
+    assert gap.end_stamp == "1:00.250"
+    assert Gap(start_ms=0, duration_ms=1_000).duration_label == "1 s"
+    assert Gap(start_ms=0, duration_ms=120_000).duration_label == "2 min"
 
 
 def test_lookup_failure_never_flags_damaged_audio(client, album, calls, monkeypatch):
@@ -144,7 +230,7 @@ def test_audio_panel_and_inbox_follow_evidence_independently_of_the_key(client, 
 
     async def decode(path):
         decoded.append(path)
-        return audio_damage.intervals([(37.245, 0.02322), (246.457, 0.02322)])
+        return audio_damage.intervals([(37.245, 0.02322), (80.434, 46.811), (199.692, 77.895)])
 
     monkeypatch.setattr(acoustid, "calculate", broken)
     monkeypatch.setattr(audio_damage, "inspect", decode)
@@ -160,7 +246,10 @@ def test_audio_panel_and_inbox_follow_evidence_independently_of_the_key(client, 
 
     box = panel()
     assert "01 Track.m4a" in box.text
-    assert "0:37.245" in box.text and "4:06.457" in box.text and "23 ms" in box.text
+    assert "0:37.245 (23 ms)" in box.text
+    assert "1:20.434–2:07.245 (≈47 s)" in box.text
+    assert "3:19.692–4:37.587 (≈1 min 18 s)" in box.text
+
     card = BeautifulSoup(client.get("/tasks").text, "html.parser").select_one("#group-AUDIO-DAMAGE")
     assert "Audio decoding errors" in card.text
     assert card.select_one(f'a[href="{ALBUM}#album-audio-warning"]')

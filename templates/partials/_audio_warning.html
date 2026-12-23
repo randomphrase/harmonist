@@ -1,3 +1,11 @@
+{% macro playback_times(gaps) %}
+<div class="flex flex-wrap gap-x-4 gap-y-1 tabular-nums">
+    {% for gap in gaps %}
+    <span>{{ gap.stamp }}{% if gap.duration_ms >= 1000 %}–{{ gap.end_stamp }}{% endif %} <span class="text-muted whitespace-nowrap">({{ gap.duration_label }})</span></span>
+    {% endfor %}
+</div>
+{% endmacro %}
+
 {# Persisted independently of the lookup and of the release-match warning.
    Keep an empty target so a manual check can deliver the first finding. #}
 <div id="album-audio-warning"{% if refresh_damage|default(false) %} hx-swap-oob="true"{% endif %}>
@@ -24,11 +32,16 @@
             {% for track in finding.tracks %}
             <li>
                 <strong class="font-semibold break-words">{{ track.filename }}</strong>
-                <span class="flex flex-wrap gap-x-4 gap-y-1 tabular-nums">
-                {% for gap in track.gaps %}
-                    <span>{{ gap.stamp }} <span class="text-muted">· {{ gap.duration_ms }} ms</span></span>
-                {% endfor %}
-                </span>
+                <div>
+                    {{ playback_times(track.gaps[:5]) }}
+                    {% set rest = track.gaps[5:] %}
+                    {% if rest %}
+                    <details class="mt-1 space-y-1">
+                        <summary class="w-fit cursor-pointer text-muted hover:text-ink">{{ rest|length }} more interval{{ 's' if rest|length != 1 }}</summary>
+                        {{ playback_times(rest) }}
+                    </details>
+                    {% endif %}
+                </div>
             </li>
             {% endfor %}
         </ul>

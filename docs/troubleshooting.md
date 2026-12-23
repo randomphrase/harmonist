@@ -427,6 +427,11 @@ can be readable even when the audio decoder fails. An empty fingerprint
 can mean there was too little audio to analyse. A decoding error alone
 doesn't establish that the file is damaged.
 
+If Harmonist **couldn’t check for playback gaps**, the follow-up inspection
+failed. Retry the audio check on the album. If it keeps failing, check the
+server log for `Could not locate audio gaps` and compare playback with
+another copy.
+
 If a saved failure has no detail, check the audio again. For the decoder's
 own diagnostic, run `fpcalc -json "/path/to/track.m4a" >/dev/null` in the
 Harmonist container, using the file's path inside the container. This leaves

@@ -9,7 +9,7 @@ versions follow [semantic versioning](https://semver.org).
 ### Added
 
 - Tracks marked **No lyrics** link to their MusicBrainz work and leave **Next** empty until you choose a version (#1321).
-- **Audio decoding errors** in the Inbox link to affected tracks and times. The Library’s **Audio** menu groups codec filters with **Decoding errors only**, which also finds muted warnings (#126).
+- **Audio decoding errors** in the Inbox link to affected tracks, with start and end times for longer gaps. The Library’s **Audio** menu groups codec filters with **Decoding errors only**, which also finds muted warnings (#126, #1320).
 - **Artist images arrive in the background** for NFOs created from the Inbox, a few an hour. The Artists page shows **Image queued** until then, and its Artwork filter counts and lists those waiting (#1303, #1316).
 - **Filter the Library by lyrics** to find albums with lyrics, likely gaps or tracks that could take a word-synced upgrade (#1301).
 - **Apply lyrics** embeds the lyrics in **Next** and saves **Don’t suggest** preferences together. Album History can undo the file changes (#1299).

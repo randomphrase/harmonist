@@ -20,14 +20,33 @@ from pydantic import BaseModel, Field, TypeAdapter
 from .models import Album
 
 
+def _stamp(ms: int) -> str:
+    minutes, rest = divmod(ms, 60000)
+    return f"{minutes}:{rest // 1000:02}.{rest % 1000:03}"
+
+
 class Gap(BaseModel):
     start_ms: int = Field(ge=0)
     duration_ms: int = Field(gt=0)
 
     @property
     def stamp(self) -> str:
-        minutes, rest = divmod(self.start_ms, 60000)
-        return f"{minutes}:{rest // 1000:02}.{rest % 1000:03}"
+        return _stamp(self.start_ms)
+
+    @property
+    def end_stamp(self) -> str:
+        return _stamp(self.start_ms + self.duration_ms)
+
+    @property
+    def duration_label(self) -> str:
+        if self.duration_ms < 1000:
+            return f"{self.duration_ms} ms"
+        minutes, seconds = divmod((self.duration_ms + 500) // 1000, 60)
+        prefix = "≈" if self.duration_ms % 1000 else ""
+        if not minutes:
+            return f"{prefix}{seconds} s"
+        remainder = f" {seconds} s" if seconds else ""
+        return f"{prefix}{minutes} min{remainder}"
 
 
 SPANS = TypeAdapter(list[Gap])
@@ -62,20 +81,51 @@ def _decode(path: Path) -> list[Gap]:
         av.open(file, mode="r", options={"protocol_whitelist": ""}) as source,
     ):
         stream = source.streams.audio[0]
+        alac = stream.name == "alac"
         rejected: list[tuple[float, float]] = []
         decoded = False
+        failed_until: int | None = None
         for packet in source.demux(stream):
             try:
-                if packet.decode():
-                    decoded = True
+                frames = packet.decode()
             except av.error.InvalidDataError:
-                if packet.pts is not None and packet.time_base and packet.duration:
-                    rejected.append(
-                        (
-                            float(packet.pts * packet.time_base),
-                            float(packet.duration * packet.time_base),
-                        )
-                    )
+                invalid = True
+            except av.error.PatchWelcomeError:
+                # A misaligned ALAC packet can look like an unsupported feature.
+                # Unsupported features alone are not evidence of corruption.
+                invalid = False
+            else:
+                if frames:
+                    decoded = True
+                    failed_until = None
+                    continue
+                invalid = False
+
+            duration = packet.duration or 0
+            if packet.pts is None or packet.pts < 0 or not packet.time_base or duration <= 0:
+                failed_until = None
+                continue
+            # ALAC packets each carry one frame. An empty or unsupported packet
+            # can continue a confirmed run, never start one. Other codecs can
+            # legitimately buffer several packets before returning a frame.
+            if not invalid and not (alac and packet.pts == failed_until):
+                continue
+            failed_until = packet.pts + duration
+            start = float(packet.pts * packet.time_base)
+            length = float(duration * packet.time_base)
+            # A truncated packet at physical EOF also cuts off the rest of
+            # the indexed audio. A duration mismatch alone proves nothing.
+            if (
+                alac
+                and packet.is_corrupt
+                and packet.pos is not None
+                and packet.pos + packet.size == source.size
+                and stream.duration
+                and stream.time_base
+            ):
+                end = float(((stream.start_time or 0) + stream.duration) * stream.time_base)
+                length = max(length, end - start)
+            rejected.append((start, length))
         return intervals(rejected) if decoded else []
 
 

@@ -13,9 +13,19 @@ async def fingerprint(path):
 
 
 async def inspect(path):
-    return audio_damage.intervals(
-        [(12.571, 0.02322), (19.6, 0.02322)] if path.name.startswith("01") else [(8.932, 0.02322)]
-    )
+    if path.name.startswith("01"):
+        return audio_damage.intervals(
+            [
+                (12.571, 0.02322),
+                (19.6, 0.02322),
+                (25, 0.046),
+                (31, 0.023),
+                (45, 0.023),
+                (49, 0.023),
+                (55, 12.935),
+            ]
+        )
+    return audio_damage.intervals([(8.932 + n, 0.02322) for n in range(5)])
 
 
 acoustid.calculate = fingerprint

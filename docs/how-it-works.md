@@ -523,8 +523,10 @@ look like a change to the audio. Searching and filtering use saved results only.
 
 Harmonist can read and update a track’s tags even when parts of the audio
 won’t play. The **Audio decoding errors** section in the Inbox links to
-the affected tracks on the album. Each gap has a playback time and duration
-so you can listen for a skip or click. Some players conceal the damage.
+the affected tracks on the album. Short gaps have a playback time and a
+duration in milliseconds. Longer gaps have start and end times and a
+duration rounded to the nearest second. These mark the parts the decoder
+couldn’t play. Some players conceal the damage.
 
 During an optional [AcoustID check](#checking-audio-with-acoustid), local
 fingerprinting can flag invalid audio data. When that happens, a second

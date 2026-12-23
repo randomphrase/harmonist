@@ -351,17 +351,21 @@ def _signature(path: Path) -> str:
     return album_files.signature(path.stat())
 
 
-async def _locate_gaps(jobs: Jobs, path: Path, signature: str) -> None:
-    """A failed follow-up must never replace the original fingerprint error."""
+async def _locate_gaps(jobs: Jobs, path: Path, signature: str) -> bool:
+    """Whether diagnosis completed, including when there were no timed gaps."""
     try:
         saved = (await jobs.store.audio_gaps()).get(path)
         if saved and saved[0] == signature:
-            return
+            return True
         gaps = await audio_damage.inspect(path)
-        if gaps and await jobs.io.run(partial(_signature, path)) == signature:
+        if gaps:
+            if await jobs.io.run(partial(_signature, path)) != signature:
+                return False
             await jobs.store.remember_gaps(path, signature, gaps)
+        return True
     except OSError, ValueError, sqlite3.Error, activity_store.StoreUnavailableError:
         log.exception("Could not locate audio gaps in %s", path, extra={"_diagnostic": True})
+        return False
 
 
 def _tracks(
@@ -708,8 +712,11 @@ class Inspector:
                     if not audio or audio.signature != signature:
                         try:
                             result = await calculate(path)
-                        except DecodeError:
-                            await _locate_gaps(jobs, path, signature)
+                        except DecodeError as error:
+                            if not await _locate_gaps(jobs, path, signature):
+                                raise DecodeError(
+                                    f"{error} Couldn’t check for playback gaps."
+                                ) from error
                             raise
                         if await jobs.io.run(partial(_signature, path)) != signature:
                             errors[path] = "File changed during the check. Try again."
