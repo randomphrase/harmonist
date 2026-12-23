@@ -16,6 +16,8 @@ and review substantial changes.**
   from the same release group.
 - [Keep your own folders and formats](docs/how-it-works.md#what-harmonist-changes-and-what-it-never-touches):
   FLAC, MP3, AAC, ALAC, Ogg Vorbis or Opus.
+- [Check audio integrity](docs/how-it-works.md#audio-integrity) to see which
+  tracks may be damaged and where to listen for skips or clicks.
 - [Link your albums to MusicBrainz](docs/getting-started.md#matching-whats-in-the-inbox)
   by store link, barcode or CD disc ID.
 - [Fill missing covers and upgrade your artwork](docs/how-it-works.md#artwork)

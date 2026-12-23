@@ -470,17 +470,6 @@ Every five minutes, an idle server can start up to 20 files, one at a time.
 Manual checks take priority. Each file's result is saved as it finishes, so a
 restart can pick up where the last batch left off.
 
-If fingerprinting reports invalid audio data, a second local decoder tries
-to read the whole track. A rejected packet with a playback time and a
-positive duration can point to a click or skip. The player may conceal it.
-The Inbox groups these warnings by album. A failed lookup, a short track
-or an error in a zero-duration packet at the end gives no such evidence.
-
-The times stay available even if AcoustID is later turned off. Muting the
-warning leaves it on the album and takes it out of the Inbox. A newly
-affected file can bring it back. Replacing the file clears its old warning
-on the next scan. Harmonist’s own tag changes preserve it.
-
 Each track on a MusicBrainz release has an assigned recording. AcoustID
 can link similar audio to that recording alone, to it and others, or to
 different recordings altogether. Harmonist compares recording IDs, so
@@ -522,6 +511,27 @@ Harmonist keeps the fingerprint and result when it edits tags, embedded
 artwork or lyrics in place. A rename, replacement or external edit counts as **Not
 checked** once the library scan picks it up. Even an external tag edit can
 look like a change to the audio. Searching and filtering use saved results only.
+
+## Audio integrity
+
+Harmonist can read and update a track’s tags even when parts of the audio
+won’t play. **Possible audio corruption** in the Inbox links to the affected
+tracks on the album. Each gap has a playback time and duration so you can
+listen for a skip or click. Some players conceal the damage.
+
+During an optional [AcoustID check](#checking-audio-with-acoustid), local
+fingerprinting can flag invalid audio data. When that happens, a second
+decoder tries to read the whole track on your server. Harmonist reports
+a gap only if the decoder can read some of the audio and identify
+an unreadable section with a start time and a positive duration. A failed
+lookup, a short track or a zero-duration error at the end of a file won’t
+trigger a warning on its own.
+
+The times survive restarts and stay available even if AcoustID is later
+turned off. Muting the warning leaves it on the album and takes it out of
+the Inbox. A newly affected file can bring it back. Replacing the file
+clears its old warning on the next scan. Harmonist’s own tag changes
+preserve it.
 
 ## Artwork
 
