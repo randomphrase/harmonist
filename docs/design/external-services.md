@@ -326,6 +326,11 @@ account for every sample. That lets a lookup proceed when the only failure
 is a zero-duration packet after the declared audio ends and the fingerprint
 duration agrees.
 
+Time alone can resolve a service outage, but it cannot repair a missing
+frame. A confirmed playback gap therefore rules out background retries
+for that file version. Muting the warning only affects the Inbox. A manual
+refresh remains available even if the file is unchanged.
+
 An unchanged file can reuse its fingerprint even after a failed lookup.
 An agreement has no expiry because the current MusicBrainz assignment can
 be compared locally against the saved links. A new link can resolve a gap,

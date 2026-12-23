@@ -172,6 +172,95 @@ def test_confirmed_gaps_survive_retries_but_not_a_file_change(library, monkeypat
     asyncio.run(run())
 
 
+def test_only_confirmed_gaps_stop_automatic_retries_for_that_file_version(
+    library, cfg, monkeypatch
+):
+    from harmonist import audio_damage
+
+    albums, decoded, sent = library
+    album = albums[0]
+    calculate = acoustid.calculate
+
+    async def invalid(path):
+        decoded.append(path.name[:2])
+        raise acoustid.DecodeError("Invalid audio data")
+
+    async def diagnose(path):
+        # The same read error on track 03 has no confirmed playback gap.
+        return [] if path.name.startswith("03") else audio_damage.intervals([(10.5, 0.02322)])
+
+    monkeypatch.setattr(acoustid, "calculate", invalid)
+    monkeypatch.setattr(audio_damage, "inspect", diagnose)
+
+    async def run():
+        jobs = background.Jobs()
+        inspector = acoustid.Inspector()
+        try:
+            # Mute track 01 before discovering the damage on track 02.
+            await gardener.sweep(jobs, inspector, albums, KEYS, limit=1)
+            finding = audio_damage.finding(album, await jobs.store.audio_gaps())
+            assert finding and await jobs.store.mute_audio_gaps(finding, True)
+            await gardener.sweep(jobs, inspector, albums, KEYS)
+            assert decoded == ["01", "02", "03"]
+            assert not (await gardener.plan(jobs, inspector, albums)).batch
+
+            await jobs.close()
+            jobs = background.Jobs()
+            inspector = acoustid.Inspector()
+            later = datetime.now(UTC) + timedelta(days=2)
+            plan = await gardener.plan(jobs, inspector, albums, now=later)
+            assert (plan.failed, plan.total) == (3, 3)
+            assert [item.path.name for item in plan.batch] == ["03 Track.m4a"]
+            await gardener.sweep(jobs, inspector, albums, KEYS, now=later, limit=1)
+            assert decoded == ["01", "02", "03", "03"]
+
+            await inspector.report(jobs, album, KEYS, refresh=True)
+            assert decoded[4:] == ["01", "02", "03"]
+            assert not sent
+            finding = audio_damage.finding(album, await jobs.store.audio_gaps())
+            assert finding and [track.muted for track in finding.tracks] == [True, False]
+
+            # Replace only the muted file. Its old evidence must not block the new copy.
+            path = album.path / "01 Track.m4a"
+            replacement = path.with_suffix(".replacement")
+            shutil.copy(path, replacement)
+            replacement.replace(path)
+            monkeypatch.setattr(acoustid, "calculate", calculate)
+            fresh = scanner.scan(cfg.paths.music_dir)
+            await gardener.sweep(jobs, inspector, fresh, KEYS)
+            assert sent == ["01"]
+        finally:
+            await jobs.close()
+
+    asyncio.run(run())
+
+
+def test_saved_gaps_survive_retag_even_if_the_check_stopped_before_saving_failure(library, cfg):
+    from harmonist import audio_damage
+
+    albums, decoded, sent = library
+    first, second, _ = albums[0].scanned_audio
+
+    async def run():
+        jobs = background.Jobs()
+        try:
+            # Diagnosis is saved before the AcoustID failure. Only the first
+            # file has a confirmed interval, regardless of any failure record.
+            await jobs.store.remember_gaps(first[0], first[1], audio_damage.intervals([(1, 0.1)]))
+            await jobs.store.remember_gaps(second[0], second[1], [])
+            release = _release_for_match("rel-inspect", n_tracks=3)
+            release["title"] = "Updated title"
+            await asyncio.to_thread(tagger.tag_album, albums[0].path, release)
+            fresh = scanner.scan(cfg.paths.music_dir)
+            assert fresh[0].scanned_audio[0][1] != first[1]
+            await gardener.sweep(jobs, acoustid.Inspector(), fresh, KEYS)
+            assert decoded == sent == ["02", "03"]
+        finally:
+            await jobs.close()
+
+    asyncio.run(run())
+
+
 def test_retry_waits_across_restart_and_missing_links_refresh_sooner(library, monkeypatch):
     albums, decoded, sent = library
 

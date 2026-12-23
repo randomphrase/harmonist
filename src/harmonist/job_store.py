@@ -119,6 +119,17 @@ class JobStore:
 
         return await self._db.run(read, write=False)
 
+    async def audio_gap_signatures(self) -> dict[Path, str]:
+        """File versions with confirmed gaps, without loading playback times or mute settings."""
+
+        async def read(conn: aiosqlite.Connection) -> dict[Path, str]:
+            async with conn.execute(
+                "SELECT path, signature FROM audio_gaps WHERE json_array_length(spans) > 0"
+            ) as cursor:
+                return {Path(path): signature async for path, signature in cursor}
+
+        return await self._db.run(read, write=False)
+
     async def remember_gaps(self, path: Path, signature: str, gaps: list[audio_damage.Gap]) -> None:
         async def save(conn: aiosqlite.Connection) -> None:
             async with conn.execute(

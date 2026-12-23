@@ -521,7 +521,10 @@ whenever the expected recording changes. A manual check can refresh any answer.
 Background checks revisit missing matches or recording links after 30 days
 and other inconclusive or conflicting links after 180 days. **Check failed**
 means the last attempt failed. An earlier answer for the same file remains
-visible with its date. A failed check is eligible for retry after a day.
+visible with its date. Failed checks are eligible for retry after a day
+unless Harmonist has confirmed a [gap in the audio](#audio-integrity).
+Background checks skip that file until a scan detects a change, whether
+the warning is visible or muted. A manual check can still retry it.
 
 Harmonist keeps the fingerprint and result when it edits tags, embedded
 artwork or lyrics in place. A rename, replacement or external edit counts as **Not

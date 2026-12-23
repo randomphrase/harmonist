@@ -419,8 +419,10 @@ server overrides Harmonist's application key, check that override too.
 If the service is busy, wait before trying again.
 
 A timeout or an invalid response means the lookup failed. Neither says
-anything about the condition of the audio. The background check retries
-failed files after a day. A manual check can retry sooner.
+anything about the condition of the audio. Background checks retry failed
+files after a day unless Harmonist has confirmed a playback gap. In that
+case, automatic checks resume when a scan detects a changed or replaced
+file. You can retry manually from the album at any time.
 
 A fingerprinting failure happens on the server, before the lookup. Tags
 can be readable even when the audio decoder fails. An empty fingerprint

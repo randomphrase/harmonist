@@ -44,6 +44,7 @@ class Plan:
 def _plan(
     albums: list[Album],
     assessed: dict[str, acoustid.Assessment],
+    gap_signatures: dict[Path, str],
     now: datetime,
     limit: int,
 ) -> Plan:
@@ -66,7 +67,9 @@ def _plan(
                 else:
                     # New and changed files come first, including on a partial album.
                     due = datetime.min.replace(tzinfo=UTC)
-                if due <= now:
+                # Count failures as usual. Only a new file version or a manual
+                # refresh warrants another attempt after confirmed audio damage.
+                if due <= now and gap_signatures.get(path) != signature:
                     yield Candidate(album, path, signature, due)
 
     batch = nsmallest(limit, candidates(), key=lambda item: item.due)
@@ -89,7 +92,10 @@ async def plan(
         and a.sidecar.mb_release_id
     ]
     assessed = await inspector.assess(jobs, eligible)
-    return await jobs.io.run(partial(_plan, eligible, assessed, now or datetime.now(UTC), limit))
+    gap_signatures = await jobs.store.audio_gap_signatures()
+    return await jobs.io.run(
+        partial(_plan, eligible, assessed, gap_signatures, now or datetime.now(UTC), limit)
+    )
 
 
 async def sweep(

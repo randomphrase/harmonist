@@ -6,6 +6,9 @@ versions follow [semantic versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **Background AcoustID checks** skip tracks with confirmed decoding gaps
+  until the file changes (#1329).
+
 ## [1.38.0] - 2026-12-23
 
 ### Added
