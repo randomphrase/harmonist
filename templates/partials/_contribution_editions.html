@@ -19,7 +19,7 @@
    posts nothing, which the endpoint reads as taking it back. The sections hide
    and reveal from its :checked state alone; a failed write puts the box back. #}
 {% macro dont_warn() %}
-<label class="inline-flex items-center gap-1.5 cursor-pointer select-none text-2xs uppercase tracking-widest font-bold text-muted hover:text-ink transition"
+<label class="album-notice__choice"
        title="{% if contribution.confirmed %}This release was previously accepted. Untick to restore warnings.{% else %}Keep this match for now. New suitable siblings or new source evidence bring the warning back.{% endif %}">
     <input type="checkbox" name="accept" value="true" class="release-accepted cursor-pointer"
            {% if contribution.accepted %}checked{% endif %}
@@ -93,7 +93,7 @@
     {% if reasons %}
     {# A gap, not space-y: dismissing hides the body, and space-y would still
        hang a margin under the heading, padding the card below more than above. #}
-<section class="border border-line rounded-lg p-4 flex flex-col gap-3" aria-labelledby="mismatch-heading-{{ album.id }}">
+<section class="album-notice border border-line rounded-lg p-4 flex flex-col gap-3" aria-labelledby="mismatch-heading-{{ album.id }}">
     <div class="flex flex-wrap items-center justify-between gap-2">
         <h2 id="mismatch-heading-{{ album.id }}" class="{{ heading }}">Possible mismatch</h2>
         {{ dont_warn() }}
@@ -134,7 +134,7 @@
     {% endif %}
     {% set add_missing = panel.add_release and contribution.media_mismatch and not contribution.confirmed %}
     {% if finding or add_missing or (not reasons and contribution.missing_url and check.current_linked) %}
-<section class="border border-line rounded-lg p-4 space-y-3{% if reasons %} hidden group-has-[.release-accepted:checked]/match:block{% endif %}"
+<section class="album-notice album-notice--update border border-line rounded-lg p-4 space-y-3{% if reasons %} hidden group-has-[.release-accepted:checked]/match:block{% endif %}"
          aria-labelledby="contribution-heading-{{ album.id }}">
     <h2 id="contribution-heading-{{ album.id }}" class="{{ heading }}">MB contributions</h2>
         {% if add_missing %}

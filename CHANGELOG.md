@@ -8,6 +8,8 @@ versions follow [semantic versioning](https://semver.org).
 
 ### Added
 
+- **Possible audio corruption** in the Inbox links to the affected tracks and times on the album, where you can mute or restore the warning (#126).
+
 - **Artist images arrive in the background** for NFOs created from the Inbox, a few an hour. The Artists page shows **Image queued** until then (#1303).
 - **Filter the Library by lyrics** to find albums with lyrics, likely gaps or tracks that could take a word-synced upgrade (#1301).
 - **Apply** embeds the lyrics in **Next** and saves **Don’t suggest** preferences together. Album History can undo the file changes (#1299).

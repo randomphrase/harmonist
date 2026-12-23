@@ -1,4 +1,5 @@
 {% from 'partials/_reread_icons.html' import reread_icon, reread_spinner %}
+{% if refresh_damage|default(false) %}{% include 'partials/_audio_warning.html' %}{% endif %}
 {% macro recording_link(id, label) -%}
     <a class="mbid" href="https://musicbrainz.org/recording/{{ id }}"
        title="MusicBrainz recording · {{ id }}" target="_blank" rel="noopener">{{ label }}</a>

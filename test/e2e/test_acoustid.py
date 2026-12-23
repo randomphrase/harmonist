@@ -22,6 +22,63 @@ def audio_server(tmp_path, request):
     )
 
 
+@pytest.fixture
+def damage_server(tmp_path):
+    yield from _run_demo_server(
+        tmp_path,
+        app_module="test.e2e.audio_damage_app:app",
+        config_toml='[acoustid]\nuser_key="simulated"\n',
+        child_env={"HARMONIST_TEST_DIGITAL_CONTRIBUTION": "linked"},
+    )
+
+
+def test_audio_warning_stacks_and_can_be_restored(browser_factory, damage_server, htmx_ready):
+    page = browser_factory("chromium").new_page()
+    expect = playwright_sync.expect
+    _open_album(page, damage_server)
+    mismatch = page.locator(".release-accepted")
+    warning = page.locator(".album-page > #album-audio-warning")
+    box = warning.get_by_role("checkbox")
+    evidence = warning.get_by_text("0:12.571", exact=False)
+    expect(mismatch).to_be_visible()
+    expect(warning).to_be_hidden()
+    check = page.locator("#album-acoustid").get_by_role("button", name="Check audio", exact=True)
+    htmx_ready(check).click()
+    expect(evidence).to_be_visible()
+    expect(page.locator("#album-audio-warning")).to_have_count(1)
+
+    def inbox():
+        page.goto(damage_server + "/?tab=inbox")
+        return page.locator("#group-AUDIO-DAMAGE")
+
+    card = inbox()
+    expect(card.get_by_role("checkbox")).to_have_count(0)
+    card.get_by_role("link", name="Dingoes", exact=False).click()
+    expect(evidence).to_be_visible()
+    for width in (1280, 390):
+        page.set_viewport_size({"width": width, "height": 850})
+        expect(mismatch).to_be_visible()
+        assert warning.evaluate("e => e.scrollWidth <= e.clientWidth")
+    with page.expect_response(lambda r: r.url.endswith("/audio-warning")) as saved:
+        box.check()
+    assert saved.value.ok
+    expect(evidence).to_be_hidden()
+    expect(mismatch).not_to_be_checked()
+    expect(inbox()).to_have_count(0)
+    _open_album(page, damage_server)
+    expect(box).to_be_checked()
+    expect(evidence).to_be_hidden()
+    with page.expect_response(lambda r: r.url.endswith("/audio-warning")) as restored:
+        box.uncheck()
+    assert restored.value.ok
+    expect(evidence).to_be_visible()
+    with page.expect_response(lambda r: r.url.endswith("/release-accepted")):
+        mismatch.check()
+    expect(evidence).to_be_visible()
+    expect(inbox()).to_be_visible()
+    page.context.close()
+
+
 def _open_album(page, server):
     """Open the album and wait for its comparison, which fills the sections above
     AcoustID and pushes it down the page. If that lands between a mouse press and

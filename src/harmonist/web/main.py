@@ -76,6 +76,7 @@ from harmonist import (
     artwork_store,
     artwork_updates,
     artwork_watch,
+    audio_damage,
     audit,
     auto_apply,
     background,
@@ -4127,6 +4128,7 @@ class InboxRouting:
 
     albums: list[Album]
     joined: set[str]
+    damaged: list[audio_damage.Finding] | None
 
 
 def _artist_update_ctx(listing: ArtistListing) -> dict[str, Any]:
@@ -7928,6 +7930,26 @@ def _register_routes(app: FastAPI) -> None:
             log.exception("Cannot read saved AcoustID results", extra={"_activity": True})
             return _LibraryAudio(unavailable=True)
 
+    async def _audio_findings(
+        jobs: background.Jobs, albums: list[Album]
+    ) -> dict[str, audio_damage.Finding] | None:
+        try:
+            observations = await jobs.store.audio_gaps()
+            if not observations:
+                return {}
+            folders = {path.parent for path in observations}
+            return await jobs.io.run(
+                lambda: {
+                    album.id: finding
+                    for album in albums
+                    if not folders.isdisjoint(album.folders)
+                    if (finding := audio_damage.finding(album, observations))
+                }
+            )
+        except sqlite3.Error, activity_store.StoreUnavailableError, PydanticValidationError:
+            log.exception("Could not read saved audio gaps", extra=_LOG_ONLY)
+            return None
+
     async def _inbox_routing(
         request: Request, albums: list[Album] = Depends(_scanned_albums)
     ) -> InboxRouting:
@@ -7957,7 +7979,9 @@ def _register_routes(app: FastAPI) -> None:
             )
             inventory = await runner.nfo_inventory_async(jobs.io)
             await _prepare_artist_names(request, inventory, hints=request.url.path == "/tasks")
-        return InboxRouting(albums, joined)
+        findings = await _audio_findings(jobs, albums)
+        damaged = [f for f in findings.values() if not f.muted] if findings is not None else None
+        return InboxRouting(albums, joined, damaged)
 
     @app.exception_handler(_ReplacementUnavailable)
     async def replacement_unavailable(request: Request, exc: _ReplacementUnavailable) -> Response:
@@ -8029,6 +8053,7 @@ def _register_routes(app: FastAPI) -> None:
         ctx = _ctx(
             request,
             albums=_inbox_albums(albums, joined=routing.joined),
+            damaged=routing.damaged,
             updates=_review_updates(request, albums, ignored),
             artwork_cards=_artwork_cards(request, albums),
             **_artist_update_ctx(artist_listing),
@@ -9400,6 +9425,7 @@ def _register_routes(app: FastAPI) -> None:
         ctx = _ctx(
             request,
             albums=_inbox_albums(albums, joined=routing.joined),
+            damaged=routing.damaged,
             updates=_review_updates(request, albums, ignored),
             artwork_cards=_artwork_cards(request, albums),
             artist_cards=_artist_cards(request, albums),
@@ -10075,6 +10101,7 @@ def _register_routes(app: FastAPI) -> None:
         counts["inbox"] += len(artist_listing.cards or [])
         # And the artists without an NFO it offers to create one for (#1186).
         counts["inbox"] += len(nfo_cards or [])
+        counts["inbox"] += len(routing.damaged or [])
         # Less the folders shown only as a disc of another album's suggestion
         # (#876), which the Inbox doesn't list either.
         for album in albums:
@@ -10528,6 +10555,49 @@ def _register_routes(app: FastAPI) -> None:
             )
         )
 
+    @app.post("/album/{album_id}/audio-warning")
+    async def audio_warning(
+        request: Request,
+        album_id: AlbumRouteId,
+        evidence: str = Form(...),
+        mute: bool = Form(False),
+    ) -> Response:
+        request.state.skip_rescan = True
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+        album = await jobs.io.run(partial(_find_album, request, album_id))
+        album = await _refreshed_from_disk_async(request, album)
+        findings = await _audio_findings(jobs, [album])
+        if findings is not None:
+            finding = findings.get(album.id)
+            try:
+                if (
+                    finding
+                    and finding.evidence == evidence
+                    and await jobs.store.mute_audio_gaps(finding, mute)
+                ):
+                    return _quiet_response()
+            except sqlite3.Error, activity_store.StoreUnavailableError:
+                log.exception(
+                    "Could not save audio warning preference for %s", album.id, extra=_LOG_ONLY
+                )
+            else:
+                return await _flash_response_async(
+                    request,
+                    "The affected tracks changed. Reload the album and try again.",
+                    level=Level.WARNING,
+                    status_code=409,
+                    tasks_changed=False,
+                    record_activity=False,
+                )
+        return await _flash_response_async(
+            request,
+            "Couldn’t save the audio warning preference. Try again.",
+            level=Level.ERROR,
+            status_code=503,
+            tasks_changed=False,
+            record_activity=False,
+        )
+
     @app.get("/album/{album_id}/acoustid", response_class=HTMLResponse)
     @app.post("/album/{album_id}/acoustid", response_class=HTMLResponse)
     async def album_acoustid(request: Request, album_id: AlbumRouteId) -> Response:
@@ -10552,9 +10622,18 @@ def _register_routes(app: FastAPI) -> None:
             report = acoustid.Report(
                 [], "Couldn’t read the audio files or AcoustID cache. Try again."
             )
+        findings = await _audio_findings(jobs, [album]) if request.method == "POST" else {}
         return await jobs.io.run(
             lambda: _templates(request).TemplateResponse(
-                request, "partials/_acoustid.html", _ctx(request, album=album, audio=report)
+                request,
+                "partials/_acoustid.html",
+                _ctx(
+                    request,
+                    album=album,
+                    audio=report,
+                    audio_findings=findings,
+                    refresh_damage=request.method == "POST",
+                ),
             )
         )
 
@@ -10707,9 +10786,10 @@ def _register_routes(app: FastAPI) -> None:
             if album.sidecar and album.sidecar.mb_release_id
             else None
         )
+        findings = await _audio_findings(jobs, [album])
         return await jobs.io.run(
             lambda: _render_album_page(
-                request, album, history_read, cached, back_to, edit_assignments, caa
+                request, album, history_read, cached, back_to, edit_assignments, caa, findings
             )
         )
 
@@ -10721,6 +10801,7 @@ def _register_routes(app: FastAPI) -> None:
         back_to: dict[str, Any],
         edit_assignments: bool,
         caa: activity_store.CachedCoverArt | None,
+        findings: dict[str, audio_damage.Finding] | None,
     ) -> Response:
         # The tracklist and actions don't depend on the store, so a broken store
         # must not take the whole page down — but the history section has to say
@@ -10774,6 +10855,7 @@ def _register_routes(app: FastAPI) -> None:
             request,
             album=album,
             folders=_album_folders(album, request.app.state.cfg.paths.music_dir),
+            audio_findings=findings,
             history=history,
             history_unavailable=history_unavailable,
             contribution=contributions.assess(album),

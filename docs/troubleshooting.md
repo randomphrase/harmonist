@@ -426,6 +426,12 @@ can be readable even when the audio decoder fails. An empty fingerprint
 can mean there was too little audio to analyse. A decoding error alone
 doesn't establish that the file is damaged.
 
+For **Possible audio corruption**, start playback a few seconds before each
+listed time. If the track skips or clicks, compare it with another copy.
+A fresh download or rip can replace damaged audio. Rewriting tags cannot
+repair it. The times come from [a local decode](how-it-works.md#checking-audio-with-acoustid)
+and can differ slightly from your player’s clock.
+
 If a saved failure has no detail, check the audio again. For the decoder's
 own diagnostic, run `fpcalc -json "/path/to/track.m4a" >/dev/null` in the
 Harmonist container, using the file's path inside the container. This leaves

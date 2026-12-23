@@ -619,6 +619,36 @@ button[disabled],
    neighbours. Dropped by a browser without `:has()`, which is the loose side. */
 .album-findings:not(:has(.album-update__legend, .album-update__answers > *)) { display: none; }
 
+/* Findings stack independently above the ordinary album folds. The narrow
+   edge keeps their text aligned with those sections. */
+#album-audio-warning { scroll-margin-top: 5rem; }
+#album-audio-warning:not(:has(> *)) { display: none; }
+.album-page .album-notice,
+.album-page .album-findings:has(.album-update__legend, .album-update__answers > *) {
+  border-inline-start: 3px solid var(--color-amber-500);
+  padding-inline-start: calc(1rem - 2px);
+}
+.album-page .album-notice--update,
+.album-page .album-findings:has(.album-update__legend, .album-update__answers > *) {
+  border-inline-start-color: color-mix(in srgb, var(--color-mb-purple) 47%, white);
+}
+.album-notice__choice {
+  display: inline-flex; gap: .375rem; align-items: center; cursor: pointer; user-select: none;
+  color: var(--color-muted); font-size: var(--text-xs); line-height: 1rem;
+}
+.album-notice__choice:hover { color: var(--color-ink); }
+.album-notice:has(.album-notice__choice input:checked) { border-inline-start-color: var(--color-line); }
+.album-notice:has(.album-notice__choice input:checked) h2 { color: var(--color-muted); }
+.album-notice:has(.album-notice__choice input:checked) .audio-evidence { display: none; }
+.album-page :is(.album-update__ignore, .album-artwork-inclusion) {
+  font-size: var(--text-xs); font-weight: 400; text-transform: none; letter-spacing: normal;
+}
+.audio-gaps { display: grid; grid-template-columns: fit-content(45%) 1fr; gap: .5rem 1rem; }
+.audio-gaps li { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; }
+@media (max-width: 38rem) {
+  .audio-gaps li { grid-template-columns: 1fr; gap: .25rem; }
+}
+
 /* A finding and its remedy on one line (#443). Two findings can appear — what
    MusicBrainz has, and what the artwork could be — and each answers to its own
    button, so pairing them is what makes which-does-what unreadable-proof. */

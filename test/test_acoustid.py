@@ -305,11 +305,16 @@ def test_decode_failure_survives_reload_and_retry_checks_only_missing_fingerprin
         decoded.append(args[-1])
         return Child()
 
+    async def inspect(path):
+        assert path == album / "01 Track.m4a"
+        return []
+
     async def post(self, url, **kwargs):
         sent.append(url)
         return httpx.Response(200, json=_result(EXPECTED), request=self.build_request("POST", url))
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    monkeypatch.setattr(acoustid.audio_damage, "inspect", inspect)
     monkeypatch.setattr(httpx.AsyncClient, "post", post)
     for page in (client.post(URL), client.get(URL)):
         assert "couldn’t decode an audio frame (invalid data)" in page.text

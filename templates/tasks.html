@@ -7,7 +7,7 @@
 {% set reconciling = reconcile and reconcile.state == 'running' %}
 {# The tab badges come from /status `counts` (live_counts) now, not from a marker
    here. This `inbox_n` only feeds the in-page "N need attention" line below. #}
-{% set inbox_n = reconcile.inbox if reconciling else (albums|length + (pending|default([])|length) + (updates|default([])|length) + (artwork_cards|default([])|length) + (artist_cards|default([])|length) + (artist_update_cards|default([])|length) + (nfo_cards|default([])|length)) %}
+{% set inbox_n = reconcile.inbox if reconciling else (albums|length + (pending|default([])|length) + (updates|default([])|length) + (artwork_cards|default([])|length) + (artist_cards|default([])|length) + (artist_update_cards|default([])|length) + (nfo_cards|default([])|length) + (damaged|default([], true)|length)) %}
 <div class="flex justify-between items-baseline mb-3 text-sm flex-wrap gap-2">
     <p class="text-muted">
         <span class="font-bold text-ink">{{ inbox_n }}</span> need attention
@@ -48,7 +48,7 @@
     </p>
     <p class="text-2xs text-muted mt-1">Large libraries on a network mount can take a few minutes.</p>
 </div>
-{% elif not albums and not pending and not redownloading|default([]) and not updates|default([]) and not artwork_cards|default([]) and not artist_cards|default([]) and not artist_update_cards|default([]) and not artist_updates_unavailable|default(false) and not nfo_cards|default([]) and not nfo_cards_unavailable|default(false) %}
+{% elif not albums and not pending and not redownloading|default([]) and not updates|default([]) and not artwork_cards|default([]) and not artist_cards|default([]) and not artist_update_cards|default([]) and not artist_updates_unavailable|default(false) and not nfo_cards|default([]) and not nfo_cards_unavailable|default(false) and not damaged|default([]) and damaged is not none %}
 <div class="p-10 text-center border border-line rounded-lg">
     <p class="text-muted italic">
         {% if total_albums %}
@@ -147,6 +147,26 @@
     {% endif %}
 {% endfor %}
 </div>
+{% endif %}
+
+{% if damaged is none %}
+<p role="alert" class="text-xs text-amber-700">Couldn’t read saved audio warnings. Reload the Inbox to try again.</p>
+{% elif damaged and not reconciling %}
+<section class="mt-6">
+    {% set page = inbox_pages.of('audio', damaged|length, lines=true) %}
+    {% call inbox_fold('group-AUDIO-DAMAGE', 'inbox-audio-head', 'Possible audio corruption', damaged|length,
+                       tone='orange', page=page, label='albums with audio errors') %}
+    <ul class="update-cards mt-3 divide-y divide-line">
+        {% for finding in damaged[page.start:page.stop] %}
+        <li><a href="/album/{{ finding.album.id|urlencode }}#album-audio-warning"
+               class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 hover:bg-surface">
+            <span class="text-sm font-semibold app-link">{{ finding.album.label }}</span>
+            <span class="text-xs text-muted">{{ finding.tracks|length }} track{{ 's' if finding.tracks|length != 1 }} · Review times →</span>
+        </a></li>
+        {% endfor %}
+    </ul>
+    {% endcall %}
+</section>
 {% endif %}
 
 {# Artist NFOs that name no artist yet (#996), an empty file being how a user

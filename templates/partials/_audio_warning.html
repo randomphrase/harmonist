@@ -1,0 +1,39 @@
+{# Persisted independently of the lookup and of the release-match warning.
+   Keep an empty target so a manual check can deliver the first finding. #}
+<div id="album-audio-warning"{% if refresh_damage|default(false) %} hx-swap-oob="true"{% endif %}>
+{% if audio_findings is none %}
+    <p role="alert" class="text-xs text-amber-700">Couldn’t read saved audio warnings. Reload the album to try again.</p>
+{% elif audio_findings %}
+{% set finding = audio_findings[album.id] %}
+<section aria-labelledby="audio-warning-heading" class="album-notice border border-line rounded-lg p-4 flex flex-col gap-3">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+        <h2 id="audio-warning-heading" class="text-sm font-bold text-ink uppercase tracking-widest">Possible audio corruption</h2>
+        <form>
+            <input type="hidden" name="evidence" value="{{ finding.evidence }}">
+            <label class="album-notice__choice">
+                <input type="checkbox" name="mute" value="true" class="cursor-pointer" {% if finding.muted %}checked{% endif %}
+                       hx-post="/album/{{ album.id }}/audio-warning" hx-disabled-elt="this" hx-swap="none"
+                       hx-on::after-request="if (!event.detail.successful) this.checked = !this.checked">
+                Don’t warn me about this
+            </label>
+        </form>
+    </div>
+    <div class="audio-evidence space-y-3">
+        <p class="text-sm">The decoder couldn’t read parts of {{ 'one track' if finding.tracks|length == 1 else finding.tracks|length ~ ' tracks' }}. Listen for skips or clicks at these times.</p>
+        <ul class="audio-gaps text-xs">
+            {% for track in finding.tracks %}
+            <li>
+                <strong class="font-semibold break-words">{{ track.filename }}</strong>
+                <span class="flex flex-wrap gap-x-4 gap-y-1 tabular-nums">
+                {% for gap in track.gaps %}
+                    <span>{{ gap.stamp }} <span class="text-muted">· {{ gap.duration_ms }} ms</span></span>
+                {% endfor %}
+                </span>
+            </li>
+            {% endfor %}
+        </ul>
+        <p class="text-xs text-muted">If you hear damage, a fresh download or rip may help.</p>
+    </div>
+</section>
+{% endif %}
+</div>

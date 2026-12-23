@@ -470,6 +470,17 @@ Every five minutes, an idle server can start up to 20 files, one at a time.
 Manual checks take priority. Each file's result is saved as it finishes, so a
 restart can pick up where the last batch left off.
 
+If fingerprinting reports invalid audio data, a second local decoder tries
+to read the whole track. A rejected packet with a playback time and a
+positive duration can point to a click or skip. The player may conceal it.
+The Inbox groups these warnings by album. A failed lookup, a short track
+or an error in a zero-duration packet at the end gives no such evidence.
+
+The times stay available even if AcoustID is later turned off. Muting the
+warning leaves it on the album and takes it out of the Inbox. A newly
+affected file can bring it back. Replacing the file clears its old warning
+on the next scan. Harmonist’s own tag changes preserve it.
+
 Each track on a MusicBrainz release has an assigned recording. AcoustID
 can link similar audio to that recording alone, to it and others, or to
 different recordings altogether. Harmonist compares recording IDs, so

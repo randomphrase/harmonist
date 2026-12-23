@@ -328,6 +328,26 @@ def test_acoustid_failures_preserve_preexisting_answers(db):
         assert conn.execute("SELECT message FROM acoustid_failures").fetchone() == ("offline",)
 
 
+def test_audio_gaps_coexist_with_older_fingerprint_failures(db):
+    with sqlite3.connect(db) as conn:
+        for step in activity_store._MIGRATIONS[:23]:
+            for statement in step:
+                conn.execute(statement)
+        conn.execute("CREATE TABLE schema_version (applied INTEGER NOT NULL)")
+        conn.execute("INSERT INTO schema_version VALUES (23)")
+        conn.execute("PRAGMA user_version = 15")
+        conn.execute("INSERT INTO acoustid_failures VALUES ('a', 's', 'offline', NULL)")
+    activity_store.init(db)
+    with sqlite3.connect(db) as conn:
+        assert not conn.execute("SELECT * FROM audio_gaps").fetchall()
+        conn.execute("INSERT INTO audio_gaps(path, signature, spans) VALUES ('b', 'v', '[]')")
+        conn.execute("INSERT INTO acoustid_failures VALUES ('c', 's', 'old', NULL)")
+    activity_store.init(db)
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT muted FROM audio_gaps").fetchone() == (0,)
+        assert conn.execute("SELECT count(*) FROM acoustid_failures").fetchone() == (2,)
+
+
 def test_acoustid_retry_time_accepts_failures_without_dates(db):
     with sqlite3.connect(db) as conn:
         for step in activity_store._MIGRATIONS[:22]:

@@ -236,6 +236,11 @@ lines at exit. Neither overflow nor shutdown discards Activity or audit rows.
   fingerprint or follow a good answer. Keeping its date separately preserves
   the answer and prevents repeated retries after a restart. Agreement with
   the current assignment is always derived.
+- **Audio decoding gaps and their dismissal** belong to the same local file
+  versions. A recording link can change or a lookup can succeed without
+  repairing a damaged frame. Keeping the times separately makes the warning
+  available after AcoustID is disabled and keeps it out of unrelated copies
+  of the same release. Dismissal follows only the files the owner reviewed.
 - **The MusicBrainz and Cover Art Archive caches** (see
   [external services](external-services.md)).
 - **Artists as MusicBrainz last answered**, with when, and what the last

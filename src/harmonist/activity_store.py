@@ -558,6 +558,16 @@ _MIGRATIONS: tuple[tuple[str, ...], ...] = (
     # 22 -> 23: an unsuccessful check should not be retried on every pass
     # or restart. Undated errors from older builds are eligible for retry.
     ("ALTER TABLE acoustid_failures ADD COLUMN failed_at TEXT",),
+    # 23 -> 24: evidence of rejected audio packets and the owner's choice
+    # for that version of the file. Older builds never touch this table.
+    (
+        """CREATE TABLE audio_gaps (
+            path TEXT PRIMARY KEY,
+            signature TEXT NOT NULL,
+            spans TEXT NOT NULL,
+            muted INTEGER NOT NULL DEFAULT 0
+        )""",
+    ),
 )
 
 SCHEMA_VERSION = len(_MIGRATIONS)  # the version this build expects/creates
@@ -940,6 +950,7 @@ class EventWrite:
 AUDIO_RETAG = (
     "UPDATE acoustid_cache SET signature = ? WHERE path = ? AND signature = ?",
     "UPDATE acoustid_failures SET signature = ? WHERE path = ? AND signature = ?",
+    "UPDATE audio_gaps SET signature = ? WHERE path = ? AND signature = ?",
 )
 
 

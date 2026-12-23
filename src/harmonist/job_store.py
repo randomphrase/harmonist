@@ -20,11 +20,12 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from itertools import batched
+from pathlib import Path
 from typing import Any
 
 import aiosqlite
 
-from . import activity_store, async_store, event_store
+from . import activity_store, async_store, audio_damage, event_store
 from .async_shared import Shared
 from .async_shutdown import Shutdown
 from .models import Release
@@ -105,6 +106,47 @@ class JobStore:
                 await self.provenance_reads.close()
             finally:
                 await self._db.close()
+
+    async def audio_gaps(self) -> audio_damage.Observations:
+        async def read(conn: aiosqlite.Connection) -> audio_damage.Observations:
+            async with conn.execute(
+                "SELECT path, signature, spans, muted FROM audio_gaps"
+            ) as cursor:
+                return {
+                    Path(path): (signature, spans, bool(muted))
+                    async for path, signature, spans, muted in cursor
+                }
+
+        return await self._db.run(read, write=False)
+
+    async def remember_gaps(self, path: Path, signature: str, gaps: list[audio_damage.Gap]) -> None:
+        async def save(conn: aiosqlite.Connection) -> None:
+            async with conn.execute(
+                "INSERT INTO audio_gaps(path,signature,spans) VALUES (?,?,?) "
+                "ON CONFLICT(path) DO UPDATE SET signature=excluded.signature, "
+                "spans=excluded.spans, muted=0 WHERE signature != excluded.signature",
+                (str(path), signature, audio_damage.SPANS.dump_json(gaps).decode()),
+            ):
+                pass
+
+        await self._db.run(save, write=True)
+
+    async def mute_audio_gaps(self, finding: audio_damage.Finding, mute: bool) -> bool:
+        async def update(conn: aiosqlite.Connection) -> bool:
+            await conn.execute("BEGIN")
+            try:
+                async with conn.executemany(
+                    "UPDATE audio_gaps SET muted = ? WHERE path = ? AND signature = ?",
+                    [(mute, str(t.path), t.signature) for t in finding.tracks],
+                ) as cursor:
+                    matched = cursor.rowcount == len(finding.tracks)
+                await conn.execute("COMMIT" if matched else "ROLLBACK")
+                return matched
+            except BaseException:
+                await conn.execute("ROLLBACK")
+                raise
+
+        return await self._db.run(update, write=True)
 
     async def audio_observations(self, paths: list[str]) -> AudioCache:
         async def read(conn: aiosqlite.Connection) -> AudioCache:

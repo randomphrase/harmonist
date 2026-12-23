@@ -126,6 +126,52 @@ def test_failures_follow_each_album_in_one_batch(library, cfg, monkeypatch):
         assert all("private detail" not in e.message for e in events)
 
 
+def test_confirmed_gaps_survive_retries_but_not_a_file_change(library, monkeypatch):
+    from harmonist import audio_damage
+
+    albums, _, sent = library
+    album = albums[0]
+    inspected = []
+
+    async def invalid(path):
+        raise acoustid.DecodeError("Invalid audio data")
+
+    async def diagnose(path):
+        inspected.append(path)
+        if path.name.startswith("02"):
+            path.touch()
+        return audio_damage.intervals([(10.5, 0.02322)])
+
+    monkeypatch.setattr(acoustid, "calculate", invalid)
+    monkeypatch.setattr(audio_damage, "inspect", diagnose)
+
+    async def run():
+        jobs = background.Jobs()
+        inspector = acoustid.Inspector()
+        try:
+            await gardener.sweep(jobs, inspector, albums, KEYS, limit=2)
+            finding = audio_damage.finding(album, await jobs.store.audio_gaps())
+            assert finding is not None
+            assert [t.filename for t in finding.tracks] == ["01 Track.m4a"]
+            assert await jobs.store.mute_audio_gaps(finding, True)
+            await gardener.sweep(
+                jobs, inspector, albums, KEYS, now=datetime.now(UTC) + timedelta(days=2)
+            )
+            finding = audio_damage.finding(album, await jobs.store.audio_gaps())
+            assert finding is not None
+            assert [(t.filename, t.muted) for t in finding.tracks] == [
+                ("01 Track.m4a", True),
+                ("03 Track.m4a", False),
+            ]
+            assert not finding.muted
+            assert [p.name for p in inspected] == ["01 Track.m4a", "02 Track.m4a", "03 Track.m4a"]
+            assert not sent
+        finally:
+            await jobs.close()
+
+    asyncio.run(run())
+
+
 def test_retry_waits_across_restart_and_missing_links_refresh_sooner(library, monkeypatch):
     albums, decoded, sent = library
 
