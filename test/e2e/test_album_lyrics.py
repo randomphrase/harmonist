@@ -60,6 +60,15 @@ def test_local_lyrics_land_in_their_own_section(browser_factory, lyrics_server, 
     assert folder.name not in copies.inner_text()
     heading = copies.locator(".lyric-heading")
     pw.expect(heading).to_contain_text("1.2 Hellmouth Lullaby · Dingoes Ate My Baby 0:01")
+
+    def title_layout():
+        # Focusing a carousel arrow can scroll the page. Measure within Lyrics.
+        return title.evaluate("""el => {
+            const rect = el.getBoundingClientRect();
+            const section = el.closest('#album-lyrics').getBoundingClientRect();
+            return [rect.x - section.x, rect.y - section.y, rect.width, rect.height];
+        }""")
+
     dialog = section.get_by_role("dialog")
     for width in (1280, 768, 640, 360):
         page.set_viewport_size({"width": width, "height": 850})
@@ -103,14 +112,14 @@ def test_local_lyrics_land_in_their_own_section(browser_factory, lyrics_server, 
         pw.expect(previous).to_be_disabled()
         assert "Plain text · Embedded · ©lyr" in copies.inner_text()
         assert "LRC file" not in copies.inner_text()
-        before = title.bounding_box()
+        before = title_layout()
         following.press("Enter")
         pw.expect(following).to_be_disabled()
         pw.expect(previous).to_be_focused()
         pw.expect(copies.get_by_text("2 of 2")).to_be_visible()
         assert "Word-synced · LRC file" in copies.inner_text()
         assert "Embedded" not in copies.inner_text()
-        assert title.bounding_box() == before
+        assert title_layout() == before
         pw.expect(excerpts.last).to_contain_text("The moon hangs low")
         excerpts.last.click()
         pw.expect(dialog).to_contain_text("Word-synced · LRC file")
