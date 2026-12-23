@@ -32,7 +32,7 @@ dependencies = [
 # ruff + mypy are pinned exactly: an unpinned formatter/linter drifts between
 # a dev machine and CI (a patch bump reformats code), which fails the format
 # check on a green-locally branch. Bump deliberately, like TAILWINDCSS_VERSION.
-dev = ["pytest", "pytest-mock", "pytest-xdist==3.9.0", "pytailwindcss", "ruff==0.17.7", "mypy==2.4.1", "coverage"]
+dev = ["pytest", "pytest-mock", "pytest-xdist==3.9.0", "pytailwindcss", "ruff==0.17.8", "mypy==2.5.0", "coverage"]
 # Browser smoke tests (opt-in; see test/e2e/). Needs `playwright install chromium webkit`.
 # Pinned so a new browser build can't redden CI on a day nothing here changed.
 # Dependabot groups Playwright with the CI image in .github/playwright/Dockerfile.
