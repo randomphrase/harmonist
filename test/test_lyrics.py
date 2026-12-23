@@ -221,6 +221,7 @@ def test_unreadable_file_does_not_hide_the_embedding(client, cfg, problem):  # n
 
 def test_same_named_tracks_on_two_discs_have_their_own_lyrics(tmp_path):
     from harmonist import lyrics
+    from harmonist.models import Album, AlbumState
 
     audio = []
     for disc in ("CD1", "CD2"):
@@ -228,7 +229,8 @@ def test_same_named_tracks_on_two_discs_have_their_own_lyrics(tmp_path):
         folder.mkdir()
         audio.append((folder / "01 Intro.flac", formats.TrackTags()))
     (tmp_path / "CD2" / "01 Intro.LRC").write_text(LRC, encoding="utf-16")
-    first, row = lyrics.tracks(tmp_path / "CD1", audio)
+    album = Album("test", tmp_path / "CD1", "Album", "Artist", 2, AlbumState.NEEDS_MBID)
+    first, row = lyrics.tracks(album, audio)
     assert not first.sources
     assert row.filename == "CD2/01 Intro.flac"
     assert row.sources[0].timing == "Line-synced"

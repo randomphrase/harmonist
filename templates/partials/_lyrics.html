@@ -24,7 +24,8 @@
         </button>
     </form>
     {% endif %}
-    {% if lyric_tracks|selectattr('rejected')|first or lyric_tracks|selectattr('sources')|first or lyric_tracks|selectattr('errors')|first %}
+    {% if lyric_tracks|selectattr('rejected')|first or lyric_tracks|selectattr('sources')|first
+          or lyric_tracks|selectattr('errors')|first or lyric_tracks|selectattr('no_lyrics_work')|first %}
     {{ summary_grid(lyric_tracks, album.id) }}
     {% elif lyric_tracks %}
     <p class="text-muted">No local lyrics on this album.</p>

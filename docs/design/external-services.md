@@ -375,7 +375,10 @@ a search can need different timings.
 The same ranking can supply a draft for review when a track has no lyrics
 or would gain timing. This requires matching names, a known duration within
 tolerance and a unique best previewable result after excluding declined
-versions. A tie leaves the choice open. A draft never establishes identity.
+versions. A tie leaves the choice open. So does a single unambiguous work
+marked [No lyrics](https://musicbrainz.org/doc/Style/Work). Even a close
+LRCLIB match can belong to a different recording, and a listener can
+still choose it if the work annotation is wrong. A draft never establishes identity.
 Only the listener can apply it.
 
 A release track identifies one position even when the recording occurs

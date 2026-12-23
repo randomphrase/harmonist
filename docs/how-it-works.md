@@ -64,6 +64,12 @@ An empty result means no readable words were found on disk. A recording can
 still have vocals. An instrumental label from LRCLIB describes only that
 particular search result.
 
+**No lyrics** links to a single work explicitly marked
+[No lyrics on MusicBrainz](https://musicbrainz.org/doc/Style/Work).
+That can include wordless singing. The label stays out of the file’s tags.
+Search results remain available for manual selection, but **Next** starts
+empty for these tracks.
+
 The Library counts an album if any track qualifies. **Has lyrics** includes
 local text in any timing format and skips labels such as “Instrumental”.
 **Likely missing lyrics** looks for an empty track where the cached

@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import NamedTuple
 
-from . import album_files, formats, sidecar
+from . import album_files, formats, lyric_coverage, sidecar
 from .formats.lyrics import Field, Local, Source, parse
 from .formats.owned import Owned
 from .models import Album, LyricVersion, Sidecar
@@ -35,6 +35,7 @@ class Track(NamedTuple):
     rejected: tuple[LyricVersion, ...]
     lyric_field: Field | None
     path: Path
+    no_lyrics_work: str | None = None
 
     @property
     def key(self) -> str:
@@ -60,7 +61,12 @@ class Track(NamedTuple):
 
     @property
     def can_suggest(self) -> bool:
-        return self.searchable and not self.errors and self.timing in ("", "Plain text")
+        return (
+            self.searchable
+            and not self.errors
+            and not self.no_lyrics_work
+            and self.timing in ("", "Plain text")
+        )
 
     @property
     def timing(self) -> str:
@@ -117,20 +123,24 @@ def read_album(album: Album, *, external: bool = True) -> list[Track]:
     """Check the actual owner of each file before a lookup or decision."""
     audio = [(p, formats.read_tags(p)) for p in album_files.for_paths(album.folders)]
     owners = {folder: sidecar.read(folder) for folder in album.folders}
-    return tracks(album.path, audio, album.sidecar, owners=owners, external=external)
+    return tracks(album, audio, owners=owners, external=external)
 
 
 def tracks(
-    folder: Path,
+    album: Album,
     audio: Sequence[tuple[Path, formats.TrackTags]],
-    matched: Sidecar | None = None,
     *,
     owners: dict[Path, Sidecar | None] | None = None,
     external: bool = True,
 ) -> list[Track]:
     """Keep external lyrics independent of the audio tag cache. One directory
     listing per folder avoids two failed file opens per track on a NAS."""
-    names = album_files.Naming(folder, [path for path, _ in audio])
+    names = album_files.Naming(album.path, [path for path, _ in audio])
+    matched = album.sidecar
+    no_lyrics = {
+        track: (recording, work)
+        for track, recording, work in lyric_coverage.for_album(album).no_lyrics
+    }
     adjacent: dict[Path, list[Path]] = defaultdict(list)
     unavailable = set()
     # Validating track keys for preview and Apply never needs the adjacent files.
@@ -168,6 +178,12 @@ def tracks(
             and owner.mb_release_id == matched.mb_release_id == tags.owned.get(Owned.MB_ALBUM_ID)
         ):
             track_id = None
+        no_lyrics_work = None
+        if track_id and not errors and track_id in no_lyrics:
+            recording, work = no_lyrics[track_id]
+            carried = tags.owned.get(Owned.MB_TRACK_ID)
+            if not carried or carried == recording:
+                no_lyrics_work = work
         rows.append(
             Track(
                 names.name_of(path),
@@ -184,6 +200,7 @@ def tracks(
                 owner.lrclib.get(track_id, ()) if owner and track_id else (),
                 tags.lyric_field,
                 path,
+                no_lyrics_work,
             )
         )
     return rows

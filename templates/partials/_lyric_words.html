@@ -73,6 +73,12 @@
     </div>
     {% endfor %}
     {{ version_nav(track.sources|length, 'local lyrics for ' ~ title) }}
+    {% elif track.no_lyrics_work %}
+    <span class="art-row__meta-plain">
+        <a class="mbid relative z-1" href="https://musicbrainz.org/work/{{ track.no_lyrics_work }}"
+           target="_blank" rel="noopener noreferrer" title="View the work on MusicBrainz"
+           aria-label="No lyrics — view {{ title }} on MusicBrainz">No lyrics ↗</a>
+    </span>
     {% else %}
     {% if number %}<span class="art-row__art art-row__art--none" aria-hidden="true"></span>{% endif %}
     {% if not track.errors %}<span class="art-row__meta-plain">No local lyrics</span>{% endif %}

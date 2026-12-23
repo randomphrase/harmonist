@@ -12,7 +12,7 @@ import hashlib
 import json
 import threading
 from collections import OrderedDict
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Literal
 from urllib.parse import urlsplit, urlunsplit
@@ -37,7 +37,7 @@ class Observation:
     group: tuple[Release, ...] | None = None
     group_total: int = 0
     # Another use of this full-release snapshot, independent of provenance.
-    expected_lyrics: frozenset[tuple[str, str]] = frozenset()
+    lyrics: lyric_coverage.WorkEvidence = field(default_factory=lyric_coverage.WorkEvidence)
 
 
 # Memoization belongs to the classifier, never to a published observation.
@@ -537,7 +537,7 @@ def _observe(
         release.get("barcode"),
         group,
         total,
-        expected_lyrics=lyric_coverage.expected_tracks(release),
+        lyrics=lyric_coverage.work_evidence(release),
     )
     return replace(album, contribution_observation=observation)
 

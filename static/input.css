@@ -2657,6 +2657,7 @@ dialog::backdrop {
 }
 #lyrics-pick .art-row__drop { position: absolute; top: 0; right: 0; margin: 0; }
 #lyrics-pick .art-row__slot span { display: none; }
+#lyrics-pick [data-no-lyrics] .art-row__slot { height: 2.75rem; margin-top: 0; }
 #album-lyrics .art-row__meta-plain { font-variant-numeric: tabular-nums; }
 /* Keep the previews level across Current, Next and the picker. */
 #lyrics-pick [data-current] .art-row__art--none { display: none; }
@@ -2705,9 +2706,14 @@ dialog::backdrop {
 }
 @media (min-width: 64rem) {
   [data-lyrics-chooser] .art-layout--pick { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
-  /* The empty Next slot needs the same space even when its row is idle. */
+  /* Reserve the empty slot even while idle so moving the picker leaves
+     the rows still. A wordless track needs only room for the controls. */
   #lyrics-pick .art-row:has([data-empty]:not([hidden])) [data-current] {
     min-height: calc(var(--excerpt-offset) + var(--excerpt-height));
+  }
+  #lyrics-pick [data-no-lyrics]:has([data-empty]:not([hidden])) [data-current],
+  #lyrics-pick [data-no-lyrics] .art-row__slot {
+    min-height: calc(var(--excerpt-height) - 2 * .85rem);
   }
   /* Span the remaining rows, like the artwork picker's spacer. The flexible
      last grid track catches any overhang at the end of the album. */
@@ -2721,6 +2727,9 @@ dialog::backdrop {
     top: calc(.85rem - 1.5px + var(--excerpt-offset));
     bottom: auto;
     height: var(--excerpt-height);
+  }
+  #lyrics-pick [data-no-lyrics]:has([data-next][hidden]) + .art-pick__picker .art-pick__ctl {
+    top: -1.5px;
   }
 }
 

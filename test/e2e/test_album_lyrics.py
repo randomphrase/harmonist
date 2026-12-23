@@ -53,7 +53,7 @@ def test_local_lyrics_land_in_their_own_section(browser_factory, lyrics_server, 
     title = copies.locator(".art-row__who")
     pw.expect(title).to_have_text("Hellmouth Lullaby")
     pw.expect(rows.first.get_by_role("button")).to_have_count(1)
-    pw.expect(rows.last).to_contain_text("No local lyrics")
+    pw.expect(rows.last.get_by_role("link", name="No lyrics")).to_be_visible()
     pw.expect(rows.last.get_by_role("button")).to_have_count(0)
     excerpts = section.locator("[data-current] [data-read]:visible")
     pw.expect(excerpts).to_have_count(2)
@@ -316,8 +316,18 @@ def test_picker_skips_unmatched_tracks_and_loads_queued_choices(lyrics_server, b
     rows = finder.locator("[data-lyric-row]")
     pw.expect(rows.nth(1)).to_contain_text("Local words")
     pw.expect(rows.nth(1)).to_contain_text("Not searched")
+    compact = rows.last.bounding_box()["height"]
+    assert compact < 100
     finder.get_by_role("button", name="Next row").click()
     pw.expect(rows.last.get_by_role("radio")).to_be_checked()
+    # An explicit No lyrics work leaves Next for manual selection even
+    # though the provider has the same strong match as on the first row.
+    current = rows.last.locator("[data-current]")
+    pw.expect(current.get_by_role("link", name="No lyrics")).to_be_visible()
+    pw.expect(current.locator(".art-row__art--none")).to_have_count(0)
+    pw.expect(rows.last.locator("[data-next]")).to_be_hidden()
+    assert rows.last.bounding_box()["height"] == compact
+    pw.expect(finder.locator("[data-counts]")).to_have_text("1 suggested")
     # Pick a different record while the first request is in flight. Leave
     # its row before the words arrive. It should load without another click.
     finder.get_by_role("button", name="Next version").click()
@@ -331,6 +341,10 @@ def test_picker_skips_unmatched_tracks_and_loads_queued_choices(lyrics_server, b
     pw.expect(rows.last.locator("[data-next] [data-read]")).to_contain_text("Can you hear us")
     assert [url.rsplit("/", 1)[-1] for url in requests] == ["1", "2"]
     pw.expect(rows.first.get_by_role("radio")).to_be_checked()
+    assert rows.last.bounding_box()["height"] > compact
+    rows.last.get_by_role("button", name="Remove choice for").click()
+    pw.expect(rows.last.locator("[data-next]")).to_be_hidden()
+    assert rows.last.bounding_box()["height"] == compact
     page.context.close()
 
 
@@ -625,7 +639,7 @@ def test_lyrics_choices_and_suggestions_are_independent_per_track(
 def test_apply_lyrics_and_undo_from_history(browser_factory, lyrics_server):
     base, root = lyrics_server
     folder = root / "Dingoes Ate My Baby" / "Little Bit o' Hoot, Whole Lotta Nanny"
-    first = min(folder.glob("*.m4a"))
+    first, _, last = sorted(folder.glob("*.m4a"))
     page = browser_factory("chromium").new_page()
     page.on("dialog", lambda dialog: dialog.accept())
     page.goto(f"{base}/album/demo-rel-dingoes")
@@ -639,10 +653,13 @@ def test_apply_lyrics_and_undo_from_history(browser_factory, lyrics_server):
     apply.click()
     pw.expect(section.locator("[data-current]").first).to_contain_text("Line-synced")
     assert "[00:00]" in MP4(first)["©lyr"][0]
+    assert "©lyr" not in MP4(last)
     history = page.locator(".album-history")
     if not history.locator("details[data-fold=history]").evaluate("el => el.open"):
         history.locator("summary").first.click()
     history.get_by_role("button", name="Undo this lyrics change").click()
-    pw.expect(section.locator("#lyrics-local")).to_contain_text("No local lyrics on this album.")
+    current = section.locator("#lyrics-local [data-current]")
+    pw.expect(current.first).to_contain_text("No local lyrics")
+    pw.expect(current.last.get_by_role("link", name="No lyrics")).to_be_visible()
     assert "©lyr" not in MP4(first)
     page.context.close()

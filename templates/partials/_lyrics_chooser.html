@@ -15,7 +15,8 @@
                 {% set found = result and result.candidates %}
                 {% set number = loop.index %}
                 {% set title = track.title or track.filename %}
-                <div class="art-row wrap-anywhere" data-lyric-row="{{ number }}" data-title="{{ title }}">
+                <div class="art-row wrap-anywhere" data-lyric-row="{{ number }}" data-title="{{ title }}"
+                     {% if track.no_lyrics_work and not track.sources %}data-no-lyrics{% endif %}>
                     {{ current(track, results, number if found else none, result is sameas active) }}
                     {% if found %}
                     <div data-empty>

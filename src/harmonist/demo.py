@@ -357,6 +357,7 @@ def _work_relations(mbid: str, i: int, works: list[dict[str, Any]] | None) -> li
             "work": {
                 "id": _demo_mbid("work", mbid, i),
                 "title": work["title"],
+                "language": work.get("language"),
                 "artist-relation-list": [
                     {
                         "type": kind,
@@ -457,7 +458,8 @@ LIBRARY: list[dict[str, Any]] = [
             {
                 "title": "Cordelia's Theme",
                 "composer": ["Giles Rupert"],
-                "lyricist": ["Xander Harris"],
+                # An explicit No lyrics work even when LRCLIB offers a match.
+                "language": "zxx",
                 "writer": ["Cordelia Chase"],
             },
         ],

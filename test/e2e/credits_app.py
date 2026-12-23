@@ -16,6 +16,22 @@ assert os.environ.get("HARMONIST_DEMO_MODE") == "1"
 ALBUM_ID = "demo-rel-dingoes"
 _materialise = demo._materialise
 
+# Give this layout fixture three credits independently of the public
+# demo, where the third work has no lyrics.
+tracks = demo.MB_RELEASES[ALBUM_ID]["medium-list"][0]["track-list"]
+work = tracks[2]["recording"]["work-relation-list"][0]["work"]
+work["language"] = "eng"
+work["artist-relation-list"].append(
+    {
+        "type": "lyricist",
+        "artist": {
+            "id": demo._demo_mbid("art", "Xander Harris"),
+            "name": "Xander Harris",
+            "sort-name": "Harris, Xander",
+        },
+    }
+)
+
 
 def materialise(music_dir, spec):
     _materialise(music_dir, spec)

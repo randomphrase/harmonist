@@ -3,17 +3,29 @@
 import shutil
 from datetime import UTC, datetime
 
+import httpx
 import pytest
 from bs4 import BeautifulSoup
 from mutagen import File
 from mutagen.id3 import USLT
 from mutagen.mp4 import MP4
 
-from harmonist import activity_store, contributions, formats, mb_cache, mb_lookup, scanner, sidecar
+from harmonist import (
+    activity_store,
+    contributions,
+    formats,
+    lyrics,
+    mb_cache,
+    mb_lookup,
+    scanner,
+    sidecar,
+)
+from harmonist.formats.m4a import ATOM_MB_TRACK_ID
 from harmonist.models import Sidecar
 from harmonist.web.main import _library_filters
 from test.test_formats import FIXTURES, FIXTURES_DIR, _tagset
 from test.test_gardener import _release
+from test.test_lrclib import _html, _provider, _record
 from test.test_lyrics import ELRC, LRC
 from test.test_web import _make_tagged_album, cfg, client  # noqa: F401
 
@@ -56,26 +68,32 @@ def _album(root, name="Record", *, mbid="rel-aaa", fixture="sine.m4a"):
 
 
 @pytest.mark.parametrize(
-    "relations,expected",
+    "relations,expected,no_lyrics",
     [
-        ([_performance("eng")], True),
-        ([_performance(credit="lyricist")], True),
-        ([_performance(credit="librettist")], True),
-        ([{"type": "performance", "work": {"id": "w", "languages": ["fra"]}}], True),
-        ([_performance("eng", instrumental=True)], False),
-        ([_performance("zxx", credit="lyricist")], False),
-        ([_performance("eng"), _performance("zxx")], False),
-        ([_performance("und", credit="writer")], False),
-        ([], False),
+        ([_performance("eng")], True, None),
+        ([_performance(credit="lyricist")], True, None),
+        ([_performance(credit="librettist")], True, None),
+        ([{"type": "performance", "work": {"id": "w", "languages": ["fra"]}}], True, None),
+        ([_performance("zxx")], False, "work"),
+        ([{"type": "performance", "work": {"id": "w", "languages": ["zxx"]}}], False, "w"),
+        ([{"type": "performance", "work": {"id": "w", "languages": ["zxx", "eng"]}}], False, None),
+        ([_performance("eng", instrumental=True)], False, None),
+        ([_performance("zxx", credit="lyricist")], False, None),
+        ([_performance("eng"), _performance("zxx")], False, None),
+        ([_performance("und", credit="writer")], False, None),
+        ([], False, None),
     ],
 )
-def test_only_positive_work_evidence_suggests_a_gap(tmp_path, relations, expected):
+def test_work_evidence_distinguishes_a_likely_gap_from_no_lyrics(
+    tmp_path, relations, expected, no_lyrics
+):
     _album(tmp_path)
     album = scanner.scan(tmp_path)[0]
     release = _release()
     release["medium-list"][0]["track-list"][0]["recording"]["work-relation-list"] = relations
     observed = contributions.observe(album, release, None)
     assert _findings(observed) == ({"likely-missing-lyrics"} if expected else set())
+    assert lyrics.read_album(observed)[0].no_lyrics_work == no_lyrics
 
 
 def test_cached_gap_needs_the_same_unique_release_track_and_recording(tmp_path):
@@ -101,6 +119,59 @@ def test_cached_gap_needs_the_same_unique_release_track_and_recording(tmp_path):
     shutil.copyfile(path, path.with_name("duplicate.m4a"))
     album = scanner.scan(tmp_path)[0]
     assert not check()
+
+
+def test_no_lyrics_work_in_summary_search_and_cancel(client, cfg, monkeypatch):  # noqa: F811
+    path = _album(cfg.paths.music_dir)
+    release = _release()
+    recording = release["medium-list"][0]["track-list"][0]["recording"]
+    recording["work-relation-list"] = [_performance("zxx")]
+    activity_store.store_release(release["id"], mb_cache._key(mb_lookup.RELEASE_INCLUDES), release)
+    monkeypatch.setattr(mb_lookup, "fetch_release", lambda _: pytest.fail("unexpected MB lookup"))
+    candidate = _record(9, timed=True) | {
+        "trackName": "Title",
+        "artistName": "Artist",
+        "duration": 1,
+    }
+    _provider(client, lambda _: httpx.Response(200, json=[candidate]))
+    url = "/album/rel-aaa/lyrics"
+    before = path.read_bytes()
+
+    def check(section):
+        current = section.select_one("[data-current]")
+        assert current is not None
+        assert "No local lyrics" not in current.text
+        link = current.select_one("a.mbid")
+        assert link.get_text(strip=True) == "No lyrics ↗"
+        assert "MusicBrainz" in link["aria-label"]
+        assert link["href"] == "https://musicbrainz.org/work/work"
+        assert not current.select("[data-read]")
+        assert not current.select(".art-row__art--none")
+
+    summary = _html(client.get("/library/rel-aaa/compare")).select_one("#lyrics-local")
+    check(summary)
+    key = summary.select_one('input[name="track"]')["value"]
+    editor = _html(client.post(url, data={"track": key}))
+    check(editor.select_one("#lyrics-pick"))
+    assert editor.select_one('[data-version="9"]')
+    assert editor.select_one("[data-choose]:not([disabled])")
+    assert not editor.select("[data-picked]")
+    check(_html(client.get(url)))
+    assert path.read_bytes() == before
+
+    # Local words and read errors remain visible even when the work disagrees.
+    adjacent = path.with_suffix(".lrc")
+    adjacent.write_text(LRC)
+    local = _html(client.get(url))
+    assert "Private words" in local.text and not local.select("[data-current] a.mbid")
+    adjacent.write_bytes(b"\xff")
+    error = _html(client.get(url))
+    assert "Couldn’t read" in error.text and not error.select("[data-current] a.mbid")
+    adjacent.unlink()
+    audio = MP4(path)
+    audio[ATOM_MB_TRACK_ID] = [b"another-recording"]
+    audio.save()
+    assert not _html(client.get(url)).select("[data-current] a.mbid")
 
 
 @pytest.mark.parametrize("extension,fixture", FIXTURES)

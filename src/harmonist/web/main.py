@@ -10386,6 +10386,9 @@ def _register_routes(app: FastAPI) -> None:
         provider: lrclib.Client = request.app.state.lrclib
 
         album = await jobs.io.run(partial(_find_album, request, album_id))
+        if album.contribution_observation is None:
+            # A fresh scan may lack the work evidence shown in the comparison.
+            album = await contributions.warm_async(album, jobs.store)
 
         results = []
         warning = ""
@@ -10922,7 +10925,7 @@ def _register_routes(app: FastAPI) -> None:
         if not (album.sidecar and album.sidecar.mb_release_id):
             reads = _album_file_tags(album.path, album.folders)
             _, ctx["disk_tracks"] = _album_disk_view(album.path, album.folders, reads=reads)
-            ctx["lyric_tracks"] = lyrics.tracks(album.path, reads[0], album.sidecar)
+            ctx["lyric_tracks"] = lyrics.tracks(album, reads[0])
             ctx["mb_names"] = {}
             ctx["mb_credits"] = {}
         return _templates(request).TemplateResponse(request, "album.html", ctx)
@@ -11409,7 +11412,7 @@ def _register_routes(app: FastAPI) -> None:
                     # album, and a deleted release is no reason to stop showing
                     # the user their own artwork — the same argument #228 makes
                     # for still showing them their own tags.
-                    lyric_tracks=lyrics.tracks(album.path, gone_reads[0], album.sidecar),
+                    lyric_tracks=lyrics.tracks(album, gone_reads[0]),
                     artwork=gone_artwork,
                     # …and the archive is still asked (#436). It is keyed by the
                     # MBID, not by whether MusicBrainz still serves the release —
@@ -11468,7 +11471,7 @@ def _register_routes(app: FastAPI) -> None:
                     request,
                     album=album,
                     error=str(e),
-                    lyric_tracks=lyrics.tracks(album.path, audio, album.sidecar),
+                    lyric_tracks=lyrics.tracks(album, audio),
                     artwork=failed_artwork,
                     # …and the archive is still asked (#436): a different
                     # service, and MusicBrainz being unreachable is no reason to
@@ -11622,7 +11625,7 @@ def _register_routes(app: FastAPI) -> None:
             contribution=contributions.assess(album),
             comparison=comparison,
             tracklist=tracks,
-            lyric_tracks=lyrics.tracks(album.path, reads[0], album.sidecar),
+            lyric_tracks=lyrics.tracks(album, reads[0]),
             assignment_review=assignment_review,
             absent_media=_absent_media_summary(album, release),
             shape_mismatch=_shape_mismatch(album, release),
