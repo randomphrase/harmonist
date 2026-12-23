@@ -10479,7 +10479,12 @@ def _register_routes(app: FastAPI) -> None:
                 if preferences:
                     return _AlbumOutcome("Updated lyrics preferences")
                 return _AlbumOutcome("Lyrics already up to date", record=False)
-            return _AlbumOutcome("Embedded lyrics", f"{count} track{'s' if count != 1 else ''}")
+            outcome = (
+                "Updated lyrics tags"
+                if any(e.pick == "no-lyrics" for e in edits)
+                else "Embedded lyrics"
+            )
+            return _AlbumOutcome(outcome, f"{count} track{'s' if count != 1 else ''}")
 
         return await _accept_album_write_async(
             request, album, "Applying lyrics", lambda: jobs.write_io.run(write)

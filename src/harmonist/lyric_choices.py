@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt, TypeAdapter
 
@@ -21,7 +21,7 @@ class Change(BaseModel):
 
     model_config = ConfigDict(strict=True, extra="forbid")
     track: str = Field(pattern="^[0-9a-f]{64}$")
-    pick: PositiveInt | None = None
+    pick: PositiveInt | Literal["no-lyrics"] | None = None
     reject: list[PositiveInt] = Field(default_factory=list, max_length=100)
     allow: list[PositiveInt] = Field(default_factory=list, max_length=100)
     seen: dict[str, str] = Field(default_factory=dict)
@@ -34,22 +34,24 @@ changes = TypeAdapter(Annotated[list[Change], Field(min_length=1, max_length=500
 @dataclass(frozen=True)
 class Prepared:
     rejected: tuple[LyricVersion, ...]
-    pick: lrclib.Preview | None = None
+    pick: lrclib.Preview | Literal["no-lyrics"] | None = None
 
 
 async def prepare(
     jobs: background.Jobs, provider: lrclib.Client, album: Album, edits: list[Change]
 ) -> dict[str, Prepared]:
     # Validate the entire selection before the first provider request.
+    marking = any(e.pick == "no-lyrics" for e in edits)
     rows = {
         t.key: t
-        for t in await jobs.io.run(lambda: lyrics.read_album(album, external=False))
+        for t in await jobs.io.run(lambda: lyrics.read_album(album, external=marking))
         if t.release_track_id
     }
     if len({e.track for e in edits}) != len(edits) or any(
         e.track not in rows
         or (not e.clear and not rows[e.track].searchable)
-        or (e.pick and not rows[e.track].lyric_field)
+        or (e.pick and (e.clear or not rows[e.track].lyric_field))
+        or (e.pick == "no-lyrics" and not rows[e.track].can_mark_no_lyrics)
         for e in edits
     ):
         raise Stale("Tracks, lyrics or preferences changed. Reload the album and try again.")
@@ -63,7 +65,7 @@ async def prepare(
         # A choice can be made from the metadata alone. If a preview was
         # opened, never silently substitute a later revision for that one.
         verify = edit.reject.copy()
-        if edit.pick:
+        if isinstance(edit.pick, int):
             verify.append(edit.pick)
         for record in verify:
             if record not in previews:
@@ -76,9 +78,8 @@ async def prepare(
             rejected.pop(LyricVersion(record, edit.seen.get(str(record), "")), None)
         for record in edit.reject:
             rejected[previews[record].version] = None
-        decisions[edit.track] = Prepared(
-            tuple(rejected), previews[edit.pick] if edit.pick else None
-        )
+        pick = previews[edit.pick] if isinstance(edit.pick, int) else edit.pick
+        decisions[edit.track] = Prepared(tuple(rejected), pick)
     return decisions
 
 

@@ -12,6 +12,7 @@ from mutagen.id3 import USLT
 from mutagen.mp4 import MP4
 
 from harmonist import activity_store, formats, sidecar
+from harmonist.formats.lyrics import Local
 from harmonist.models import LyricVersion
 from test.helpers import finish_writes, finished_message
 from test.test_formats import FIXTURES_DIR, _tagset
@@ -20,6 +21,7 @@ from test.test_web import cfg, client  # noqa: F401
 
 TIMED = "[offset:-100]\n[00:01.00]<00:01.00>Rain <00:01.40>falls"
 PLAIN = "À la fenêtre\nAnother line"
+LANGUAGE = "----:com.apple.iTunes:LANGUAGE"
 
 
 def _choices(browser, config, texts=(TIMED, PLAIN), *, record_ids=(7, 8)):
@@ -65,6 +67,107 @@ def _undo(page):
     assert button is not None
     assert not page.select_one('.album-history button[hx-post^="/tags/restore/"]')
     return button["hx-post"], json.loads(button["hx-vals"])
+
+
+def test_mark_no_lyrics_then_override_and_undo_both(client, cfg):  # noqa: F811
+    folder, url, _, calls, _ = _choices(client, cfg)
+    first = folder / "01 Track.m4a"
+    original = sidecar.sidecar_path(folder).read_bytes()
+    album = url.removesuffix("/lyrics")
+
+    def pick(value):
+        return {"changes": json.dumps([{"track": _keys(client, url)[0], "pick": value}])}
+
+    mark = pick("no-lyrics")
+    _post(client, url + "/apply", mark)
+    assert MP4(first)[LANGUAGE] == [b"zxx"]
+    assert "©lyr" not in MP4(first)
+    assert not calls
+    assert sidecar.sidecar_path(folder).read_bytes() == original
+    current = _html(client.get(url)).select_one("[data-current]")
+    assert "No lyrics" in current.text and "Embedded · zxx" in current.text
+    assert not current.select("[data-read]")
+    history = _html(client.get(album))
+    assert "No lyrics" in history.select_one(".album-history").text
+    undo_marker = _undo(history)
+    stale = _post(client, url + "/apply", mark)
+    assert "album-write-accepted" not in stale.headers.get("HX-Trigger", "")
+    _post(client, url + "/apply", pick(7))
+    assert MP4(first)["©lyr"] == [TIMED] and LANGUAGE not in MP4(first)
+    _post(client, *_undo(_html(client.get(album))))
+    assert MP4(first)[LANGUAGE] == [b"zxx"] and "©lyr" not in MP4(first)
+    _post(client, *undo_marker)
+    assert LANGUAGE not in MP4(first) and "©lyr" not in MP4(first)
+    assert calls == [7]
+
+
+def test_no_lyrics_protects_existing_text_and_language(client, cfg):  # noqa: F811
+    folder, url, _, calls, _ = _choices(client, cfg)
+    first = folder / "01 Track.m4a"
+    audio = MP4(first)
+    audio[LANGUAGE] = [b"fra", b"eng"]
+    audio.save()
+    before = [p.read_bytes() for p in sorted(folder.glob("*.m4a"))]
+    # Other languages, embedded words and neighbouring words all take priority.
+    for key in _keys(client, url):
+        data = {"changes": json.dumps([{"track": key, "pick": "no-lyrics"}])}
+        refused = _post(client, url + "/apply", data)
+        assert refused.headers["HX-Retarget"] == "#lyrics-apply-error"
+    assert [p.read_bytes() for p in sorted(folder.glob("*.m4a"))] == before
+    assert not calls
+    key = _keys(client, url)[0]
+    _post(client, url + "/apply", {"changes": json.dumps([{"track": key, "pick": 7}])})
+    assert MP4(first)[LANGUAGE] == [b"fra", b"eng"]
+
+
+def test_undo_never_replaces_a_later_language_with_zxx(client, cfg):  # noqa: F811
+    folder, url, data, _, _ = _choices(client, cfg)
+    first, second, *_ = sorted(folder.glob("*.m4a"))
+    audio = MP4(first)
+    audio[LANGUAGE] = [b"zxx"]
+    audio.save()
+    edits = json.loads(data["changes"])
+    edits[0]["track"] = _keys(client, url)[0]
+    _post(client, url + "/apply", {"changes": json.dumps(edits)})
+    assert LANGUAGE not in MP4(first)
+    undo = _undo(_html(client.get(url.removesuffix("/lyrics"))))
+    for path in (first, second):
+        audio = MP4(path)
+        audio[LANGUAGE] = [b"fra"]
+        audio.save()
+    _post(client, *undo)
+    # Restoring the marker would overwrite the later edit. Ordinary lyrics
+    # Undo has no claim on a language tag, so it should still work.
+    assert MP4(first)["©lyr"] == [TIMED]
+    assert MP4(second)["©lyr"] == ["My private words"]
+    assert MP4(first)[LANGUAGE] == MP4(second)[LANGUAGE] == [b"fra"]
+
+
+@pytest.mark.parametrize(
+    "fixture", ["sine.flac", "sine.opus", "sine.m4a", "sine-aac.m4a", "sine.mp3"]
+)
+def test_no_lyrics_is_a_language_tag_only(tmp_path, fixture):
+    path = tmp_path / fixture
+    shutil.copyfile(FIXTURES_DIR / fixture, path)
+    formats.write_tags(path, _tagset(), None)
+    empty = formats.read_tags(path).lyric_field
+    assert empty is not None
+    marked = empty.with_no_lyrics()
+    formats.write_lyrics(path, empty, marked)
+    audio = File(path)
+    if path.suffix == ".mp3":
+        assert audio["TLAN"].text == ["zxx"]
+        assert not audio.tags.getall("USLT")
+    elif path.suffix == ".m4a":
+        assert audio[LANGUAGE] == [b"zxx"] and "©lyr" not in audio
+    else:
+        assert audio["LANGUAGE"] == ["zxx"] and "LYRICS" not in audio
+    assert formats.read_scan_fields(path).lyrics == Local.LABEL
+    formats.write_owned(path, formats.read_owned(path))
+    assert formats.read_tags(path).lyric_field == marked
+    formats.write_lyrics(path, marked, empty)
+    assert formats.read_tags(path).lyric_field == empty
+    assert formats.read_scan_fields(path).lyrics == Local.EMPTY
 
 
 def test_embed_and_undo_follow_release_tracks_and_keep_other_edits(client, cfg):  # noqa: F811

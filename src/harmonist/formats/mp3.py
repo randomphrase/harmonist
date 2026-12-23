@@ -29,6 +29,7 @@ from mutagen.id3 import (
     TDRC,
     TEXT,
     TIT2,
+    TLAN,
     TMED,
     TPE1,
     TPE2,
@@ -240,6 +241,7 @@ def read_scan_fields(path: Path) -> ScanFields:
         return ScanFields(None, None, None, "MP3", unreadable=True)
     tags = audio.tags
     ufid = tags.get(f"UFID:{UFID_OWNER}") if tags is not None else None
+    target = _lyric_field(tags)
     return ScanFields(
         album_title=_text(tags, "TALB"),
         provenance=_provenance(tags),
@@ -253,8 +255,8 @@ def read_scan_fields(path: Path) -> ScanFields:
         album_id=_txxx(tags, TXXX_ALBUM_ID),
         release_group_id=_txxx(tags, TXXX_RELEASE_GROUP_ID),
         artist=_text(tags, "TPE1"),
-        lyrics=lyrics.Local.of(_lyrics(tags)),
-        lyric_target=bool((_text(tags, "TIT2") or "").strip()) and _lyric_field(tags) is not None,
+        lyrics=lyrics.Local.of(_lyrics(tags), target),
+        lyric_target=bool((_text(tags, "TIT2") or "").strip()) and target is not None,
         codec="MP3",
         has_cover=bool(tags and tags.getall("APIC")),
         art=EmbeddedArt.of(*cover) if (cover := _cover_of(tags)) else None,
@@ -278,10 +280,11 @@ def _lyric_field(tags: ID3 | None) -> lyrics.Field | None:
     frames = tags.getall("USLT") if tags is not None else []
     if len(frames) > 1 or (tags is not None and any(f.type == 1 for f in tags.getall("SYLT"))):
         return None
+    language = lyrics.track_language(tags["TLAN"].text if tags and "TLAN" in tags else [])
     if not frames:
-        return lyrics.Field("USLT", language="und")
+        return lyrics.Field("USLT", language="und", track_language=language)
     frame = frames[0]
-    return lyrics.Field("USLT", frame.text, frame.lang, frame.desc, int(frame.encoding))
+    return lyrics.Field("USLT", frame.text, frame.lang, frame.desc, int(frame.encoding), language)
 
 
 def write_lyrics(path: Path, before: lyrics.Field, after: lyrics.Field) -> None:
@@ -290,6 +293,13 @@ def write_lyrics(path: Path, before: lyrics.Field, after: lyrics.Field) -> None:
         raise ValueError("Embedded lyrics changed. Reload the album and try again.")
     if audio.tags is None:
         audio.add_tags()
+    if before.track_language != after.track_language:
+        if "other" in (before.track_language, after.track_language):
+            raise ValueError("Cannot replace another track language.")
+        if after.track_language == "zxx":
+            audio.tags.add(TLAN(encoding=3, text=["zxx"]))
+        else:
+            audio.tags.delall("TLAN")
     audio.tags.delall("USLT")
     if after.text is not None:
         audio.tags.add(

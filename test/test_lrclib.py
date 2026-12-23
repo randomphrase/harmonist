@@ -196,8 +196,10 @@ def test_empty_search_and_service_errors_are_distinct(client, cfg, answer, messa
     assert message in html.text
     assert ("No results" in html.text) == (message == "No results")
     assert html.find("button", string="Cancel")["hx-get"] == url
-    assert not html.select("[data-apply]")
-    rows = html.select(".lyrics-summary [data-current]")
+    assert html.select_one("[data-apply][hidden]")
+    assert html.select_one("[data-lyric-panel='1'] button[data-mark]")
+    assert not html.select("[data-picked], [data-choose]")
+    rows = html.select("[data-current]")
     assert len(rows) == 4 and message in rows[0].text
     assert "Not searched" in rows[1].text and "My private words" in rows[1].text
 

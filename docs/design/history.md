@@ -183,6 +183,11 @@ stops the batch. Only completed writes appear as changes, so a partial run can
 still be undone. The History window includes the whole action when its oldest
 visible row would cut a change off from its backup.
 
+The `zxx` marker belongs to the recording’s [language tag](https://picard-docs.musicbrainz.org/en/latest/appendices/tag_mapping.html#language).
+Putting a placeholder in the lyrics field would make it look like words to
+readers. Choosing words removes a standalone `zxx`, so the marker and the
+words share a backup and an Undo. Other track languages stay outside this write.
+
 An exact fingerprint protects later edits, including timestamp-only changes
 that leave the preview identical. Undo has no dependency on LRCLIB and leaves
 suggestion preferences, other tags, artwork and neighbouring files intact.

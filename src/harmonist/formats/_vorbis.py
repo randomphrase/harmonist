@@ -306,11 +306,11 @@ class VorbisTagger:
             values = tags.get(key)
             return (str(values[0]) or None) if values else None
 
+        target = lyrics.text_field(tags, "LYRICS")
         return ScanFields(
             album_title=first(KEY_ALBUM),
-            lyrics=lyrics.Local.of(_lyrics(tags)),
-            lyric_target=bool((first(KEY_TITLE) or "").strip())
-            and lyrics.text_field(tags, "LYRICS") is not None,
+            lyrics=lyrics.Local.of(_lyrics(tags), target),
+            lyric_target=bool((first(KEY_TITLE) or "").strip()) and target is not None,
             art=art,
             # Vorbis field names are case-insensitive, and so is `tags.get`.
             provenance=ProvenanceTags(

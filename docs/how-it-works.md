@@ -64,11 +64,17 @@ An empty result means no readable words were found on disk. A recording can
 still have vocals. An instrumental label from LRCLIB describes only that
 particular search result.
 
-**No lyrics** links to a single work explicitly marked
-[No lyrics on MusicBrainz](https://musicbrainz.org/doc/Style/Work).
-That can include wordless singing. The label stays out of the file’s tags.
-Search results remain available for manual selection, but **Next** starts
-empty for these tracks.
+**No lyrics** means the recording has no linguistic content. That can
+include wordless singing. A single work explicitly marked
+[No lyrics on MusicBrainz](https://musicbrainz.org/doc/Style/Work)
+provides a link to the work and a suggestion in **Next**. The same choice
+is available manually even when LRCLIB finds nothing. Both require a
+matched track with no existing lyrics or language tag.
+
+**Apply lyrics** writes the track language `zxx` for this choice. It leaves
+the lyrics field empty. A track already marked `zxx` stays out of automatic
+suggestions and **Likely missing lyrics**. Choosing words manually replaces
+that marker. Other language tags stay intact.
 
 The Library counts an album if any track qualifies. **Has lyrics** includes
 local text in any timing format and skips labels such as “Instrumental”.
@@ -664,7 +670,7 @@ five artwork changes. If it can't keep a copy, it leaves the image alone rather
 than replace it.
 
 Embedded lyrics have their own **Undo** in album History. It can remove an
-addition or put back the exact words and timing a replacement displaced.
+addition or restore the previous words, timing or **No lyrics** marker.
 A later edit, even to a single timestamp, stays in place. Undo leaves
 **Don’t suggest** preferences intact.
 

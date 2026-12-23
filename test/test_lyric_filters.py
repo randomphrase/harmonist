@@ -155,7 +155,10 @@ def test_no_lyrics_work_in_summary_search_and_cancel(client, cfg, monkeypatch): 
     check(editor.select_one("#lyrics-pick"))
     assert editor.select_one('[data-version="9"]')
     assert editor.select_one("[data-choose]:not([disabled])")
-    assert not editor.select("[data-picked]")
+    assert editor.select_one("[data-mark][data-picked][data-suggested]")
+    assert not editor.select("[data-version][data-picked]")
+    _provider(client, lambda _: httpx.Response(200, json=[]))
+    assert _html(client.post(url, data={"track": key})).select_one("[data-mark][data-suggested]")
     check(_html(client.get(url)))
     assert path.read_bytes() == before
 
@@ -164,6 +167,7 @@ def test_no_lyrics_work_in_summary_search_and_cancel(client, cfg, monkeypatch): 
     adjacent.write_text(LRC)
     local = _html(client.get(url))
     assert "Private words" in local.text and not local.select("[data-current] a.mbid")
+    assert not _html(client.post(url, data={"track": key})).select("[data-mark]")
     adjacent.write_bytes(b"\xff")
     error = _html(client.get(url))
     assert "Couldn’t read" in error.text and not error.select("[data-current] a.mbid")

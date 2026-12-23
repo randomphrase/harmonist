@@ -60,11 +60,28 @@ class Track(NamedTuple):
         return bool(self.release_track_id and self.title and self.title.strip() and self.artist)
 
     @property
+    def marked_no_lyrics(self) -> bool:
+        return bool(self.lyric_field and self.lyric_field.track_language == "zxx")
+
+    @property
+    def can_mark_no_lyrics(self) -> bool:
+        """A language marker never replaces words or another language."""
+        return (
+            self.searchable
+            and not self.sources
+            and not self.errors
+            and self.lyric_field is not None
+            and self.lyric_field.text is None
+            and not self.lyric_field.track_language
+        )
+
+    @property
     def can_suggest(self) -> bool:
         return (
             self.searchable
             and not self.errors
             and not self.no_lyrics_work
+            and not self.marked_no_lyrics
             and self.timing in ("", "Plain text")
         )
 
@@ -143,7 +160,8 @@ def tracks(
     }
     adjacent: dict[Path, list[Path]] = defaultdict(list)
     unavailable = set()
-    # Validating track keys for preview and Apply never needs the adjacent files.
+    # Preview and text replacement need only the audio tags. Marking a
+    # recording wordless also requires checking neighbouring lyrics.
     directories = {path.parent for path, _ in audio} if external else set()
     for directory in directories:
         try:

@@ -1,25 +1,32 @@
 {% import 'partials/_picker_controls.html' as controls %}
 {% from 'partials/_lyric_words.html' import current, declined_versions, loading_preview, summary_grid, track_heading, version_nav %}
-{% set active = results.values() | selectattr('candidates') | first %}
+{% set active = results.values() | selectattr('has_choices') | first %}
 <div data-lyrics-chooser {% if results.values()|selectattr('interrupted')|first %}data-interrupted{% endif %}>
     <h3 class="absolute right-0 -top-5.5 -translate-y-1/2 font-bold text-ink"><a class="mbid" href="https://lrclib.net/" target="_blank" rel="noopener noreferrer">LRCLIB ↗</a>{% if demo_mode %} · Demo{% endif %}</h3>
     <div{% if active %} class="art-layout art-layout--pick" style="--art-layout-rows: {{ lyric_tracks|length + 2 }}"{% endif %}>
         {% if not active %}
         {{ summary_grid(lyric_tracks, results=results) }}
         {% else %}
+        <template data-no-lyrics>
+            <div class="lyric-heading" data-next-marker><span class="art-row__who">No lyrics</span></div>
+            <div class="art-row__facts"><span class="art-row__meta-plain">Track language · zxx</span></div>
+        </template>
         <form id="lyrics-pick" class="art-compare art-compare--pick">
             <div class="art-rows">
                 <div class="art-rows__head"><div>Current</div><div>Next</div></div>
                 {% for track in lyric_tracks %}
                 {% set result = results.get(track.release_track_id) %}
-                {% set found = result and result.candidates %}
+                {% set found = result and result.has_choices %}
                 {% set number = loop.index %}
                 {% set title = track.title or track.filename %}
                 <div class="art-row wrap-anywhere" data-lyric-row="{{ number }}" data-title="{{ title }}"
-                     {% if track.no_lyrics_work and not track.sources %}data-no-lyrics{% endif %}>
+                     {% if not track.sources and (track.no_lyrics_work or track.marked_no_lyrics or (found and not result.candidates)) %}data-compact{% endif %}>
                     {{ current(track, results, number if found else none, result is sameas active) }}
                     {% if found %}
                     <div data-empty>
+                        {% if not result.candidates and track.rejected %}
+                        {{ declined_versions(track) }}
+                        {% endif %}
                         {% if track.lyric_field %}
                         <span class="art-row__slot" aria-hidden="true"><span>Next</span></span>
                         {% else %}
@@ -45,13 +52,16 @@
                 <div class="art-pick__picker" data-lyric-panel="{{ number }}" data-track="{{ track.key }}" data-title="{{ title }}"
                      {% if not track.lyric_field %}data-locked{% endif %} style="--art-pick-row: {{ number + 1 }}">
                     {% call controls.row_controls() %}
+                        {% if result.candidates %}
                         {{ controls.use_for(number, title, "Put this version in Next for " ~ title,
-                                            "Already in Next for " ~ title, submit=false, disabled=not track.lyric_field or not found[0].previewable) }}
+                                            "Already in Next for " ~ title, submit=false, disabled=not track.lyric_field or not result.candidates[0].previewable) }}
+                        {% endif %}
                     {% endcall %}
+                    {% if result.candidates %}
                     {% set track_key = track.key %}
                     {% set suggestion = result.suggestion %}
                     <ul class="grid">
-                        {% for item in found %}
+                        {% for item in result.candidates %}
                         {% set preview = result.checked.get(item.id) %}
                         {% set rejected = preview and preview.version in track.rejected %}
                         <li data-version="{{ item.id }}" {% if item is sameas suggestion %}data-picked data-suggested{% endif %} {% if not loop.first %}inert{% endif %} class="col-start-1 row-start-1 min-w-0 space-y-2 wrap-anywhere">
@@ -81,7 +91,13 @@
                         </li>
                         {% endfor %}
                     </ul>
-                    {{ version_nav(found|length) }}
+                    {{ version_nav(result.candidates|length) }}
+                    {% endif %}
+                    {% if track.can_mark_no_lyrics %}
+                    <button type="button" data-mark {% if track.no_lyrics_work %}data-picked data-suggested{% endif %}
+                            title="Set the track language to zxx (no linguistic content) in Next"
+                            class="font-semibold text-accent hover:underline disabled:text-muted disabled:no-underline">Mark as no lyrics</button>
+                    {% endif %}
                 </div>
                 {% endif %}
                 {% endfor %}
@@ -95,7 +111,7 @@
                     hx-include="#lyrics-changes" hx-swap="none"
                     hx-disabled-elt="this, #lyrics-finder button:enabled, #lyrics-finder input:enabled"
                     class="{{ controls.apply_class }} group/apply"
-                    title="Embed all lyrics in Next and save “Don’t suggest” preferences">
+                    title="Apply all choices in Next and save “Don’t suggest” preferences">
                 <span class="group-[.htmx-request]/apply:hidden">Apply lyrics</span>
                 <span class="hidden group-[.htmx-request]/apply:inline" role="status">Applying lyrics…</span>
             </button>

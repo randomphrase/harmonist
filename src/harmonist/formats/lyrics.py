@@ -82,8 +82,8 @@ class Local(IntFlag):
     UNREADABLE = auto()
 
     @classmethod
-    def of(cls, sources: Iterable[Source]) -> Local:
-        found = cls.EMPTY
+    def of(cls, sources: Iterable[Source], target: Field | None = None) -> Local:
+        found = cls.LABEL if target and target.track_language == "zxx" else cls.EMPTY
         for source in sources:
             if source.text.casefold().strip(" .\n[]()♪") in {
                 "instrumental",
@@ -105,6 +105,16 @@ def digest(text: str) -> str:
     return hashlib.sha256(text.replace("\r\n", "\n").replace("\r", "\n").encode()).hexdigest()
 
 
+type TrackLanguage = Literal["", "zxx", "other"]
+
+
+def track_language(values: list[str] | list[bytes]) -> TrackLanguage:
+    """Only a standalone zxx belongs to the lyrics editor. Leave all other values intact."""
+    if not values:
+        return ""
+    return "zxx" if values == ["zxx"] or values == [b"zxx"] else "other"
+
+
 @dataclass(frozen=True, slots=True)
 class Field:
     """One unambiguous, reversible embedded text field, including empty tags.
@@ -118,25 +128,53 @@ class Field:
     language: str = ""
     description: str = ""
     encoding: int = 3
+    # Independent of the language of an individual ID3 USLT frame.
+    track_language: TrackLanguage = ""
+
+    def with_no_lyrics(self) -> Field:
+        if self.track_language or self.text is not None:
+            raise ValueError("The track already has a language or lyrics.")
+        return replace(self, track_language="zxx")
 
     def with_text(self, text: str) -> Field:
         # A timed replacement belongs in LYRICS even if the old words were
         # in UNSYNCEDLYRICS. Undo remembers which comment to put back.
-        if self.tag == "UNSYNCEDLYRICS":
-            return Field("LYRICS", text)
-        return replace(self, text=text, encoding=3)
+        return replace(
+            self,
+            tag="LYRICS" if self.tag == "UNSYNCEDLYRICS" else self.tag,
+            text=text,
+            encoding=3,
+            track_language="" if self.track_language == "zxx" else self.track_language,
+        )
 
     @property
     def fingerprint(self) -> str:
         """The exact local value. Even a line-ending edit belongs to the owner."""
-        return hashlib.sha256(json.dumps(astuple(self)).encode()).hexdigest()
+        values = astuple(self)
+        # Ordinary lyrics history predates the marker and has no claim on
+        # unrelated track languages. Keep its five-field fingerprint.
+        if self.track_language != "zxx":
+            values = values[:-1]
+        return hashlib.sha256(json.dumps(values).encode()).hexdigest()
+
+    def restore(self, backup: Field, expected: str) -> Field | None:
+        if self.fingerprint != expected:
+            return None
+        if backup.track_language == "zxx":
+            return None if self.track_language == "other" else backup
+        # Remove only our marker. A language added since a text-only edit stays.
+        return replace(backup, track_language="other" if self.track_language == "other" else "")
 
     @property
     def timing(self) -> str:
         if self.text is None:
-            return "Absent"
+            return "No lyrics (zxx)" if self.track_language == "zxx" else "Absent"
         source = parse(self.tag, self.text)
         return source.timing if source else "Empty"
+
+
+def _language_key(key: str) -> str:
+    return "----:com.apple.iTunes:LANGUAGE" if key == "©lyr" else "LANGUAGE"
 
 
 def text_field(tags: Any, key: Literal["©lyr", "LYRICS"]) -> Field | None:
@@ -145,9 +183,10 @@ def text_field(tags: Any, key: Literal["©lyr", "LYRICS"]) -> Field | None:
     entries = [Field(key, value) for value in tags.get(key, [])]
     if key == "LYRICS":
         entries.extend(Field("UNSYNCEDLYRICS", v) for v in tags.get("UNSYNCEDLYRICS", []))
-    if not entries:
-        return Field(key)
-    return entries[0] if len(entries) == 1 and isinstance(entries[0].text, str) else None
+    if entries and (len(entries) > 1 or not isinstance(entries[0].text, str)):
+        return None
+    language = track_language(tags.get(_language_key(key), []))
+    return replace(entries[0] if entries else Field(key), track_language=language)
 
 
 def write_text(audio: Any, key: Literal["©lyr", "LYRICS"], before: Field, after: Field) -> None:
@@ -156,6 +195,13 @@ def write_text(audio: Any, key: Literal["©lyr", "LYRICS"], before: Field, after
         raise ValueError("Embedded lyrics changed. Reload the album and try again.")
     if audio.tags is None:
         audio.add_tags()
+    if before.track_language != after.track_language:
+        if "other" in (before.track_language, after.track_language):
+            raise ValueError("Cannot replace another track language.")
+        if after.track_language == "zxx":
+            audio.tags[_language_key(key)] = [b"zxx"] if key == "©lyr" else ["zxx"]
+        else:
+            del audio.tags[_language_key(key)]
     if before.text is not None:
         del audio.tags[before.tag]
     if after.text is not None:

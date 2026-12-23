@@ -320,14 +320,23 @@ def test_picker_skips_unmatched_tracks_and_loads_queued_choices(lyrics_server, b
     assert compact < 100
     finder.get_by_role("button", name="Next row").click()
     pw.expect(rows.last.get_by_role("radio")).to_be_checked()
-    # An explicit No lyrics work leaves Next for manual selection even
-    # though the provider has the same strong match as on the first row.
+    # Explicit work evidence takes priority over a strong provider match.
     current = rows.last.locator("[data-current]")
     pw.expect(current.get_by_role("link", name="No lyrics")).to_be_visible()
     pw.expect(current.locator(".art-row__art--none")).to_have_count(0)
-    pw.expect(rows.last.locator("[data-next]")).to_be_hidden()
+    draft = rows.last.locator("[data-next]")
+    pw.expect(draft).to_be_visible()
+    pw.expect(draft).to_contain_text("No lyrics")
+    pw.expect(draft).to_contain_text("zxx")
+    pw.expect(draft.locator("[data-next-words]")).to_be_hidden()
     assert rows.last.bounding_box()["height"] == compact
-    pw.expect(finder.locator("[data-counts]")).to_have_text("1 suggested")
+    pw.expect(finder.locator("[data-counts]")).to_have_text("2 suggested")
+    rows.last.get_by_role("button", name="Remove choice for").click()
+    pw.expect(draft).to_be_hidden()
+    assert rows.last.bounding_box()["height"] == compact
+    finder.get_by_role("button", name="Mark as no lyrics").click()
+    pw.expect(draft).to_be_visible()
+    pw.expect(finder.locator("[data-counts]")).to_have_text("1 chosen · 1 suggested")
     # Pick a different record while the first request is in flight. Leave
     # its row before the words arrive. It should load without another click.
     finder.get_by_role("button", name="Next version").click()
@@ -650,10 +659,13 @@ def test_apply_lyrics_and_undo_from_history(browser_factory, lyrics_server):
     apply = section.get_by_role("button", name="Apply lyrics")
     pw.expect(apply).to_be_enabled()
     assert "©lyr" not in MP4(first)
+    assert "----:com.apple.iTunes:LANGUAGE" not in MP4(last)
     apply.click()
     pw.expect(section.locator("[data-current]").first).to_contain_text("Line-synced")
     assert "[00:00]" in MP4(first)["©lyr"][0]
     assert "©lyr" not in MP4(last)
+    assert MP4(last)["----:com.apple.iTunes:LANGUAGE"] == [b"zxx"]
+    pw.expect(section.locator("[data-current]").last).to_contain_text("Embedded · zxx")
     history = page.locator(".album-history")
     if not history.locator("details[data-fold=history]").evaluate("el => el.open"):
         history.locator("summary").first.click()
@@ -662,4 +674,5 @@ def test_apply_lyrics_and_undo_from_history(browser_factory, lyrics_server):
     pw.expect(current.first).to_contain_text("No local lyrics")
     pw.expect(current.last.get_by_role("link", name="No lyrics")).to_be_visible()
     assert "©lyr" not in MP4(first)
+    assert "----:com.apple.iTunes:LANGUAGE" not in MP4(last)
     page.context.close()

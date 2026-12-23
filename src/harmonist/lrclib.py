@@ -149,6 +149,10 @@ class Result:
     interrupted: bool = False
 
     @property
+    def has_choices(self) -> bool:
+        return bool(self.candidates or self.track.can_mark_no_lyrics)
+
+    @property
     def suggestion(self) -> Candidate | None:
         """An editable draft for a gap or a timing upgrade. Leave ties for review."""
         track = self.track

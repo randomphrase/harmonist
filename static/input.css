@@ -2657,13 +2657,20 @@ dialog::backdrop {
 }
 #lyrics-pick .art-row__drop { position: absolute; top: 0; right: 0; margin: 0; }
 #lyrics-pick .art-row__slot span { display: none; }
-#lyrics-pick [data-no-lyrics] .art-row__slot { height: 2.75rem; margin-top: 0; }
+#lyrics-pick [data-compact] .art-row__slot { height: 2.75rem; margin-top: 0; }
+#lyrics-pick [data-mark] { width: 100%; }
+#lyrics-pick [data-lyric-panel] ul + [data-mark],
+#lyrics-pick [data-lyric-panel] .art-pick__nav + [data-mark] {
+  margin-top: .5rem;
+  border-top: 1px solid var(--color-line);
+  padding-top: .5rem;
+}
 #album-lyrics .art-row__meta-plain { font-variant-numeric: tabular-nums; }
 /* Keep the previews level across Current, Next and the picker. */
 #lyrics-pick [data-current] .art-row__art--none { display: none; }
 @media (min-width: 40rem) {
   #lyrics-pick .art-row__slot { margin-top: var(--excerpt-offset); }
-  #lyrics-pick .art-row:has([data-next]:not([hidden])) [data-current] .art-row__art--none { display: block; }
+  #lyrics-pick .art-row:not([data-marked]):has([data-next]:not([hidden])) [data-current] .art-row__art--none { display: block; }
 }
 /* Versions share a grid cell, like artwork slides. The longest caption
    sets the height and only the displayed version is interactive. */
@@ -2711,8 +2718,9 @@ dialog::backdrop {
   #lyrics-pick .art-row:has([data-empty]:not([hidden])) [data-current] {
     min-height: calc(var(--excerpt-offset) + var(--excerpt-height));
   }
-  #lyrics-pick [data-no-lyrics]:has([data-empty]:not([hidden])) [data-current],
-  #lyrics-pick [data-no-lyrics] .art-row__slot {
+  #lyrics-pick [data-marked] [data-current],
+  #lyrics-pick [data-compact]:has([data-empty]:not([hidden])) [data-current],
+  #lyrics-pick [data-compact] .art-row__slot {
     min-height: calc(var(--excerpt-height) - 2 * .85rem);
   }
   /* Span the remaining rows, like the artwork picker's spacer. The flexible
@@ -2723,12 +2731,16 @@ dialog::backdrop {
     align-self: start;
     min-height: 0;
   }
+  #lyrics-pick .art-pick__picker:not(:has([data-version])) {
+    min-height: var(--excerpt-height);
+    align-content: center;
+  }
   #lyrics-pick .art-pick__ctl {
     top: calc(.85rem - 1.5px + var(--excerpt-offset));
     bottom: auto;
     height: var(--excerpt-height);
   }
-  #lyrics-pick [data-no-lyrics]:has([data-next][hidden]) + .art-pick__picker .art-pick__ctl {
+  #lyrics-pick :is([data-marked], [data-compact]:has([data-next][hidden])) + .art-pick__picker .art-pick__ctl {
     top: -1.5px;
   }
 }

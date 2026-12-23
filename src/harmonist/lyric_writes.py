@@ -91,7 +91,8 @@ def history_rows(history: AlbumHistory) -> dict[int, list[Restore]]:
 def apply(album: Album, decisions: dict[str, lyric_choices.Prepared]) -> tuple[int, bool]:
     """Verify the batch under one reservation. A failed backup or file write
     leaves the suggestion preferences intact."""
-    rows = {t.key: t for t in lyrics.read_album(album, external=False) if t.release_track_id}
+    marking = any(d.pick == "no-lyrics" for d in decisions.values())
+    rows = {t.key: t for t in lyrics.read_album(album, external=marking) if t.release_track_id}
     if not decisions.keys() <= rows.keys():
         raise Stale("Tracks, lyrics or preferences changed. Reload the album and try again.")
     batch = [(rows[key], decision) for key, decision in decisions.items()]
@@ -101,7 +102,16 @@ def apply(album: Album, decisions: dict[str, lyric_choices.Prepared]) -> tuple[i
             continue
         before = row.lyric_field
         assert before is not None  # checked before lookup, fingerprint is part of the key
-        if before.text is not None and digest(before.text) == preview.version.digest:
+        if preview == "no-lyrics":
+            if not row.can_mark_no_lyrics:
+                raise Stale("Lyrics changed. Reload the album and try again.")
+            edits.append(Edit(row, before, before.with_no_lyrics()))
+            continue
+        if (
+            not row.marked_no_lyrics
+            and before.text is not None
+            and digest(before.text) == preview.version.digest
+        ):
             continue
         edits.append(
             Edit(row, before, before.with_text(preview.content), preview.version.record_id)
@@ -112,8 +122,9 @@ def apply(album: Album, decisions: dict[str, lyric_choices.Prepared]) -> tuple[i
     except (OSError, sidecar.InvalidSidecarError, sidecar.UnsupportedSchemaVersionError) as error:
         if not count:
             raise
+        outcome = "Updated lyrics tags" if marking else "Embedded lyrics"
         raise OSError(
-            f"Embedded lyrics in {count} track{'s' if count != 1 else ''}. "
+            f"{outcome} in {count} track{'s' if count != 1 else ''}. "
             "Couldn’t finish saving lyrics preferences. The file changes can be undone in History."
         ) from error
     return count, preferences
@@ -135,11 +146,11 @@ def restore(album: Album, plan: Sequence[Restore]) -> tuple[int, list[str]]:
             and album.sidecar
             and item.change.release == album.sidecar.mb_release_id
             and row.lyric_field
-            and row.lyric_field.fingerprint == item.change.after
+            and (target := row.lyric_field.restore(item.change.before, item.change.after))
         ):
             skipped.append(item.file)
             continue
-        edits.append(Edit(row, row.lyric_field, item.change.before))
+        edits.append(Edit(row, row.lyric_field, target))
     return _write(album, edits, undo=True), skipped
 
 
