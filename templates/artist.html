@@ -115,9 +115,10 @@
                 {% endif %}
                 {# Where the picture would be, an identified artist without one
                    says why, as the Biography row does (#1020): a picture in the
-                   folder Harmonist doesn't show, or what the last read found. #}
+                   folder Harmonist doesn't show, or what the last lookup found
+                   and whether another is coming (#1303). #}
                 {% if nfo.profile and nfo.profile.mbid and not artist_image %}
-                <dt>Picture</dt><dd id="artist-picture-note"><span class="artist-info__note text-muted italic">{{ picture_note or "None" }}</span></dd>
+                <dt>Image</dt><dd id="artist-picture-note"><span class="artist-info__note text-muted italic">{{ picture_note or "None" }}</span></dd>
                 {% endif %}
                 </dl>
                 {% for error in nfo.errors %}
@@ -298,7 +299,7 @@
                 hx-vals='{"event_id": "{{ write.event_id }}"}'
                 hx-swap="none" hx-disabled-elt="this"
                 {% if write.created %}
-                hx-confirm="Remove {{ write.file }}{% if write.picture %}, and the picture that came with it{% endif %}?"
+                hx-confirm="Remove {{ write.file }}{% if write.picture %}, and the image that came with it{% endif %}?"
                 title="Remove the NFO Harmonist created"
                 aria-label="Undo creating this NFO"
                 {% else %}

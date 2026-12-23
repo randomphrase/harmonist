@@ -37,7 +37,7 @@ from ipaddress import ip_address
 from pathlib import Path
 from threading import Lock
 from time import monotonic
-from typing import Annotated, Any, Literal, Protocol, get_args
+from typing import Annotated, Any, Literal, Protocol, cast, get_args
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 
 from fastapi import (
@@ -68,6 +68,7 @@ from harmonist import (
     album_writes,
     archive,
     artist_fill,
+    artist_images,
     artist_nfo,
     artist_updates,
     artists,
@@ -4114,6 +4115,10 @@ class ArtistListing:
     levels: dict[str, owned.Significance | None] | None
     ignored: frozenset[str]
     cards: list[artist_updates.Waiting] | None
+    #: The stored answers, and the artists being filled in (`_filling`), or None
+    #: where they couldn't be read.
+    stored: Mapping[str, activity_store.CachedArtist] | None
+    filling: frozenset[str]
 
 
 @dataclass(frozen=True)
@@ -5036,6 +5041,226 @@ async def _fill_new_nfo(
     return await _pass_write(work, path, complete)
 
 
+def _filling(new: Iterable[gardener.NewNfo]) -> frozenset[str]:
+    """The artists whose new NFO the background pass has still to fill in."""
+    return frozenset(n.mbid for n in new if n.ready or gardener.unread(n))
+
+
+async def _wanted_images(
+    work: artist_work.ArtistWork,
+    inventory: artist_nfo.Inventory,
+    root: Path,
+    ignored: Mapping[str, activity_store.IgnoredArtistUpdate],
+    *,
+    io: Workers,
+    checking: bool,
+    mbid: str | None = None,
+    stored: Mapping[str, activity_store.CachedArtist] | None = None,
+    filling: frozenset[str] | None = None,
+) -> dict[str, artist_images.Wanted]:
+    """The identified artists whose NFO shows no image, by MBID, and where each
+    stands (#1303), or the artist `mbid`'s alone. Not one with several files,
+    a conflict to settle first, nor one whose file couldn't be written, nor a
+    new file whose filling in the user took back by ignoring its update.
+
+    An image another player reads, which Harmonist doesn't show, isn't looked
+    for here (`_lacks_image`): that lists a folder for each of them.
+
+    A page that has already read the artists' `stored` answers, or which are
+    `filling` in, passes them, rather than have them read twice.
+
+    Raises `StoreUnavailableError`, as `_new_nfos` does."""
+    groups = inventory.by_key.values() if mbid is None else [inventory.by_key.get(mbid, ())]
+    profiles = {
+        group[0].mbid: group[0]
+        for group in groups
+        if len(group) == 1
+        and group[0].mbid is not None
+        and group[0].held is not None
+        and group[0].image_path is None
+        and group[0].path not in work.unfillable
+        and not (group[0].mbid in ignored and nfo_history.bare(group[0]))
+    }
+    if not profiles:
+        return {}
+    if filling is None:
+        filling = _filling(await _new_nfos(work, inventory, root, ignored, io=io, mbid=mbid))
+    if stored is None:
+        stored = await work.store.cached_artists(profiles)
+    recorded = await work.store.recorded_images(
+        _relative_path(p.path, root) for p in profiles.values()
+    )
+    found = {}
+    for artist, profile in profiles.items():
+        answer = stored.get(artist)
+        history = recorded.get(_relative_path(profile.path, root), artist_images.Recorded())
+        found[artist] = artist_images.Wanted(
+            profile,
+            artist,
+            answer,
+            history,
+            artist_images.standing(
+                answer,
+                history,
+                checking=checking,
+                filling=artist in filling,
+                gone=gardener.asked_about(artist),
+            ),
+        )
+    return found
+
+
+def _lacks_image(profile: artist_nfo.Profile) -> bool:
+    """Whether nothing in the NFO's folder serves any player as the artist's
+    image, which is when one is filled in. A folder that can't be listed
+    doesn't say so, and the scan reports it."""
+    try:
+        return artist_nfo.picture_in(profile.path.parent, profile.image_ref) is None
+    except OSError:
+        log.warning("could not list %s", profile.path.parent, exc_info=True, extra=_LOG_ONLY)
+        return False
+
+
+async def _fetch_images(
+    work: artist_work.ArtistWork,
+    runner: ScanRunner,
+    asking: artist_fill.Asking,
+    *,
+    checking: bool,
+) -> None:
+    """Look up an image for the next few artists waiting for one, and write
+    those found (#1303). A failure ends the run, since the next artist would
+    most likely meet the same one, and a service that said how long to leave it
+    alone is left that long."""
+    if artist_images.paused():
+        return
+    try:
+        wanted = await _wanted_images(
+            work,
+            await runner.nfo_inventory_async(work.io),
+            runner.music_dir,
+            await runner.jobs.store.ignored_artist_updates(),
+            io=work.io,
+            checking=checking,
+        )
+    except activity_store.StoreUnavailableError:
+        return  # logged by the store, and the next pass looks again
+    asked = 0
+    for one in background.items(artist_images.in_order(wanted.values())):
+        if asked == artist_images.PER_PASS:
+            return
+        if not await work.io.run(partial(_lacks_image, one.profile)):
+            continue
+        asked += 1
+        try:
+            filled = await _fetch_image(work, runner, asking, one, checking=checking)
+        except background.Stopped:
+            return
+        if filled.picture_failed:
+            if filled.wait is not None:
+                artist_images.pause(filled.wait)
+            return
+
+
+async def _fetch_image(
+    work: artist_work.ArtistWork,
+    runner: ScanRunner,
+    asking: artist_fill.Asking,
+    wanted: artist_images.Wanted,
+    *,
+    checking: bool,
+) -> artist_fill.Filled:
+    """Look up one artist's image, keep what that came to, and write what it
+    found. Whether the artist still wants one is judged again once the write is
+    admitted: a page may have fetched one, or the user undone one, meanwhile.
+    A write that fails is said once (`unfillable`)."""
+    stored = wanted.stored
+    assert stored is not None  # `due` only with an answer
+    path, root = wanted.profile.path, runner.music_dir
+    read = ArtistRead(
+        stored.payload, (wanted.mbid,), stored.fetched_at, activity_store.generation()
+    )
+    try:
+        filled = await work.lookup(
+            lambda: artist_fill.picture(
+                wanted.mbid,
+                stored.payload,
+                asking=asking,
+                client=work.http,
+                deadline=asyncio.get_running_loop().time() + artist_work.LOOKUP_SECONDS,
+            )
+        )
+    except artist_work.Stopping as exc:
+        raise background.Stopped from exc
+    except asyncio.CancelledError:
+        if work.stopping:
+            raise background.Stopped from None
+        raise
+    if filled.picture is None:
+        await filled.keep(read, work.store)
+        return filled
+
+    def write(profile: artist_nfo.Profile) -> None:
+        data = path.read_bytes()
+        if images.digest(data) != profile.digest:
+            runner.refresh_nfo(path)
+            return
+        written = nfo_history.write(
+            path, root=root, expected=data, wanted={}, picture=filled.picture
+        )
+        if written is None:
+            return  # one has appeared since, which stands
+        failures = _filled_failures(filled, written)
+        _record_artist_written(
+            runner,
+            written,
+            path,
+            "Filled in",
+            _filled_details(_relative_path(path, root), written, failures),
+            Level.WARNING if failures else Level.INFO,
+        )
+
+    async def complete() -> None:
+        try:
+            now = await _wanted_images(
+                work,
+                await runner.nfo_inventory_async(work.write_io),
+                root,
+                await runner.jobs.store.ignored_artist_updates(),
+                io=work.write_io,
+                checking=checking,
+                mbid=wanted.mbid,
+            )
+            current = now.get(wanted.mbid)
+            if current is None or current.profile.path != path or not current.standing.due:
+                return
+            profile = current.profile
+            await filled.keep(read, work.store)
+            await work.write_io.run(lambda: _serialized_artist(path, lambda: write(profile)))
+            return
+        except activity_store.StoreUnavailableError, nfo_writer.NfoChangedError:
+            return  # the next pass looks again
+        except nfo_writer.NfoWriteError as exc:
+            reason = str(exc)
+        except OSError as exc:
+            reason = f"couldn't read the file or its folder: {exc.strerror}"
+        except Exception:
+            # As for a new NFO: tried again, it would end every pass here.
+            work.unfillable.add(path)
+            raise
+        work.unfillable.add(path)
+        await activity.record_async(
+            work.store.events,
+            f"Not filled in — {reason}",
+            Level.ERROR,
+            artist_id=wanted.mbid,
+            artist_label=wanted.label,
+        )
+
+    await _pass_write(work, path, complete)
+    return filled
+
+
 async def _check_artist(request: Request, artist_key: str) -> str | None:
     """Read an artist again behind its page, as an album comparison's
     `?check=1` does (#387, #1054), and return why it couldn't, for the page to
@@ -5200,7 +5425,7 @@ def _filled_failures(filled: artist_fill.Filled, written: nfo_history.Written | 
     Why there is none otherwise is the artist page's to say."""
     failures = [_BIOGRAPHY_FAILED] if filled.failed else []
     if filled.picture_failed:
-        failures.append(f"couldn't fetch a picture from {filled.picture_failed}")
+        failures.append(f"couldn't fetch an image from {filled.picture_failed}")
     if written is not None and written.picture_error:
         failures.append(written.picture_error)
     if written is not None and written.history_error:
@@ -5212,11 +5437,12 @@ def _picture_note(
     profile: artist_nfo.Profile | None,
     checked: activity_store.CachedArtist | None,
     image: Path | None,
+    standing: artist_images.Standing,
 ) -> str | None:
     """Why an identified artist's page shows no picture (#1020): a picture
     in the folder that Harmonist doesn't show, and so didn't fill in beside,
-    or what the last lookup found. None where there is a picture, or the NFO
-    isn't identified."""
+    or what the last lookup found and whether another is coming (#1303). None
+    where there is a picture, or the NFO isn't identified."""
     if profile is None or profile.mbid is None or image is not None:
         return None
     try:
@@ -5229,7 +5455,7 @@ def _picture_note(
         if present == profile.image_ref:
             return f"None fetched, since the NFO names {present}"
         return f"None fetched, since {present} is here"
-    return artist_fill.picture_note(checked)
+    return artist_images.note(standing, artist_fill.picture_note(checked))
 
 
 def _filled_details(where: str, written: nfo_history.Written, failures: Sequence[str]) -> str:
@@ -5320,7 +5546,7 @@ async def _artist_listing(request: Request, ignored: ArtistBookmarks) -> ArtistL
             new = await _new_nfos(work, inventory, runner.music_dir, ignored, io=work.io)
         except activity_store.StoreUnavailableError:
             # The store logged the failure. No updates would be an unchecked claim.
-            return ArtistListing(inventory, None, frozenset(), None)
+            return ArtistListing(inventory, None, frozenset(), None, None, frozenset())
 
         def judge() -> ArtistListing:
             def credited(key: str, digest: bytes) -> nfo_history.CreditedBiography | None:
@@ -5341,6 +5567,8 @@ async def _artist_listing(request: Request, ignored: ArtistBookmarks) -> ArtistL
                 levels,
                 artist_updates.muted(levels, stored, ignored),
                 gardener.artists_for_review(cards, request.app.state.cfg.gardener),
+                stored,
+                _filling(new),
             )
 
         return await work.io.run(judge)
@@ -5349,12 +5577,37 @@ async def _artist_listing(request: Request, ignored: ArtistBookmarks) -> ArtistL
 ArtistListingRead = Annotated[ArtistListing, Depends(_artist_listing)]
 
 
+async def _queued_images(
+    request: Request, listing: ArtistListingRead, ignored: ArtistBookmarks
+) -> dict[str, artist_nfo.Profile]:
+    """The NFOs of the artists waiting for an image (#1303), by MBID. None are
+    said to be where the store can't say."""
+    if listing.stored is None:
+        return {}
+    async with _artist_runtime(request) as work:
+        try:
+            wanted = await _wanted_images(
+                work,
+                listing.inventory,
+                request.app.state.cfg.paths.music_dir,
+                ignored,
+                io=work.io,
+                checking=request.app.state.cfg.gardener.level != "off",
+                stored=listing.stored,
+                filling=listing.filling,
+            )
+        except activity_store.StoreUnavailableError:
+            return {}  # logged by the store
+    return {mbid: w.profile for mbid, w in wanted.items() if w.standing.queued}
+
+
 def _artists_view(
     albums: list[Album],
     page: int,
     q: str | None,
     *,
     listing: ArtistListing,
+    queued_images: Mapping[str, artist_nfo.Profile],
     root: Path,
     stored: artists.StoredRelease,
     nfo: str | None = None,
@@ -5364,7 +5617,7 @@ def _artists_view(
     new: bool = False,
     view: str = "list",
 ) -> dict[str, object]:
-    return artists.page_vars(
+    vars_ = artists.page_vars(
         [a for a in albums if a.state in _TERMINAL_STATES],
         page,
         q,
@@ -5380,6 +5633,13 @@ def _artists_view(
         view=view,
         root=root,
     )
+    # Only the page's own artists have their folders listed.
+    vars_["queued_images"] = {
+        a.key
+        for a in cast(Sequence[artists.Artist], vars_["rows"])
+        if a.key in queued_images and _lacks_image(queued_images[a.key])
+    }
+    return vars_
 
 
 def _periodic_rescan_if_idle(
@@ -5533,6 +5793,7 @@ def _update_check_if_idle(
         reconcile_runner,
         scan_runner,
         check=app.state.cfg.gardener.level != "off",
+        fetch_images=True,
     )
 
 
@@ -5543,11 +5804,16 @@ def _start_filling_in(
     scan_runner: ScanRunner,
     *,
     check: bool,
+    fetch_images: bool = False,
 ) -> str | None:
     """Start filling in the NFOs waiting for it (#1186), and go on to the
     routine update check where `check` says so. The two are one pass, so they
     never ask MusicBrainz at once. Returns `None` when a pass was started, and
     otherwise the reason it wasn't.
+
+    `fetch_images` is the ten-minute tick's: between the two, it looks up the
+    next few artists' images (#1303). A pass started any other way doesn't, or
+    creating NFOs in quick succession would outrun the pacing.
 
     Its guards share one reason: the MusicBrainz rate limit is a single
     shared queue, and anything the user set in motion is waiting on it. A sync or
@@ -5602,6 +5868,8 @@ def _start_filling_in(
                 read=partial(_read_for_new_nfo, work, scan_runner, asking),
                 write=partial(_fill_new_nfo, work, scan_runner),
             )
+            if fetch_images and not background.stopping():
+                await _fetch_images(work, scan_runner, asking, checking=check)
         # The check follows even where MusicBrainz stopped answering, or one
         # artist it always fails on would hold the check up for good.
         if not check or background.stopping():
@@ -7800,6 +8068,7 @@ def _register_routes(app: FastAPI) -> None:
         ignored: AlbumBookmarks,
         artist_listing: ArtistListingRead,
         nfo_cards: NfosToCreate,
+        queued_images: Annotated[dict[str, artist_nfo.Profile], Depends(_queued_images)],
         routing: InboxRouting = Depends(_inbox_routing),
         artist_page: int = 1,
         artist_q: str | None = None,
@@ -7817,6 +8086,7 @@ def _register_routes(app: FastAPI) -> None:
             artist_page,
             artist_q,
             listing=artist_listing,
+            queued_images=queued_images,
             root=request.app.state.cfg.paths.music_dir,
             stored=partial(_page_release, request),
             nfo=nfo,
@@ -7947,6 +8217,25 @@ def _register_routes(app: FastAPI) -> None:
                     nfo_left = (await runner.jobs.store.artists_left()).get(mbid, False)
                 except activity_store.StoreUnavailableError:
                     nfo_left = None  # logged by the store
+            # Whether an image is on its way (#1303). Nothing is promised where
+            # that can't be read.
+            standing = artist_images.Standing()
+            if profile and profile.mbid and profile.image_path is None and not checked_unavailable:
+                try:
+                    wanted = await _wanted_images(
+                        work,
+                        inventory,
+                        runner.music_dir,
+                        ignored_artists,
+                        io=work.io,
+                        checking=request.app.state.cfg.gardener.level != "off",
+                        mbid=profile.mbid,
+                        stored={profile.mbid: checked} if checked else {},
+                    )
+                    if profile.mbid in wanted:
+                        standing = wanted[profile.mbid].standing
+                except activity_store.StoreUnavailableError:
+                    pass  # logged by the store
             response = await work.io.run(
                 partial(
                     _draw_artist_page,
@@ -7972,6 +8261,7 @@ def _register_routes(app: FastAPI) -> None:
                     ignored=ignored,
                     ignored_artists=ignored_artists,
                     nfo_left=nfo_left,
+                    standing=standing,
                 )
             )
         # The address is the same either way, and only a visit carries the read.
@@ -8002,6 +8292,7 @@ def _register_routes(app: FastAPI) -> None:
         find: str | None,
         may_read: bool,
         check_failed: str | None,
+        standing: artist_images.Standing,
         nfo_left: datetime | Literal[False] | None = False,
     ) -> Response:
         key = artists.page_key(artist_key) or ""
@@ -8157,7 +8448,7 @@ def _register_routes(app: FastAPI) -> None:
                 # Harmonist wrote, and an identified artist without one says
                 # why (#1020).
                 picture_credit=nfo_history.picture_credit_for(history_writes, image),
-                picture_note=_picture_note(result.profile, checked, image),
+                picture_note=_picture_note(result.profile, checked, image, standing),
                 artist_back_url=artists.index_url(
                     max(1, artist_page),
                     artist_q[:100],

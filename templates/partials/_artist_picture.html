@@ -1,5 +1,7 @@
-<span aria-hidden="true" class="{{ picture_class }} bg-surface text-muted border border-line rounded">
-    <svg class="w-9 h-9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+{# An artist's image, or a silhouette, which says when an image is on its way
+   (#1303) so that a page of them doesn't look like something has failed. #}
+<span class="{{ picture_class }} flex-col gap-0.5 bg-surface text-muted border border-line rounded">
+    <svg aria-hidden="true" class="w-9 h-9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
         <circle cx="12" cy="8" r="4"/>
         <path d="M4 21v-2a8 8 0 0 1 16 0v2"/>
     </svg>
@@ -7,5 +9,7 @@
     <img src="{{ artists_view.image_urls[artist.key] }}" alt="" loading="lazy"
          onerror="this.style.visibility='hidden'"
          class="absolute inset-0 w-full h-full object-cover rounded bg-surface">
+    {% elif artist.key in artists_view.queued_images %}
+    <span class="text-2xs">Image queued</span>
     {% endif %}
 </span>

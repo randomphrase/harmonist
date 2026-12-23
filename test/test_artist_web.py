@@ -255,7 +255,7 @@ def test_the_panel_holds_identity_and_artist_info_holds_what_the_nfo_says(artist
         "Path": "ArtistInfo/Different directory name/artist.nfo",
         # Identified with no picture, and not read since pictures were looked
         # up, so nothing says why (#1020).
-        "Picture": "None",
+        "Image": "None",
     }
     dates = panel.select_one(".album-identity__dates")
     assert dates.dt.get_text() == "Modified"
@@ -331,7 +331,7 @@ def test_artist_identity_without_a_unique_nfo_name_keeps_tag_identity(artist_cli
         }
         assert panel.select_one('[role="alert"]') is not None
     if profile_state == "nameless":
-        assert list(_fields(panel)) == ["MB artist", "Path", "Picture"]
+        assert list(_fields(panel)) == ["MB artist", "Path", "Image"]
         assert _fields(soup.select_one("#artist-info")) == {"Born": "1980", "Biography": ""}
     else:
         # Nothing to read the artist's details from: one file, or none, has to

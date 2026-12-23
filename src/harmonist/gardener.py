@@ -74,6 +74,7 @@ from . import (
     activity_store,
     album_files,
     album_writes,
+    artist_images,
     artist_updates,
     background,
     contributions,
@@ -869,9 +870,17 @@ def reset_pacing(*, keep_timer: bool) -> None:
     global _consecutive_failures, _next_pass
     _asked.clear()
     _unanswered.clear()
+    artist_images.reset()
     _consecutive_failures = 0
     if not keep_timer:
         _next_pass = None
+
+
+def asked_about(mbid: str) -> bool:
+    """Whether a pass has asked MusicBrainz about `mbid` since Harmonist
+    started. With no answer stored, that's an artist it has no record of, or
+    one it failed on, who won't be asked about again for a while."""
+    return mbid in _asked
 
 
 @dataclass(frozen=True)
@@ -1121,8 +1130,8 @@ class Artists:
     a page visit to the same artist share one request, and returns the update
     it found new, for the digest. It reads MusicBrainz, and Wikipedia where a
     file wants a biography not yet looked up for the Wikidata item MusicBrainz
-    links (#1074), at most two requests and once per item; never a picture,
-    which fanart.tv's terms keep out of a pass over every artist. It raises
+    links (#1074), at most two requests and once per item; never an image,
+    which has a slower pace of its own (`artist_images`). It raises
     `mb_lookup.ArtistNotFoundError` for an artist MusicBrainz has no record of,
     `mb_lookup.MBError` or `TimeoutError` when MusicBrainz didn't answer, and
     `background.Stopped` once the runtime has stopped admitting reads. A

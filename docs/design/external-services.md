@@ -21,7 +21,7 @@ the configured MusicBrainz User-Agent, including its contact address.
 | [Bandcamp](#bandcamp) via bandcampsync | Login cookies, fan ID, paging token and purchase requests | One purchase at a time, up to five automatic downloads per sync | Collection checkpoint and purchase decisions |
 | [Wikidata](#wikidata-and-wikipedia) Action API | Public lookup by item ID | One query for all preferred languages, a separate one for the fallback picture | Biography lookup outcome by item and language preferences |
 | [Wikipedia](#wikidata-and-wikipedia) Action API | Public lookup by article title and language | One request for introduction and revision | Text with the artist until applied, then in the NFO |
-| [fanart.tv](#fanarttv-and-wikimedia-commons) music API v3.2 | Artist MBID, project key and optional personal key | Only on request for one artist missing a picture | Local picture and a record of the lookup |
+| [fanart.tv](#fanarttv-and-wikimedia-commons) music API v3.2 | Artist MBID, project key and optional personal key | On request for one artist missing an image, and in the background for two artists every ten minutes | Local picture and a record of the lookup |
 | [Wikimedia Commons](#fanarttv-and-wikimedia-commons) Action API | Public file lookup and image download | Only on a fanart.tv miss | Local picture and a record of the lookup |
 | [Tailscale PAM](#tailscale-pam) signing keys | Public request for the whole key set | At most one refresh every 30 seconds | Keys in memory for up to five minutes |
 
@@ -490,7 +490,8 @@ images the archive could hold (#909).
   other, so 960 is the widest within fanart.tv's 1000.
 - **Only a confirmed miss leads to Commons.** If fanart.tv is down, a fallback
   would fill the empty spot permanently. Instead the identification goes
-  ahead with a warning and an explicit refresh can try fanart.tv again.
+  ahead with a warning, and fanart.tv is tried again in the background or by
+  the ↻.
 - **fanart.tv is asked while MusicBrainz is.** It needs only the artist's ID, so
   it doesn't wait for MusicBrainz's answer; the biography and the Commons
   picture follow that answer, and are asked side by side. MusicBrainz is still
@@ -514,12 +515,24 @@ images the archive could hold (#909).
   headers rather than the address, so neither appears where an address is
   logged.
 - **fanart.tv can throttle individual keys.** Its API signals this with
-  HTTP 429 and `Retry-After`. Harmonist reports a failed lookup and leaves a
-  retry to the owner. There is no per-key timer.
-- **Pictures are fetched only on individual requests.** Neither the background
-  check nor bulk NFO creation fetches them. The artist page shows the
-  [source credit](#access-and-content-rights) while the file is still the one
-  written.
+  HTTP 429 and `Retry-After`. The background lookups stop for as long as either
+  service asks. A lookup the owner asks for is still made, and reports a failure.
+- **In the background, two artists every ten minutes** (#1303). fanart.tv's
+  terms exclude bulk downloads, and creating NFOs for a whole library is when
+  an image is wanted for every artist at once. Fetching them all then would be
+  that download. Leaving them to the ↻, as Harmonist first did, looked like a
+  fault: every biography arrived and no image did. fanart.tv publishes no rate
+  to keep to, so the figure is Harmonist's own, low enough that a large library
+  is spread over days. It is a fixed cap rather than a share of the queue, so
+  that a larger batch takes longer instead of going faster. Which artists wait,
+  and for how long, is under
+  [staying current](staying-current.md#filling-in-artist-images).
+- **Commons isn't used to fill the wait.** It could answer at once for every
+  artist, but its image would then either stand where fanart.tv has a better
+  one, or be swapped for it later. An image that changes by itself is more
+  confusing than one that is on its way.
+- **The artist page shows the [source credit](#access-and-content-rights)**
+  while the file is still the one written.
 - **The picture lives beside the NFO.** There is no separate image cache for
   either source. The stored artist keeps the lookup outcome so the page can
   explain a missing picture. The write's History keeps the credit separately

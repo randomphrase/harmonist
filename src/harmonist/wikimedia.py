@@ -7,8 +7,9 @@ its image (P18) on Commons. Nothing is matched by name, so a biography or a
 picture is about whoever MusicBrainz says the artist is, and a wrong one is put
 right on MusicBrainz or on Wikidata rather than here.
 
-Nothing is cached here. A picture is fetched only when the user identifies an
-artist or reads it again, which writes it beside the file, and the folder is
+Nothing is cached here. A picture is fetched when the user identifies an artist
+or reads it again, or by the background pass a few artists at a time
+(`artist_images`, #1303), which writes it beside the file, and the folder is
 then where it lives. A biography is fetched then too, and by the artist read
 behind a page or the background update check where a file wants one (#1074),
 once per Wikidata item: what it found is kept beside the artist's stored
@@ -24,11 +25,14 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import timedelta
 from html.parser import HTMLParser
 from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
+
+from . import retry_after
 
 #: How long one request may take. A biography is fetched while the user waits
 #: for an identification, so a slow answer has to end in an error they can
@@ -55,6 +59,11 @@ PICTURE_WIDTH = 960
 class WikimediaError(Exception):
     """Wikidata or Wikipedia couldn't be asked, or answered something that
     can't be read. Never "no biography": that is `None` from `biography`."""
+
+    def __init__(self, message: str, wait: timedelta | None = None) -> None:
+        super().__init__(message)
+        #: How long Wikimedia asked to be left alone, if it said.
+        self.wait = wait
 
 
 @dataclass(frozen=True)
@@ -316,7 +325,7 @@ async def _ask(
         response.raise_for_status()
         answer = response.json()
     except httpx.HTTPError as exc:
-        raise WikimediaError(f"{urlsplit(url).hostname}: {exc}") from exc
+        raise WikimediaError(f"{urlsplit(url).hostname}: {exc}", retry_after.of(exc)) from exc
     except ValueError as exc:
         raise WikimediaError(f"{urlsplit(url).hostname} answered with no JSON") from exc
     if not isinstance(answer, dict):

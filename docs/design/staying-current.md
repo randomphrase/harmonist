@@ -173,8 +173,8 @@ one nobody went looking for needs the same pass. Artists and albums are due by
 one clock, when each was last read, and one slice covers both: the rate stays
 the albums' rate rather than gaining a second, and neither waits behind the
 other. Identified NFOs are few beside albums, and an artist is one MusicBrainz
-request. Its picture is fetched only when the user asks, since fanart.tv's
-terms rule out a pass over every artist.
+request. Its image isn't part of that read, and has a slower pace of its own
+([below](#filling-in-artist-images)).
 
 **A biography is looked up once per item, not once per pass** (#1074). Where a
 file has no biography, or holds Harmonist's from a Wikidata item MusicBrainz no
@@ -256,13 +256,40 @@ it for good. During an outage that costs one more request each pass. A file that
 can't be written is said once and then waits as an ordinary update, as an album
 the apply pass couldn't write does.
 
-**Never a picture**, since fanart.tv's terms rule out fetching them in bulk, and
-one from Commons would stay where fanart.tv has a better one
-([external services](external-services.md#fanarttv-and-wikimedia-commons)). The
-↻ on the artist's page adds it.
+**Not its image**, which follows at its own pace (below).
 
 The status bar shows this, though not the routine check, which nobody is waiting
 for.
+
+### Filling in artist images
+
+An identified artist without an image has one looked up in the background, two
+artists at each ten-minute pass
+([why so few](external-services.md#fanarttv-and-wikimedia-commons)), and
+fetched once: an image in place is never looked up again (#1303).
+
+**Creating the NFO asks for the first lookup**, so it is made whether or not the
+background check is on, as the filling in is. Looking again a week after finding
+none, and looking for an NFO Harmonist didn't create, are routine checking, and
+need it on.
+
+**The NFO is filled in first.** An image written before MusicBrainz's answer
+would leave the file no longer one Harmonist had only created, and so never
+filled in without asking.
+
+**An image taken away stays away.** Undoing one, or deleting it, is taken as not
+wanting it, so only the ↻ fetches it again. History says that Harmonist had put
+one there.
+
+**A failure isn't a miss.** The artist stays in the queue, behind those not yet
+looked up, so one a service always fails on holds up nobody. It also ends the
+pass, since the next artist would most likely meet the same failure.
+
+**The queue is worked out, not stored**: from the NFO, the last lookup and
+History. The Artists page marks who is in it, because an artist with a biography
+and no image otherwise looks like something that failed. One that was looked up
+and has none isn't marked: nothing is about to change, and the artist page says
+when it is next checked.
 
 ### Applying without asking
 

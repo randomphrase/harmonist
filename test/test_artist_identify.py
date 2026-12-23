@@ -949,7 +949,7 @@ def test_a_picture_that_cant_be_fetched_doesnt_stop_the_identification(fanart):
     assert not (path.parent / "artist.jpg").exists()
     status = flash(response)
     assert (status["verb"], status["level"]) == ("Identified", Level.WARNING)
-    assert status["details"] == "Carol/artist.nfo; couldn't fetch a picture from fanart.tv"
+    assert status["details"] == "Carol/artist.nfo; couldn't fetch an image from fanart.tv"
     assert picture_note(client, CAROL) == "fanart.tv couldn't be reached"
 
 

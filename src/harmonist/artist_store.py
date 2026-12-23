@@ -18,7 +18,7 @@ from typing import Any
 
 import aiosqlite
 
-from . import activity_store, artist_nfo, async_store, event_store, nfo_history
+from . import activity_store, artist_images, artist_nfo, async_store, event_store, nfo_history
 
 log = logging.getLogger(__name__)
 # A cache-write failure must not make the log mirror re-enter the same store.
@@ -179,6 +179,51 @@ class ArtistStore:
             return await self._db.run(read, write=False)
         except sqlite3.Error as exc:
             log.exception("artist_store newest_nfo_writes failed", extra=_LOG_ONLY)
+            raise activity_store.StoreUnavailableError("could not read the NFO writes") from exc
+
+    async def recorded_images(self, files: Iterable[str]) -> dict[str, artist_images.Recorded]:
+        """What History says of each of `files` since it was last created
+        (#1303): which write created it, and whether Harmonist has put an image
+        beside it. Files it says nothing of are left out.
+
+        Reads only the ID from each write's changes, which can hold a whole
+        biography, since the Artists page asks about every file without an
+        image."""
+        wanted = sorted(set(files))
+        if not wanted:
+            return {}
+
+        async def read(conn: aiosqlite.Connection) -> dict[str, artist_images.Recorded]:
+            found: dict[str, artist_images.Recorded] = {}
+            for start in range(0, len(wanted), 500):
+                chunk = wanted[start : start + 500]
+                async with conn.execute(
+                    "SELECT event_id, file, picture, created IS NOT NULL, json_extract("
+                    "CASE WHEN json_valid(changes) THEN changes END, '$.musicbrainzartistid') "
+                    f"FROM nfo_changes WHERE file IN ({', '.join('?' * len(chunk))}) "
+                    "ORDER BY event_id",
+                    chunk,
+                ) as cursor:
+                    async for event_id, file, picture, whole, ids in cursor:
+                        before, after = json.loads(ids) if ids else ("", "")
+                        if whole and before is None:
+                            found[file] = artist_images.Recorded(created=event_id)
+                        elif after is None:
+                            # Undoing the creation removed the file: whatever
+                            # is there now isn't what these writes were made to.
+                            found.pop(file, None)
+                            continue
+                        if picture is not None:
+                            # Added or, by an Undo, taken away: one was there.
+                            found[file] = replace(
+                                found.get(file, artist_images.Recorded()), had_image=True
+                            )
+            return found
+
+        try:
+            return await self._db.run(read, write=False)
+        except sqlite3.Error as exc:
+            log.exception("artist_store recorded_images failed", extra=_LOG_ONLY)
             raise activity_store.StoreUnavailableError("could not read the NFO writes") from exc
 
     async def successors(self, key: str, *, max_hops: int = 20) -> list[str]:

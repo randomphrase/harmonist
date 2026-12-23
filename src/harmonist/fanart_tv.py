@@ -11,18 +11,22 @@ Both go in headers rather than the address, so neither turns up anywhere an
 address is logged. The project key is public by design (see
 `docs/design/external-services.md`).
 
-Nothing is cached. A picture is fetched only when the user identifies an artist
-or reads it again, which writes it beside the NFO, and the folder is then where
-it lives.
+Nothing is cached. A picture is fetched when the user identifies an artist or
+reads it again, or by the background pass a few artists at a time
+(`artist_images`, #1303), which writes it beside the NFO, and the folder is
+then where it lives.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Any, Final
 from urllib.parse import urlsplit
 
 import httpx
+
+from . import retry_after
 
 #: Harmonist's project key, registered for it with fanart.tv by its maintainer.
 #: It isn't a secret and can't be one: every copy of Harmonist carries it, as
@@ -44,6 +48,11 @@ _ASSET_HOST = "assets.fanart.tv"
 class FanartError(Exception):
     """fanart.tv couldn't be asked, or answered something that can't be used.
     Never "no picture": that is `None` from `artist_thumb`."""
+
+    def __init__(self, message: str, wait: timedelta | None = None) -> None:
+        super().__init__(message)
+        #: How long fanart.tv asked to be left alone, if it said.
+        self.wait = wait
 
 
 @dataclass(frozen=True)
@@ -81,7 +90,7 @@ async def artist_thumb(
         response.raise_for_status()
         answer: Any = response.json()
     except httpx.HTTPError as exc:
-        raise FanartError(f"fanart.tv: {exc}") from exc
+        raise FanartError(f"fanart.tv: {exc}", retry_after.of(exc)) from exc
     except ValueError as exc:
         raise FanartError("fanart.tv answered with no JSON") from exc
     if not isinstance(answer, dict):

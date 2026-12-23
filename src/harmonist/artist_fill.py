@@ -5,7 +5,9 @@ both fill in a biography where the file has none, from the Wikipedia article
 MusicBrainz's Wikidata link leads to, and a picture where the folder has none
 (#1020), from fanart.tv or else the image Wikidata gives the same item. What
 each lookup found is kept beside the artist's stored answer, so the artist page
-can say why there is none without asking anyone when it is drawn.
+can say why there is none without asking anyone when it is drawn. The
+background pass looks pictures up by themselves, a few artists at a time
+(`picture`, #1303).
 
 A biography found is kept whole, text and all (#1074). The artist read behind
 a page and the background update check look one up too, and offer it as an
@@ -23,12 +25,22 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import timedelta
 from typing import Any
 
 import httpx
 
-from . import activity_store, artist_nfo, fanart_tv, images, nfo_history, wikimedia
+from . import (
+    activity_store,
+    artist_images,
+    artist_nfo,
+    fanart_tv,
+    images,
+    nfo_history,
+    retry_after,
+    wikimedia,
+)
 from .artist_store import ArtistRead, ArtistStore
 
 log = logging.getLogger(__name__)
@@ -44,6 +56,11 @@ _TIMEOUT = httpx.Timeout(10.0)
 class PictureFetchError(Exception):
     """A picture a service named couldn't be fetched, or is too large to
     write."""
+
+    def __init__(self, message: str, wait: timedelta | None = None) -> None:
+        super().__init__(message)
+        #: How long the service asked to be left alone, if it said.
+        self.wait = wait
 
 
 @dataclass(frozen=True)
@@ -71,6 +88,9 @@ class Filled:
     #: The Wikidata item the biography was found through, which its write
     #: records beside the article (#1074).
     item: str | None = None
+    #: How long the service in `picture_failed` asked to be left alone, if it
+    #: said, which the background pass keeps to (#1303).
+    wait: timedelta | None = None
 
     async def keep(self, read: ArtistRead, store: ArtistStore) -> None:
         """Publish lookup observations through SQLite with the accepted completion,
@@ -159,6 +179,7 @@ class _Found:
     picture: nfo_history.NewPicture | None = None
     failed: str | None = None
     lookup: Mapping[str, Any] | None = None
+    wait: timedelta | None = None
 
 
 async def fill(
@@ -236,6 +257,30 @@ async def fill(
         said.biography_lookup,
         found.lookup,
         said.item,
+        found.wait,
+    )
+
+
+async def picture(
+    mbid: str,
+    answer: Mapping[str, Any],
+    *,
+    asking: Asking,
+    client: httpx.AsyncClient,
+    deadline: float,
+) -> Filled:
+    """Only the picture `fill` would find, from MusicBrainz's stored `answer`:
+    the background pass's lookup (#1303), which has nothing to ask MusicBrainz."""
+    mbid = str(answer.get("id") or mbid)
+    first = (
+        _fanart(mbid, asking, client, deadline) if fanart_tv.available(asking.fanart_key) else None
+    )
+    found = await _picture(mbid, answer, first, asking, client, deadline)
+    return Filled(
+        picture=found.picture,
+        picture_failed=found.failed,
+        picture_lookup=found.lookup,
+        wait=found.wait,
     )
 
 
@@ -255,7 +300,7 @@ async def _fanart(mbid: str, asking: Asking, client: httpx.AsyncClient, deadline
         log.warning(
             "could not fetch a picture of %s from fanart.tv: %s", mbid, exc, extra=_LOG_ONLY
         )
-        return _Found(failed="fanart.tv")
+        return _Found(failed="fanart.tv", wait=getattr(exc, "wait", None))
     if thumb is None or data is None:
         return _Found()
     credit = nfo_history.PictureCredit("fanart.tv", thumb.page, author=thumb.copyright)
@@ -265,7 +310,7 @@ async def _fanart(mbid: str, asking: Asking, client: httpx.AsyncClient, deadline
 async def _picture(
     mbid: str,
     answer: Mapping[str, Any],
-    early: asyncio.Task[_Found] | None,
+    early: Awaitable[_Found] | None,
     asking: Asking,
     client: httpx.AsyncClient,
     deadline: float,
@@ -281,7 +326,7 @@ async def _picture(
             return _picture_lookup(found, source="fanart.tv")
     item = wikimedia.wikidata_item(answer)
     if item is None:
-        return _Found(lookup={"status": "missing", "item": None})
+        return _Found(lookup=_looked("missing", item=None))
     try:
         async with asyncio.timeout_at(deadline):
             found_on_commons = await wikimedia.picture(
@@ -296,10 +341,10 @@ async def _picture(
             )
     except (wikimedia.WikimediaError, PictureFetchError, TimeoutError) as exc:
         log.warning("could not fetch a picture of %s from Commons: %s", item, exc, extra=_LOG_ONLY)
-        found = _Found(failed="Wikimedia Commons")
+        found = _Found(failed="Wikimedia Commons", wait=getattr(exc, "wait", None))
         return _picture_lookup(found, source="Wikimedia Commons")
     if found_on_commons is None or data is None:
-        return _Found(lookup={"status": "missing", "item": item})
+        return _Found(lookup=_looked("missing", item=item))
     found = _Found(
         nfo_history.NewPicture(
             data,
@@ -316,13 +361,13 @@ async def _picture(
 
 
 def _picture_lookup(found: _Found, *, source: str) -> _Found:
-    return _Found(
-        found.picture,
-        found.failed,
-        {"status": "failed", "service": source}
-        if found.failed
-        else {"status": "found", "service": source},
-    )
+    return replace(found, lookup=_looked("failed" if found.failed else "found", service=source))
+
+
+def _looked(status: str, **about: str | None) -> dict[str, Any]:
+    """What a picture lookup keeps: what it came to, and when it was made,
+    which paces the next one (#1303)."""
+    return {"status": status, **about, "at": artist_images.utcnow().isoformat()}
 
 
 async def download_picture(url: str, *, user_agent: str, client: httpx.AsyncClient) -> bytes | None:
@@ -346,7 +391,7 @@ async def download_picture(url: str, *, user_agent: str, client: httpx.AsyncClie
                 if len(data) > artist_nfo.IMAGE_LIMIT:
                     raise PictureFetchError(f"{url} is over {artist_nfo.IMAGE_LIMIT} bytes")
     except httpx.HTTPError as exc:
-        raise PictureFetchError(f"{url}: {exc}") from exc
+        raise PictureFetchError(f"{url}: {exc}", retry_after.of(exc)) from exc
     return bytes(data) if images.mime_of(bytes(data)) is not None else None
 
 

@@ -287,6 +287,7 @@ def test_a_merged_artist_is_looked_up_by_the_id_musicbrainz_answers_with(picture
     assert activity_store.cached_artist(MERGED).picture == {
         "status": "found",
         "service": "fanart.tv",
+        "at": ANY,
     }
 
 

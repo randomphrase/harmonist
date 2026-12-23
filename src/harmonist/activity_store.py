@@ -2168,7 +2168,8 @@ class CachedArtist:
     `biography` is the JSON the 14->15 migration describes, and since #1074
     holds a biography found as well, as `text`, `url` and `revision`: what an
     update offers and Apply writes, without asking Wikipedia again. An older
-    build reads only the keys it knows."""
+    build reads only the keys it knows. `picture` likewise gained `at`, when
+    the lookup was made (#1303)."""
 
     payload: dict[str, Any]
     fetched_at: datetime

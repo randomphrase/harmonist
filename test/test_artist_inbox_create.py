@@ -8,7 +8,7 @@ import asyncio
 import json
 import sqlite3
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -21,6 +21,7 @@ from harmonist import (
     artists,
     auto_apply,
     config,
+    fanart_tv,
     gardener,
     mb_lookup,
     nfo_history,
@@ -276,6 +277,19 @@ def test_what_create_writes_is_filled_in_by_the_check_and_one_undo_removes_it(li
     undone = library.client.post(f"/artist/{CAROL}/undo", data={"event_id": write.event_id})
     assert status(undone)["verb"] == "Removed NFO"
     assert not library.nfo().exists()
+
+
+def test_the_pass_create_starts_leaves_images_to_the_timer(library, monkeypatch):
+    """Or creating a few at a time would outrun the images' pacing (#1303)."""
+    thumb = AsyncMock(return_value=None)
+    monkeypatch.setattr(fanart_tv, "artist_thumb", thumb)
+    library.offering()
+    library.create(library.cards()["Carol"])
+    assert artist_nfo.read(library.nfo()).sort_name == "Carol, The"  # the pass ran
+    thumb.assert_not_called()
+    listed = BeautifulSoup(library.client.get("/artists").text, "html.parser")
+    (queued,) = [c for c in listed.select(".artist-card") if "Image queued" in c.get_text()]
+    assert "Carol" in queued.get_text()
 
 
 def test_only_the_selection_is_created(library, monkeypatch):

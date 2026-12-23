@@ -370,7 +370,7 @@
             <input type="hidden" name="fanart_tv" value="1">
             <div class="grid grid-cols-1 gap-4 p-4{% if request.app.state.acoustid %} sm:grid-cols-2{% endif %}">
                 {% call service_key("fanart.tv", "fanart_tv_personal_key", cfg.artists.fanart_tv_personal_key, "https://fanart.tv/get-an-api-key/") %}
-                    Optional. Artist pictures become available two days after approval instead of seven.
+                    Optional. Artist images become available two days after approval instead of seven.
                 {% endcall %}
                 {% if request.app.state.acoustid %}
                 {% if cfg.acoustid.user_key %}<input type="hidden" name="acoustid_key_shown" value="1">{% endif %}

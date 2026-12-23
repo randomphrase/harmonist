@@ -698,12 +698,16 @@ offered for replacement. One written before Harmonist recorded which item it
 came from stays as it is; to have the new item's instead, empty the
 `<biography>` element and press the ↻ beside **MB checked**.
 
-### An identified artist has no picture
+### An identified artist has no image
 
-A picture is only filled in where the NFO's folder has none, from fanart.tv or
-else the image Wikidata gives the artist. The Picture row, beside the artist's
+An image is only filled in where the NFO's folder has none, from fanart.tv or
+else the image Wikidata gives the artist. The Image row, beside the artist's
 MusicBrainz link, says which of these happened:
 
+- **"Waiting to be looked up, usually within a day"**, and **Image queued** on
+  the Artists page: images are looked up in the background, two artists every
+  ten minutes, so a few hundred NFOs created together take longer than a day.
+  To have one now, press the ↻ beside **MB checked**.
 - **"None fetched, since cover.jpg is here"** (or another name): the folder
   already has a picture some player reads as the artist's, though Harmonist's
   page doesn't show it. To have one fetched instead, rename or remove that file
@@ -713,7 +717,8 @@ MusicBrainz link, says which of these happened:
   Empty the `<thumb>` element and press the ↻.
 - **"None on fanart.tv or Wikimedia Commons"**: fanart.tv has no thumbnail for
   the artist's MBID, and their Wikidata item has no image, or more than one of
-  equal rank. A picture added to either is filled in by the ↻. A new fanart.tv
+  equal rank. With **Check MusicBrainz for updates** on, both are checked again
+  each week, and the row says when. The ↻ checks now. A new fanart.tv
   image is visible to Harmonist a week after it's approved, or two days with a
   [personal key](configuration.md#artists).
 - **"None on fanart.tv, and MusicBrainz links no Wikidata item"**: as above,
@@ -721,10 +726,12 @@ MusicBrainz link, says which of these happened:
   Biography row, opens the artist's edit page.
 - **"fanart.tv couldn't be reached"** or **"Wikimedia Commons couldn't be
   reached"**: the service didn't answer, or answered something unusable. The ↻
-  tries again. A failure at fanart.tv doesn't fall back on Commons, since the
-  picture fanart.tv has would then never be filled in.
-- **"None"**: the artist hasn't been read since Harmonist started looking for
-  pictures. The ↻ reads it.
+  tries again, and so does the background where the row says it will. A failure
+  at fanart.tv doesn't fall back on Commons, since the image fanart.tv has would
+  then never be filled in.
+- **"None"**: no lookup is planned. Either Harmonist's image was undone or
+  deleted, or another program made the NFO and **Check MusicBrainz for updates**
+  is off. The ↻ looks one up.
 
 ### Kodi or Jellyfin doesn't show the artist picture
 

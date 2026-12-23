@@ -184,7 +184,7 @@ the artist's item, from Wikimedia Commons. A folder already holding an
 `artist`, `folder`, `cover`, `poster` or `thumb` image, or an NFO whose
 `<thumb>` names a local file, keeps what it has. The artist page credits the
 picture's source under it while it is still the file that was written, and an
-identified artist without one says why on its Picture row. Kodi reads `folder.jpg` and
+identified artist without one says why on its Image row. Kodi reads `folder.jpg` and
 Jellyfin `folder.jpg` or `poster.jpg` instead, so their users can copy the file
 to one of those names. A [personal fanart.tv key](configuration.md#artists)
 gets newer pictures.
@@ -203,9 +203,16 @@ With [**List artists without an NFO in the Inbox**](configuration.md#artists)
 on, the Inbox lists those same artists, a page at a time, to tick and create
 together. These start with the name and MusicBrainz ID alone, and are filled in
 from MusicBrainz in the background shortly after, whether or not the background
-check is on. A card whose folder has moved since it was drawn creates nothing,
-and Activity says why. **Leave without an NFO**, on an artist's page, takes
-them out of the list until it is unticked; creating their NFO ends it too.
+check is on. Their images follow more slowly, two artists every ten minutes,
+because fanart.tv's terms exclude bulk downloads. Most arrive within a day, and
+the Artists page shows **Image queued** until then. With the background check
+on, an artist neither source has an image for is looked up again each week, and
+so are NFOs that Harmonist didn't create. An image that was undone or deleted
+isn't fetched again except by the ↻.
+
+A card whose folder has moved since it was drawn creates nothing, and Activity
+says why. **Leave without an NFO**, on an artist's page, takes them out of the
+list until it is unticked; creating their NFO ends it too.
 
 The ↻ beside **MB checked** reads the artist from MusicBrainz again and fills in
 a biography or picture that is missing, so one linked on MusicBrainz since

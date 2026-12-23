@@ -8,6 +8,7 @@ versions follow [semantic versioning](https://semver.org).
 
 ### Added
 
+- **Artist images arrive in the background** for NFOs created from the Inbox, a few an hour. The Artists page shows **Image queued** until then (#1303).
 - **Filter the Library by lyrics** to find albums with lyrics, likely gaps or tracks that could take a word-synced upgrade (#1301).
 - **Apply** embeds the lyrics in **Next** and saves **Don’t suggest** preferences together. Album History can undo the file changes (#1299).
 - **Background audio checks** can gradually check matched albums with AcoustID. Harmonist keeps agreements across its own retags (#1279).

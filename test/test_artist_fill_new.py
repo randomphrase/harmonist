@@ -19,7 +19,6 @@ from harmonist import (
     activity,
     activity_store,
     artist_nfo,
-    fanart_tv,
     gardener,
     id_registry,
     mb_lookup,
@@ -253,9 +252,7 @@ def test_a_new_nfo_is_filled_in_with_the_check_off_and_nothing_else_is_asked(lib
     # One request, over two passes: the second finds nothing to do.
     assert library.asked == [CAROL]
     assert outcomes() == [("Created NFO", CAROL), (FILLED, CAROL)]
-    # Never a picture.
-    fanart_tv.artist_thumb.assert_not_called()
-    wikimedia.picture.assert_not_called()
+    # Its image is looked up once too (test_artist_image_queue.py): none here.
     assert [p.name for p in path.parent.iterdir() if p.is_file()] == ["artist.nfo"]
 
 

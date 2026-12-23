@@ -43,7 +43,7 @@
     {% endif %}
     {% endfor %}
     {% with p = write.picture %}{% if p %}
-    <dt>Picture</dt>
+    <dt>Image</dt>
     <dd><div class="w-full">{{ pair(p, none if p.added else p.file, p.file if p.added else none, none, none, removed_by='this write') }}</div>
         {% if p.credit %}<p class="mt-1 text-xs">{% with credit = p.credit %}{% include 'partials/_picture_credit.html' %}{% endwith %}</p>{% endif %}</dd>
     {% endif %}{% endwith %}

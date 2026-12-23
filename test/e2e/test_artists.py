@@ -78,7 +78,7 @@ def test_artist_card_geometry_keeps_long_names_and_badges_within_the_tile(
     line_height = name.evaluate("e => parseFloat(getComputedStyle(e).lineHeight)")
     assert name_box["height"] <= max(40, line_height * 2) + 1
     pw.expect(name).to_have_attribute("title", name.inner_text())
-    picture = card.locator('[aria-hidden="true"]').first.bounding_box()
+    picture = card.locator("span.aspect-square").bounding_box()
     assert picture is not None
     assert abs(picture["width"] - picture["height"]) <= 1
     assert picture["width"] > 120
