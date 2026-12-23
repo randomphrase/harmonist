@@ -25,6 +25,9 @@ PER_PASS = 2
 #: (`gardener.RECHECK_AFTER`).
 RECHECK_AFTER = timedelta(days=7)
 
+#: What the artist page says of one waiting for its first lookup.
+QUEUED = "Queued for retrieval, usually within a day"
+
 _NEVER = datetime.min.replace(tzinfo=UTC)
 
 #: Until when a service has asked to be left alone (`Retry-After`). In memory:
@@ -159,9 +162,8 @@ def note(standing: Standing, found: str | None) -> str | None:
     """Why there's no image, for the artist page: `found`, what the last lookup
     came to (`artist_fill.picture_note`), and what happens next."""
     if standing.queued:
-        return (
-            f"{found}. Will try again" if found else "Waiting to be looked up, usually within a day"
-        )
+        # "Queued", as the Artists page's label says.
+        return f"{found}. Queued to try again" if found else QUEUED
     if standing.next_check is None or found is None:
         return found
     if standing.due:

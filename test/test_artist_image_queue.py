@@ -48,7 +48,7 @@ ON_COMMONS = wikimedia.CommonsPicture(
     licence_url="https://creativecommons.org/licenses/by/4.0",
 )
 NOTHING = "None on fanart.tv or Wikimedia Commons"
-WAITING = "Waiting to be looked up, usually within a day"
+WAITING = "Queued for retrieval, usually within a day"
 
 
 @pytest.fixture
@@ -210,7 +210,7 @@ def test_a_failure_stays_queued_and_never_falls_back_to_commons(library, service
     library.run()
     assert images_in(path) == []
     commons.assert_not_called()
-    assert note(library) == "fanart.tv couldn't be reached. Will try again"
+    assert note(library) == "fanart.tv couldn't be reached. Queued to try again"
     assert queued(library) == ["Carol"]
 
     thumb.side_effect, thumb.return_value = None, THUMB

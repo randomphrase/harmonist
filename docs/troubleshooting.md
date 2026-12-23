@@ -704,8 +704,8 @@ An image is only filled in where the NFO's folder has none, from fanart.tv or
 else the image Wikidata gives the artist. The Image row, beside the artist's
 MusicBrainz link, says which of these happened:
 
-- **"Waiting to be looked up, usually within a day"**, and **Image queued** on
-  the Artists page: images are looked up in the background, two artists every
+- **"Queued for retrieval, usually within a day"**, and **Image queued** on
+  the Artists page: images are retrieved in the background, two artists every
   ten minutes, so a few hundred NFOs created together take longer than a day.
   To have one now, press the ↻ beside **MB checked**.
 - **"None fetched, since cover.jpg is here"** (or another name): the folder
@@ -726,7 +726,8 @@ MusicBrainz link, says which of these happened:
   Biography row, opens the artist's edit page.
 - **"fanart.tv couldn't be reached"** or **"Wikimedia Commons couldn't be
   reached"**: the service didn't answer, or answered something unusable. The ↻
-  tries again, and so does the background where the row says it will. A failure
+  tries again now. Where the row says **Queued to try again**, the background
+  does too. A failure
   at fanart.tv doesn't fall back on Commons, since the image fanart.tv has would
   then never be filled in.
 - **"None"**: no lookup is planned. Either Harmonist's image was undone or
