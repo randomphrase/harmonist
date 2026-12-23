@@ -417,10 +417,20 @@ If AcoustID rejects a lookup, check your personal key in Settings. If the
 server overrides Harmonist's application key, check that override too.
 If the service is busy, wait before trying again.
 
-A fingerprinting failure happens locally. Check that the server has Chromaprint's
-`fpcalc` on its PATH and can read the file. Very short clips may not produce
-a usable fingerprint. A [missing match](how-it-works.md#checking-audio-with-acoustid)
-means the lookup succeeded.
+A fingerprinting failure happens on the server, before the lookup. Tags
+can be readable even when the audio decoder fails. An empty fingerprint
+can mean there was too little audio to analyse. A decoding error alone
+doesn't establish that the file is damaged.
+
+If a saved failure has no detail, check the audio again. For the decoder's
+own diagnostic, run `fpcalc -json "/path/to/track.m4a" >/dev/null` in the
+Harmonist container, using the file's path inside the container. This leaves
+the errors visible and discards the fingerprint. For a permissions error,
+check the server's access to the file. For invalid audio data, compare
+playback with a known good copy or try decoding the file with another tool.
+
+A [missing match](how-it-works.md#checking-audio-with-acoustid) means the
+lookup succeeded.
 
 ### A song has no lyrics results
 

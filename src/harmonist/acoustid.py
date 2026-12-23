@@ -24,7 +24,7 @@ from urllib.parse import urlencode
 from uuid import UUID
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from . import (
     activity,
@@ -104,6 +104,58 @@ class ServiceUnavailable(InspectionError):
     """The next file would hit the same failure. Stop the album here."""
 
 
+# Only recognised diagnostics may reach the album, Activity or database.
+# The decoder's raw output can include paths and arbitrary input metadata.
+_FPCALC_ERRORS: Final = {
+    b"Could not open the input file": "couldn’t open the file",
+    # The packaged fpcalc 1.5.1 misspells "Could" in this diagnostic.
+    b"Coud not find stream information in the file": "couldn’t read the stream information",
+    b"Could not find stream information in the file": "couldn’t read the stream information",
+    b"Could not copy the stream parameters": "couldn’t load the audio stream settings",
+    b"Could not find any audio stream in the file": "found no audio stream",
+    b"Could not open the codec": "couldn’t start the audio decoder",
+    b"Error reading from the audio source": "couldn’t read the audio",
+    b"Error decoding audio frame": "couldn’t decode an audio frame",
+    b"Error decoding the audio source": "couldn’t decode the audio",
+    b"Could not create an audio converter instance": "couldn’t start the audio converter",
+    b"Couldn't allocate audio converter buffer": "couldn’t allocate memory to convert the audio",
+    b"Couldn't convert audio": "couldn’t convert the decoded audio",
+    b"Could not process audio data": "couldn’t process the decoded audio",
+    b"Could not initialize the fingerprinting process": "couldn’t start fingerprinting",
+    b"Could not finish the fingerprinting process": "couldn’t finish fingerprinting",
+    b"Not enough audio data": "found too little audio to create a fingerprint",
+    b"Empty fingerprint": "couldn’t create a fingerprint. There may be too little audio to analyse",
+}
+_FPCALC_REASONS: Final = {
+    b"No such file or directory": "file was not found",
+    b"Permission denied": "permission denied",
+    b"Invalid data found when processing input": "invalid data",
+    b"Input/output error": "input/output error",
+    b"End of file": "end of file",
+    b"Decoder not found": "decoder unavailable",
+    b"Operation not supported": "unsupported operation",
+    b"Cannot allocate memory": "out of memory",
+}
+
+
+def _fingerprint_error(code: int, diagnostics: bytes) -> str:
+    if code < 0:
+        return f"Fingerprinting stopped unexpectedly (signal {-code})."
+    # A read or decode error can be followed by "Empty fingerprint".
+    # Report the underlying problem first.
+    for line in diagnostics.splitlines():
+        if not line.startswith(b"ERROR: "):
+            continue
+        stage, _, detail = line.removeprefix(b"ERROR: ").partition(b" (")
+        message = _FPCALC_ERRORS.get(stage)
+        if message:
+            reason = _FPCALC_REASONS.get(detail.removesuffix(b")"))
+            if stage == b"Error reading from the audio source" and reason == "invalid data":
+                return "Fingerprinting stopped because the decoder found invalid audio data."
+            return f"Harmonist {message}" + (f" ({reason})." if reason else ".")
+    return f"Fingerprinting failed on this server (fpcalc exit code {code})."
+
+
 async def calculate(path: Path) -> Fingerprint:
     try:
         process = await asyncio.create_subprocess_exec(
@@ -112,22 +164,32 @@ async def calculate(path: Path) -> Fingerprint:
             str(path.absolute()),
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.PIPE,
         )
     except FileNotFoundError as exc:
         raise ServiceUnavailable("Install Chromaprint’s fpcalc to check audio.") from exc
+    except PermissionError as exc:
+        raise ServiceUnavailable("The server doesn’t have permission to run fpcalc.") from exc
+    except OSError as exc:
+        raise ServiceUnavailable(
+            f"The server couldn’t start fpcalc (OS error {exc.errno})."
+        ) from exc
     try:
         async with asyncio.timeout(60):
-            output, _ = await process.communicate()
+            output, diagnostics = await process.communicate()
     except TimeoutError as exc:
         raise InspectionError("Fingerprinting took too long. Try again.") from exc
     finally:
         if process.returncode is None:
             process.kill()
             await process.wait()
-    if process.returncode != 0:
-        raise InspectionError("Couldn’t fingerprint this file. It may be too short or unreadable.")
-    return Fingerprint.model_validate_json(output)
+    # fpcalc may still print a partial fingerprint after a decoding error.
+    if process.returncode:
+        raise InspectionError(_fingerprint_error(process.returncode, diagnostics))
+    try:
+        return Fingerprint.model_validate_json(output)
+    except ValidationError as exc:
+        raise InspectionError("fpcalc returned an unusable fingerprint.") from exc
 
 
 @dataclass(frozen=True)
@@ -305,6 +367,9 @@ def _evidence(
     audio = cache.saved.get(str(path))
     if failure := cache.failures.get((str(path), signature)):
         error = error or failure.message
+        if error == "Couldn’t fingerprint this file. It may be too short or unreadable.":
+            # Earlier builds discarded the reason. A passive view never retries.
+            error = "The previous fingerprint check failed. Check audio again for details."
     answer = None
     checked = None
     colours = []

@@ -220,6 +220,125 @@ def test_real_fpcalc_reads_a_local_file(tmp_path):
         assert stripes == fingerprint_preview.colours(answer.fingerprint)
 
 
+@pytest.mark.skipif(not shutil.which("fpcalc"), reason="optional Chromaprint CLI")
+def test_fpcalc_distinguishes_a_missing_file_from_invalid_input(tmp_path):
+    path = tmp_path / "sample.m4a"
+    with pytest.raises(acoustid.InspectionError, match="file was not found"):
+        asyncio.run(acoustid.calculate(path))
+    path.write_bytes(b"not audio")
+    with pytest.raises(acoustid.InspectionError, match="invalid data"):
+        asyncio.run(acoustid.calculate(path))
+
+
+@pytest.mark.parametrize(
+    ("code", "diagnostic", "reason"),
+    [
+        (2, b"Empty fingerprint", "too little audio"),
+        (
+            3,
+            b"Error reading from the audio source (Invalid data found when processing input)",
+            "Fingerprinting stopped because the decoder found invalid audio data.",
+        ),
+        (2, b"Could not open the input file (Permission denied)", "permission denied"),
+        (2, b"Could not find any audio stream in the file", "no audio stream"),
+        (2, b"Could not open the codec (Decoder not found)", "audio decoder"),
+        (3, b"Error reading from the audio source (Input/output error)", "input/output error"),
+        (3, b"Error decoding audio frame (End of file)", "end of file"),
+        (
+            2,
+            b"Error decoding the audio source (Invalid data found when processing input)",
+            "couldn’t decode the audio (invalid data)",
+        ),
+        (2, b"Coud not find stream information in the file", "stream information"),
+        (-9, b"", "signal 9"),
+        (2, b"unexpected /private/file.m4a \xff", "exit code 2"),
+        (0, b"", "unusable fingerprint"),
+    ],
+)
+def test_fpcalc_failure_is_local_and_safe(tmp_path, monkeypatch, code, diagnostic, reason):
+    class Child:
+        returncode = code
+
+        async def communicate(self):
+            return b"not-json", b"ERROR: " + diagnostic + b"\n"
+
+    async def spawn(*args, **kwargs):
+        return Child()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    with pytest.raises(acoustid.InspectionError) as error:
+        asyncio.run(acoustid.calculate(tmp_path / "track.m4a"))
+    assert reason in str(error.value)
+    assert "/private" not in str(error.value)
+
+
+def test_decode_failure_survives_reload_and_retry_checks_only_missing_fingerprint(
+    client, album, monkeypatch, caplog
+):
+    _enable(client)
+    second = album / "02 Track.m4a"
+    shutil.copy(album / "01 Track.m4a", second)
+    audio = MP4(second)
+    audio["----:com.apple.iTunes:MusicBrainz Release Track Id"] = [b"rt-2"]
+    audio.save()
+    _release(EXPECTED, EXPECTED)
+    decoded: list[str] = []
+    sent: list[str] = []
+
+    class Child:
+        returncode = 0
+
+        async def communicate(self):
+            result = b'{"duration":200,"fingerprint":"AQAB"}'
+            if len(decoded) == 1:
+                self.returncode = 3
+                return result, (
+                    b"private details\nERROR: Error decoding audio frame "
+                    b"(Invalid data found when processing input)\nERROR: Empty fingerprint\n"
+                )
+            return result, b""
+
+    async def spawn(*args, **kwargs):
+        decoded.append(args[-1])
+        return Child()
+
+    async def post(self, url, **kwargs):
+        sent.append(url)
+        return httpx.Response(200, json=_result(EXPECTED), request=self.build_request("POST", url))
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    for page in (client.post(URL), client.get(URL)):
+        assert "couldn’t decode an audio frame (invalid data)" in page.text
+        assert "private details" not in page.text
+        assert "1 track couldn’t be compared" in page.text
+        assert "Same recording" in page.text
+    assert "private details" not in caplog.text
+    assert len(decoded) == 2 and len(sent) == 1
+    assert _counts(client) == {"Check failed": 1}
+    assert "Both tracks are consistent" in client.post(URL).text
+    assert decoded == [str(album / "01 Track.m4a"), str(second), str(album / "01 Track.m4a")]
+    assert _counts(client) == {"All agree": 1}
+
+
+def test_legacy_failure_explains_a_new_check_is_needed(client, album, calls, monkeypatch):
+    _enable(client)
+
+    async def old_check(path):
+        raise acoustid.InspectionError(
+            "Couldn’t fingerprint this file. It may be too short or unreadable."
+        )
+
+    with monkeypatch.context() as patch:
+        patch.setattr(acoustid, "calculate", old_check)
+        client.post(URL)
+    page = client.get(URL)
+    assert "Check audio again for details" in page.text
+    assert "too short or unreadable" not in page.text
+    assert not calls[0] and not calls[1]
+    assert "This track is consistent" in client.post(URL).text
+
+
 def test_async_fingerprint_yields_to_health_and_reaps_child_on_cancel(client, album, monkeypatch):
     """The child is held inside communicate on the very loop serving health."""
     _enable(client)
