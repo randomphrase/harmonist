@@ -39,25 +39,19 @@
 </dl>
 {% if audio.warning %}<p role="alert" class="w-full text-xs text-amber-700">{{ audio.warning }}</p>{% endif %}
 {% if audio.rows %}
-{% set agreed = audio.agreements %}
-{% set all_agree = agreed == audio.rows|length %}
+{% set all_agree = audio.agreements == audio.rows|length %}
 {% set summary = audio.summary %}
-{% if summary %}
 <div class="w-full flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
+    {% if summary %}
     <p role="status" class="text-ink">
         {% if all_agree %}<span aria-hidden="true" class="text-teal-700">✓</span> {% endif %}{{ summary }}
     </p>
-    {# Agreeing tracks step aside only while another differs. A wholly
-       consistent result is the section's folded line, so opening the section
-       is how to see its table (#1277). #}
-    {% if agreed and not all_agree %}
-    <label class="inline-flex items-center gap-1 cursor-pointer text-muted">
-        <input type="checkbox" class="accent-mb-purple" id="audio-show-all" data-morph-ignore aria-controls="audio-table">
-        Show all tracks
-    </label>
     {% endif %}
+    <label class="ml-auto inline-flex items-center gap-1 cursor-pointer text-muted">
+        <input type="checkbox" class="accent-mb-purple" id="audio-identifiers" data-morph-ignore aria-controls="audio-table">
+        Show identifiers
+    </label>
 </div>
-{% endif %}
 {% set previews = audio.rows|selectattr("colours")|first is defined %}
 <table id="audio-table" class="audio-results">
     <caption class="sr-only">Local files, recordings linked by AcoustID and recordings assigned on the MusicBrainz release</caption>
@@ -76,7 +70,7 @@
     {% set listed = row.lists_assigned %}
     {% set agrees = audio.agrees(row) %}
     {% set track_error = row.error if row.error != audio.warning else none %}
-    <tbody{% if listed is false %} class="audio-different"{% elif agrees %} class="audio-consistent"{% endif %}>
+    <tbody{% if listed is false %} class="audio-different"{% endif %}>
     {% for match in matches or [none] %}
         <tr>
         {% if loop.first %}

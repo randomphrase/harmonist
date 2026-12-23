@@ -313,12 +313,6 @@
 /* Each file has one expected recording. Its lookup may return several
    AcoustIDs, each with a score and its own set of recording links. */
 #album-acoustid { container-type: inline-size; }
-/* Keep one table in track order. Only a confirmed agreement can disappear,
-   and column controls appear with the table they control. */
-#album-acoustid:has(#audio-show-all:not(:checked)) .audio-consistent,
-#album-acoustid:not(:has(.audio-results)) .audio-toggle {
-  display: none;
-}
 .audio-results {
   width: 100%; table-layout: fixed; border-collapse: collapse;
   text-align: left; font-size: var(--text-xs);
@@ -336,7 +330,7 @@
 .audio-results tbody tr + tr { border-top: 1px dashed var(--color-line); }
 .audio-results tbody th { font-weight: 600; }
 .audio-results .audio-uuid { display: none; }
-#album-acoustid:has(.audio-toggle input:checked) .audio-uuid {
+#album-acoustid:has(#audio-identifiers:checked) .audio-uuid {
   display: block; width: fit-content; font-weight: 400; color: var(--color-muted);
 }
 /* The extra links share the first score, while extra scores need their own

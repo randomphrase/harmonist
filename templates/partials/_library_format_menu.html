@@ -1,18 +1,23 @@
 {% from 'partials/_library_filter_controls.html' import choice, unrestricted, toggle, chevron %}
 {% set selected = codec_filters | selectattr('active') | first %}
+{% set active = audio_toggles | selectattr('active') | list %}
 <button type="button" id="library-format-button" popovertarget="library-format-menu"
-        class="library-update-button {{ chip_on if selected or f.active else chip_off }}">
-    <span>Format{% if selected or f.active %}: {% if selected %}{{ selected.label }}{% endif %}{% if selected and f.active %} · {% endif %}{% if f.active %}Mixed{% endif %}{% endif %}</span>
-    {% if selected or f.active %}<span class="font-normal tabular-nums">{{ total_shown }}</span>{% endif %}
+        class="library-update-button max-w-full {{ chip_on if selected or active else chip_off }}">
+    <span class="whitespace-normal text-left">Audio{% if selected %}: {{ selected.label }}{% endif %}
+        {%- for option in active %}{{ ' · ' if selected or not loop.first else ': ' }}{{ 'Mixed' if option.slug == 'mixed-format' else option.label }}{% endfor %}</span>
+    {% if selected or active %}<span class="font-normal tabular-nums">{{ total_shown }}</span>{% endif %}
     {{ chevron() }}
 </button>
-<nav id="library-format-menu" popover aria-label="Format filters" class="library-update-menu">
+<nav id="library-format-menu" popover aria-label="Audio filters" class="library-update-menu">
     {{ unrestricted('Any codec', selected, clear_facets.codec, limit, q) }}
     {% for option in codec_filters %}{{ choice(option, limit, q) }}{% endfor %}
     <hr class="library-update-divider">
-    {% if f.count or f.active %}
-    {{ toggle(f, limit, q, 'library-update-option library-origin-option w-full text-left', 'Mixed formats only', true) }}
+    {% for option in audio_toggles %}
+    {% set label = option.label ~ ' only' %}
+    {% if option.count or option.active %}
+    {{ toggle(option, limit, q, 'library-update-option library-origin-option w-full text-left', label, true) }}
     {% else %}
-    <span class="library-update-option library-origin-option" aria-disabled="true"><span class="library-update-label">Mixed formats only</span><span class="library-update-count">0</span></span>
+    {{ choice(option, limit, q, label) }}
     {% endif %}
+    {% endfor %}
 </nav>

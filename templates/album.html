@@ -231,9 +231,6 @@
         <details class="album-fold" data-fold="acoustid">
         {{ fold_heading('AcoustID', digest_id='acoustid-digest') }}
         <div class="album-fold__body album-fold__body--raised flex flex-wrap items-center justify-end gap-3">
-        <label class="audio-toggle inline-flex items-center gap-1 cursor-pointer text-xs">
-            <input type="checkbox" class="accent-mb-purple"> Show identifiers
-        </label>
         <div id="acoustid-results" class="hx-poll contents"
              hx-get="/album/{{ album.id }}/acoustid" hx-sync="this:drop"
              hx-trigger="load, htmx:afterSwap[event.detail.target.id.startsWith('compare-')] from:body"

@@ -2,6 +2,7 @@
 
 import asyncio
 import shutil
+from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
@@ -10,7 +11,7 @@ from bs4 import BeautifulSoup
 
 from harmonist import acoustid, activity_store, album_files
 from test.test_acoustid import ALBUM, URL, _enable, album, calls
-from test.test_web import cfg, client
+from test.test_web import _make_mixed_format_album, cfg, client
 
 __all__ = ["album", "calls", "cfg", "client"]
 MUTE = ALBUM + "/audio-warning"
@@ -57,8 +58,79 @@ def test_lookup_failure_never_flags_damaged_audio(client, album, calls, monkeypa
     monkeypatch.setattr(audio_damage, "inspect", unexpected)
     calls[2][:] = [httpx.ReadTimeout("offline")]
     assert "Lookup failed" in client.post(URL).text
-    assert "Possible audio corruption" not in client.get(ALBUM).text
-    assert "Possible audio corruption" not in client.get("/tasks").text
+    assert "Audio decoding errors" not in client.get(ALBUM).text
+    assert "Audio decoding errors" not in client.get("/tasks").text
+    grid = BeautifulSoup(client.get("/library?filter=decoding-errors").text, "html.parser")
+    assert not grid.select_one("#lib-rel-inspect")
+    option = grid.select_one("#library-filter-decoding-errors")
+    assert option and option["aria-pressed"] == "true"
+
+
+def test_audio_filters_intersect_and_count_albums_once(client, cfg, album, monkeypatch):
+    from harmonist import audio_damage
+
+    mixed = _make_mixed_format_album(
+        cfg, "Patchwork", mbid="rel-patch", tagged_at=datetime.now(UTC)
+    )
+    _enable(client)
+
+    async def broken(path):
+        raise acoustid.DecodeError("Invalid audio data.")
+
+    async def diagnose(path):
+        return audio_damage.intervals([(10, 0.023), (40, 0.046)])
+
+    monkeypatch.setattr(acoustid, "calculate", broken)
+    monkeypatch.setattr(audio_damage, "inspect", diagnose)
+    assert client.post("/album/rel-patch/acoustid").status_code == 200
+    client.app.state.cfg.acoustid.user_key = ""
+
+    async def unexpected(*args):
+        pytest.fail("Filtering should only read saved audio evidence")
+
+    monkeypatch.setattr(acoustid, "calculate", unexpected)
+    monkeypatch.setattr(audio_damage, "inspect", unexpected)
+    store = client.app.state.scan_runner.jobs.store
+    read = store.audio_gaps
+    reads = []
+
+    async def counted():
+        reads.append(True)
+        return await read()
+
+    monkeypatch.setattr(store, "audio_gaps", counted)
+    page = BeautifulSoup(client.get("/?tab=library&filter=decoding-errors").text, "html.parser")
+    assert len(reads) == 1  # The Inbox and Library share the same evidence.
+    assert page.select_one("#library-filter-decoding-errors .library-update-count").text == "1"
+    assert page.select_one("#lib-rel-patch") and not page.select_one("#lib-rel-inspect")
+    assert not page.select_one("#library-acoustid-menu")
+    for codec in ("mp3", "alac"):
+        query = f"mixed-format,codec-{codec},decoding-errors"
+        grid = BeautifulSoup(client.get(f"/library?filter={query}&q=Patch").text, "html.parser")
+        tile = grid.select_one("#lib-rel-patch")
+        assert tile and f"filter={query}" in tile["href"]
+        for slug in ("mixed-format", "decoding-errors"):
+            option = grid.select_one(f"#library-filter-{slug}")
+            assert option and option["aria-pressed"] == "true"
+            other = ",".join(s for s in query.split(",") if s != slug)
+            assert option.parent and f"filter={other}" in option.parent["hx-get"]
+    # Codec and decoding errors can match different tracks on the same album.
+    (mixed / "02 Track.mp3").touch()
+    assert 'id="lib-rel-patch"' in client.get("/library?filter=codec-mp3,decoding-errors").text
+    (mixed / "01 Track.m4a").touch()
+    assert 'id="lib-rel-patch"' not in client.get("/library?filter=decoding-errors").text
+
+
+def test_unavailable_decoding_errors_leave_codec_filter_usable(client, album, monkeypatch):
+    async def unavailable():
+        raise activity_store.StoreUnavailableError("offline")
+
+    monkeypatch.setattr(client.app.state.scan_runner.jobs.store, "audio_gaps", unavailable)
+    page = client.get("/library?filter=codec-alac,decoding-errors")
+    assert "Decoding errors unavailable" in page.text
+    assert 'id="library-filter-decoding-errors"' not in page.text
+    assert 'id="lib-rel-inspect"' in page.text
+    assert "Audio: ALAC" in page.text
 
 
 def test_audio_panel_and_inbox_follow_evidence_independently_of_the_key(client, album, monkeypatch):
@@ -78,7 +150,7 @@ def test_audio_panel_and_inbox_follow_evidence_independently_of_the_key(client, 
     monkeypatch.setattr(audio_damage, "inspect", decode)
     baseline = client.get("/status").json()["counts"]["inbox"]
     response = client.post(URL)
-    assert "Possible audio corruption" in response.text
+    assert "Audio decoding errors" in response.text
     client.app.state.cfg.acoustid.user_key = ""
 
     def panel():
@@ -90,12 +162,14 @@ def test_audio_panel_and_inbox_follow_evidence_independently_of_the_key(client, 
     assert "01 Track.m4a" in box.text
     assert "0:37.245" in box.text and "4:06.457" in box.text and "23 ms" in box.text
     card = BeautifulSoup(client.get("/tasks").text, "html.parser").select_one("#group-AUDIO-DAMAGE")
+    assert "Audio decoding errors" in card.text
     assert card.select_one(f'a[href="{ALBUM}#album-audio-warning"]')
     assert not card.select_one("input[type=checkbox]")
     assert client.get("/status").json()["counts"]["inbox"] == baseline + 1
     token = box.select_one("input[name=evidence]")["value"]
     assert client.post(MUTE, data={"evidence": token, "mute": "true"}).status_code == 200
-    assert "Possible audio corruption" not in client.get("/tasks").text
+    assert "Audio decoding errors" not in client.get("/tasks").text
+    assert 'id="lib-rel-inspect"' in client.get("/library?filter=decoding-errors").text
     assert client.get("/status").json()["counts"]["inbox"] == baseline
     assert panel().select_one("input[name=mute][checked]")
     path = album / "01 Track.m4a"
@@ -105,12 +179,12 @@ def test_audio_panel_and_inbox_follow_evidence_independently_of_the_key(client, 
     assert panel().select_one("input[name=mute][checked]")
     token = panel().select_one("input[name=evidence]")["value"]
     assert client.post(MUTE, data={"evidence": token}).status_code == 200
-    assert "Possible audio corruption" in client.get("/tasks").text
+    assert "Audio decoding errors" in client.get("/tasks").text
     assert decoded == [album / "01 Track.m4a"]
     (album / "01 Track.m4a").touch()
     assert client.post(MUTE, data={"evidence": token, "mute": "true"}).status_code == 409
-    assert "Possible audio corruption" not in panel().text
-    assert "Possible audio corruption" not in client.get("/tasks").text
+    assert "Audio decoding errors" not in panel().text
+    assert "Audio decoding errors" not in client.get("/tasks").text
 
 
 @pytest.mark.skipif(not shutil.which("fpcalc"), reason="requires Chromaprint")

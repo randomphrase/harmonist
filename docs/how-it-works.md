@@ -335,7 +335,7 @@ marked "New".](images/library.png)
 | **New** | were added to Harmonist within the last seven days, regardless of source, matching the New badge. |
 | **Structural gaps** | have files that don't line up with the release's tracklist. Gaps can be narrowed to **Incomplete** (missing tracks or discs, based on the totals in their tags; albums accepted with **Don't warn me about this** are left out), **Tracks unassigned** (a file not assigned to a track) or **Partially tagged** (a file without the release's MusicBrainz ID). |
 | **Artwork** | have no local artwork, tracks without embedded artwork, or different images across tracks. These are observations; different track images may be intentional. |
-| **Format** | contain a file of the selected codec, including mixed albums. **Mixed formats only** independently narrows to albums mixing codecs, such as one MP3 among FLACs; differing bitrates or sample rates alone do not make an album mixed. |
+| **Audio** | contain a file of the selected codec. **Mixed formats only** finds albums with more than one codec, such as one MP3 among FLACs. **Decoding errors only** finds albums with [saved audio gaps](#audio-integrity), including muted warnings. These filters combine at album level, so the gap can be on a different track. |
 | **Tag updates** | have tag changes waiting for review, including missing metadata and differences from MusicBrainz or the current tagging settings. Updates can be narrowed to **Structure**, **Identity**, **Enrichment**, **Cosmetic** or **Settings**; [keeping tags up to date](#keeping-tags-up-to-date) explains each. |
 | **Artwork updates** | have an **Addition** or **Replacement** waiting for review. An addition fills empty places; a replacement overwrites at least one existing image and may also fill gaps. |
 | **AcoustID** | have a particular [audio check result](#checking-audio-with-acoustid) or files still to check. Available when AcoustID is configured. |
@@ -515,9 +515,9 @@ look like a change to the audio. Searching and filtering use saved results only.
 ## Audio integrity
 
 Harmonist can read and update a track’s tags even when parts of the audio
-won’t play. **Possible audio corruption** in the Inbox links to the affected
-tracks on the album. Each gap has a playback time and duration so you can
-listen for a skip or click. Some players conceal the damage.
+won’t play. The **Audio decoding errors** section in the Inbox links to
+the affected tracks on the album. Each gap has a playback time and duration
+so you can listen for a skip or click. Some players conceal the damage.
 
 During an optional [AcoustID check](#checking-audio-with-acoustid), local
 fingerprinting can flag invalid audio data. When that happens, a second
@@ -528,10 +528,11 @@ lookup, a short track or a zero-duration error at the end of a file won’t
 trigger a warning on its own.
 
 The times survive restarts and stay available even if AcoustID is later
-turned off. Muting the warning leaves it on the album and takes it out of
-the Inbox. A newly affected file can bring it back. Replacing the file
-clears its old warning on the next scan. Harmonist’s own tag changes
-preserve it.
+turned off. Muting the warning removes it from the Inbox. The album still
+appears under **Audio → Decoding errors only** in the Library, where you
+can open it to review the times or restore the warning. A newly affected
+file can bring the warning back. Replacing the file clears its old warning
+on the next scan. Harmonist’s own tag changes preserve it.
 
 ## Artwork
 

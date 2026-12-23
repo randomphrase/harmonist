@@ -402,8 +402,9 @@ _LIBRARY_ACOUSTID = {
 
 @dataclass(frozen=True)
 class _LibraryAudio:
-    findings: dict[str, frozenset[acoustid.Finding]] | None = None
-    unavailable: bool = False
+    acoustid_findings: dict[str, frozenset[acoustid.Finding]] | None = None
+    acoustid_unavailable: bool = False
+    decoding_errors: frozenset[str] | None = frozenset()
 
 
 def _library_facet(slug: str) -> str:
@@ -429,7 +430,7 @@ def _library_facet(slug: str) -> str:
 
 def _library_filters(
     ignored: Mapping[str, activity_store.IgnoredUpdate],
-    findings: Mapping[str, frozenset[acoustid.Finding]] | None = None,
+    audio: _LibraryAudio = _LibraryAudio(),
 ) -> dict[str, tuple[str, Callable[[Album], bool]]]:
     """The filter chips, in the order the control offers them.
 
@@ -454,8 +455,16 @@ def _library_filters(
     def contains_codec(codec: str) -> Callable[[Album], bool]:
         return lambda album: codec in album.audio_codecs
 
+    findings = audio.acoustid_findings
+
     def has_finding(finding: acoustid.Finding) -> Callable[[Album], bool]:
         return lambda album: findings is not None and finding in findings.get(album.id, ())
+
+    # Saved gaps survive removal of the key. Omit the filter only on a read failure.
+    errors = audio.decoding_errors
+    decoding: dict[str, tuple[str, Callable[[Album], bool]]] = {}
+    if errors is not None:
+        decoding["decoding-errors"] = ("Decoding errors", lambda a: a.id in errors)
 
     coverage: dict[int, frozenset[lyric_coverage.Finding]] = {}
 
@@ -518,6 +527,7 @@ def _library_filters(
             lambda a: a.audio_format == scanner.MIXED_FORMAT,
         ),
         **{slug: (codec, contains_codec(codec)) for slug, codec in _LIBRARY_CODECS.items()},
+        **decoding,
         "update-available": ("Tag updates", actionable_update),
         **{
             slug: (level.value.capitalize(), at_level(level))
@@ -546,7 +556,7 @@ def _library_filters(
 #: hand, nor any use for one.
 _LIBRARY_FILTER_LABELS: dict[str, str] = {
     slug: f"AcoustID · {label}" if slug in _LIBRARY_ACOUSTID else label
-    for slug, (label, _) in _library_filters({}, {}).items()
+    for slug, (label, _) in _library_filters({}, _LibraryAudio(acoustid_findings={})).items()
 }
 
 
@@ -2453,7 +2463,7 @@ def _library_page_vars(
         done = _search_matches(done, q)
     # After search, before any filters.
     total_matched = len(done)
-    library_filters = _library_filters(ignored, audio.findings)
+    library_filters = _library_filters(ignored, audio)
     # A bookmark may outlive the personal key. Drop only unavailable choices.
     filter_ = _library_filter(
         ",".join(s for s in (filter_ or "").split(",") if s in library_filters)
@@ -2576,6 +2586,7 @@ def _library_page_vars(
             if f["slug"] not in _LIBRARY_UPDATE_LEVELS
             and f["slug"] not in _LIBRARY_ORIGINS
             and f["slug"] not in _LIBRARY_CODECS
+            and f["slug"] != "decoding-errors"
             and f["slug"] not in _LIBRARY_ACOUSTID
             and f["slug"] not in _LIBRARY_LYRICS
             and f["slug"] not in _LIBRARY_ARTWORK_UPDATES
@@ -2587,8 +2598,10 @@ def _library_page_vars(
         "gap_filters": [f for f in filters if f["slug"] in _LIBRARY_GAPS],
         "origin_filters": [f for f in filters if f["slug"] in _LIBRARY_ORIGINS],
         "codec_filters": [f for f in filters if f["slug"] in _LIBRARY_CODECS],
+        "audio_toggles": [f for f in filters if f["slug"] in ("mixed-format", "decoding-errors")],
+        "decoding_errors_unavailable": audio.decoding_errors is None,
         "acoustid_filters": [f for f in filters if f["slug"] in _LIBRARY_ACOUSTID],
-        "acoustid_unavailable": audio.unavailable,
+        "acoustid_unavailable": audio.acoustid_unavailable,
         "update_filters": [
             {**f, "significance": _LIBRARY_UPDATE_LEVELS[f["slug"]]}
             for f in filters
@@ -7923,19 +7936,28 @@ def _register_routes(app: FastAPI) -> None:
                     albums[i] = await contributions.warm_async(album, runner.jobs.store)
         return albums
 
-    async def _library_audio(
+    async def _scanned_audio_findings(
         request: Request, albums: list[Album] = Depends(_scanned_albums)
+    ) -> dict[str, audio_damage.Finding] | None:
+        # Share one read per request. Only the Inbox excludes muted warnings.
+        return await _audio_findings(request.app.state.scan_runner.jobs, albums)
+
+    async def _library_audio(
+        request: Request,
+        albums: list[Album] = Depends(_scanned_albums),
+        findings: dict[str, audio_damage.Finding] | None = Depends(_scanned_audio_findings),
     ) -> _LibraryAudio:
+        audio = _LibraryAudio(decoding_errors=frozenset(findings) if findings is not None else None)
         inspector: acoustid.Inspector | None = request.app.state.acoustid
         if not request.app.state.cfg.acoustid.enabled or inspector is None:
-            return _LibraryAudio()
+            return audio
         jobs: background.Jobs = request.app.state.scan_runner.jobs
         eligible = [a for a in albums if a.state in _TERMINAL_STATES]
         try:
-            return _LibraryAudio(await inspector.library(jobs, eligible))
+            return replace(audio, acoustid_findings=await inspector.library(jobs, eligible))
         except sqlite3.Error, activity_store.StoreUnavailableError:
             log.exception("Cannot read saved AcoustID results", extra={"_activity": True})
-            return _LibraryAudio(unavailable=True)
+            return replace(audio, acoustid_unavailable=True)
 
     async def _audio_findings(
         jobs: background.Jobs, albums: list[Album]
@@ -7958,7 +7980,9 @@ def _register_routes(app: FastAPI) -> None:
             return None
 
     async def _inbox_routing(
-        request: Request, albums: list[Album] = Depends(_scanned_albums)
+        request: Request,
+        albums: list[Album] = Depends(_scanned_albums),
+        findings: dict[str, audio_damage.Finding] | None = Depends(_scanned_audio_findings),
     ) -> InboxRouting:
         jobs: background.Jobs = request.app.state.scan_runner.jobs
         runner: ScanRunner = request.app.state.scan_runner
@@ -7986,7 +8010,6 @@ def _register_routes(app: FastAPI) -> None:
             )
             inventory = await runner.nfo_inventory_async(jobs.io)
             await _prepare_artist_names(request, inventory, hints=request.url.path == "/tasks")
-        findings = await _audio_findings(jobs, albums)
         damaged = [f for f in findings.values() if not f.muted] if findings is not None else None
         return InboxRouting(albums, joined, damaged)
 

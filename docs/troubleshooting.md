@@ -39,6 +39,7 @@ what to do. For the ideas behind the answers, see
   [composer disappeared](#a-composer-disappeared-after-an-update) ·
   [artwork in Plex/Navidrome](#plex-or-navidrome-shows-no-cover-or-the-wrong-one) ·
   [audio checks](#acoustid-cant-check-an-album) ·
+  [audio decoding errors](#the-inbox-reports-audio-decoding-errors) ·
   [track lengths](#track-lengths-dont-match-musicbrainz) ·
   [Mixed formats](#an-album-is-listed-under-mixed-formats-only) ·
   [artist listed twice](#an-artist-is-listed-twice-once-as-not-identified) ·
@@ -436,13 +437,16 @@ playback with a known good copy or try decoding the file with another tool.
 A [missing match](how-it-works.md#checking-audio-with-acoustid) means the
 lookup succeeded.
 
-### The Inbox reports possible audio corruption
+### The Inbox reports audio decoding errors
 
 Start playback a few seconds before each listed time. If the track skips
 or clicks, compare it with another copy. A fresh download or rip can replace
 damaged audio. Rewriting tags cannot repair it. The times come from the
 [audio integrity check](how-it-works.md#audio-integrity) and can differ
 slightly from your player’s clock.
+
+To find an album again after muting a warning, choose **Audio → Decoding
+errors only** in the Library. You can restore the warning on the album page.
 
 ### A song has no lyrics results
 

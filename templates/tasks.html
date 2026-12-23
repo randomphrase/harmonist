@@ -154,8 +154,8 @@
 {% elif damaged and not reconciling %}
 <section class="mt-6">
     {% set page = inbox_pages.of('audio', damaged|length, lines=true) %}
-    {% call inbox_fold('group-AUDIO-DAMAGE', 'inbox-audio-head', 'Possible audio corruption', damaged|length,
-                       tone='orange', page=page, label='albums with audio errors') %}
+    {% call inbox_fold('group-AUDIO-DAMAGE', 'inbox-audio-head', 'Audio decoding errors', damaged|length,
+                       tone='orange', page=page, label='albums with audio decoding errors') %}
     <ul class="update-cards mt-3 divide-y divide-line">
         {% for finding in damaged[page.start:page.stop] %}
         <li><a href="/album/{{ finding.album.id|urlencode }}#album-audio-warning"

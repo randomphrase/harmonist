@@ -7,7 +7,7 @@
 {% set finding = audio_findings[album.id] %}
 <section aria-labelledby="audio-warning-heading" class="album-notice border border-line rounded-lg p-4 flex flex-col gap-3">
     <div class="flex flex-wrap items-center justify-between gap-2">
-        <h2 id="audio-warning-heading" class="text-sm font-bold text-ink uppercase tracking-widest">Possible audio corruption</h2>
+        <h2 id="audio-warning-heading" class="text-sm font-bold text-ink uppercase tracking-widest">Audio decoding errors</h2>
         <form>
             <input type="hidden" name="evidence" value="{{ finding.evidence }}">
             <label class="album-notice__choice">

@@ -8,15 +8,14 @@ versions follow [semantic versioning](https://semver.org).
 
 ### Added
 
-- **Possible audio corruption** in the Inbox links to the affected tracks and times on the album, where you can mute or restore the warning (#126).
-
+- **Audio decoding errors** in the Inbox link to affected tracks and times. The Library’s **Audio** menu groups codec filters with **Decoding errors only**, which also finds muted warnings (#126).
 - **Artist images arrive in the background** for NFOs created from the Inbox, a few an hour. The Artists page shows **Image queued** until then (#1303).
 - **Filter the Library by lyrics** to find albums with lyrics, likely gaps or tracks that could take a word-synced upgrade (#1301).
 - **Apply** embeds the lyrics in **Next** and saves **Don’t suggest** preferences together. Album History can undo the file changes (#1299).
 - **Background audio checks** can gradually check matched albums with AcoustID. Harmonist keeps agreements across its own retags (#1279).
 - **Filter the Library by AcoustID** to find possible track mismatches, missing links or matches, failed checks, unchecked files and albums where all tracks agree (#1278).
 - **Find lyrics** suggests a clear match in **Next**, previews versions as you browse and offers corrected versions even if you declined the originals (#1275, #1281, #1291).
-- **Check audio with AcoustID** on a matched album to see possible mismatches and inconclusive results. Expand any matching track’s alternatives. Failed checks appear beside the track and in album History, with a link from Activity. Both the AcoustID and fanart.tv personal keys are under **Services** in Settings (#1263, #126).
+- **Check audio with AcoustID** on a matched album to see every track, with possible mismatches highlighted and **Show identifiers** above the table. Expand any matching track’s alternatives. Failed checks appear beside the track and in album History, with a link from Activity. Both the AcoustID and fanart.tv personal keys are under **Services** in Settings (#1263, #126).
 - **The album page** shows each track above its lyrics preview and the source below, with arrows to browse multiple copies and a link to the full text (#1270, #1275, #1287, #1307).
 
 ### Changed

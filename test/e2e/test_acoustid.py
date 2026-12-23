@@ -49,6 +49,7 @@ def test_audio_warning_stacks_and_can_be_restored(browser_factory, damage_server
     section = page.locator("#album-acoustid")
     expect(section.locator(".audio-detected [role=alert]")).to_have_count(2)
     expect(section.get_by_role("alert")).to_have_count(2)
+    expect(section.locator("tbody:visible")).to_have_count(3)
     expect(section.get_by_text("AcoustID checked", exact=True)).to_be_visible()
     expect(section.locator('a[href="#album-audio-warning"]')).to_have_count(0)
     expect(section).not_to_contain_text("0:12.571")
@@ -72,6 +73,20 @@ def test_audio_warning_stacks_and_can_be_restored(browser_factory, damage_server
     expect(evidence).to_be_hidden()
     expect(mismatch).not_to_be_checked()
     expect(inbox()).to_have_count(0)
+    # Dismissal clears the Inbox task but the album remains findable.
+    page.goto(damage_server + "/?tab=library")
+    audio = page.locator("#library-format-button")
+    htmx_ready(audio).press("Enter")
+    errors = page.get_by_role("button", name="Decoding errors only", exact=True)
+    htmx_ready(errors).press("Space")
+    expect(audio).to_contain_text("Audio: Decoding errors")
+    expect(page.locator("#library-page")).to_have_attribute("data-total-shown", "1")
+    expect(page.locator("#lib-demo-rel-dingoes")).to_be_visible()
+    page.reload()
+    htmx_ready(audio).click()
+    expect(errors).to_have_attribute("aria-pressed", "true")
+    htmx_ready(errors).click()
+    expect(audio).to_have_text("Audio")
     _open_album(page, damage_server)
     expect(box).to_be_checked()
     expect(evidence).to_be_hidden()
@@ -163,8 +178,7 @@ def test_audio_title_filename_switch_survives_refresh(
     filenames.press("Space")
     identifiers = section.get_by_label("Show identifiers")
     identifiers.check()
-    show_all = section.get_by_label("Show all tracks")
-    show_all.check()
+    expect(section.locator("tbody:visible")).to_have_count(3)
     expect(local.locator(".track-filename")).to_be_visible()
     expect(local.locator(".track-filename")).to_have_text("02 Hellmouth Lullaby.m4a")
     expect(local_title).to_be_hidden()
@@ -185,7 +199,6 @@ def test_audio_title_filename_switch_survives_refresh(
     expect(section.get_by_role("alert")).to_contain_text("Showing the result from")
     expect(filenames).to_be_checked()
     expect(identifiers).to_be_checked()
-    expect(show_all).to_be_checked()
     expect(section.locator("tbody:visible")).to_have_count(3)
     expect(local.locator(".track-filename")).to_be_visible()
     titles.press("Space")
@@ -212,7 +225,6 @@ def test_consistent_album_folds_to_its_summary(
     # Opening the section is the one step to the details (#1277).
     table = section.locator("table")
     expect(table.locator("tbody:visible")).to_have_count(3)
-    expect(section.locator("#audio-show-all")).to_have_count(0)
     expect(section.get_by_label("Show identifiers")).to_be_visible()
     first, second, third = table.locator("tbody").all()
     demo = third.get_by_text("Cordelia’s Theme (demo)")
@@ -303,11 +315,11 @@ def test_missing_recording_links_stay_visible(browser_factory, audio_server, htm
     section = page.locator("#album-acoustid")
     expect = playwright_sync.expect
     htmx_ready(section.get_by_role("button", name="Check audio", exact=True)).click()
-    row = section.locator("tbody:visible")
+    row = section.locator("tbody").nth(1)
     expect(row.get_by_text("Audio matched, no recording linked")).to_be_visible()
     expect(row.locator("summary")).to_have_count(0)
     expect(section).to_contain_text("1 track couldn’t be compared.")
-    expect(section.locator("tbody:visible")).to_have_count(1)
+    expect(section.locator("tbody:visible")).to_have_count(3)
     expect(section.locator(".audio-different")).to_have_count(0)
     page.context.close()
 
@@ -324,11 +336,14 @@ def test_only_explicit_checks_send_fingerprints(browser_factory, audio_server, h
     _open_album(page, audio_server)
     section = page.locator("#album-acoustid")
     check = section.get_by_role("button", name="Check audio", exact=True)
-    htmx_ready(check).click()
     expect = playwright_sync.expect
+    identifiers = section.get_by_label("Show identifiers")
+    expect(identifiers).to_have_count(0)
+    htmx_ready(check).click()
     table = section.get_by_role("table")
     expect(table).to_be_visible()
-    expect(table.locator("tbody:visible")).to_have_count(1)
+    expect(table.locator("tbody:visible")).to_have_count(3)
+    expect(identifiers).to_have_attribute("aria-controls", "audio-table")
     expect(section).to_contain_text("2 of 3 tracks agree with MusicBrainz.")
     expect(section).to_contain_text("1 possible mismatch.")
     headers = ["Title Filename", "AcoustID match", "Linked by AcoustID", "Expected on MusicBrainz"]
@@ -338,9 +353,6 @@ def test_only_explicit_checks_send_fingerprints(browser_factory, audio_server, h
     expect(table.get_by_role("columnheader")).to_have_text(headers)
     changed = section.locator(".audio-different")
     expect(changed).to_be_visible()
-    show_all = section.get_by_label("Show all tracks")
-    show_all.check()
-    expect(table.locator("tbody:visible")).to_have_count(3)
     expect(table.locator("tbody .audio-score").first).to_contain_text("0.983")
     local = changed.locator(".audio-track")
     linked = changed.locator(".audio-detected")
@@ -354,10 +366,10 @@ def test_only_explicit_checks_send_fingerprints(browser_factory, audio_server, h
     if previews:
         expect(section.get_by_role("img", name=re.compile("Local fingerprint"))).to_have_count(3)
         cells.insert(1, changed.get_by_role("img"))
-    show_all.uncheck()
-    expect(table.locator("tbody:visible")).to_have_count(1)
     for width in (1536, 1000, 815):
         page.set_viewport_size({"width": width, "height": 900})
+        refresh_y = section.locator("#check-audio").bounding_box()["y"]
+        assert refresh_y < identifiers.bounding_box()["y"] < table.bounding_box()["y"]
         boxes = [cell.bounding_box() for cell in cells]
         assert all(a["x"] + a["width"] <= b["x"] for a, b in pairwise(boxes))
         assert section.evaluate("el => el.scrollWidth <= el.clientWidth")
@@ -367,7 +379,6 @@ def test_only_explicit_checks_send_fingerprints(browser_factory, audio_server, h
             digits.selectNodeContents(el)
             return digits.getClientRects().length === 1
         }""")
-    identifiers = section.get_by_label("Show identifiers")
     assert not re.search(r"[a-f0-9]{8}…", section.inner_text())
     identifiers.check()
     for cell in (".audio-expected", ".audio-recording", ".audio-score"):
