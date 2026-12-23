@@ -161,10 +161,12 @@ def test_sync_and_async_readers_share_until_cache_publication(tmp_path, monkeypa
                 await jobs.close()
                 await archive.close()
         assert fetch.await_count == len(writes) == 1
-        assert answers[0] == answers[1]
+        first_answer, second_answer = answers
+        assert first_answer == second_answer
         if provider == "release":
-            answers[0]["nested"]["title"] = "changed"
-            assert answers[1]["nested"]["title"] == "original"
+            assert isinstance(first_answer, dict) and isinstance(second_answer, dict)
+            first_answer["nested"]["title"] = "changed"
+            assert second_answer["nested"]["title"] == "original"
 
     asyncio.run(run())
 

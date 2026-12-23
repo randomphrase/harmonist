@@ -37,7 +37,7 @@ from ipaddress import ip_address
 from pathlib import Path
 from threading import Lock
 from time import monotonic
-from typing import Annotated, Any, Literal, Protocol, cast, get_args
+from typing import Annotated, Any, Literal, Protocol, TypeIs, cast, get_args
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 
 from fastapi import (
@@ -1449,7 +1449,9 @@ def create_app(
     app.state.tagger = tagger
 
     @app.middleware("http")
-    async def _rescan_after_mutation(request: Request, call_next: Any) -> Response:
+    async def _rescan_after_mutation(
+        request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
         # The counters the status poll redraws on, as they stand before the
         # handler reads anything, for the page to carry to its first poll
         # (#1013). They have to be read first: a scan publishes its snapshot,
@@ -1465,7 +1467,6 @@ def create_app(
         # while the handler runs. Tasks and the bounded file adapters copy the
         # context, so awaited storage and synchronous writers share the action.
         # GETs are excluded: they mutate nothing, so they produce no audit rows.
-        response: Response
         if request.method in ("POST", "PUT", "PATCH", "DELETE"):
             with activity_store.action():
                 response = await call_next(request)
@@ -6374,7 +6375,16 @@ async def _accept_album_write_async(
     )
 
 
-def _album_mutation(fn: Callable[..., Any]) -> Callable[..., Any]:
+type _AsyncMutation = Callable[..., Coroutine[Any, Any, Response]]
+type _Mutation = Callable[..., Response] | _AsyncMutation
+
+
+def _is_async_mutation(fn: _Mutation) -> TypeIs[_AsyncMutation]:
+    # inspect's type guard loses the response type and doesn't narrow the sync branch.
+    return iscoroutinefunction(fn)
+
+
+def _album_mutation(fn: _Mutation) -> _AsyncMutation:
     """Await admission, then own a complete album action through publication.
 
     Synchronous bodies are bounded file adapters. Async bodies await evidence
@@ -6395,12 +6405,9 @@ def _album_mutation(fn: Callable[..., Any]) -> Callable[..., Any]:
         folders = album.folders if album is not None else [request.app.state.cfg.paths.music_dir]
 
         async def complete() -> Response:
-            response: Response
-            if iscoroutinefunction(fn):
-                response = await fn(*args, **kwargs)
-            else:
-                response = await jobs.write_io.run(lambda: fn(*args, **kwargs))
-            return response
+            if _is_async_mutation(fn):
+                return await fn(*args, **kwargs)
+            return await jobs.write_io.run(lambda: fn(*args, **kwargs))
 
         try:
             reservation = await jobs.writes.reserve_async(folders, jobs.io, interactive=True)
