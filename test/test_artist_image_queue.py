@@ -16,11 +16,13 @@ from harmonist import (
     activity_store,
     artist_fill,
     artist_images,
+    artist_nfo,
     fanart_tv,
     nfo_history,
     retry_after,
     wikimedia,
 )
+from harmonist.artist_store import ArtistStore
 from test.test_artist_create_nfo import undo
 from test.test_artist_fill_new import (
     CAROL,
@@ -32,6 +34,7 @@ from test.test_artist_fill_new import (
     artist_client,
     library,
     outcomes,
+    settled,
     tick,
 )
 from test.test_artist_web import ALICE
@@ -95,6 +98,16 @@ def queued(library, **params) -> list[str]:
     ]
 
 
+def filtered(library, artwork: str | None) -> tuple[list[str], int | None]:
+    """Who the Artwork filter lists at `artwork`, and the count beside that
+    option, or beside **Image queued** with no filter on."""
+    params = {"artwork": artwork} if artwork else {}
+    view = library.client.get("/artists", params=params).context["artists_view"]
+    facet = next(f for f in view["facets"] if f["key"] == "artwork")
+    counts = {choice["value"]: choice["count"] for choice in facet["choices"]}
+    return [a.name for a in view["rows"]], counts[artwork or "queued"]
+
+
 # --- What is looked up --------------------------------------------------------
 
 
@@ -152,6 +165,22 @@ def test_a_folder_with_any_players_image_is_passed_over(library, services):
     library.run()
     assert looked_up(thumb) == [DAVE, ERIN]
     assert "Carol" not in queued(library)
+
+
+def test_an_image_put_there_since_the_scan_is_passed_over_too(library, services):
+    thumb, _commons = services
+    activity_store.store_artist(ALICE, answer(ALICE, "Alice"))
+    app = library.app("review")
+
+    async def run():
+        async with app.router.lifespan_context(app):
+            await settled(app)
+            nfo = app.state.scan_runner.nfo_inventory().for_artist(ALICE).profile.path
+            (nfo.parent / "cover.jpg").write_bytes(JPEG)
+            await tick(app)
+
+    asyncio.run(run())
+    assert looked_up(thumb) == []
 
 
 def test_an_nfo_harmonist_didnt_create_waits_for_the_check_to_be_on(library, services):
@@ -328,6 +357,48 @@ def test_an_nfo_harmonist_didnt_create_isnt_queued_with_the_check_off(library, s
     activity_store.store_artist(ALICE, answer(ALICE, "Alice", **{"url-relation-list": [WIKIDATA]}))
     assert note(library, ALICE) == "None"
     assert queued(library) == []
+
+
+# --- Filtering by the queue (#1316) -------------------------------------------
+
+
+def test_the_filter_lists_the_artists_whose_tiles_say_an_image_is_queued(library, services):
+    for name, mbid in (("Carol", CAROL), ("Dave", DAVE), ("Erin", ERIN)):
+        path = library.create(name, mbid)
+    (path.parent / "cover.jpg").write_bytes(JPEG)
+
+    assert filtered(library, "queued") == (["Carol", "Dave"], 2)
+    assert queued(library) == queued(library, artwork="queued") == ["Carol", "Dave"]
+    # They're missing artwork too, along with those nothing is on its way for.
+    missing, count = filtered(library, "missing")
+    assert {"Alice", "Bob", "Carol", "Dave", "Erin"} == set(missing)
+    assert count == 5
+
+    library.run()
+    assert filtered(library, "queued") == ([], 0)
+
+
+@pytest.mark.parametrize("unread", ["cached_artists", "recorded_images"])
+def test_a_queue_that_cant_be_read_is_unavailable_rather_than_empty(library, monkeypatch, unread):
+    library.create()
+    everyone = filtered(library, None)[0]
+    monkeypatch.setattr(
+        ArtistStore, unread, AsyncMock(side_effect=activity_store.StoreUnavailableError("down"))
+    )
+    # Nor does a bookmarked filter list nobody.
+    assert filtered(library, "queued") == (everyone, None)
+    assert queued(library) == []
+
+
+def test_drawing_the_page_leaves_the_folders_to_the_scan(library, monkeypatch):
+    library.create()
+    runner = library.client.app.state.scan_runner
+    runner.refresh_now()
+    monkeypatch.setattr(runner, "is_engaged", lambda: True)
+    looked = Mock(side_effect=AssertionError("a page lists no artist's folder"))
+    monkeypatch.setattr(artist_nfo, "picture_in", looked)
+    assert filtered(library, "queued") == (["Carol"], 1)
+    assert queued(library) == ["Carol"]
 
 
 # --- Retry-After --------------------------------------------------------------

@@ -143,8 +143,12 @@ class Profile:
     image_stamp: tuple[int, ...] = ()
     genres: tuple[str, ...] = ()
     image_error: str = ""
+    #: With no `image_path`, what serves as the picture all the same
+    #: (`picture_in`), or "" for nothing (#1316).
+    other_picture: str = ""
     # Include missing preferred files and symlink entries. Canonical strings
-    # keep the invalidation index compact even with many missing pictures.
+    # keep the invalidation index compact even with many missing pictures. With
+    # no picture at all, the folder too, where one of many names may appear.
     image_candidates: frozenset[str] = frozenset()
     #: What the writer found, except the biography (compared by digest).
     #: None where the writer couldn't write the file: an element it
@@ -164,6 +168,12 @@ class Profile:
         sidecar. Moving such a file changes the handle, not an artist's identity:
         it has none to change."""
         return self.mbid or id_registry.get_or_mint(self.path)
+
+    @property
+    def lacks_picture(self) -> bool:
+        """The scan found nothing any player would show as the artist, which is
+        the only case a picture is filled in. One it couldn't read isn't that."""
+        return self.image_path is None and not self.image_error and not self.other_picture
 
     @property
     def disambiguation(self) -> str:
@@ -499,14 +509,14 @@ def picture_in(folder: Path, image_ref: str = "") -> str | None:
         return image_ref
     with os.scandir(folder) as entries:
         for entry in sorted(entries, key=lambda e: e.name):
-            name = Path(entry.name)
-            if (
-                name.stem.lower() in _PICTURE_NAMES
-                and name.suffix.lower() in _PICTURE_TYPES
-                and not entry.is_dir()
-            ):
+            if _names_picture(Path(entry.name)) and not entry.is_dir():
                 return entry.name
     return None
+
+
+def _names_picture(path: Path) -> bool:
+    """Whether some player reads a file of this name as the artist's picture."""
+    return path.stem.lower() in _PICTURE_NAMES and path.suffix.lower() in _PICTURE_TYPES
 
 
 def _path_key(path: Path) -> str:
@@ -518,7 +528,7 @@ def _resolve_image(
     profile: Profile, root: Path, artist_dirs: frozenset[tuple[str, str]], failures: list[Failure]
 ) -> Profile:
     """Re-evaluate artwork without re-reading XML or rebuilding album context."""
-    profile = replace(profile, image_path=None, image_stamp=(), image_error="")
+    profile = replace(profile, image_path=None, image_stamp=(), image_error="", other_picture="")
     candidates: set[str] = set()
     try:
         base = profile.path.parent.resolve()
@@ -537,6 +547,9 @@ def _resolve_image(
                 image_path=image,
                 image_stamp=(info.st_mtime_ns, info.st_size, info.st_ctime_ns, info.st_ino),
             )
+        else:
+            candidates.add(_path_key(base))
+            profile = replace(profile, other_picture=picture_in(base, profile.image_ref) or "")
     except (NfoError, OSError) as exc:
         failures.append(Failure("image", profile.path, str(exc)))
         profile = replace(profile, image_error=f"{profile.path}: {exc}")
@@ -585,6 +598,8 @@ class Inventory:
             # a symlink, without resolving every changed album cover on disk.
             actual = resolved_root / path.relative_to(root) if path.is_relative_to(root) else path
             affected.update(self.image_dependencies.get(_path_key(actual), ()))
+            if _names_picture(actual):
+                affected.update(self.image_dependencies.get(_path_key(actual.parent), ()))
         if not affected:
             return self
         failures = [f for f in self.failures if f.operation != "image" or f.path not in affected]

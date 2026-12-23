@@ -291,6 +291,11 @@ and no image otherwise looks like something that failed. One that was looked up
 and has none isn't marked: nothing is about to change, and the artist page says
 when it is next checked.
 
+**The scan finds the images only another player shows**, since those keep an
+artist out of the queue. The filter that counts the queue spans the whole
+library (#1316), so checking while drawing the page would list a folder for
+every artist waiting. A pass still checks its own two before looking them up.
+
 ### Applying without asking
 
 **Two thresholds on one scale.** Apply takes the chosen level and those below

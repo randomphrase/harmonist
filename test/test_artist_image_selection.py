@@ -115,6 +115,49 @@ def test_profile_picture_updates_without_changing_the_cached_nfo(tmp_path, monke
     no_parse.assert_not_called()
 
 
+@pytest.mark.parametrize("name", ["cover.jpg", "Poster.PNG", "folder.webp"])
+def test_a_picture_only_another_player_reads_is_noticed_without_a_walk(tmp_path, monkeypatch, name):
+    nfo = write_nfo(tmp_path, "metadata", ALICE)
+    runner = ScanRunner(tmp_path)
+    runner.refresh_now()
+
+    def profile():
+        return runner.nfo_inventory().for_artist(ALICE).profile
+
+    assert profile().lacks_picture
+    no_walk = Mock(side_effect=AssertionError("a picture beside a known NFO needs no walk"))
+    monkeypatch.setattr(scanner, "iter_album_dirs", no_walk)
+    image = picture(nfo.parent, name)
+    assert refresh_changed(runner, {image})
+    assert profile().image_path is None and not profile().lacks_picture
+    image.unlink()
+    assert refresh_changed(runner, {image})
+    assert profile().lacks_picture
+
+
+def test_a_declared_picture_that_is_missing_is_still_the_files_choice(tmp_path):
+    nfo = write_nfo(tmp_path, "metadata", ALICE)
+    nfo.write_text(
+        f"<artist><musicbrainzartistid>{ALICE}</musicbrainzartistid><thumb>gone.jpg</thumb></artist>"
+    )
+    profile = artist_nfo.scan(tmp_path).for_artist(ALICE).profile
+    assert profile.image_path is None and not profile.lacks_picture
+
+
+@pytest.mark.parametrize("why", ["unlistable", "oversize"])
+def test_a_picture_that_cant_be_read_isnt_a_missing_one(tmp_path, monkeypatch, why):
+    nfo = write_nfo(tmp_path, "metadata", ALICE)
+    if why == "oversize":
+        picture(nfo.parent, "artist.png")
+        monkeypatch.setattr(artist_nfo, "IMAGE_LIMIT", 3)
+    else:
+        monkeypatch.setattr(artist_nfo, "picture_in", Mock(side_effect=PermissionError("denied")))
+    inventory = artist_nfo.scan(tmp_path)
+    profile = inventory.for_artist(ALICE).profile
+    assert profile.image_path is None and not profile.lacks_picture
+    assert inventory.image_errors
+
+
 def test_thumb_cannot_escape_the_library_through_an_absolute_path_or_symlink(tmp_path):
     root = tmp_path / "music"
     nfo = write_nfo(root, "Artist", ALICE)

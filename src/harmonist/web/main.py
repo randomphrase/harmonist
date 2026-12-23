@@ -37,7 +37,7 @@ from ipaddress import ip_address
 from pathlib import Path
 from threading import Lock
 from time import monotonic
-from typing import Annotated, Any, Literal, Protocol, TypeIs, cast, get_args
+from typing import Annotated, Any, Literal, Protocol, TypeIs, get_args
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 
 from fastapi import (
@@ -5074,13 +5074,10 @@ async def _wanted_images(
     stored: Mapping[str, activity_store.CachedArtist] | None = None,
     filling: frozenset[str] | None = None,
 ) -> dict[str, artist_images.Wanted]:
-    """The identified artists whose NFO shows no image, by MBID, and where each
+    """The identified artists with an NFO and no image, by MBID, and where each
     stands (#1303), or the artist `mbid`'s alone. Not one with several files,
     a conflict to settle first, nor one whose file couldn't be written, nor a
     new file whose filling in the user took back by ignoring its update.
-
-    An image another player reads, which Harmonist doesn't show, isn't looked
-    for here (`_lacks_image`): that lists a folder for each of them.
 
     A page that has already read the artists' `stored` answers, or which are
     `filling` in, passes them, rather than have them read twice.
@@ -5093,7 +5090,7 @@ async def _wanted_images(
         if len(group) == 1
         and group[0].mbid is not None
         and group[0].held is not None
-        and group[0].image_path is None
+        and group[0].lacks_picture
         and group[0].path not in work.unfillable
         and not (group[0].mbid in ignored and nfo_history.bare(group[0]))
     }
@@ -5127,9 +5124,9 @@ async def _wanted_images(
 
 
 def _lacks_image(profile: artist_nfo.Profile) -> bool:
-    """Whether nothing in the NFO's folder serves any player as the artist's
-    image, which is when one is filled in. A folder that can't be listed
-    doesn't say so, and the scan reports it."""
+    """Whether the folder of an NFO the scan found no image for still has none,
+    asked just before looking one up. A folder that can't be listed doesn't say
+    so, and the scan reports it."""
     try:
         return artist_nfo.picture_in(profile.path.parent, profile.image_ref) is None
     except OSError:
@@ -5595,11 +5592,11 @@ ArtistListingRead = Annotated[ArtistListing, Depends(_artist_listing)]
 
 async def _queued_images(
     request: Request, listing: ArtistListingRead, ignored: ArtistBookmarks
-) -> dict[str, artist_nfo.Profile]:
-    """The NFOs of the artists waiting for an image (#1303), by MBID. None are
-    said to be where the store can't say."""
+) -> frozenset[str] | None:
+    """The artists waiting for an image (#1303), by MBID, or None where the
+    store can't say."""
     if listing.stored is None:
-        return {}
+        return None
     async with _artist_runtime(request) as work:
         try:
             wanted = await _wanted_images(
@@ -5613,8 +5610,8 @@ async def _queued_images(
                 filling=listing.filling,
             )
         except activity_store.StoreUnavailableError:
-            return {}  # logged by the store
-    return {mbid: w.profile for mbid, w in wanted.items() if w.standing.queued}
+            return None  # logged by the store
+    return frozenset(mbid for mbid, w in wanted.items() if w.standing.queued)
 
 
 def _artists_view(
@@ -5623,7 +5620,7 @@ def _artists_view(
     q: str | None,
     *,
     listing: ArtistListing,
-    queued_images: Mapping[str, artist_nfo.Profile],
+    queued_images: frozenset[str] | None,
     root: Path,
     stored: artists.StoredRelease,
     nfo: str | None = None,
@@ -5633,7 +5630,7 @@ def _artists_view(
     new: bool = False,
     view: str = "list",
 ) -> dict[str, object]:
-    vars_ = artists.page_vars(
+    return artists.page_vars(
         [a for a in albums if a.state in _TERMINAL_STATES],
         page,
         q,
@@ -5645,17 +5642,11 @@ def _artists_view(
         updates=updates,
         update_levels=listing.levels,
         ignored_updates=listing.ignored,
+        queued_images=queued_images,
         new=new,
         view=view,
         root=root,
     )
-    # Only the page's own artists have their folders listed.
-    vars_["queued_images"] = {
-        a.key
-        for a in cast(Sequence[artists.Artist], vars_["rows"])
-        if a.key in queued_images and _lacks_image(queued_images[a.key])
-    }
-    return vars_
 
 
 def _periodic_rescan_if_idle(
@@ -8123,7 +8114,7 @@ def _register_routes(app: FastAPI) -> None:
         ignored: AlbumBookmarks,
         artist_listing: ArtistListingRead,
         nfo_cards: NfosToCreate,
-        queued_images: Annotated[dict[str, artist_nfo.Profile], Depends(_queued_images)],
+        queued_images: Annotated[frozenset[str] | None, Depends(_queued_images)],
         routing: InboxRouting = Depends(_inbox_routing),
         artist_page: int = 1,
         artist_q: str | None = None,

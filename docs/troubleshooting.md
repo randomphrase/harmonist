@@ -735,7 +735,8 @@ MusicBrainz link, says which of these happened:
 - **"Queued for retrieval, usually within a day"**, and **Image queued** on
   the Artists page: images are retrieved in the background, two artists every
   ten minutes, so a few hundred NFOs created together take longer than a day.
-  To have one now, press the ↻ beside **MB checked**.
+  **Image queued** in that page's Artwork filter says how many are waiting. To
+  have one now, press the ↻ beside **MB checked**.
 - **"None fetched, since cover.jpg is here"** (or another name): the folder
   already has a picture some player reads as the artist's, though Harmonist's
   page doesn't show it. To have one fetched instead, rename or remove that file

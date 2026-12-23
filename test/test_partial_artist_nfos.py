@@ -84,7 +84,7 @@ def test_partial_facets_withhold_absence_and_total_claims(partial_library, view)
             "conflict": None,
             "unidentified": 1,
         },
-        "artwork": {"with": 1, "missing": None},
+        "artwork": {"with": 1, "missing": None, "queued": 0},
         "albums": {"with": 2, "none": 1},
         "updates": {"any": 0, "identity": 0, "enrichment": 0, "cosmetic": 0},
     }
@@ -93,6 +93,9 @@ def test_partial_facets_withhold_absence_and_total_claims(partial_library, view)
     assert len(unavailable) == 3
     assert all("Unavailable" in option.get_text() for option in unavailable)
     assert "≥ 2" in soup.select_one("#artists-nfo-menu").get_text()
+    # The blocked folder may hold someone waiting for an image too (#1316).
+    artwork_menu = soup.select_one("#artists-artwork-menu").get_text(" ", strip=True)
+    assert "Missing artwork Unavailable Image queued ≥ 0" in artwork_menu
     # Albums are read from tags, so only the NFO-only count is a lower bound.
     albums_menu = soup.select_one("#artists-albums-menu").get_text(" ", strip=True)
     assert "No albums ≥ 1" in albums_menu and "With albums 2" in albums_menu
