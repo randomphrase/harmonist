@@ -6,6 +6,7 @@ versions follow [semantic versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **Library** refreshes in batches while startup checks tags and artwork (#1341).
 - **Startup** shows the Library sooner by checking embedded M4A and FLAC covers in the background (#1046).
 - **Startup** skips a second library scan when reconciliation successfully refreshes the affected albums (#1337).
 - **Background AcoustID checks** skip tracks with confirmed decoding gaps

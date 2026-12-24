@@ -360,8 +360,9 @@ marked "New".](images/library.png)
 | **MB contributions** | have a release that's missing something you could add. See [giving back to MusicBrainz](#giving-back-to-musicbrainz). |
 
 After a restart, the Library can show M4A and FLAC albums while Harmonist
-checks their embedded covers in the background. Artwork filter counts and
-update suggestions fill in as those checks finish.
+checks their embedded covers in the background. The status bar tracks each
+album. An open Library shows new tag and artwork findings in batches during
+long checks and shows any remaining changes when each check finishes.
 
 Each album has its own page with everything Harmonist knows about it: your tags
 beside MusicBrainz's, the tracklist, the artwork, and its history.

@@ -49,6 +49,7 @@ from harmonist import (
     library_titles,
     live_counts,
     nfo_writer,
+    progress,
     scanner,
 )
 from harmonist.async_shutdown import Shutdown
@@ -357,12 +358,20 @@ class ScanRunner:
         return replace(current, **changes)
 
     def _publish_observations_locked(self, position: int, updated: Album) -> None:
-        if updated != self._albums[position]:
-            self._scan_seq += 1
-            self._status.seq = self._scan_seq
+        changed = updated != self._albums[position]
         published = self._albums.copy()
         published[position] = updated
         self._albums = published
+        if changed and not progress.defer_refresh(self._notify_observations):
+            self._advance_seq_locked()
+
+    def _notify_observations(self) -> None:
+        with self._snapshot_lock:
+            self._advance_seq_locked()
+
+    def _advance_seq_locked(self) -> None:
+        self._scan_seq += 1
+        self._status.seq = self._scan_seq
 
     def recheck(self, album: Album) -> None:
         """Reassess current copies of changed folders from the stored release."""
@@ -738,8 +747,7 @@ class ScanRunner:
                 return
             if inventory != self._nfos:
                 self._nfos = inventory
-                self._scan_seq += 1
-                self._status.seq = self._scan_seq
+                self._advance_seq_locked()
             failures = self._nfo_diagnostics.changes(inventory)
         artist_nfo.report_failures(failures)
 

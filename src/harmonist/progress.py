@@ -22,8 +22,11 @@ import threading
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from time import monotonic
 from typing import Any
+
+_REFRESH_SECONDS = 30
 
 
 @dataclass
@@ -44,10 +47,23 @@ class Job:
     closing_level: str = "info"
     #: The job this one runs inside, if any (`_enclosing`).
     parent: Job | None = None
+    # A warm-up owns its pending redraws. Only its own task adds and flushes them.
+    _refresh_at: float | None = None
+    _pending: set[Callable[[], None]] = field(default_factory=set)
 
     def advance(self, n: int = 1) -> None:
         with _lock:
             self.done += n
+        if self._refresh_at is not None and self._pending:
+            now = monotonic()
+            if now >= self._refresh_at:
+                self._flush()
+                self._refresh_at = now + _REFRESH_SECONDS
+
+    def _flush(self) -> None:
+        for notify in self._pending:
+            notify()
+        self._pending.clear()
 
     def items[T](self, items: Iterable[T], name: Callable[[T], str]) -> Iterator[T]:
         """Name the file being processed; count it after its iteration completes.
@@ -76,11 +92,33 @@ _seq = itertools.count(1)
 _enclosing: ContextVar[Job | None] = ContextVar("progress_enclosing", default=None)
 
 
+def defer_refresh(notify: Callable[[], None]) -> bool:
+    """Batch Library redraws only for the warm-up publishing this change (#1341).
+
+    The album is already visible. Keep progress live and let unrelated requests
+    notify immediately, even while the warm-up is running. Callbacks take the
+    publisher's lock, so run them outside both that lock and the progress lock.
+    """
+    current = _enclosing.get()
+    if current is None or current._refresh_at is None:
+        return False
+    current._pending.add(notify)
+    return True
+
+
 @contextmanager
-def job(label: str, total: int, *, foreground: bool = False) -> Iterator[Job]:
-    """Show `label` with `done`/`total` in the status bar while the block runs."""
+def job(
+    label: str, total: int, *, foreground: bool = False, batch_refreshes: bool = False
+) -> Iterator[Job]:
+    """Show `label` with `done`/`total` in the status bar while the block runs.
+
+    With batch_refreshes, advance() sends pending redraws at intervals and
+    leaving the block sends any still owed, even on early exit.
+    """
     global _finished
     current = Job(label, total, foreground=foreground, parent=_enclosing.get())
+    if batch_refreshes:
+        current._refresh_at = monotonic() + _REFRESH_SECONDS
     token = _enclosing.set(current)
     with _lock:
         _running.append(current)
@@ -92,6 +130,7 @@ def job(label: str, total: int, *, foreground: bool = False) -> Iterator[Job]:
         raise
     finally:
         _enclosing.reset(token)
+        current._flush()  # Even a stopped or failed pass may have published changes.
     with _lock:
         _running.remove(current)
         if current.closing is not None:

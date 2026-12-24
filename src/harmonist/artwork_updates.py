@@ -286,6 +286,12 @@ def _read_observation(
     return observation, artwork_watch.read_observation(mbid, reads)
 
 
+def _notify_observations() -> None:
+    global _revision
+    with artwork_watch.observation_lock:
+        _revision += 1
+
+
 def _publish_observation(
     mbid: str,
     observation: Observation,
@@ -299,7 +305,7 @@ def _publish_observation(
     answer = observation.answer
     _observed[mbid] = observation
     watch_changed = artwork_watch.publish(mbid, watch, watched)
-    if (
+    changed = (
         watch_changed
         or (previous.image if previous else None) != observation.image
         or (
@@ -308,7 +314,8 @@ def _publish_observation(
         )
         or (previous.answer.replaced if previous and previous.answer else None)
         != (answer.replaced if answer else None)
-    ):
+    )
+    if changed and not progress.defer_refresh(_notify_observations):
         _revision += 1
     return True
 
@@ -343,7 +350,7 @@ async def warm_async(albums: Sequence[Album], jobs: background.Jobs) -> None:
         return
     generation = activity_store.generation()
     watched = {mbid: artwork_watch._observed.get(mbid) for mbid in unread}
-    with progress.job("Reading artwork", total=len(unread)) as job:
+    with progress.job("Reading artwork", total=len(unread), batch_refreshes=True) as job:
         reads = await jobs.read(partial(caa_cache.read_async, unread, jobs.store))
         for mbid in background.items(unread):
             observation, watch = await jobs.io.run(partial(_read_observation, mbid, reads))
