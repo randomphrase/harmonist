@@ -90,7 +90,7 @@ def _alternatives(
 ) -> tuple[tuple[cover_art.Candidate, ...], set[str]]:
     watch = active(album.sidecar)
     local = album.artwork_local
-    if watch is None or album.sidecar is None or local is None or local.unreadable:
+    if watch is None or album.sidecar is None or local is None or not local.complete:
         return (), set()
     carried = {a.digest for _, a in local.tracks if a}
     if local.cover:

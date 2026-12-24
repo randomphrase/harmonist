@@ -17,7 +17,7 @@ import logging
 import math
 import time
 from collections.abc import AsyncIterator, Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
@@ -25,6 +25,7 @@ from pathlib import Path
 from . import (
     activity,
     activity_store,
+    album_files,
     artwork,
     artwork_watch,
     background,
@@ -89,7 +90,7 @@ class _Failures:
 class LocalArtwork:
     """What an album's files carry, for the plan and its download threshold.
 
-    No field has a default, on purpose: the page once built one of these
+    The audio facts are required: the page once built one of these
     without the audio facts, and its threshold downloaded nothing for an album
     the plan could embiggen (#872). mypy now names every construction that
     forgets one."""
@@ -103,18 +104,24 @@ class LocalArtwork:
     #: The audio files' combined size, from the scan's stat: what lossy
     #: embiggening's growth is measured against (#872).
     audio_bytes: int | None
+    #: The initial scan saw embedded covers it left for the tag warm-up.
+    pending: bool = False
+
+    @property
+    def complete(self) -> bool:
+        return not self.pending and not self.unreadable
 
     @property
     def missing(self) -> bool:
-        return not self.unreadable and self.cover is None and not any(a for _, a in self.tracks)
+        return self.complete and self.cover is None and not any(a for _, a in self.tracks)
 
     @property
     def missing_tracks(self) -> bool:
-        return not self.unreadable and any(a is None for _, a in self.tracks)
+        return self.complete and any(a is None for _, a in self.tracks)
 
     @property
     def different_tracks(self) -> bool:
-        return not self.unreadable and artwork.has_per_track_art(
+        return self.complete and artwork.has_per_track_art(
             a.digest if a else None for _, a in self.tracks
         )
 
@@ -171,7 +178,9 @@ def read_local(
     audio_bytes: int | None,
 ) -> LocalArtwork:
     """Finish a scan's observation with one folder-image read on a cache miss."""
-    unreadable = any(f.unreadable or (f.has_cover and f.art is None) for f in fields)
+    unreadable = any(
+        f.unreadable or (f.has_cover and f.art is None and not f.art_pending) for f in fields
+    )
     cover = None
     if cover_path is not None:
         try:
@@ -194,6 +203,74 @@ def read_local(
         unreadable,
         formats.all_lossless(f.codec for f in fields),
         audio_bytes,
+        pending=any(f.art_pending for f in fields),
+    )
+
+
+def finish_local(album: Album) -> Album:
+    """Complete just the skipped tracks, including those on other discs.
+
+    A tag assessment has normally just filled read_tags' file-version cache.
+    An unmatched album can still complete without any provider observations.
+    """
+    local = album.artwork_local
+    if local is None or not local.pending:
+        return album
+    measured: dict[Path, formats.EmbeddedArt] = {}
+    for path, signature, fields in album.scanned_audio:
+        if not fields.art_pending:
+            continue
+        try:
+            tags = formats.read_tags(path)
+            if album_files.signature(path.stat()) != signature:
+                # The next scan owns this file. Never combine a new image
+                # with the old file's identity or size.
+                return album
+        except formats.READ_ERRORS:
+            log.exception("Could not assess embedded artwork in %s", path)
+            continue
+        if tags.unreadable or tags.art is None:
+            log.warning("Could not read the embedded cover seen at startup in %s", path)
+        else:
+            measured[path] = tags.art
+    return _completed(album, local, measured)
+
+
+def carry_local(before: Album, album: Album) -> Album:
+    """A folder-only rebuild can reuse the initial scan's deferred tag fields.
+    Keep measured covers only for the exact same files, even across discs."""
+    local = album.artwork_local
+    if local is None or not local.pending:
+        return album
+    known = {(p, stamp): f.art for p, stamp, f in before.scanned_audio}
+    measured: dict[Path, formats.EmbeddedArt] = {}
+    for path, signature, fields in album.scanned_audio:
+        if fields.art_pending:
+            image = known.get((path, signature))
+            if image is None:
+                return album  # The rebuilt-album pass still owes this reading.
+            measured[path] = image
+    return _completed(album, local, measured)
+
+
+def _completed(
+    album: Album, local: LocalArtwork, measured: dict[Path, formats.EmbeddedArt]
+) -> Album:
+    unreadable = local.unreadable or any(
+        f.art_pending and p not in measured for p, _, f in album.scanned_audio
+    )
+    return replace(
+        album,
+        scanned_audio=tuple(
+            (p, stamp, f._replace(art=measured.get(p), art_pending=False) if f.art_pending else f)
+            for p, stamp, f in album.scanned_audio
+        ),
+        artwork_local=replace(
+            local,
+            tracks=tuple((path, measured.get(path, art)) for path, art in local.tracks),
+            unreadable=unreadable,
+            pending=False,
+        ),
     )
 
 
@@ -289,7 +366,7 @@ def _plan(album: Album) -> artwork.ArtworkPlan | None:
     call, which costs microseconds per album, so nothing can serve one that a
     rescan, an observation or a setting has since made stale."""
     local = album.artwork_local
-    if local is None or local.unreadable:
+    if local is None or not local.complete:
         return None
     sc = album.sidecar
     observed = _observed.get(sc.mb_release_id) if sc and sc.mb_release_id else None
@@ -593,7 +670,7 @@ def download_threshold(local: LocalArtwork | None, borrowed: frozenset[str]) -> 
     """Shared by discovery and the album page: fetch what the plan could use."""
     if local is None:
         return -1
-    if local.unreadable:
+    if not local.complete:
         return None
     carried = {a.digest for _, a in local.tracks if a}
     if local.cover:

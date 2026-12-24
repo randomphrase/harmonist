@@ -359,6 +359,10 @@ marked "New".](images/library.png)
 | **Possible mismatch** | may be matched to the wrong release. See [when the match might be wrong](#when-the-match-might-be-wrong). |
 | **MB contributions** | have a release that's missing something you could add. See [giving back to MusicBrainz](#giving-back-to-musicbrainz). |
 
+After a restart, the Library can show M4A and FLAC albums while Harmonist
+checks their embedded covers in the background. Artwork filter counts and
+update suggestions fill in as those checks finish.
+
 Each album has its own page with everything Harmonist knows about it: your tags
 beside MusicBrainz's, the tracklist, the artwork, and its history.
 

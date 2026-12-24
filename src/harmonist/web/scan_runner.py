@@ -40,6 +40,7 @@ from harmonist import (
     activity_store,
     artist_nfo,
     artists,
+    artwork_updates,
     audit,
     background,
     contributions,
@@ -300,6 +301,14 @@ class ScanRunner:
                 for name in _ASSESSMENT_FIELDS
                 if getattr(before, name) != getattr(after, name)
             }
+            # Only a warm-up can finish the initial artwork reading. Keep
+            # this separate from a tag verdict, which can race that work.
+            if (
+                current.artwork_local is before.artwork_local
+                and after.artwork_local is not before.artwork_local
+            ):
+                changes["artwork_local"] = after.artwork_local
+                changes["scanned_audio"] = after.scanned_audio
             updated = self._with_observations(current, changes)
             if updated != current:
                 self._publish_observations_locked(position, updated)
@@ -917,6 +926,8 @@ class ScanRunner:
             ):
                 results.append(before)
             else:
+                if before is not None:
+                    album = artwork_updates.carry_local(before, album)
                 results.append(album)
                 rebuilt.append(album)
         return results, rebuilt
@@ -1118,6 +1129,7 @@ class ScanRunner:
                 self._cache,
                 io=io,
                 store=self.jobs.store,
+                startup=not self._completed_once and not finishing,
             )
             entry = await resolve() if finishing else await self.jobs.read(resolve)
             if entry is not None:

@@ -11,6 +11,7 @@ read/write functions used here, then register it in `_MODULES`.
 from __future__ import annotations
 
 import copy
+import logging
 import os
 import threading
 from collections import OrderedDict
@@ -38,6 +39,8 @@ from .types import (
 )
 
 _MODULES: tuple[ModuleType, ...] = (m4a, mp3, flac, ogg, opus)
+log = logging.getLogger(__name__)
+_STARTUP_READ_ERRORS: tuple[type[Exception], ...] = (*READ_ERRORS, ValueError)
 
 
 def supported_extensions() -> tuple[str, ...]:
@@ -164,6 +167,24 @@ def read_scan_fields(path: Path) -> ScanFields:
         return ScanFields(None, None, None, None)
     fields: ScanFields = mod.read_scan_fields(path)
     return fields
+
+
+def read_startup_fields(path: Path) -> ScanFields:
+    """Only the initial library scan has a warm-up to finish these reads."""
+    # Keep ordinary MP4 files on their usual path, even though the same
+    # module handles both extensions.
+    suffix = path.suffix.lower()
+    if suffix in (".m4a", ".flac"):
+        read = m4a.read_startup_fields if suffix == ".m4a" else flac.read_startup_fields
+        try:
+            return read(path)
+        except _STARTUP_READ_ERRORS as error:
+            log.warning("Reading %s with full Mutagen after selective read failed: %s", path, error)
+        except Exception:
+            # Compatibility boundary around Mutagen internals. A changed
+            # parser must never make a readable track disappear from a scan.
+            log.exception("Selective read failed for %s, retrying with full Mutagen", path)
+    return read_scan_fields(path)
 
 
 def read_tags(path: Path) -> TrackTags:
@@ -442,6 +463,7 @@ __all__ = [
     "read_duration_ms",
     "read_owned",
     "read_scan_fields",
+    "read_startup_fields",
     "read_tags",
     "read_track_title",
     "settled",

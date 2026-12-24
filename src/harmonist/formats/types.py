@@ -141,6 +141,9 @@ class ScanFields(NamedTuple):
     # a unique release track, checked against the whole album after merging.
     lyrics: LocalLyrics = LocalLyrics.EMPTY
     lyric_target: bool = False
+    # Startup saw the picture header and deliberately skipped the image (#1046).
+    # Other readers can also return has_cover without art on a corrupt picture.
+    art_pending: bool = False
 
 
 @dataclass

@@ -357,8 +357,13 @@ intermittently for days, the summaries crowded out everything else there.
 Backoff belongs to this worker, so an explicit check on the album page remains
 available.
 
-The scan keeps compact descriptions of every audio track's image and the folder
-cover, never their bytes. The Library applies the shared plan to those facts and
+The Library keeps compact descriptions of every audio track's image and the
+folder cover, never their bytes. Knowing that a cover exists is enough to show
+an album. At startup the M4A and FLAC readers can skip embedded images until
+the background tag check, which already reads them for most albums. A skipped
+image is neither missing nor unreadable. Decisions about the album wait for
+the full set of images, since even one track can have its own artwork.
+The Library applies the shared plan to those facts and
 the archive observation held in memory, so filtering spends no requests and
 opens no audio or image files. Restart rebuilds archive observations from the
 durable cache; local changes replace the scan's facts, and settings are read when

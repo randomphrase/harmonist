@@ -349,6 +349,7 @@ async def resolve_dir_async(
     *,
     io: Workers,
     store: JobStore,
+    startup: bool = False,
 ) -> ScannedDir | None:
     """Share file preparation with sync scans, then await stored observations.
 
@@ -356,7 +357,9 @@ async def resolve_dir_async(
     retryable, and a concurrent refresh can replace the cache while we await.
     """
     cached = album_cache.get(album_dir)
-    entry = await io.run(partial(_read_dir, album_dir, audio_files, video_files, signature, cached))
+    entry = await io.run(
+        partial(_read_dir, album_dir, audio_files, video_files, signature, cached, startup)
+    )
     if entry is None or (cached is not None and entry.album is cached[1]):
         return entry
     try:
@@ -387,6 +390,7 @@ def _read_dir(
     video_files: list[Path],
     signature: AlbumSignature,
     cached: CachedDir | None,
+    startup: bool = False,
 ) -> ScannedDir | None:
     """The common file/cache resolver; neither async nor sync scans duplicate it."""
     if cached is not None and cached[0] == signature:
@@ -403,6 +407,7 @@ def _read_dir(
             video_files,
             reuse,
             audio_bytes=_audio_bytes(signature, audio_files),
+            startup=startup,
         )
         album = build_album(album_dir, audio_files, io, _written_at(signature))
         neighbours: dict[str, list[Path]] = defaultdict(list)
@@ -614,6 +619,7 @@ def _combine(mbid: str | None, group: list[ScannedDir]) -> Album:
             any(e.io.artwork_local.unreadable for e in ordered if e.io.artwork_local),
             all(e.io.artwork_local is not None and e.io.artwork_local.lossless for e in ordered),
             _merged_audio_bytes([e.io.artwork_local for e in ordered]),
+            pending=any(e.io.artwork_local.pending for e in ordered if e.io.artwork_local),
         ),
     )
     written = [e.album.files_written_at for e in group if e.album.files_written_at]
@@ -778,6 +784,7 @@ def read_album_io(
     reuse_fields: list[formats.ScanFields] | None = None,
     *,
     audio_bytes: int | None,
+    startup: bool = False,
 ) -> AlbumIO:
     """Do an album's blocking reads in one place: the sidecar, each track's tags
     (one open per file), and the cover lookup. Touches no shared state, so the
@@ -789,11 +796,8 @@ def read_album_io(
 
     `audio_bytes`: the audio files' combined size, which the walk already has.
     """
-    fields = (
-        reuse_fields
-        if reuse_fields is not None
-        else [formats.read_scan_fields(f) for f in audio_files]
-    )
+    read = formats.read_startup_fields if startup else formats.read_scan_fields
+    fields = reuse_fields if reuse_fields is not None else [read(f) for f in audio_files]
     cover_path = _find_cover(album_dir)
     return AlbumIO(
         sidecar=read_sidecar(album_dir),

@@ -292,15 +292,23 @@ class VorbisTagger:
             # Flagged, not silently blank: an unopenable file must not read as
             # an untagged one (#112).
             return ScanFields(None, None, None, codec, unreadable=True)
+        return self.scan_fields(audio, codec, lossless=lossless)
+
+    def scan_fields(
+        self, audio: Any, codec: str, *, lossless: bool, art_pending: bool = False
+    ) -> ScanFields:
         has_cover = _has_embedded_cover(audio)
-        art = EmbeddedArt.of(*cover) if (cover := self._cover_of(audio)) else None
+        cover = None if art_pending else self._cover_of(audio)
+        art = EmbeddedArt.of(*cover) if cover else None
         # Read before the untagged early-return below: a file with no comment
         # block still has a perfectly readable stream, and what it IS doesn't
         # depend on whether anyone has tagged it.
         stream = quality.read(audio.info, lossless=lossless)
         tags = audio.tags
         if tags is None:
-            return ScanFields(None, None, None, codec, has_cover, art=art, quality=stream)
+            return ScanFields(
+                None, None, None, codec, has_cover, art=art, quality=stream, art_pending=art_pending
+            )
 
         def first(key: str) -> str | None:
             values = tags.get(key)
@@ -309,6 +317,7 @@ class VorbisTagger:
         target = lyrics.text_field(tags, "LYRICS")
         return ScanFields(
             album_title=first(KEY_ALBUM),
+            art_pending=art_pending,
             lyrics=lyrics.Local.of(_lyrics(tags), target),
             lyric_target=bool((first(KEY_TITLE) or "").strip()) and target is not None,
             art=art,

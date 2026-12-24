@@ -11,7 +11,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from mutagen.mp4 import MP4, MP4Cover
+from mutagen.mp4 import MP4, MP4Cover, MP4Tags
 
 from . import lyrics, quality
 from .owned import Owned, as_flag
@@ -296,6 +296,45 @@ def describe(path: Path) -> str:
     return _codec_label(audio) if audio else "MP4"
 
 
+class _StartupTags(MP4Tags):  # type: ignore[misc]
+    """Mutagen has indexed the atoms by offset but hasn't read their values yet."""
+
+    def load(self, atoms: Any, fileobj: Any) -> None:
+        items = atoms[b"moov.udta.meta.ilst"]
+        children = items.children
+        self.has_cover = False
+        for atom in children:
+            if atom.name == b"covr":
+                # Only skip a regular data atom. A nonstandard or truncated
+                # cover belongs to Mutagen's normal decoder.
+                if atom.datalength < 16 or atom.offset + atom.length > fileobj.seek(0, 2):
+                    raise ValueError("invalid cover bounds")
+                fileobj.seek(atom.offset + atom.length - atom.datalength)
+                header = fileobj.read(8)
+                if header[4:] != b"data" or not 16 <= int.from_bytes(header[:4]) <= atom.datalength:
+                    raise ValueError("unexpected cover header")
+                self.has_cover = True
+        # Later freeform atoms can hold MusicBrainz IDs. Let Mutagen parse
+        # every other tag using its original offsets and decoder.
+        items.children = [a for a in children if a.name != b"covr"]
+        try:
+            super().load(atoms, fileobj)
+        finally:
+            items.children = children
+
+
+class _StartupMP4(MP4):  # type: ignore[misc]
+    MP4Tags = _StartupTags
+
+
+def read_startup_fields(path: Path) -> ScanFields:
+    audio = _StartupMP4(path)
+    fields = _scan_fields(audio)
+    if isinstance(audio.tags, _StartupTags) and audio.tags.has_cover:
+        return fields._replace(has_cover=True, art_pending=True)
+    return fields
+
+
 def read_scan_fields(path: Path) -> ScanFields:
     """All scanner-needed fields in one open (album, MB album id, artist, codec)."""
     audio = _open(path)
@@ -303,6 +342,10 @@ def read_scan_fields(path: Path) -> ScanFields:
         # Flagged, not silently blank: an unopenable file must not read as an
         # untagged one (#112).
         return ScanFields(None, None, None, None, unreadable=True)
+    return _scan_fields(audio)
+
+
+def _scan_fields(audio: MP4) -> ScanFields:
     disk = audio.get(ATOM_DISC_NUM) or []
     trkn = audio.get(ATOM_TRACK_NUM) or []
     codec = _codec_label(audio)

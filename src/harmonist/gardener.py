@@ -76,6 +76,7 @@ from . import (
     album_writes,
     artist_images,
     artist_updates,
+    artwork_updates,
     background,
     contributions,
     formats,
@@ -185,8 +186,8 @@ def plan_for(
 
     Asking the archive itself here would spend a separate budget per album per
     pass, which review-gate item 6 forbids and #269 owns instead; the flag also
-    saves the read of every file's embedded art, which is not free on a pass
-    that touches the whole library.
+    skips planning artwork changes. The tag reads still describe the embedded
+    images, which the startup warm-up uses to complete the local inventory.
 
     A superseded tag spelling — MP4's legacy `MUSICBRAINZ_RELEASEID`, which a
     write clears without ever reading back — is deliberately NOT an update, even
@@ -553,6 +554,7 @@ async def warm_from_cache_async(
         label="Checking for tag updates",
         closing=closing,
         log_warm_up=True,
+        finish_artwork=True,
     )
 
 
@@ -561,7 +563,10 @@ async def recheck_rebuilt_async(albums: Sequence[Album], jobs: background.Jobs) 
 
     The scan already appeared in the status bar, so this check stays quiet.
     """
-    return await _refresh_from_cache_async(albums, jobs, wanted=lambda _: True, label=None)
+    # Reconciliation can replace an album before its startup reading finishes.
+    return await _refresh_from_cache_async(
+        albums, jobs, wanted=lambda _: True, label=None, finish_artwork=True
+    )
 
 
 async def recheck_for_settings_async(
@@ -596,6 +601,7 @@ async def _refresh_from_cache_async(
     label: str | None,
     closing: Callable[[int, int, Sequence[Album]], str] | None = None,
     log_warm_up: bool = False,
+    finish_artwork: bool = False,
 ) -> CachedResult:
     """Await stored evidence; only one album's file assessment occupies a worker."""
     if log_warm_up:
@@ -614,15 +620,23 @@ async def _refresh_from_cache_async(
             cached = (
                 await mb_cache.stored_release_snapshot_async(mbid, jobs.store) if mbid else None
             )
-            if cached is not None and wanted(cached.payload):
-                looked += 1
+            if cached is not None and not wanted(cached.payload):
+                cached = None
+            pending = (
+                finish_artwork and album.artwork_local is not None and album.artwork_local.pending
+            )
+            if cached is not None or pending:
                 await jobs.read(lambda: request_load.wait_for_idle_async(_LONGEST_WAIT))
                 if background.stopping():
                     break
+            if cached is not None:
+                looked += 1
                 assessment = await _refresh_cached_album(album, cached, jobs)
                 album = assessment.album
                 if assessment.accepted and album.update_available:
                     flagged += 1
+            if pending:
+                album = await _finish_artwork(album, jobs)
             assessed.append(album)
             job.advance()
             if log_warm_up and time.monotonic() - reported >= _PROGRESS_EVERY.total_seconds():
@@ -642,6 +656,20 @@ async def _refresh_from_cache_async(
             looked,
         )
     return result
+
+
+async def _finish_artwork(album: Album, jobs: background.Jobs) -> Album:
+    """Use the tag check's freshly cached images while this reading is current."""
+    owner = _owner
+    current = owner.current(album) if owner is not None else album
+    if current is None:
+        return album  # A newer scan owns the files.
+    if current.artwork_local is None or not current.artwork_local.pending:
+        return current
+    completed = await jobs.io.run(partial(artwork_updates.finish_local, current))
+    if owner is not None and not owner.publish_observations(current, completed, valid=lambda: True):
+        return album
+    return completed
 
 
 async def _refresh_cached_album(
