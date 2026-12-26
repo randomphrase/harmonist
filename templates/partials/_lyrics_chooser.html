@@ -64,9 +64,6 @@
                             <div class="art-row__facts wrap-anywhere">
                                 {% set language = track.lyric_field.track_language %}
                                 <span class="art-row__meta-plain">Track language · {% if language and not track.marked_no_lyrics %}{{ language.values|join(', ') }} → {% endif %}zxx</span>
-                                {% if track.lyric_field.text is not none %}
-                                <span class="text-amber-700">Removes embedded lyrics on Apply.</span>
-                                {% endif %}
                                 {% if track.has_adjacent_lyrics %}
                                 <span class="art-row__meta-plain">Leaves neighbouring lyrics files unchanged.</span>
                                 {% endif %}

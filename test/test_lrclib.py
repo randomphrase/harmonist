@@ -248,7 +248,7 @@ def test_instrumental_result_still_offers_manual_no_lyrics(client, cfg):  # noqa
     assert panel.select_one('[data-version="12"]:not([inert])')
     assert panel.select_one('button[data-step="-1"] [data-mark-label]')
     marker = panel.select_one("[data-mark][inert]")
-    assert "eng, fra → zxx" in marker.text and "Removes embedded lyrics" in marker.text
+    assert list(marker.stripped_strings) == ["No lyrics", "Track language · eng, fra → zxx"]
     assert not panel.select("[data-picked]")
 
 
