@@ -1142,6 +1142,7 @@ def create_app(
     templates.env.globals["harmony_base"] = HARMONY_BASE
     templates.env.globals["AlbumState"] = AlbumState
     templates.env.globals["album_artist_parts"] = artists.credit_parts
+    templates.env.globals["all_no_lyrics"] = lyrics.all_no_lyrics
     # Widest-reaching first, as the Library's update menu lists them (#273).
     templates.env.globals["update_levels"] = tuple(reversed(owned.ORDER))
     # Widest first, as the tag levels are listed (#852).

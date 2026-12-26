@@ -1,11 +1,12 @@
 {% from 'partials/_lyric_words.html' import summary_grid %}
-{% set searchable = lyric_tracks | selectattr('searchable') | list %}
+{% set wordless = all_no_lyrics(lyric_tracks) %}
+{% set searchable = [] if wordless else lyric_tracks | selectattr('searchable') | list %}
 {% if oob %}
 {% from 'partials/_album_fold.html' import fold_digest %}
 {% from 'partials/_lyrics_digest.html' import lyrics_digest %}
-{{ fold_digest(lyrics_digest(lyric_tracks), lyric_tracks | selectattr('errors') | list, id='lyrics-digest', oob=true) }}
+{{ fold_digest(lyrics_digest(lyric_tracks, wordless), lyric_tracks | selectattr('errors') | list, id='lyrics-digest', oob=true) }}
 {% endif %}
-<div id="lyrics-local" class="mt-3" {% if oob %}hx-swap-oob="true"{% endif %}>
+<div id="lyrics-local" class="mt-3 pt-2"{% if wordless %} data-start-folded{% endif %}{% if oob %} hx-swap-oob="true"{% endif %}>
     {% if lyrics_warning %}<p role="alert" class="text-warning">{{ lyrics_warning }}</p>{% endif %}
     {% if searchable %}
     <form class="absolute right-0 -top-5.5 -translate-y-1/2 group/lookup"

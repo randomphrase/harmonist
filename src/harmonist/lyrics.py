@@ -115,6 +115,20 @@ class Track(NamedTuple):
         return ""
 
 
+def all_no_lyrics(tracks: Sequence[Track]) -> bool:
+    """Every work explicitly says No lyrics and no local file contradicts it."""
+    return bool(tracks) and all(
+        track.no_lyrics_work
+        and not track.sources
+        and not track.errors
+        and not track.has_adjacent_lyrics
+        and track.lyric_field is not None
+        and track.lyric_field.text is None
+        and track.lyric_field.track_language in ("", "zxx")
+        for track in tracks
+    )
+
+
 # Navidrome's limit. A neighbouring file may also be a symlink or a pipe.
 _MAX_BYTES = 1024 * 1024
 

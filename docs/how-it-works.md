@@ -71,6 +71,11 @@ include wordless singing. A single work explicitly marked
 provides a link to the work. Harmonist suggests **No lyrics** only when
 the track has no local lyrics or language tag.
 
+When every track has a work marked **No lyrics** and there are no local
+lyrics or conflicting language tags, Harmonist summarises the whole album
+without offering a search. The individual work links remain available.
+An unknown work or an unreadable file leaves the question open.
+
 Every editable track also offers **No lyrics** manually, even if the file
 contains words or a placeholder such as “Instrumental”. Applying this choice
 removes the embedded lyrics and sets the track language to `zxx`. Undo

@@ -6,6 +6,7 @@ versions follow [semantic versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **Lyrics** stays folded and skips the search offer when MusicBrainz marks every track “No lyrics” and the files agree (#1360).
 - **Light theme** makes small text, buttons, badges and highlighted changes easier to read (#1355).
 - **Find lyrics** now suggests word-synced replacements for tracks with a single embedded copy of line-synced lyrics (#1354).
 - **Keyboard navigation** has a clearer focus outline across search fields, buttons, links and menus (#1349).

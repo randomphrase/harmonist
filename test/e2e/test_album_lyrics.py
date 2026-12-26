@@ -28,6 +28,47 @@ def record_links_server(tmp_path_factory):
 
 
 @pytest.mark.parametrize("engine", ["chromium", "webkit"])
+def test_all_no_lyrics_folds_for_this_album_only(
+    browser_factory, record_links_server, htmx_ready, engine
+):
+    base, _ = record_links_server
+    _reset_demo_library(base)
+    page = browser_factory(engine).new_page()
+    album = f"{base}/album/demo-rel-blues-brothers"
+    section = page.locator("#album-lyrics")
+    digest = section.locator("#lyrics-digest")
+    works = section.locator("[data-current] a.mbid")
+    # The browser remembers Lyrics open. The work evidence arrives with the comparison.
+    page.goto(album)
+    pw.expect(htmx_ready(works)).to_have_count(3)
+    pw.expect(digest).to_be_visible()
+    pw.expect(digest).to_have_text("All tracks marked “No lyrics”")
+    assert page.evaluate("localStorage.getItem('harmonist-album-fold-lyrics')") == "open"
+    section.locator("summary").press("Enter")
+    pw.expect(works.first).to_be_visible()
+    pw.expect(section.get_by_role("button", name="Find lyrics")).to_have_count(0)
+    # The keyboard focus ring around the heading must clear the first title.
+    header = section.locator("summary").bounding_box()
+    assert (
+        section.locator(".lyric-heading").first.bounding_box()["y"] > header["y"] + header["height"]
+    )
+
+    # Don't fold a mixed album and then open it again as someone clicks.
+    held = []
+    compare = "**/library/demo-rel-dingoes/compare"
+    page.route(compare, lambda route: held.append(route), times=1)
+    with page.expect_request(compare):
+        page.goto(f"{base}/album/demo-rel-dingoes")
+    pw.expect(section.locator("#lyrics-local")).to_be_visible()
+    held.pop().continue_()
+    pw.expect(section.get_by_role("button", name="Find lyrics")).to_be_visible()
+    # An explicit link takes precedence over folding when the comparison arrives.
+    page.goto(album + "#album-lyrics")
+    pw.expect(htmx_ready(works.last)).to_be_visible()
+    page.context.close()
+
+
+@pytest.mark.parametrize("engine", ["chromium", "webkit"])
 def test_record_links_follow_the_excerpt_and_keep_the_draft(
     browser_factory, record_links_server, engine
 ):

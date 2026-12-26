@@ -326,14 +326,22 @@
     const foldsChosen = {};
     function foldKey(fold) { return 'harmonist-album-fold-' + fold.dataset.fold; }
     function hasFinding(fold) { return Boolean(fold.querySelector(':scope > summary [data-finding]')); }
-    document.querySelectorAll('.album-fold').forEach(fold => {
+    function restoreFold(fold) {
+        if (fold.dataset.fold in foldsChosen) return;
         let left = null;
         try { left = localStorage.getItem(foldKey(fold)); } catch (e) {}
-        fold.open = left === 'open' || hasFinding(fold) || (fold.open && left !== 'folded');
+        const remembered = left === 'open' || (fold.open && left !== 'folded');
+        fold.open = hasFinding(fold) || (remembered && !fold.querySelector('[data-start-folded]'));
+    }
+    document.querySelectorAll('.album-fold').forEach(restoreFold);
+    // Only the comparison knows whether every work is marked No lyrics.
+    // Fold it for this visit unless the listener has already chosen or linked in.
+    document.body.addEventListener('htmx:load', function (event) {
+        if (event.target.id === 'lyrics-local') restoreFold(event.target.closest('.album-fold'));
     });
     // For something elsewhere on the page that leads into a section.
     function openFold(fold) {
-        if (!fold || fold.open) return;
+        if (!fold) return;
         foldsChosen[fold.dataset.fold] = fold.open = true;
     }
     function openLinked(hash) {

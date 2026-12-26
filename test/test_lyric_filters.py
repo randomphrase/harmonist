@@ -121,9 +121,57 @@ def test_cached_gap_needs_the_same_unique_release_track_and_recording(tmp_path):
     assert not check()
 
 
-def test_no_lyrics_work_in_summary_search_and_cancel(client, cfg, monkeypatch):  # noqa: F811
+def test_only_no_lyrics_works_without_local_lyrics_skip_search(client, cfg, monkeypatch):  # noqa: F811
     path = _album(cfg.paths.music_dir)
     release = _release()
+    recording = release["medium-list"][0]["track-list"][0]["recording"]
+    recording["work-relation-list"] = [_performance("zxx")]
+    activity_store.store_release(release["id"], mb_cache._key(mb_lookup.RELEASE_INCLUDES), release)
+    monkeypatch.setattr(mb_lookup, "fetch_release", lambda _: pytest.fail("unexpected MB lookup"))
+    _provider(client, lambda _: pytest.fail("unexpected lyrics search"))
+
+    def compare():
+        return _html(client.get("/library/rel-aaa/compare"))
+
+    summary = compare()
+    assert (
+        summary.select_one("#lyrics-digest").get_text(strip=True) == "All tracks marked “No lyrics”"
+    )
+    assert summary.select_one("#lyrics-local a.mbid")["href"] == "https://musicbrainz.org/work/work"
+    assert not summary.select("#lyrics-local form")
+    assert not _html(client.get("/album/rel-aaa/lyrics")).select("form")
+
+    adjacent = path.with_suffix(".lrc")
+    adjacent.write_text(LRC)
+    assert "1 track · 1 synced" in compare().select_one("#lyrics-digest").text
+    adjacent.write_bytes(b"\xff")
+    assert "couldn’t be read" in compare().select_one("#lyrics-digest[data-finding]").text
+    adjacent.unlink()
+    audio = MP4(path)
+    audio["----:com.apple.iTunes:LANGUAGE"] = [b"eng"]
+    audio.save()
+    assert "Find lyrics" in compare().select_one("#lyrics-local").text
+    audio["----:com.apple.iTunes:LANGUAGE"] = [b"zxx"]
+    audio.save()
+    assert not compare().select("#lyrics-local form")
+    audio["©lyr"] = ["Local words"]
+    audio.save()
+    local = compare()
+    assert local.select_one("#lyrics-digest").get_text(strip=True) == "1 track"
+    assert "Find lyrics" in local.select_one("#lyrics-local").text
+
+
+def test_no_lyrics_work_in_summary_search_and_cancel(client, cfg, monkeypatch):  # noqa: F811
+    path = _album(cfg.paths.music_dir)
+    # A second track without a known work keeps the whole album searchable.
+    second = path.with_name("two.m4a")
+    shutil.copyfile(path, second)
+    formats.write_tags(
+        second,
+        _tagset(mb_album_id="rel-aaa", mb_release_track_id="rt-002", mb_track_id="rec-002"),
+        None,
+    )
+    release = _release(tracks=2)
     recording = release["medium-list"][0]["track-list"][0]["recording"]
     recording["work-relation-list"] = [_performance("zxx")]
     activity_store.store_release(release["id"], mb_cache._key(mb_lookup.RELEASE_INCLUDES), release)
@@ -150,6 +198,7 @@ def test_no_lyrics_work_in_summary_search_and_cancel(client, cfg, monkeypatch): 
 
     summary = _html(client.get("/library/rel-aaa/compare")).select_one("#lyrics-local")
     check(summary)
+    assert len(summary.select('input[name="track"]')) == 2
     key = summary.select_one('input[name="track"]')["value"]
     editor = _html(client.post(url, data={"track": key}))
     check(editor.select_one("#lyrics-pick"))
