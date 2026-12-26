@@ -88,7 +88,7 @@
         {% if advisory(comparison, tracklist) %}
         <button hx-post="/retag/{{ album.id }}"
                 hx-swap="none" hx-disabled-elt="this" hx-indicator="#tagging-{{ album.id }}"
-                class="album-finding__act"
+                class="album-finding__act btn btn-tinted"
                 title="Re-tag from MusicBrainz, which writes the surviving release's id — and everything else it says — to this album's tags. Nothing is moved or renamed, and your artwork is left alone.">
             Re-tag files
         </button>

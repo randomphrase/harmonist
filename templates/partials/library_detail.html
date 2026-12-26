@@ -247,7 +247,7 @@
                 hx-swap="none" hx-disabled-elt="this" hx-indicator="#archiving-{{ album.id }}"
                 hx-on::after-request="if (event.detail.successful) window.location.replace('/album/{{ album.id | urlencode }}' + window.location.search)"
                 hx-confirm="Re-download this album as {{ cfg.bandcamp.download_format|upper }}? The files you have now are zipped into the top of your music folder first, then removed, and the next sync fetches a fresh copy."
-                class="px-3 py-1.5 bg-surface hover:bg-line text-muted hover:text-ink border border-line rounded text-xs font-bold uppercase tracking-widest transition"
+                class="btn text-muted hover:text-ink"
                 title="Archive this album to a .zip in your music folder and download it again from Bandcamp, in the format set in Settings ({{ cfg.bandcamp.download_format|upper }}). Use this to upgrade the format, or to pick up tracks added to the release since you bought it."
                 aria-label="Re-download from Bandcamp — archives the current files to a zip first">
             Re-download
@@ -269,7 +269,7 @@
         <button hx-post="/forget/{{ album.id }}"
                 hx-swap="none" hx-disabled-elt="this"
                 hx-on::after-request="if (event.detail.successful) window.location.href = '/'"
-                class="ml-auto px-3 py-1.5 bg-surface hover:bg-line text-ink border border-line rounded text-xs font-bold uppercase tracking-widest transition">
+                class="ml-auto btn">
             Forget
         </button>
         {% endif %}

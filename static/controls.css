@@ -1,0 +1,78 @@
+/* Shared controls use the palette in input.css. The components layer keeps
+   layout and occasional sizing overrides in the templates. */
+@layer base {
+  /* Where a hidden input selects a whole cell or row, show focus on the
+     visible target. Inset the ring so neighbouring cells cannot clip it. */
+  :where(a[href], button, input, select, textarea, summary, [tabindex]):focus-visible,
+  .track-display-choice:has(input:focus-visible) > span,
+  .update-routing__cell:has(input:focus-visible),
+  .art-compare--pick .art-row:has(.art-row__radio:focus-visible) {
+    outline: 2px solid var(--color-focus);
+    outline-offset: 2px;
+  }
+  .update-routing__cell:has(input:focus-visible),
+  .art-compare--pick .art-row:has(.art-row__radio:focus-visible) {
+    outline-offset: -2px;
+  }
+}
+
+@layer components {
+  .btn {
+    @apply rounded border border-line bg-control px-3 py-1.5 text-xs font-bold uppercase tracking-widest text-ink transition-colors;
+    --btn-hover: var(--color-surface);
+  }
+  .btn-compact { @apply px-2 py-1; }
+  .btn-primary {
+    @apply border-transparent bg-accent-fill text-on-accent;
+    --btn-hover: var(--color-accent-hover);
+  }
+  /* MusicBrainz actions and Inbox group actions share the same tint.
+     The latter take their colour from the section heading. */
+  .btn-tinted {
+    --btn-tint: var(--color-mb-purple);
+    color: var(--btn-tint);
+    border-color: color-mix(in srgb, var(--btn-tint) 30%, transparent);
+    background-color: color-mix(in srgb, var(--btn-tint) 10%, transparent);
+    --btn-hover: color-mix(in srgb, var(--btn-tint) 20%, transparent);
+  }
+  .btn-apply {
+    @apply border-transparent bg-mb-fill text-on-mb;
+    --btn-hover: color-mix(in srgb, var(--color-mb-fill) 85%, var(--color-black));
+  }
+  .btn-bandcamp {
+    @apply whitespace-nowrap border-bc-teal/30 bg-bc-teal-soft text-bc-teal-dark;
+    --btn-hover: color-mix(in srgb, var(--color-bc-teal) 25%, transparent);
+  }
+  .btn-warning {
+    @apply border-warning-line text-warning;
+    --btn-hover: color-mix(in srgb, var(--color-warning-mark) 20%, transparent);
+  }
+  .btn-danger {
+    @apply border-danger-line text-danger;
+    --btn-hover: var(--color-danger-soft);
+  }
+  .btn:not(:disabled, [aria-disabled="true"]) {
+    cursor: pointer;
+    @media (hover: hover) {
+      &:hover { background-color: var(--btn-hover); }
+    }
+  }
+  .btn[aria-disabled="true"] { @apply cursor-default select-none text-muted opacity-40; }
+
+  .filter-chip { @apply rounded-full border border-line bg-surface px-2 py-0.5 text-xs font-bold text-muted transition-colors; }
+  .filter-chip-active { @apply border-accent bg-accent-fill text-on-accent; }
+  .filter-chip[aria-disabled="true"] { @apply cursor-default select-none border-transparent bg-transparent opacity-40; }
+  .filter-chip:not(.filter-chip-active, :disabled, [aria-disabled="true"]) {
+    @apply hover:border-accent hover:text-accent;
+  }
+
+  .field {
+    @apply min-w-0 rounded border border-line bg-control px-3 py-2 text-sm text-ink placeholder:text-muted;
+  }
+  .field-compact { @apply py-1.5 text-xs; }
+  .field[readonly] { @apply bg-surface; }
+
+  .notice { @apply rounded border border-line bg-surface px-3 py-2 text-sm text-ink; }
+  .notice-warning { @apply border-warning-line bg-warning-soft text-warning; }
+  .notice-danger { @apply border-danger-line bg-danger-soft text-danger; }
+}

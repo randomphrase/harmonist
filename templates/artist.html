@@ -86,7 +86,7 @@
                             {% else %}
                             disabled title="{{ nfo_place.why_not }}"
                             {% endif %}
-                            class="px-2 py-1 bg-mb-purple/15 {% if nfo_place.folder %}hover:bg-mb-purple/25{% else %}opacity-40 cursor-not-allowed{% endif %} text-mb-purple border border-mb-purple/30 rounded text-xs font-bold uppercase tracking-widest transition whitespace-nowrap">Create NFO</button>
+                            class="btn btn-tinted btn-compact whitespace-nowrap">Create NFO</button>
                     {% if nfo_place.folder %}
                     <span id="artist-creating-nfo" class="mb-refreshing w-4 h-4 items-center justify-center text-muted"
                           role="status" title="Reading this artist from MusicBrainz…">
@@ -158,7 +158,7 @@
             {% if profile.mbid %}
             <a href="{{ artist_find_close_url }}" hx-get="{{ artist_find_close_url }}"
                hx-target="#artist-detail" hx-select="#artist-detail" hx-swap="outerHTML" hx-push-url="true"
-               class="px-3 py-1.5 bg-control hover:bg-surface text-ink border border-line rounded text-xs font-bold uppercase tracking-widest transition">Cancel</a>
+               class="btn">Cancel</a>
             {% endif %}
         </div>
         {% if nfo_files | length > 1 %}

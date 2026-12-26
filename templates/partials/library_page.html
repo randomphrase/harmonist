@@ -109,9 +109,9 @@
     <input type="search" id="library-search" name="q" value="{{ q or '' }}"
            hx-preserve="true" autocomplete="off"
            placeholder="Search artist or album"
-           class="flex-1 min-w-0 bg-control border border-line rounded px-2 py-1 text-sm text-ink placeholder:text-muted focus:border-accent outline-none">
+           class="field field-compact flex-1">
     <button type="submit"
-            class="w-20 shrink-0 px-3 py-1 rounded border border-line bg-surface hover:bg-line text-sm font-bold text-ink transition">
+            class="btn w-20 shrink-0 px-2">
         Search
     </button>
 </form>
@@ -136,10 +136,8 @@
 {# Filters survive an empty result. Inactive zero-count choices are inert;
    selected controls always remain removable, even after a background change. #}
 {% if total_done %}
-{% set chip = "px-2 py-0.5 rounded-full border text-xs font-bold transition" %}
-{% set chip_on = chip ~ " bg-accent-fill border-accent text-on-accent" %}
-{% set chip_off = chip ~ " bg-surface border-line text-muted hover:text-accent hover:border-accent" %}
-{% set chip_dead = chip ~ " border-transparent text-muted opacity-40 cursor-default select-none" %}
+{% set chip_on = "filter-chip filter-chip-active" %}
+{% set chip_off = "filter-chip" %}
 {# Counts include search and the other selections. A category choice replaces
    only its category; standalone findings intersect and toggle off individually. #}
 <div class="mb-3 flex items-start gap-2">
@@ -171,7 +169,7 @@
     {% elif f.count or f.active %}
     {{ toggle(f, limit, q, chip_on if f.active else chip_off) }}
     {% else %}
-    <span class="{{ chip_dead }}" aria-disabled="true">{{ f.label }}
+    <span class="filter-chip" aria-disabled="true">{{ f.label }}
         <span class="font-normal tabular-nums">0</span></span>
     {% endif %}
     {% endfor %}
@@ -182,7 +180,7 @@
         <input type="hidden" name="tab" value="library">
         <input type="hidden" name="limit" value="{{ limit }}">
         <button type="submit" id="library-clear-filters"
-                class="w-full px-3 py-1 rounded border border-line bg-surface hover:bg-line text-sm font-bold text-ink transition">
+                class="btn w-full">
             Clear
         </button>
     </form>
@@ -246,15 +244,14 @@
    At the ends the control becomes a plain disabled <span> — there is no disabled
    state for an anchor, and a link to a page that doesn't exist is worse. #}
 <nav class="flex items-center justify-between gap-4" aria-label="Library pages">
-    {% set nav_class = "px-3 py-1.5 rounded border border-line text-sm font-bold transition" %}
     {% if prev_page %}
     <a href="/?tab=library&{{ library_query(prev_page, limit, filter, q) }}"
        hx-get="/library?{{ library_query(prev_page, limit, filter, q) }}"
        hx-target="#library-rows" hx-swap="innerHTML"
        hx-push-url="/?tab=library&{{ library_query(prev_page, limit, filter, q) }}"
-       class="{{ nav_class }} bg-surface hover:bg-line text-ink">← Previous</a>
+       class="btn">← Previous</a>
     {% else %}
-    <span class="{{ nav_class }} text-muted opacity-40 cursor-default select-none"
+    <span class="btn"
           aria-disabled="true">← Previous</span>
     {% endif %}
 
@@ -272,9 +269,9 @@
        hx-get="/library?{{ library_query(next_page, limit, filter, q) }}"
        hx-target="#library-rows" hx-swap="innerHTML"
        hx-push-url="/?tab=library&{{ library_query(next_page, limit, filter, q) }}"
-       class="{{ nav_class }} bg-surface hover:bg-line text-ink">Next →</a>
+       class="btn">Next →</a>
     {% else %}
-    <span class="{{ nav_class }} text-muted opacity-40 cursor-default select-none"
+    <span class="btn"
           aria-disabled="true">Next →</span>
     {% endif %}
 </nav>
@@ -311,7 +308,7 @@
     <label for="library-limit"
            class="text-xs text-muted uppercase tracking-widest font-bold">Show</label>
     <select id="library-limit" name="limit"
-            class="bg-control border border-line rounded px-1.5 py-0.5 text-xs text-ink focus:border-accent outline-none">
+            class="field field-compact px-1.5 py-0.5">
         {# An off-menu size — hand-typed, or remembered from a build that offered
            different ones — is shown rather than silently swapped for a neighbour,
            so the control never misreports the page. #}

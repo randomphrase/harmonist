@@ -16,6 +16,7 @@
  * Consequence: anything that emits class names must be listed here. Today that
  * is the templates and main.py (the only .py with class="" strings). */
 @import "tailwindcss" source(none);
+@import "./controls.css";
 
 @source "../templates/**/*.html";
 @source "../src/harmonist/web/main.py";
@@ -35,6 +36,7 @@
      each solid fill with its on-* foreground. */
   --color-accent: #E8722C;
   --color-accent-strong: #CC5F1E;
+  --color-focus: var(--color-accent-strong);
   --color-accent-soft: #FBEDDF;
   --color-accent-fill: var(--color-accent);
   --color-accent-hover: var(--color-accent-strong);
@@ -89,19 +91,6 @@
      uppercase tracking-widest labels and metadata captions. */
   --text-2xs: 0.625rem;
   --text-2xs--line-height: 0.875rem;
-}
-
-/* Notices share their colours across full pages and HTMX fragments.
-   Layout and type size depend on where the message appears. */
-.notice-warning {
-  color: var(--color-warning);
-  background: var(--color-warning-soft);
-  border: 1px solid var(--color-warning-line);
-}
-.notice-danger {
-  color: var(--color-danger);
-  background: var(--color-danger-soft);
-  border: 1px solid var(--color-danger-line);
 }
 
 /* A Settings example: a small table headed by what it compares (#678), so it
@@ -218,17 +207,10 @@
 .inbox-fold__line { margin-top: -.25rem; font-size: var(--text-xs); color: var(--color-muted); }
 .inbox-fold__tools .album-finding__act { margin-left: 0; }
 .album-finding__act:disabled { opacity: .45; cursor: default; }
-.album-finding__act:disabled:hover { background: color-mix(in srgb, var(--color-mb-purple) 10%, transparent); }
 /* A section's selection is in its band's colour (#1221): a Bandcamp
    section's in teal, a write from MusicBrainz's in purple as before. */
 .inbox-fold .update-pick, .inbox-fold .update-group__all { accent-color: var(--fold-ink); }
-.inbox-fold__tools .album-finding__act, .inbox-fold__tools .album-finding__act:disabled:hover {
-  border-color: color-mix(in srgb, var(--fold-ink) 30%, transparent);
-  background: color-mix(in srgb, var(--fold-ink) 10%, transparent); color: var(--fold-ink);
-}
-.inbox-fold__tools .album-finding__act:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--fold-ink) 20%, transparent);
-}
+.inbox-fold__tools .btn-tinted { --btn-tint: var(--fold-ink); }
 .pending-card:has(.update-pick:checked:enabled) { background: var(--fold-soft); }
 /* A pager on a heading line (#1186): a step either side of which cards these
    are, at the line's far end. */
@@ -313,7 +295,6 @@
 .update-routing__cell:hover { background: var(--color-surface); }
 .update-routing__cell--never { cursor: default; }
 .update-routing__cell--never:hover { background: none; }
-.update-routing__cell:has(input:focus-visible) { outline: 2px solid var(--color-accent); outline-offset: -2px; }
 .update-routing__cell:has(input:checked) .update-routing__tick::before { content: "✓"; font-size: 1rem; font-weight: 700; color: var(--color-ink); }
 .update-routing__outcome { display: flex; align-items: center; padding: .5rem .75rem; border-left: 1px solid var(--color-line); }
 .update-routing__applied,
@@ -492,10 +473,6 @@
     background: var(--color-control);
     border-color: var(--color-line);
 }
-.track-display-choice:has(input:focus-visible) > span {
-    outline: 2px solid var(--color-accent);
-    outline-offset: 3px;
-}
 
 /* In-progress feedback for slow actions (MB lookup, tagging). Buttons use
    hx-disabled-elt="this" so they get [disabled] during the request; forms in
@@ -513,6 +490,7 @@ button[disabled],
   opacity: 0.55;
   cursor: progress;
 }
+button[data-globals-off]:disabled { cursor: not-allowed; }
 
 /* Tagging in-flight overlay: covers an album card while its tag/confirm request
    is in flight. The control points hx-indicator at this element, so HTMX toggles
@@ -687,21 +665,8 @@ button[disabled],
    however long their sentences run. `auto` on the FORM too: the artwork action
    is a form (it posts and confirms) and the tag action is a bare button. */
 .album-finding__act-form { margin-left: auto; }
-.album-finding__act { margin-left: auto; }
+.album-finding__act { margin-left: auto; white-space: nowrap; }
 .album-finding__act-form .album-finding__act { margin-left: 0; }
-/* One definition for both buttons, which is what "equal prominence" has to mean
-   if it is to survive an edit to one of them. */
-.album-finding__act {
-  padding: .375rem .75rem; border-radius: .25rem;
-  border: 1px solid color-mix(in srgb, var(--color-mb-purple) 30%, transparent);
-  background: color-mix(in srgb, var(--color-mb-purple) 10%, transparent);
-  color: var(--color-mb-purple);
-  font-size: .75rem; font-weight: 700; text-transform: uppercase; letter-spacing: .1em;
-  white-space: nowrap; cursor: pointer; transition: background .15s ease;
-}
-.album-finding__act:hover {
-  background: color-mix(in srgb, var(--color-mb-purple) 20%, transparent);
-}
 /* The artwork finding's glyph is about the album's own files; the hexagon on
    the line above means MusicBrainz specifically. Muted so the difference is
    visible without reading. */
@@ -1051,7 +1016,6 @@ button.library-update-option:focus-visible { background: var(--color-surface); c
    distinction the whole panel is built on. */
 .mbid { color: inherit; text-decoration: none; border-bottom: 1px dotted currentColor; }
 .mbid:hover { text-decoration: underline; }
-.mbid:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
 /* A name that opens one of Harmonist's own pages — an artist, an album (#935).
    Dotted is MusicBrainz's, above, so this one is solid: the line says where the
    link goes before it is followed, which colour alone could not, since both
@@ -1129,8 +1093,6 @@ button.library-update-option:focus-visible { background: var(--color-surface); c
 }
 .tag-fields__odd:hover,
 .tag-fields__more:hover { color: var(--color-accent); border-color: var(--color-accent); }
-.tag-fields__odd:focus-visible,
-.tag-fields__more:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 1px; }
 
 /* …with one difference: a country list is read, not scanned for a keyword, so
    it keeps its own case. "DE, GB, US" uppercased is the same string; "Worldwide"
@@ -1677,10 +1639,6 @@ button.library-update-option:focus-visible { background: var(--color-surface); c
 }
 .album-history__head > span + .tag-changes__undo { margin-left: auto; }
 .tag-changes__undo:hover { color: var(--color-accent); border-color: var(--color-accent); }
-.tag-changes__undo:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 1px;
-}
 .tag-changes__undo:disabled { opacity: .5; cursor: default; }
 
 /* How far the change reached — "album", "all tracks", "3 of 18 tracks". Muted
@@ -2086,10 +2044,6 @@ dialog::backdrop {
 }
 .art-compare--pick .art-row:has(.art-row__radio:checked) .art-row__select {
   color: var(--color-mb-purple);
-}
-.art-compare--pick .art-row:has(.art-row__radio:focus-visible) {
-  outline: 2px solid var(--color-accent);
-  outline-offset: -2px;
 }
 /* Where the picker's image would land, on the checked row only. */
 .art-row__slot {

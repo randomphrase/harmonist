@@ -50,7 +50,7 @@ hx-get="/tasks" hx-include="[data-inbox-paging]" hx-select="#{{ fold }}" hx-targ
        redraw: on iPadOS a picker open on it then stays on the screen, with
        nothing to close it. #}
     <select id="show-{{ page.group }}" name="show.{{ page.group }}" data-inbox-paging data-morph-ignore {{ _fetch(fold, head) }}
-            class="bg-control border border-line rounded px-1.5 py-0.5 text-xs text-ink focus:border-accent outline-none">
+            class="field field-compact px-1.5 py-0.5">
         {% for size in page.sizes %}
         <option value="{{ size }}" {{ 'selected' if size == page.size }}>{{ size }}</option>
         {% endfor %}

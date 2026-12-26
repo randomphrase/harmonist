@@ -67,9 +67,9 @@
             <input type="hidden" name="file" value="{{ file_key }}">
             <input type="text" name="name" value="{{ artist.name }}" placeholder="Artist"
                    aria-label="Artist name to search MusicBrainz for"
-                   class="flex-1 min-w-0 bg-control border border-line rounded px-3 py-1.5 text-xs text-ink focus:border-mb-purple outline-none">
+                   class="field field-compact flex-1">
             <button type="submit"
-                    class="px-3 py-1.5 bg-surface hover:bg-line text-ink border border-line rounded text-xs font-bold uppercase tracking-widest transition whitespace-nowrap">
+                    class="btn whitespace-nowrap">
                 Search
             </button>
         </form>
@@ -84,9 +84,9 @@
             <input type="text" name="artist" required value="{{ profile.mbid or '' }}"
                    placeholder="MB artist URL or 36-char MBID"
                    aria-label="MusicBrainz artist URL or MBID"
-                   class="flex-grow min-w-0 bg-control border border-line rounded px-3 py-1.5 text-xs text-ink focus:border-mb-purple outline-none font-mono">
+                   class="field field-compact flex-grow font-mono">
             <button type="submit"
-                    class="px-3 py-1.5 bg-surface hover:bg-line text-ink border border-line rounded text-xs font-bold uppercase tracking-widest transition whitespace-nowrap">
+                    class="btn whitespace-nowrap">
                 Look up
             </button>
         </form>

@@ -59,7 +59,7 @@
     <button hx-post="/pending/{{ sugg.item_id }}/match" hx-vals='{"album_id": "{{ album.id }}"}'
             {% if on_album %}hx-swap="none" {{ reload_on_success(true) }}
             {% else %}hx-target="#pending-section" hx-swap="morph:outerHTML" hx-include="[data-inbox-paging]"{% endif %}
-            class="px-3 py-1.5 bg-accent-fill hover:bg-accent-hover text-on-accent rounded text-xs font-bold uppercase tracking-widest shrink-0 transition">Link</button>
+            class="btn btn-primary shrink-0">Link</button>
 </div>
 {% else %}
 {# ---- Surrender with NO matching purchase. Common when a release is WITHDRAWN
@@ -80,7 +80,7 @@
                 hx-swap="none" hx-disabled-elt="this"
                 {{ reload_on_success(on_album) }}
                 title="Accept this album as correctly tagged. It moves to your Library and won't be re-checked for a Bandcamp purchase on future syncs."
-                class="px-3 py-1.5 bg-accent-fill hover:bg-accent-hover text-on-accent rounded text-xs font-bold uppercase tracking-widest transition">
+                class="btn btn-primary">
             Move to Library
         </button>
     </div>

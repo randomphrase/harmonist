@@ -252,8 +252,6 @@
             // the one page that renders it disabled.
             if (b.dataset.globalsOff === 'true') return;
             b.disabled = actionOff;
-            b.classList.toggle('opacity-40', actionOff);
-            b.classList.toggle('cursor-not-allowed', actionOff);
             if (actionOff) { b.title = reason; } else { b.removeAttribute('title'); }
         });
         // Settings is a link, not a button — disable via pointer-events. Off

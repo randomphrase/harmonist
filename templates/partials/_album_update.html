@@ -24,7 +24,7 @@
         {% if album.update_significance %}{{ severity_chip(album.update_significance) }}{% endif %}
         {% if comparison.mb_available and album.sidecar and album.sidecar.mb_release_id %}
         {% if review_tracks %}
-        <button type="button" class="album-finding__act"
+        <button type="button" class="album-finding__act btn btn-tinted"
                 hx-get="/assignments/{{ album.id }}?album_tracks=true&amp;on_album_page=true"
                 hx-target="#album-track-editor" hx-swap="innerHTML settle:0ms"
                 hx-sync="#album-track-editor:drop"
@@ -41,7 +41,7 @@
                what's shown here or nothing (#1060), as an artist's does. #}
             <input type="hidden" name="release_fingerprint" value="{{ release_fingerprint }}">
             <button id="retag-btn-{{ album.id }}" type="submit"
-                    class="album-finding__act"
+                    class="album-finding__act btn btn-tinted"
                     title="Apply the tag updates and any included artwork shown in the Artwork section.">
                 Apply updates
             </button>

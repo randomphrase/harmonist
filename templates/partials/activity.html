@@ -13,7 +13,7 @@
    re-polled every 2s, so a silently empty feed is precisely how a broken store
    would go unnoticed for weeks on an unattended NAS (#104). #}
 {% if store_unavailable %}
-<div class="p-6 text-center notice-warning rounded-lg">
+<div class="notice notice-warning p-6 text-center">
     <p>
         <span class="font-bold">Activity unavailable.</span>
         Harmonist couldn't read its history store, so this feed can't be shown —
@@ -131,7 +131,7 @@
                 hx-get="/activity?offset={{ next_offset }}&limit={{ limit }}&audit={{ 1 if include_audit else 0 }}"
                 hx-target="closest li" hx-swap="outerHTML"
                 hx-on::before-request="window.harmonistFeedPaged = true"
-                class="w-full px-4 py-2 bg-surface hover:bg-line text-ink border border-line rounded text-sm font-bold transition">
+                class="btn w-full">
             Load older activity
         </button>
     </li>

@@ -35,7 +35,7 @@
        class="text-xs text-mb-purple hover:underline">Browse all releases on MusicBrainz ↗</a>{% endif %}{% endmacro %}
 {% macro add_release() %}
 <a href="{{ harmony_base }}/release?{% if contribution.source_upc %}gtin={{ contribution.source_upc|urlencode }}&amp;qobuz=&amp;deezer={% else %}url={{ contribution.store_url|urlencode }}{% endif %}" target="_blank" rel="noopener" title="Add the missing release with Harmony"
-   class="ml-auto inline-flex px-3 py-1.5 text-mb-purple border border-mb-purple/30 hover:bg-mb-purple/10 rounded text-xs font-bold uppercase tracking-widest transition">Add Release ↗</a>
+   class="btn btn-tinted ml-auto inline-flex">Add Release ↗</a>
 {% endmacro %}
 {# The matched release in the same list as the releases it is judged against,
    so "this release" always names something on screen. #}
@@ -153,9 +153,9 @@
     <p class="text-sm text-ink"><strong>Store URL missing from this release.</strong></p>
     <div class="flex flex-wrap items-center gap-2">
         <input type="text" readonly value="{{ contribution.store_url }}" aria-label="Store URL to copy"
-               onclick="this.select()" class="w-full sm:w-auto min-w-0 flex-grow px-3 py-1.5 border border-line rounded text-xs bg-surface text-ink">
+               onclick="this.select()" class="field field-compact w-full sm:w-auto flex-grow">
         <a href="https://musicbrainz.org/release/{{ album.sidecar.mb_release_id }}/edit" target="_blank" rel="noopener"
-           class="px-3 py-1.5 bg-mb-purple/15 hover:bg-mb-purple/25 text-mb-purple border border-mb-purple/30 rounded text-xs font-bold uppercase tracking-widest transition">Edit store link on MusicBrainz ↗</a>
+           class="btn btn-tinted">Edit store link on MusicBrainz ↗</a>
     </div>
         {% else %}
     <p class="text-sm text-ink">MusicBrainz now links your store URL to this release. Refresh MusicBrainz in the album header to update.</p>

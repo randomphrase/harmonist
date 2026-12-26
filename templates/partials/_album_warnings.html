@@ -21,8 +21,7 @@
     <button hx-post="/retag/{{ album.id }}"
             hx-include="#art-plan-{{ album.id }}"
             hx-swap="none" hx-disabled-elt="this" hx-indicator="#tagging-{{ album.id }}"
-            class="px-2 py-1 rounded text-2xs font-bold uppercase tracking-widest
-                   bg-control hover:bg-surface text-ink border border-line transition"
+            class="btn btn-compact text-2xs"
             title="Re-tag from MusicBrainz, which writes the MusicBrainz Album Id to the {{ album.partial_tag_count[1] - album.partial_tag_count[0] }} file(s) missing it. Your artwork is left alone.">
         Write it to those files
     </button>

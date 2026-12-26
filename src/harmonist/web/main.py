@@ -15000,12 +15000,10 @@ def _flash(message: str, *, level: str) -> str:
     fragment consistent with it.
     """
     classes = {
-        "warning": "notice-warning",
-        "error": "notice-danger",
-    }.get(level, "border border-line bg-surface text-ink")
-    return (
-        f'<div class="px-4 py-2 rounded {classes} text-sm font-bold">{html.escape(message)}</div>'
-    )
+        "warning": "notice notice-warning",
+        "error": "notice notice-danger",
+    }.get(level, "notice")
+    return f'<div class="{classes} font-bold">{html.escape(message)}</div>'
 
 
 def _live_album_ref(album: Album) -> tuple[str | None, str]:

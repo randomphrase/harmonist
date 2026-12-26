@@ -8,7 +8,7 @@
               class="space-y-4">
             <label for="origin-choice" class="block text-sm text-muted">Origin</label>
             <select id="origin-choice" name="origin" autofocus
-                    class="w-full bg-control border border-line rounded px-3 py-2 text-sm text-ink">
+                    class="field w-full">
                 <option value="automatic" {% if not album.sidecar or album.sidecar.origin_override is none %}selected{% endif %}>Automatic detection</option>
                 {% for choice in origins %}
                 <option value="{{ choice.value }}" {% if album.sidecar and album.sidecar.origin_override == choice %}selected{% endif %}>{{ choice.value }}</option>
@@ -16,9 +16,9 @@
             </select>
             <div class="flex gap-2 justify-end pt-2 border-t border-line">
                 <button type="button" onclick="harmonistCloseModal()"
-                        class="px-3 py-1.5 bg-control hover:bg-surface text-ink border border-line rounded text-xs font-bold uppercase tracking-widest transition">Cancel</button>
+                        class="btn">Cancel</button>
                 <button type="submit"
-                        class="px-3 py-1.5 bg-accent-fill hover:bg-accent-hover text-on-accent rounded text-xs font-bold uppercase tracking-widest transition">Save</button>
+                        class="btn btn-primary">Save</button>
             </div>
         </form>
     </div>

@@ -104,7 +104,7 @@
               class="flex items-center gap-2">
             <input type="hidden" name="on_album_page" value="{{ 'true' if on_album else 'false' }}">
             <span class="flex-1 text-xs text-muted">{{ album.barcode }}</span>
-            <button type="submit" class="px-3 py-1.5 bg-surface hover:bg-line text-ink border border-line rounded text-xs font-bold uppercase tracking-widest transition whitespace-nowrap">Search</button>
+            <button type="submit" class="btn whitespace-nowrap">Search</button>
         </form>
     </div>
     {% endif %}
@@ -121,7 +121,7 @@
             <input type="hidden" name="on_album_page" value="{{ 'true' if on_album else 'false' }}">
             {% if disc_id_looks_up %}<input type="hidden" name="automatic" value="true">{% endif %}
             <span class="flex-1 min-w-0 truncate text-xs text-muted">{{ album.disc_id }}</span>
-            <button type="submit" class="px-3 py-1.5 bg-surface hover:bg-line text-ink border border-line rounded text-xs font-bold uppercase tracking-widest transition whitespace-nowrap">Search</button>
+            <button type="submit" class="btn whitespace-nowrap">Search</button>
         </form>
     </div>
     {% endif %}
@@ -135,7 +135,7 @@
               class="flex items-center gap-2">
             <input type="hidden" name="on_album_page" value="{{ 'true' if on_album else 'false' }}">
             <span class="flex-1 min-w-0 truncate text-xs text-muted" title="{{ sc.store_url }}">{{ sc.store_url }}</span>
-            <button type="submit" class="px-3 py-1.5 bg-surface hover:bg-line text-ink border border-line rounded text-xs font-bold uppercase tracking-widest transition whitespace-nowrap">Search</button>
+            <button type="submit" class="btn whitespace-nowrap">Search</button>
         </form>
     </div>
     {% endif %}

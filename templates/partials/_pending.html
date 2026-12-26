@@ -28,7 +28,7 @@
             {%- else %}Purchases you own but haven't downloaded: link each to the album you already have, download it, or don't. Ones that look like nothing you have can be ticked and decided together.{% endif %}{% endset %}
         {% set buttons %}
         {% for verb, post in [('Download', '/pending/download'), ("Don't download", '/pending/skip')] %}
-        <button type="button" class="album-finding__act update-group__apply" disabled
+        <button type="button" class="album-finding__act update-group__apply btn btn-tinted" disabled
                 hx-post="{{ post }}" hx-target="#pending-section" hx-swap="morph:outerHTML"
                 hx-include="#potential-download-group .update-pick, [data-inbox-paging]">
             {{ verb }} <span class="update-group__count"></span>

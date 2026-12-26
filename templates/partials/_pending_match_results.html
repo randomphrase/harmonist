@@ -20,7 +20,7 @@
         </a>
         <button hx-post="/pending/{{ item_id }}/match" hx-vals='{"album_id": "{{ a.id }}"}'
                 hx-target="#pending-section" hx-swap="morph:outerHTML" hx-include="[data-inbox-paging]"
-                class="px-2 py-0.5 text-xs font-bold rounded bg-accent-fill text-on-accent hover:bg-accent-hover shrink-0 transition">Link</button>
+                class="btn btn-primary btn-compact shrink-0">Link</button>
     </li>
     {% endfor %}
 </ul>

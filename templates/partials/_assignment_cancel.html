@@ -1,11 +1,10 @@
-{% set cancel_class = 'px-3 py-1.5 bg-control hover:bg-surface text-ink border border-line rounded text-xs font-bold uppercase tracking-widest transition' %}
 {% if album_tracks %}
-<button type="button" class="{{ cancel_class }}"
+<button type="button" class="btn"
         onclick="const editor = document.getElementById('album-track-editor'); editor.dataset.reviewOpened = 'true'; editor.replaceChildren(); document.querySelector('#album-tracks [aria-controls=album-track-editor]')?.focus()">Cancel</button>
 {% elif panel and has_suggestion %}
-<button type="submit" name="assignment_action" value="cancel" class="{{ cancel_class }}">Cancel</button>
+<button type="submit" name="assignment_action" value="cancel" class="btn">Cancel</button>
 {% else %}
-<button type="button" class="{{ cancel_class }}"
+<button type="button" class="btn"
         hx-get="{{ review_url('/assignments/' ~ album.id ~ '?cancel=true&on_album_page=' ~ ('true' if on_album_page else 'false'), review) }}"
         hx-target="closest .assignment-content" hx-swap="outerHTML" hx-disabled-elt="this">Cancel</button>
 {% endif %}

@@ -1,6 +1,5 @@
-{% set chip = "px-2 py-0.5 rounded-full border text-xs font-bold transition" %}
-{% set chip_on = chip ~ " bg-accent-fill border-accent text-on-accent" %}
-{% set chip_off = chip ~ " bg-surface border-line text-muted hover:text-accent hover:border-accent" %}
+{% set chip_on = "filter-chip filter-chip-active" %}
+{% set chip_off = "filter-chip" %}
 <nav class="flex flex-wrap items-center gap-1.5" aria-label="Artist filters">
     {% for facet in artists_view.facets %}
     {% set selected = facet.choices | selectattr('active') | first %}

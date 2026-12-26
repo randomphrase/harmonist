@@ -19,7 +19,7 @@
 {% if barcode or store_url %}
 <a href="{{ harmony_base }}/release?{% if barcode %}gtin={{ barcode|urlencode }}&amp;qobuz=&amp;deezer={% else %}url={{ store_url|urlencode }}{% endif %}"
    target="_blank" rel="noopener"
-   class="inline-block mt-2 px-3 py-1.5 bg-accent-fill hover:bg-accent-hover text-on-accent rounded text-xs font-bold uppercase tracking-widest transition">
+   class="btn btn-primary inline-block mt-2">
     Open in Harmony ↗
 </a>
 {% endif %}

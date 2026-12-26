@@ -20,8 +20,8 @@
         <label for="artists-search" class="sr-only">Search artists</label>
         <input type="search" id="artists-search" name="artist_q" value="{{ artists_view.q }}"
                hx-preserve="true" autocomplete="off" placeholder="Search artists"
-               class="flex-1 min-w-0 bg-control border border-line rounded px-2 py-1 text-sm text-ink placeholder:text-muted focus:border-accent outline-none">
-        <button type="submit" class="w-20 shrink-0 px-3 py-1 rounded border border-line bg-surface hover:bg-line text-sm font-bold text-ink transition">Search</button>
+               class="field field-compact flex-1">
+        <button type="submit" class="btn w-20 shrink-0 px-2">Search</button>
     </form>
     <div class="mb-3 flex flex-wrap items-center justify-between gap-3">
         {% include 'partials/_artist_filters.html' %}
@@ -39,21 +39,20 @@
 
     {% if artists_view.pages > 1 %}
     <nav class="mt-5 flex items-center justify-between gap-4" aria-label="Artist pages">
-        {% set nav_class = 'px-3 py-1.5 rounded border border-line text-sm font-bold transition' %}
         {% if artists_view.previous %}
         <a href="{{ artists_view.previous }}" hx-get="{{ artists_view.previous }}"
            hx-push-url="{{ artists_view.previous }}" hx-target="#artists-rows" hx-swap="innerHTML"
-           class="{{ nav_class }} bg-surface hover:bg-line text-ink">← Previous</a>
+           class="btn">← Previous</a>
         {% else %}
-        <span class="{{ nav_class }} text-muted opacity-40" aria-disabled="true">← Previous</span>
+        <span class="btn" aria-disabled="true">← Previous</span>
         {% endif %}
         <span class="text-xs text-muted tabular-nums">{{ artists_view.total }} artists · page {{ artists_view.page }} of {{ artists_view.pages }}</span>
         {% if artists_view.next %}
         <a href="{{ artists_view.next }}" hx-get="{{ artists_view.next }}"
            hx-push-url="{{ artists_view.next }}" hx-target="#artists-rows" hx-swap="innerHTML"
-           class="{{ nav_class }} bg-surface hover:bg-line text-ink">Next →</a>
+           class="btn">Next →</a>
         {% else %}
-        <span class="{{ nav_class }} text-muted opacity-40" aria-disabled="true">Next →</span>
+        <span class="btn" aria-disabled="true">Next →</span>
         {% endif %}
     </nav>
     {% endif %}

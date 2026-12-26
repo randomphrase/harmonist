@@ -33,6 +33,6 @@
     <input type="hidden" name="file" value="{{ file_key }}">
     <input type="hidden" name="artist" value="{{ mbid }}">
     <button type="submit"
-            class="px-2 py-1 {% if suggested %}bg-accent-fill hover:bg-accent-hover text-on-accent border border-accent{% else %}bg-mb-purple/15 hover:bg-mb-purple/25 text-mb-purple border border-mb-purple/30{% endif %} rounded text-xs font-bold uppercase tracking-widest transition whitespace-nowrap">Identify</button>
+            class="btn btn-compact {{ 'btn-primary' if suggested else 'btn-tinted' }} whitespace-nowrap">Identify</button>
 </form>
 {%- endmacro %}

@@ -1,8 +1,7 @@
 """Browser tests for the Library's search box (#180).
 
-Two behaviors here that the Python suite cannot see, both of the same family as
-#144's: they are questions about which handler wins an event, and about DOM
-identity across a swap. pytest sees a correct-looking string either way.
+The browser exercises keyboard focus as well as two behaviours that depend on
+event handling and DOM identity across a swap.
 
 1. **`hx-preserve` keeps a half-typed query.** The search form lives inside
    `#library-rows`, which is redrawn on every `tasks-changed` and
@@ -45,6 +44,23 @@ def _open_library(page: Any, base: str, query: str = "") -> None:
     page.goto(f"{base}/?tab=library{query}")
     page.wait_for_selector("#library-search")
     page.evaluate(_MARK)
+
+
+def test_keyboard_focus_is_visible_on_search_and_submit(browser_factory, demo_server: str) -> None:
+    page = browser_factory("chromium").new_page()
+    _open_library(page, demo_server)
+    search = page.locator("#library-search")
+    submit = page.locator("form").filter(has=search).get_by_role("button", name="Search")
+    search.focus()
+    for key, control in (("Tab", submit), ("Shift+Tab", search)):
+        page.keyboard.press(key)
+        playwright_sync.expect(control).to_be_focused()
+        # A border colour change alone is easy to miss on the search field.
+        assert control.evaluate("""el => {
+            const style = getComputedStyle(el);
+            return parseFloat(style.outlineWidth) >= 2 && style.outlineColor !== "rgba(0, 0, 0, 0)";
+        }""")
+    page.context.close()
 
 
 @pytest.mark.parametrize("engine", ["chromium", "webkit"])

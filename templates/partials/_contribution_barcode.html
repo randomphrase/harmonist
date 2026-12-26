@@ -16,12 +16,12 @@
     <label for="source-upc-{{ album.id }}" class="block text-muted">Original UPC tag · {{ album.track_count }} file{{ 's' if album.track_count != 1 else '' }}</label>
     <div class="flex flex-wrap items-center gap-2">
         <input id="source-upc-{{ album.id }}" type="text" readonly value="{{ contribution.source_upc }}" aria-label="Original UPC to copy"
-               onclick="this.select()" class="w-full sm:w-auto min-w-0 flex-grow px-3 py-1.5 border border-line rounded bg-surface text-ink font-mono">
+               onclick="this.select()" class="field field-compact w-full sm:w-auto flex-grow font-mono">
         {{ barcode_editor(contribution, album.sidecar.mb_release_id) }}
     </div>
 </div>
 {% endmacro %}
 {% macro barcode_editor(contribution, mbid) %}
 <a href="https://musicbrainz.org/release/{{ mbid }}/edit" target="_blank" rel="noopener"
-   class="inline-flex px-3 py-1.5 bg-mb-purple/15 hover:bg-mb-purple/25 text-mb-purple border border-mb-purple/30 rounded text-xs font-bold uppercase tracking-widest transition">{{ 'Add barcode' if contribution.barcode_status == 'missing' else 'Review barcode' }} on MusicBrainz ↗</a>
+   class="btn btn-tinted inline-flex">{{ 'Add barcode' if contribution.barcode_status == 'missing' else 'Review barcode' }} on MusicBrainz ↗</a>
 {% endmacro %}

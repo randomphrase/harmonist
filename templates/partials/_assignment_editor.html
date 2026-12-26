@@ -120,12 +120,12 @@
                                     <span>Disc {{ mb_disc }} from <span class="font-semibold" title="{{ part.path }}">{{ rel_path(part.path, cfg.paths.music_dir) }}</span></span>
                                     <button type="submit" name="fill_remove" value="{{ mb_disc }}"
                                             aria-label="Remove {{ rel_path(part.path, cfg.paths.music_dir) }} from disc {{ mb_disc }}"
-                                            class="px-2 py-1 bg-control hover:bg-surface text-ink border border-line rounded text-2xs font-bold uppercase tracking-widest transition">Remove</button>
+                                            class="btn btn-compact text-2xs">Remove</button>
                                 </div>
                                 {% else %}
                                 {% set choices = fill_choices[mb_disc] %}
                                 <select name="fill_add" aria-label="Fill disc {{ mb_disc }} from another folder" data-review-change
-                                        class="max-w-full bg-control border border-line rounded px-2 py-1 text-xs text-ink focus:border-accent">
+                                        class="field field-compact max-w-full">
                                     <option value="">Fill disc {{ mb_disc }} from another folder…</option>
                                     {% for fits, label in [(true, 'Track lengths match'), (false, choices[0].album.track_count ~ ' files')] %}
                                     {% set group = choices|selectattr('fits', 'equalto', fits)|list %}
@@ -224,18 +224,18 @@
                    the review is confirmed; on a tagged album it writes. #}
                 {% if has_suggestion %}
                 <button type="submit" name="assignment_action" value="review"
-                        class="px-3 py-1.5 bg-accent-fill hover:bg-accent-hover text-on-accent rounded text-xs font-bold uppercase tracking-widest transition">Done</button>
+                        class="btn btn-primary">Done</button>
                 <button type="submit" name="assignment_action" value="reset"
-                        class="px-3 py-1.5 bg-control hover:bg-surface text-ink border border-line rounded text-xs font-bold uppercase tracking-widest transition">Reset</button>
+                        class="btn">Reset</button>
                 {% else %}
                 <button type="button" hx-post="{{ review_url('/confirm/' ~ album.id ~ '/accept', review) }}" hx-include="closest form"
                         {% if not on_album_page %}hx-sync="body:queue last"{% endif %}
                         hx-target="#assignment-error-{{ album.id }}-tracks" hx-swap="none" hx-disabled-elt="this"
                         hx-indicator="#assignment-progress-{{ album.id }}"
-                        class="px-3 py-1.5 bg-accent-fill hover:bg-accent-hover text-on-accent rounded text-xs font-bold uppercase tracking-widest transition">Apply assignments</button>
+                        class="btn btn-primary">Apply assignments</button>
                 <button type="button" hx-get="{{ review_url('/assignments/' ~ album.id ~ '?album_tracks=' ~ ('true' if album_tracks else 'false') ~ '&on_album_page=' ~ ('true' if on_album_page else 'false'), review) }}"
                         hx-target="closest .assignment-content" hx-swap="outerHTML" hx-disabled-elt="this"
-                        class="px-3 py-1.5 bg-control hover:bg-surface text-ink border border-line rounded text-xs font-bold uppercase tracking-widest transition">Reset</button>
+                        class="btn">Reset</button>
                 {% endif %}
                 {% include 'partials/_assignment_cancel.html' %}
             </div>
@@ -280,7 +280,7 @@
         {% else %}
         <div class="flex flex-wrap gap-3 text-xs">
             <button hx-get="{{ review_url('/assignments/' ~ album.id ~ '?reread=true&cancel=' ~ ('true' if cancel else 'false') ~ '&album_tracks=' ~ ('true' if album_tracks else 'false') ~ '&on_album_page=' ~ ('true' if on_album_page else 'false'), review) }}"
-                    hx-target="closest .assignment-content" hx-swap="outerHTML" hx-disabled-elt="this" class="px-3 py-1.5 bg-control hover:bg-surface text-ink border border-line rounded font-bold uppercase tracking-widest transition">{{ 'Read MusicBrainz' if cancel else 'Refresh MusicBrainz and reset' }}</button>
+                    hx-target="closest .assignment-content" hx-swap="outerHTML" hx-disabled-elt="this" class="btn">{{ 'Read MusicBrainz' if cancel else 'Refresh MusicBrainz and reset' }}</button>
             {% if not cancel %}{% include 'partials/_assignment_cancel.html' %}{% else %}{% include 'partials/_assignment_edit_button.html' %}{% include 'partials/_assignment_view_actions.html' %}{% endif %}
         </div>
         {% endif %}

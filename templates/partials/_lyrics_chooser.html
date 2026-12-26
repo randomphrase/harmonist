@@ -115,13 +115,13 @@
             <button type="button" data-apply hidden hx-post="/album/{{ album.id }}/lyrics/apply"
                     hx-include="#lyrics-changes" hx-swap="none"
                     hx-disabled-elt="this, #lyrics-finder button:enabled, #lyrics-finder input:enabled"
-                    class="{{ controls.apply_class }} group/apply"
+                    class="btn btn-apply text-2xs group/apply"
                     title="Apply all choices in Next and save “Don’t suggest” preferences">
                 <span class="group-[.htmx-request]/apply:hidden">Apply lyrics</span>
                 <span class="hidden group-[.htmx-request]/apply:inline" role="status">Applying lyrics…</span>
             </button>
             {% endif %}
-            <button type="button" class="text-2xs uppercase tracking-widest font-bold px-3 py-1.5 rounded border border-line bg-control hover:bg-surface transition"
+            <button type="button" class="btn text-2xs"
                     hx-get="/album/{{ album.id }}/lyrics" hx-target="#lyrics-finder" hx-swap="innerHTML settle:0ms"
                     hx-disabled-elt="this, #lyrics-finder button:enabled, #lyrics-finder input:enabled">Cancel</button>
             {% if active %}

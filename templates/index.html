@@ -10,7 +10,7 @@
        rather than opening nothing and looking broken. #}
     {% if deep_link_missing %}
     <div id="deep-link-notice"
-         class="flex items-start justify-between gap-3 rounded-md notice-warning px-3 py-2 text-xs">
+         class="notice notice-warning flex items-start justify-between gap-3 text-xs">
         <p>That album isn't in your library any more — it may have been removed, or
             re-identified since that activity entry was written.</p>
         {# Plain onclick, no hx-* on this element — that's the template-lint

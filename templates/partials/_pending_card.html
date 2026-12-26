@@ -57,14 +57,14 @@
             {% if approved %}
             <button hx-post="/pending/{{ p.item_id }}/undo" hx-target="#pending-section" hx-swap="morph:outerHTML"
                     hx-include="[data-inbox-paging]"
-                    class="px-2.5 py-1 text-xs font-bold rounded border border-line text-muted hover:text-ink transition">Undo</button>
+                    class="btn btn-compact text-muted hover:text-ink">Undo</button>
             {% else %}
             <button hx-post="/pending/{{ p.item_id }}/download" hx-target="#pending-section" hx-swap="morph:outerHTML"
                     hx-include="[data-inbox-paging]"
-                    class="px-2.5 py-1 text-xs font-bold rounded bg-accent-fill text-on-accent hover:bg-accent-hover transition">Download</button>
+                    class="btn btn-primary btn-compact">Download</button>
             <button hx-post="/pending/{{ p.item_id }}/skip" hx-target="#pending-section" hx-swap="morph:outerHTML"
                     hx-include="[data-inbox-paging]"
-                    class="px-2.5 py-1 text-xs font-bold rounded border border-line text-muted hover:text-ink transition">Don't&nbsp;download</button>
+                    class="btn btn-compact text-muted hover:text-ink">Don't&nbsp;download</button>
             {% endif %}
         </div>
     </div>
@@ -85,7 +85,7 @@
                    hx-get="/pending/{{ p.item_id }}/match/results"
                    hx-trigger="keyup changed delay:250ms, search"
                    hx-target="#match-results-{{ p.item_id }}"
-                   class="flex-grow min-w-0 px-2 py-1 text-xs border border-line rounded bg-control">
+                   class="field field-compact flex-grow">
         </div>
         <div id="match-results-{{ p.item_id }}">
             {% include 'partials/_pending_match_results.html' %}

@@ -43,13 +43,13 @@
 {% include 'partials/_artwork_section.html' %}
 
 <div id="album-alert-{{ album.id }}" hx-swap-oob="true">
-    <div class="notice-warning rounded-lg p-3 mb-3 flex items-start gap-3">
+    <div class="notice notice-warning mb-3 flex flex-wrap items-start gap-3">
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"
              class="flex-shrink-0 mt-0.5" aria-hidden="true">
             <path stroke-linecap="round" stroke-linejoin="round"
                   d="M12 9v4m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/>
         </svg>
-        <div class="flex-1 min-w-0">
+        <div class="min-w-0 flex-1 basis-56">
             <p class="text-xs font-bold">This release is gone from MusicBrainz</p>
             <p class="text-2xs mt-0.5">
                 It was deleted there — usually because it was a duplicate. Your files are
@@ -65,7 +65,7 @@
                 hx-swap="none" hx-disabled-elt="this"
                 hx-on::after-request="if (event.detail.successful) window.location.href = '/'"
                 hx-confirm="Send this album to Needs MBID so you can pick a release that exists? Your files keep their current tags until you re-tag."
-                class="flex-shrink-0 px-3 py-1.5 bg-control hover:bg-warning-mark/20 border border-warning-line rounded text-xs font-bold uppercase tracking-widest transition"
+                class="btn btn-warning"
                 {# The accessible name must CONTAIN the visible text (WCAG "label
                    in name"), or voice control saying "Find a new release" cannot
                    reach it — an aria-label replaces the label rather than adding

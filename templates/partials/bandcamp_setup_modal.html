@@ -22,7 +22,7 @@
         </p>
 
         {% if error %}
-        <div class="px-3 py-2 rounded notice-danger text-sm">
+        <div class="notice notice-danger">
             {{ error }}
         </div>
         {% endif %}
@@ -38,7 +38,7 @@
                 </label>
                 <textarea name="cookies_text" rows="6"
                           placeholder="# Netscape HTTP Cookie File&#10;.bandcamp.com	TRUE	/	..."
-                          class="w-full bg-control border border-line rounded px-3 py-2 text-xs text-ink font-mono focus:border-accent outline-none"></textarea>
+                          class="field w-full font-mono text-xs"></textarea>
             </div>
 
             <div class="text-center text-2xs uppercase tracking-widest text-muted">— or —</div>
@@ -53,11 +53,11 @@
 
             <div class="flex gap-2 justify-end pt-2 border-t border-line">
                 <button type="button" onclick="harmonistCloseModal()"
-                        class="px-3 py-1.5 bg-control hover:bg-surface text-ink border border-line rounded text-xs font-bold uppercase tracking-widest transition">
+                        class="btn">
                     Cancel
                 </button>
                 <button type="submit"
-                        class="px-3 py-1.5 bg-accent-fill hover:bg-accent-hover text-on-accent rounded text-xs font-bold uppercase tracking-widest transition">
+                        class="btn btn-primary">
                     Save &amp; enable sync
                 </button>
             </div>
