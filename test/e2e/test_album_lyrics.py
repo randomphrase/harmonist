@@ -422,7 +422,7 @@ def test_picker_skips_unmatched_tracks_and_loads_queued_choices(lyrics_server, b
     draft = rows.last.locator("[data-next]")
     pw.expect(draft).to_be_visible()
     pw.expect(draft).to_contain_text("No lyrics")
-    pw.expect(draft).to_contain_text("zxx")
+    pw.expect(draft.get_by_text("No linguistic content", exact=True)).to_be_visible()
     pw.expect(draft.locator("[data-next-words]")).to_be_hidden()
     assert rows.last.bounding_box()["height"] == compact
     pw.expect(finder.locator("[data-counts]")).to_have_text("2 suggested")
@@ -625,7 +625,7 @@ def test_lyrics_choices_and_suggestions_are_independent_per_track(
     pw.expect(rows.first.locator("[data-next]")).to_be_hidden()
     choose.click()
     pw.expect(rows.first.locator("[data-next]")).to_contain_text("No lyrics")
-    pw.expect(rows.first.locator("[data-next]")).to_contain_text("zxx")
+    pw.expect(rows.first.locator("[data-next]")).to_contain_text("No linguistic content")
     pw.expect(rows.first.locator("[data-next-words]")).to_be_hidden()
     following.click()
     pw.expect(position).to_have_text("1 of 3")
@@ -789,7 +789,13 @@ def test_replace_embedded_words_with_no_lyrics(browser_factory, lyrics_server):
         pw.expect(draft.locator("[data-read]")).to_be_visible()
         panel.locator("[data-choose]").click()
         pw.expect(draft.locator("[data-next-heading]")).to_have_text("No lyrics")
-        pw.expect(draft.locator("[data-next-facts]")).to_have_text("Track language · zxx")
+        pw.expect(draft.locator("[data-next-facts]")).to_have_text("No linguistic content")
+        pill = draft.get_by_text("No linguistic content", exact=True)
+        assert pill.evaluate("""el => {
+            const box = el.getBoundingClientRect();
+            return parseFloat(getComputedStyle(el).borderRadius) >= box.height / 2
+                && box.width < el.parentElement.clientWidth;
+        }""")
         pw.expect(row.locator("[data-current]")).to_contain_text("Instrumental")
 
     stage()
@@ -799,7 +805,8 @@ def test_replace_embedded_words_with_no_lyrics(browser_factory, lyrics_server):
     stage()
     section.get_by_role("button", name="Apply lyrics").click()
     current = section.locator("#lyrics-local [data-current]").first
-    pw.expect(current).to_contain_text("Embedded · zxx")
+    pw.expect(current.get_by_text("No linguistic content", exact=True)).to_be_visible()
+    pw.expect(current).to_contain_text("Embedded")
     assert "©lyr" not in MP4(path)
     page.get_by_role("button", name="Undo this lyrics change").click()
     pw.expect(current).to_contain_text("Instrumental")
@@ -827,7 +834,7 @@ def test_apply_lyrics_and_undo_from_history(browser_factory, lyrics_server):
     assert "[00:00]" in MP4(first)["©lyr"][0]
     assert "©lyr" not in MP4(last)
     assert MP4(last)["----:com.apple.iTunes:LANGUAGE"] == [b"zxx"]
-    pw.expect(section.locator("[data-current]").last).to_contain_text("Embedded · zxx")
+    pw.expect(section.locator("[data-current]").last).to_contain_text("No linguistic content")
     history = page.locator(".album-history")
     if not history.locator("details[data-fold=history]").evaluate("el => el.open"):
         history.locator("summary").first.click()

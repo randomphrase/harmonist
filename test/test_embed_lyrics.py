@@ -192,7 +192,8 @@ def test_mark_no_lyrics_then_override_and_undo_both(client, cfg):  # noqa: F811
     assert not calls
     assert sidecar.sidecar_path(folder).read_bytes() == original
     current = _html(client.get(url)).select_one("[data-current]")
-    assert "No lyrics" in current.text and "Embedded · zxx" in current.text
+    assert "No lyrics" in current.text and "Embedded" in current.text
+    assert "No linguistic content" in current.text and "zxx" not in current.text
     assert not current.select("[data-read]")
     history = _html(client.get(album))
     assert "No lyrics" in history.select_one(".album-history").text
@@ -228,6 +229,9 @@ def test_manual_no_lyrics_replaces_reviewed_tags_and_undo_restores_them(client, 
     for path in (first, second, third):
         assert MP4(path)[LANGUAGE] == [b"zxx"]
         assert "©lyr" not in MP4(path)
+    current = _html(client.get(url)).select("[data-current]")
+    assert all("No linguistic content" in row.text for row in current[:3])
+    assert current[2].select_one("[data-read]")  # Neighbouring words remain available.
     assert adjacent.read_bytes() == words
     events = activity_store.album_history("rel-lyrics")
     mark()

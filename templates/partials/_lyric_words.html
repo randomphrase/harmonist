@@ -9,6 +9,10 @@
     {%- if source.description %} · {{ source.description }}{% endif %}
 {%- endmacro %}
 
+{% macro no_lyrics_language() -%}
+    <span class="inline-block w-fit rounded-full border border-line bg-surface px-2 text-[.7rem] font-medium leading-[1.125rem] text-ink/75">No linguistic content</span>
+{%- endmacro %}
+
 {% macro record_link(id) -%}
     {% if demo_mode %}LRCLIB #{{ id }}{% else -%}
     <a class="mbid relative z-1 whitespace-nowrap" href="https://lrclib.net/tracks/{{ id }}"
@@ -89,17 +93,21 @@
     </div>
     {% endfor %}
     {{ version_nav(track.sources|length, 'local lyrics for ' ~ title) }}
-    {% if track.marked_no_lyrics %}<span class="art-row__meta-plain">No lyrics · Embedded · zxx</span>{% endif %}
-    {% elif track.no_lyrics_work or track.marked_no_lyrics %}
-    <span class="art-row__meta-plain">
-        {% if track.no_lyrics_work %}
-        <a class="mbid relative z-1" href="https://musicbrainz.org/work/{{ track.no_lyrics_work }}"
-           target="_blank" rel="noopener noreferrer" title="View the work on MusicBrainz"
-           aria-label="No lyrics — view {{ title }} on MusicBrainz">No lyrics ↗</a>
-        {% else %}No lyrics{% endif %}
-        {% if track.marked_no_lyrics %} · Embedded · zxx{% endif %}
+    {% endif %}
+    {% set work = track.no_lyrics_work if not track.sources else none %}
+    {% if work or track.marked_no_lyrics %}
+    <span class="art-row__meta-plain flex flex-wrap items-center gap-x-2 gap-y-1">
+        <span>
+            {% if work %}
+            <a class="mbid relative z-1" href="https://musicbrainz.org/work/{{ work }}"
+               target="_blank" rel="noopener noreferrer" title="View the work on MusicBrainz"
+               aria-label="No lyrics — view {{ title }} on MusicBrainz">No lyrics ↗</a>
+            {% else %}No lyrics{% endif %}
+            {% if track.marked_no_lyrics %} · Embedded{% endif %}
+        </span>
+        {% if track.marked_no_lyrics %}{{ no_lyrics_language() }}{% endif %}
     </span>
-    {% else %}
+    {% elif not track.sources %}
     {% if number %}<span class="art-row__art art-row__art--none" aria-hidden="true"></span>{% endif %}
     {% if not track.errors %}<span class="art-row__meta-plain">No local lyrics</span>{% endif %}
     {% endif %}

@@ -1,5 +1,5 @@
 {% import 'partials/_picker_controls.html' as controls %}
-{% from 'partials/_lyric_words.html' import current, declined_versions, history_warning, loading_preview, record_link, summary_grid, track_heading, version_nav %}
+{% from 'partials/_lyric_words.html' import current, declined_versions, history_warning, loading_preview, no_lyrics_language, record_link, summary_grid, track_heading, version_nav %}
 {% set active = results.values() | selectattr('has_choices') | first %}
 <div data-lyrics-chooser {% if results.values()|selectattr('interrupted')|first %}data-interrupted{% endif %}>
     {% if lyrics_history_unavailable %}{{ history_warning() }}{% endif %}
@@ -44,7 +44,7 @@
                     {% if track.can_mark_no_lyrics %}
                     <template data-mark-facts>
                         <div class="art-row__facts">
-                            <span class="art-row__meta-plain">Track language · zxx</span>
+                            {{ no_lyrics_language() }}
                             {% if track.has_adjacent_lyrics %}
                             <span class="art-row__meta-plain">Leaves neighbouring lyrics files unchanged.</span>
                             {% endif %}
