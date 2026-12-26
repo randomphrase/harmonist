@@ -29,31 +29,33 @@
   --color-control: var(--color-white);
   --color-surface: #F4F5F6;
   --color-ink: #1A1A1A;
-  --color-muted: #6B7280;
+  --color-muted: #535D6B;
   --color-line: #E5E7EB;
+  --color-control-line: #77808C;
 
   /* A link and a solid button have different contrast requirements. Pair
      each solid fill with its on-* foreground. */
-  --color-accent: #E8722C;
-  --color-accent-strong: #CC5F1E;
-  --color-focus: var(--color-accent-strong);
+  --color-accent: #A53D07;
+  --color-accent-strong: #873509;
+  /* The focus ring also needs to stand out on the dark status bar. */
+  --color-focus: #CC5F1E;
   --color-accent-soft: #FBEDDF;
-  --color-accent-fill: var(--color-accent);
-  --color-accent-hover: var(--color-accent-strong);
+  --color-accent-fill: #BB490A;
+  --color-accent-hover: var(--color-accent);
   --color-on-accent: var(--color-white);
 
-  /* Reserve these for MusicBrainz and Bandcamp. Badges over artwork need
-     opaque fills (#293), including the 15% purple tint on white. */
-  --color-mb-purple: #BA478F;
-  --color-mb-orange: #EB743B;
+  /* MusicBrainz and Bandcamp text sits on nested tints in comparisons.
+     Backgrounds on badges over artwork must stay opaque (#293). */
+  --color-mb-purple: #8B286A;
+  --color-mb-orange: #AA420D;
   --color-mb-purple-soft: #F5E3EE;
-  --color-mb-fill: var(--color-mb-purple);
+  --color-mb-fill: #BA478F;
   --color-on-mb: var(--color-white);
-  --color-bc-teal: #00A19D;
-  --color-bc-fill: var(--color-bc-teal);
+  --color-bc-teal: #00605D;
+  --color-bc-fill: #007572;
   --color-on-bc: var(--color-white);
   /* Sync Bandcamp uses a tint to keep the primary action prominent (#399). */
-  --color-bc-teal-dark: #008985;
+  --color-bc-teal-dark: #005754;
   --color-bc-teal-soft: #D9F1F0;
   --color-art-mat: var(--color-white);
   --color-art-overlay: rgb(0 0 0 / .7);
@@ -63,7 +65,7 @@
   --color-warning: var(--color-amber-800);
   --color-warning-soft: var(--color-amber-50);
   --color-warning-line: var(--color-amber-300);
-  --color-warning-mark: var(--color-amber-500);
+  --color-warning-mark: var(--color-amber-600);
   --color-danger: var(--color-red-700);
   --color-danger-soft: var(--color-red-50);
   --color-danger-line: var(--color-red-300);
@@ -78,10 +80,10 @@
   --color-bar-danger: var(--color-red-300);
 
   /* Data URLs cannot read currentColor. Match the arrow to muted and the
-     two hexagons to mb-purple at rest (55%) and on hover (100%). */
-  --background-image-tag-turn: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%236B7280' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1 4H6A6 6 0 0 1 12 10V14.5'/%3E%3Cpath d='M9 11.5L12 14.5L15 11.5'/%3E%3C/svg%3E");
-  --background-image-mb-mark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23BA478F' fill-opacity='.55' d='M12 2L21 7L21 17L12 22L3 17L3 7Z'/%3E%3C/svg%3E");
-  --background-image-mb-mark-hover: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23BA478F' d='M12 2L21 7L21 17L12 22L3 17L3 7Z'/%3E%3C/svg%3E");
+     two hexagons to mb-purple at rest (80%) and on hover (100%). */
+  --background-image-tag-turn: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23535D6B' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1 4H6A6 6 0 0 1 12 10V14.5'/%3E%3Cpath d='M9 11.5L12 14.5L15 11.5'/%3E%3C/svg%3E");
+  --background-image-mb-mark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%238B286A' fill-opacity='.8' d='M12 2L21 7L21 17L12 22L3 17L3 7Z'/%3E%3C/svg%3E");
+  --background-image-mb-mark-hover: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%238B286A' d='M12 2L21 7L21 17L12 22L3 17L3 7Z'/%3E%3C/svg%3E");
 
   /* Typography — served from static/vendor, linked in base.html (#1029) */
   --font-sans: "Inter Variable", system-ui, sans-serif;
@@ -471,7 +473,7 @@
 .track-display-choice:has(input:checked) > span {
     color: var(--color-ink);
     background: var(--color-control);
-    border-color: var(--color-line);
+    border-color: var(--color-control-line);
 }
 
 /* In-progress feedback for slow actions (MB lookup, tagging). Buttons use
@@ -490,6 +492,9 @@ button[disabled],
   opacity: 0.55;
   cursor: progress;
 }
+/* Keep live fields and progress messages legible. A disabled submit button
+   still dims independently, without fading the entire form with it. */
+.htmx-request:is(form, [role="status"]) { opacity: 1; }
 button[data-globals-off]:disabled { cursor: not-allowed; }
 
 /* Tagging in-flight overlay: covers an album card while its tag/confirm request

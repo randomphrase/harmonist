@@ -67,7 +67,7 @@
   }
 
   .field {
-    @apply min-w-0 rounded border border-line bg-control px-3 py-2 text-sm text-ink placeholder:text-muted;
+    @apply min-w-0 rounded border border-control-line bg-control px-3 py-2 text-sm text-ink placeholder:text-muted;
   }
   .field-compact { @apply py-1.5 text-xs; }
   .field[readonly] { @apply bg-surface; }

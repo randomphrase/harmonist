@@ -98,7 +98,7 @@
                 <dd class="break-words">
                     {% if folders %}
                     {% for name, count in folders %}
-                    <div>{{ name }} <span class="text-muted/70">· {{ count }} track{{ 's' if count != 1 else '' }}</span></div>
+                    <div>{{ name }} <span class="text-muted">· {{ count }} track{{ 's' if count != 1 else '' }}</span></div>
                     {% endfor %}
                     {% else %}
                     <span title="{{ album.path }}">{{ rel_path(album.path, cfg.paths.music_dir) }}</span>
