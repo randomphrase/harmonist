@@ -40,7 +40,8 @@ class Edit:
     track: lyrics.Track
     before: Field
     after: Field
-    record_id: int | None = None
+    source: LyricSource | None = None
+    removed: frozenset[int] = frozenset()
 
 
 class Change(BaseModel):
@@ -52,6 +53,7 @@ class Change(BaseModel):
     after: str
     timing: str
     previous_record: PositiveInt | None = None
+    previous_digest: str | None = None
 
 
 @dataclass(frozen=True)
@@ -78,6 +80,7 @@ def history_rows(history: AlbumHistory) -> dict[int, list[Restore]]:
                         record.changes["lyrics"],
                         before=backup["lyric_backup"],
                         previous_record=backup.get("lyric_record"),
+                        previous_digest=backup.get("lyric_digest"),
                     )
                 )
             except KeyError, TypeError, ValueError:
@@ -95,7 +98,7 @@ def history_rows(history: AlbumHistory) -> dict[int, list[Restore]]:
 
 
 def history_summary(history: AlbumHistory) -> dict[int, tuple[tag_history.FieldChange]]:
-    """Show only the timings of completed writes. Keep the backups private to Undo."""
+    """Show timings or copy counts for completed writes. Keep backups private to Undo."""
     result = {}
     for anchor, rows in history_rows(history).items():
         entries = [(r.file, r.position, r.change.before.timing, r.change.timing) for r in rows]
@@ -112,12 +115,21 @@ def apply(album: Album, decisions: dict[str, lyric_choices.Prepared]) -> tuple[i
     batch = [(rows[key], decision) for key, decision in decisions.items()]
     edits = []
     for row, decision in batch:
+        if decision.remove:
+            before = row.lyric_field
+            assert before is not None  # The reviewed key binds every value and its position.
+            after = before.without(decision.remove)
+            source = row.embedded_source
+            if source and not any(c.text and digest(c.text) == source.digest for c in after.copies):
+                source = None
+            edits.append(Edit(row, before, after, source, decision.remove))
+            continue
         if not (preview := decision.pick):
             continue
         before = row.lyric_field
         assert before is not None  # checked before lookup, fingerprint is part of the key
         if preview == "no-lyrics":
-            if not row.can_mark_no_lyrics:
+            if not row.can_replace:
                 raise Stale("Lyrics changed. Reload the album and try again.")
             marked = before.with_no_lyrics()
             if before != marked:
@@ -129,9 +141,11 @@ def apply(album: Album, decisions: dict[str, lyric_choices.Prepared]) -> tuple[i
             and digest(before.text) == preview.version.digest
         ):
             continue
-        edits.append(
-            Edit(row, before, before.with_text(preview.content), preview.version.record_id)
+        assert album.sidecar and album.sidecar.mb_release_id
+        source = LyricSource(
+            preview.version.record_id, preview.version.digest, album.sidecar.mb_release_id
         )
+        edits.append(Edit(row, before, before.with_text(preview.content), source))
     return _write(album, edits, undo=False, batch=batch)
 
 
@@ -155,7 +169,12 @@ def restore(album: Album, plan: Sequence[Restore]) -> tuple[int, list[str]]:
         ):
             skipped.append(item.file)
             continue
-        edits.append(Edit(row, row.lyric_field, target, item.change.previous_record))
+        source = None
+        if item.change.previous_record:
+            # Older backups have just one value and need no separate digest.
+            previous = item.change.previous_digest or digest(target.text or "")
+            source = LyricSource(item.change.previous_record, previous, item.change.release)
+        edits.append(Edit(row, row.lyric_field, target, source))
     count, _ = _write(album, edits, undo=True)
     return count, skipped
 
@@ -173,13 +192,7 @@ def _write(
     try:
         for edit in _write_tags(album, edits, undo=undo):
             row = edit.track
-            source = None
-            if edit.record_id and edit.after.text:
-                assert album.sidecar and album.sidecar.mb_release_id
-                source = LyricSource(
-                    edit.record_id, digest(edit.after.text), album.sidecar.mb_release_id
-                )
-            pending[row.path] = (row, replace(row.lrclib, source=source))
+            pending[row.path] = (row, replace(row.lrclib, source=edit.source))
     finally:
         if pending and len(pending) < len(edits):
             try:
@@ -199,7 +212,7 @@ def _write(
         if not count:
             raise
         outcome = "Restored lyrics" if undo else "Embedded lyrics"
-        if not undo and any(d.pick == "no-lyrics" for _, d in batch):
+        if not undo and any(d.pick == "no-lyrics" or d.remove for _, d in batch):
             outcome = "Updated lyrics tags"
         raise OSError(
             f"{outcome} in {count} track{'s' if count != 1 else ''}. "
@@ -221,7 +234,10 @@ def _write_tags(album: Album, edits: Sequence[Edit], *, undo: bool) -> Iterator[
                 f"Cannot change lyrics on {edit.track.filename}. A regular audio file is required."
             )
         signatures[edit.track.path] = album_files.signature(current)
-    audit.record("lyrics.restore" if undo else "lyrics.embed", album_id=album.id, tracks=len(edits))
+    if replacements := sum(not edit.removed for edit in edits):
+        audit.record(
+            "lyrics.restore" if undo else "lyrics.embed", album_id=album.id, tracks=replacements
+        )
     # A failed backup on the last file must not cost the first file its lyrics.
     for edit in edits:
         row = edit.track
@@ -236,7 +252,11 @@ def _write_tags(album: Album, edits: Sequence[Edit], *, undo: bool) -> Iterator[
             event,
             file=row.filename,
             track_ref=row.release_track_id,
-            changes={"lyric_backup": asdict(edit.before), "lyric_record": row.embedded_record},
+            changes={
+                "lyric_backup": asdict(edit.before),
+                "lyric_record": row.embedded_source.record_id if row.embedded_source else None,
+                "lyric_digest": row.embedded_source.digest if row.embedded_source else None,
+            },
         ):
             raise OSError("Couldn’t keep the lyrics for Undo. No files changed.")
 
@@ -246,6 +266,14 @@ def _write_tags(album: Album, edits: Sequence[Edit], *, undo: bool) -> Iterator[
         # The album reservation serialises Harmonist, not other file editors.
         if album_files.signature(row.path.lstat()) != signatures[row.path]:
             raise OSError(f"{row.filename} changed during backup. Stopped writing lyrics.")
+        if edit.removed:
+            audit.record(
+                "lyrics.remove",
+                album_id=album.id,
+                file=row.filename,
+                track=row.release_track_id,
+                copies=",".join(map(str, sorted(edit.removed))),
+            )
         with tagger.metadata_write(row.path):
             formats.write_lyrics(row.path, edit.before, edit.after)
         # Undoing a marker can restore another language. Reversing that
@@ -260,7 +288,7 @@ def _write_tags(album: Album, edits: Sequence[Edit], *, undo: bool) -> Iterator[
             album_id=album.id,
             file=row.filename,
             track=row.release_track_id,
-            lrclib=edit.record_id,
+            lrclib=edit.source.record_id if edit.source else None,
             before=edit.before.timing,
             after=edit.after.timing,
             digest=after,

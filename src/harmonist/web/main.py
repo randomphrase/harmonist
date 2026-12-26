@@ -10443,7 +10443,7 @@ def _register_routes(app: FastAPI) -> None:
             )
 
         if (
-            any(e.pick for e in edits)
+            any(e.pick or e.remove for e in edits)
             and not request.app.state.cfg.demo_mode
             and not activity_store.persistent()
         ):
@@ -10473,7 +10473,7 @@ def _register_routes(app: FastAPI) -> None:
                 return _AlbumOutcome("Lyrics already up to date", record=False)
             outcome = (
                 "Updated lyrics tags"
-                if any(e.pick == "no-lyrics" for e in edits)
+                if any(e.pick == "no-lyrics" or e.remove for e in edits)
                 else "Embedded lyrics"
             )
             return _AlbumOutcome(outcome, f"{count} track{'s' if count != 1 else ''}")

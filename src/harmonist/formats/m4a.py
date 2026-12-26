@@ -363,7 +363,9 @@ def _scan_fields(audio: MP4) -> ScanFields:
         release_group_id=_binary_atom_str(audio, ATOM_MB_RELEASE_GROUP_ID),
         artist=_text_atom(audio, ATOM_ARTIST),
         lyrics=lyrics.Local.of(lyrics.embedded("©lyr", _text_atom_list(audio, "©lyr")), target),
-        lyric_target=bool((_text_atom(audio, ATOM_TITLE) or "").strip()) and target is not None,
+        lyric_target=bool((_text_atom(audio, ATOM_TITLE) or "").strip())
+        and target is not None
+        and not target.additional,
         codec=codec,
         has_cover=bool(audio.get(ATOM_COVER)),
         art=EmbeddedArt.of(*cover) if (cover := _cover_of(audio)) else None,

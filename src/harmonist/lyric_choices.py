@@ -23,6 +23,7 @@ class Change(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
     track: str = Field(pattern="^[0-9a-f]{64}$")
     pick: PositiveInt | Literal["no-lyrics"] | None = None
+    remove: list[PositiveInt] = Field(default_factory=list, max_length=100)
     word_upgrade: bool = False
     reject: list[PositiveInt] = Field(default_factory=list, max_length=100)
     allow: list[PositiveInt] = Field(default_factory=list, max_length=100)
@@ -37,6 +38,7 @@ changes = TypeAdapter(Annotated[list[Change], Field(min_length=1, max_length=500
 class Prepared:
     rejected: tuple[LyricVersion, ...]
     pick: lrclib.Preview | Literal["no-lyrics"] | None = None
+    remove: frozenset[int] = frozenset()
 
 
 async def prepare(
@@ -51,10 +53,23 @@ async def prepare(
     if len({e.track for e in edits}) != len(edits) or any(
         e.track not in rows
         or (not e.clear and not rows[e.track].searchable)
-        or (e.pick and (e.clear or not rows[e.track].lyric_field))
+        or (e.pick and (e.clear or not rows[e.track].can_replace))
         for e in edits
     ):
         raise Stale("Tracks, lyrics or preferences changed. Reload the album and try again.")
+    for edit in edits:
+        if not edit.remove:
+            continue
+        field = rows[edit.track].lyric_field
+        if (
+            edit.pick
+            or edit.clear
+            or not field
+            or len(set(edit.remove)) != len(edit.remove)
+            or len(edit.remove) >= len(field.copies)
+            or max(edit.remove) > len(field.copies)
+        ):
+            raise Stale("Invalid lyric removal. Review the copies and keep at least one.")
 
     previews: dict[int, lrclib.Preview] = {}
     decisions = {}
@@ -87,7 +102,7 @@ async def prepare(
             and pick.source.timing != "Word-synced"
         ):
             raise Stale("The suggested lyrics lack word timing. Review Next and try again.")
-        decisions[edit.track] = Prepared(tuple(rejected), pick)
+        decisions[edit.track] = Prepared(tuple(rejected), pick, frozenset(edit.remove))
     return decisions
 
 

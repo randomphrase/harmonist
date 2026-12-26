@@ -5,7 +5,8 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import astuple, dataclass, field, replace
 from enum import IntFlag, auto
 from typing import Any, Literal
@@ -133,22 +134,62 @@ def track_language(values: list[str], encoding: int = 3) -> TrackLanguage:
 
 
 @dataclass(frozen=True, slots=True)
-class Field:
-    """One unambiguous, reversible embedded text field, including empty tags.
-
-    None for the field itself means the file has multiple versions or a native
-    SYLT frame. None for its text means the tag is absent and can be added.
-    """
+class Copy:
+    """The original tag value, before parsing removes timing and headers."""
 
     tag: Literal["USLT", "©lyr", "LYRICS", "UNSYNCEDLYRICS"]
     text: str | None = field(default=None, repr=False)
     language: str = ""
     description: str = ""
     encoding: int = 3
+
+    @property
+    def source(self) -> Source:
+        return parse(self.tag, self.text or "", self.language, self.description) or Source(
+            self.tag, "Empty", "", self.language, self.description
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class Field(Copy):
+    """The complete reversible snapshot. Keep the first value in the original
+    backup shape so older single-copy History entries are still restorable."""
+
     # Independent of the language of an individual ID3 USLT frame.
     track_language: TrackLanguage = ""
+    additional: tuple[Copy, ...] = ()
+
+    @classmethod
+    def from_copies(cls, copies: Sequence[Copy], language: TrackLanguage) -> Field:
+        first = copies[0]
+        return cls(
+            first.tag,
+            first.text,
+            first.language,
+            first.description,
+            first.encoding,
+            language,
+            tuple(copies[1:]),
+        )
+
+    @property
+    def copies(self) -> tuple[Copy, ...]:
+        if self.text is None:
+            return ()
+        first = Copy(self.tag, self.text, self.language, self.description, self.encoding)
+        return (first, *self.additional)
+
+    def without(self, positions: AbstractSet[int]) -> Field:
+        """Positions are one-based within the reviewed snapshot, never the preview."""
+        copies = self.copies
+        kept = [copy for i, copy in enumerate(copies, 1) if i not in positions]
+        if not kept or len(kept) + len(positions) != len(copies):
+            raise ValueError("Invalid lyric removal")
+        return Field.from_copies(kept, self.track_language)
 
     def with_no_lyrics(self) -> Field:
+        if self.additional:
+            raise ValueError("Cannot replace multiple lyrics")
         # Match what a fresh read returns after removing the whole lyrics tag,
         # including the USLT frame's language, description and encoding.
         if self.tag == "USLT":
@@ -156,6 +197,8 @@ class Field:
         return Field("©lyr" if self.tag == "©lyr" else "LYRICS", track_language="zxx")
 
     def with_text(self, text: str) -> Field:
+        if self.additional:
+            raise ValueError("Cannot replace multiple lyrics")
         # A timed replacement belongs in LYRICS even if the old words were
         # in UNSYNCEDLYRICS. Undo remembers which comment to put back.
         return replace(
@@ -177,10 +220,12 @@ class Field:
         return self._fingerprint(include_language=bool(self.track_language))
 
     def _fingerprint(self, *, include_language: bool) -> str:
-        values = astuple(self)
+        *values, additional = astuple(self)
         # Preserve historical five-field digests when no language is involved.
         if not include_language:
-            values = values[:-1]
+            values.pop()
+        if additional:
+            values.append(additional)
         return hashlib.sha256(json.dumps(values).encode()).hexdigest()
 
     def restore(self, backup: Field, expected: str) -> Field | None:
@@ -194,6 +239,8 @@ class Field:
 
     @property
     def timing(self) -> str:
+        if self.additional:
+            return f"{1 + len(self.additional)} copies"
         if self.text is None:
             return "No lyrics (zxx)" if self.track_language == "zxx" else "Absent"
         source = parse(self.tag, self.text)
@@ -207,10 +254,10 @@ def _language_key(key: str) -> str:
 def text_field(tags: Any, key: Literal["©lyr", "LYRICS"]) -> Field | None:
     if tags is None:
         return Field(key)
-    entries = [Field(key, value) for value in tags.get(key, [])]
+    entries = [Copy(key, value) for value in tags.get(key, [])]
     if key == "LYRICS":
-        entries.extend(Field("UNSYNCEDLYRICS", v) for v in tags.get("UNSYNCEDLYRICS", []))
-    if entries and (len(entries) > 1 or not isinstance(entries[0].text, str)):
+        entries.extend(Copy("UNSYNCEDLYRICS", v) for v in tags.get("UNSYNCEDLYRICS", []))
+    if any(not isinstance(entry.text, str) for entry in entries):
         return None
     values = tags.get(_language_key(key), [])
     language: TrackLanguage
@@ -222,12 +269,16 @@ def text_field(tags: Any, key: Literal["©lyr", "LYRICS"]) -> Field | None:
         )
     else:
         language = track_language(values)
-    return replace(entries[0] if entries else Field(key), track_language=language)
+    return Field.from_copies(entries, language) if entries else Field(key, track_language=language)
 
 
 def write_text(audio: Any, key: Literal["©lyr", "LYRICS"], before: Field, after: Field) -> None:
     allowed = ("©lyr",) if key == "©lyr" else ("LYRICS", "UNSYNCEDLYRICS")
-    if text_field(audio.tags, key) != before or after.tag not in allowed:
+    if (
+        text_field(audio.tags, key) != before
+        or after.tag not in allowed
+        or any(copy.tag not in allowed for copy in after.additional)
+    ):
         raise ValueError("Embedded lyrics changed. Reload the album and try again.")
     if audio.tags is None:
         audio.add_tags()
@@ -247,8 +298,12 @@ def write_text(audio: Any, key: Literal["©lyr", "LYRICS"], before: Field, after
             audio.tags[name] = list(language.values)
         else:
             raise ValueError("Cannot restore this track language.")
-    if before.text is not None:
-        del audio.tags[before.tag]
-    if after.text is not None:
-        audio.tags[after.tag] = [after.text]
+    for name in allowed:
+        old = [copy.text for copy in before.copies if copy.tag == name]
+        new = [copy.text for copy in after.copies if copy.tag == name]
+        if old != new:
+            if new:
+                audio.tags[name] = new
+            else:
+                del audio.tags[name]
     audio.save()

@@ -69,28 +69,49 @@
 {% endif %}
 {% endmacro %}
 
+{% macro local_copy(copy, title, grouped) %}
+    {% set credit = local_credit(copy.source) %}
+    {% if copy.source.text %}{{ excerpt(copy.source, credit, title) }}{% endif %}
+    <span class="art-row__meta-plain" data-lyric-credit>
+        {{ credit }}{% if copy.record %} · {{ record_link(copy.record) }}{% endif %}
+        {% if grouped and copy.duplicate %} · <strong>Duplicate</strong>{% endif %}
+    </span>
+{% endmacro %}
+
 {# The track heading stays put as the excerpt and its source change together. #}
 {% macro current(track, results=none, number=none, checked=false) %}
 {% set result = results.get(track.release_track_id) if results else none %}
 {% set title = track.title or track.filename %}
 {% set disc = track.disc ~ '.' if track.disc is not none else '' %}
 {% set track_no = disc ~ track.number if track.number is not none else '' %}
-<div data-current class="min-w-0 lyric-current">
+{% set grouped = result and track.can_remove %}
+{% set copies = track.copy_rows %}
+<div data-current {% if grouped %}data-removals="{{ track.key }}"{% endif %}
+     class="min-w-0 {{ 'lyric-copies' if grouped else 'lyric-current' }}">
     {{ track_heading(title, track.artist, track.duration_ms / 1000 if track.duration_ms is not none else none,
                      number, checked, track_no) }}
-    {% if track.sources %}
-    {% for source in track.sources %}
-    <div data-copy {% if not loop.first %}inert{% endif %}>
-        {% set credit = local_credit(source) %}
-        {{ excerpt(source, credit, title) }}
-        <span class="art-row__meta-plain" data-lyric-credit>
-            {{ credit }}{% if track.embedded_record and source.tag == track.lyric_field.tag %} · {{ record_link(track.embedded_record) }}{% endif %}
-        </span>
+    {% for copy in copies %}
+    <div data-copy {% if not grouped and not loop.first %}inert{% endif %}>
+        {% if grouped %}
+        {{ local_copy(copy, title, true) }}
+        {% if not copy.source.tag.startswith('.') %}
+        {% set label = "copy " ~ loop.index ~ " of " ~ title ~ " · " ~ local_credit(copy.source) %}
+        <button type="button" data-remove-copy="{{ loop.index }}" data-label="{{ label }}"
+                {% if copy.keeper %}data-keeper="{{ copy.keeper }}" data-suggested data-staged{% endif %}
+                aria-label="{{ 'Keep' if copy.keeper else 'Remove' }} {{ label }}"
+                title="{{ 'Keep this copy' if copy.keeper else 'Remove this copy on Apply' }}"
+                class="text-2xs">
+            <span class="btn">Remove</span>
+            <span class="font-semibold text-mb-purple">Remove on Apply <span class="art-row__drop" aria-hidden="true">×</span></span>
+        </button>
+        {% endif %}
+        {% else %}
+        {{ local_copy(copy, title, false) }}
+        {% endif %}
     </div>
     {% endfor %}
-    {{ version_nav(track.sources|length, 'local lyrics for ' ~ title) }}
-    {% endif %}
-    {% set work = track.no_lyrics_work if not track.sources else none %}
+    {% if not grouped %}{{ version_nav(copies|length, 'local lyrics for ' ~ title) }}{% endif %}
+    {% set work = track.no_lyrics_work if not copies else none %}
     {% if work or track.marked_no_lyrics %}
     <span class="art-row__meta-plain flex flex-wrap items-center gap-x-2 gap-y-1">
         <span>
@@ -103,7 +124,7 @@
         </span>
         {% if track.marked_no_lyrics %}{{ no_lyrics_language() }}{% endif %}
     </span>
-    {% elif not track.sources %}
+    {% elif not copies %}
     {% if number %}<span class="art-row__art art-row__art--none" aria-hidden="true"></span>{% endif %}
     {% if not track.errors %}<span class="art-row__meta-plain">No local lyrics</span>{% endif %}
     {% endif %}

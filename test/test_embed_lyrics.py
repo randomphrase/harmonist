@@ -8,7 +8,7 @@ from dataclasses import replace
 import httpx
 import pytest
 from mutagen import File
-from mutagen.id3 import TLAN, USLT
+from mutagen.id3 import SYLT, TLAN, USLT
 from mutagen.mp4 import MP4, AtomDataType, MP4FreeForm
 
 from harmonist import activity, activity_store, formats, sidecar
@@ -17,7 +17,7 @@ from harmonist.formats.m4a import ATOM_MB_RELEASE_TRACK_ID
 from harmonist.models import LyricSource, LyricVersion, TrackLyrics
 from test.helpers import finish_writes, finished_message
 from test.test_formats import FIXTURES_DIR, _tagset
-from test.test_lrclib import _album, _html, _keys, _provider
+from test.test_lrclib import _album, _apply, _html, _keys, _provider
 from test.test_web import cfg, client  # noqa: F401
 
 TIMED = "[offset:-100]\n[00:01.00]<00:01.00>Rain <00:01.40>falls"
@@ -598,10 +598,157 @@ def test_id3_stays_in_its_language_and_refuses_ambiguous_targets(tmp_path):
     audio = File(path)
     audio.tags.add(USLT(encoding=3, lang="eng", desc="", text="Another language"))
     audio.save()
-    assert formats.read_tags(path).lyric_field is None
+    assert len(formats.read_tags(path).lyric_field.copies) == 2
     with pytest.raises(ValueError):
         formats.write_lyrics(path, old, new)
     assert len(File(path).tags.getall("USLT")) == 2
+
+
+def _mp3_copies(config, *, second=TIMED, description="", language="XXX"):
+    folder, url = _album(config)
+    path = folder / "05 Copies.mp3"
+    shutil.copyfile(FIXTURES_DIR / "sine.mp3", path)
+    formats.write_tags(
+        path, _tagset(mb_album_id="rel-lyrics", mb_release_track_id="rt-5", track_num=5), None
+    )
+    audio = File(path)
+    audio.tags.add(USLT(encoding=1, lang="eng", desc="", text=TIMED))
+    audio.tags.add(USLT(encoding=3, lang=language, desc=description, text=second))
+    audio.tags.add(TLAN(encoding=1, text=["eng", "fra"]))
+    audio.save()
+    return path, url
+
+
+def test_identical_xxx_is_suggested_even_without_lrclib_results(client, cfg):  # noqa: F811
+    path, url = _mp3_copies(cfg)
+    before = formats.read_tags(path).lyric_field
+    _provider(client, lambda request: httpx.Response(200, json=[]))
+    key = _keys(client, url)[-1]
+    editor = _html(client.post(url, data={"track": key}))
+    assert len(editor.select("[data-remove-copy]")) == 2
+    [suggestion] = editor.select("[data-remove-copy][data-suggested]")
+    assert "XXX" in suggestion["aria-label"]
+    assert "Duplicate" in editor.text
+    assert formats.read_tags(path).lyric_field == before
+    _provider(client, lambda _: pytest.fail("Removing a copy must stay local"))
+    removed = int(suggestion["data-remove-copy"])
+    response = _apply(client, url, key, remove=[removed])
+    assert "album-write-accepted" in response.headers["HX-Trigger"]
+    audio = File(path)
+    [left] = audio.tags.getall("USLT")
+    assert (left.lang, left.text, left.encoding) == ("eng", TIMED, 1)
+    assert audio.tags["TLAN"].text == ["eng", "fra"]
+    assert "HX-Retarget" in _apply(client, url, key, remove=[removed]).headers
+    events = activity_store.album_history("rel-lyrics")
+    [removal] = [e for e in events if e.message.startswith("lyrics.remove ")]
+    assert f"copies={removed}" in removal.message
+    assert not any("Rain" in e.message for e in events)
+    history = _html(client.get(url.removesuffix("/lyrics")))
+    assert "2 copies" in history.select_one(".album-history").text
+    _post(client, *_undo(history))
+    assert formats.read_tags(path).lyric_field == before
+
+
+@pytest.mark.parametrize("remove", [1, 2])
+def test_removing_a_copy_keeps_the_credit_with_its_words(client, cfg, remove):  # noqa: F811
+    folder, url = _album(cfg)
+    path = folder / "02 Track.m4a"
+    audio = MP4(path)
+    audio["©lyr"] = [PLAIN, TIMED]
+    audio.save()
+    source = LyricSource(7, hashlib.sha256(TIMED.encode()).hexdigest(), "rel-lyrics")
+    sc = sidecar.read(folder)
+    assert sc is not None
+    sidecar.write(folder, replace(sc, lrclib={"rt-2": TrackLyrics(source=source)}))
+    _provider(client, lambda _: pytest.fail("Checking provenance must stay local"))
+
+    def credits():
+        copies = _html(client.get(url)).select("[data-current]")[1].select("[data-copy]")
+        return [bool(copy.select_one('a[href="https://lrclib.net/tracks/7"]')) for copy in copies]
+
+    assert credits() == [False, True]
+    _apply(client, url, _keys(client, url)[1], remove=[remove])
+    assert credits() == [remove == 1]
+    assert sidecar.read(folder).lrclib.get("rt-2", TrackLyrics()).source == (
+        source if remove == 1 else None
+    )
+    _post(client, *_undo(_html(client.get(url.removesuffix("/lyrics")))))
+    assert MP4(path)["©lyr"] == [PLAIN, TIMED]
+    assert credits() == [False, True]
+    assert sidecar.read(folder).lrclib["rt-2"].source == source
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"second": TIMED.replace("01.40", "01.41")},
+        {"second": TIMED + "\nExtra verse"},
+        {"description": "Translation"},
+        {"language": "fra"},
+    ],
+)
+def test_distinct_id3_copies_require_manual_removal(client, cfg, changes):  # noqa: F811
+    path, url = _mp3_copies(cfg, **changes)
+    _provider(client, lambda _: httpx.Response(200, json=[]))
+    key = _keys(client, url)[-1]
+    editor = _html(client.post(url, data={"track": key}))
+    assert len(editor.select("[data-remove-copy]")) == 2
+    assert not editor.select("[data-suggested]")
+    audio = File(path)
+    audio.tags.add(SYLT(encoding=3, lang="eng", desc="", format=2, type=1, text=[("A", 0)]))
+    audio.save()
+    assert "HX-Retarget" in _apply(client, url, key, remove=[1]).headers
+    assert "HX-Retarget" in _apply(client, url, _keys(client, url)[-1], remove=[1]).headers
+    assert len(File(path).tags.getall("USLT")) == 2
+
+
+@pytest.mark.parametrize("fixture", ["sine.m4a", "sine.flac", "sine.opus"])
+def test_remove_individual_values_preserves_other_lyrics_and_undo(tmp_path, fixture):
+    path = tmp_path / fixture
+    shutil.copyfile(FIXTURES_DIR / fixture, path)
+    audio = File(path)
+    tag = "©lyr" if path.suffix == ".m4a" else "LYRICS"
+    audio[tag] = [PLAIN, TIMED, PLAIN]
+    if tag == "LYRICS":
+        audio["UNSYNCEDLYRICS"] = ["Translation"]
+    audio.save()
+    before = formats.read_tags(path).lyric_field
+    assert before is not None
+    after = before.without({1, 3})
+    formats.write_lyrics(path, before, after)
+    audio = File(path)
+    assert audio[tag] == [TIMED]
+    if tag == "LYRICS":
+        assert audio["UNSYNCEDLYRICS"] == ["Translation"]
+    assert formats.read_tags(path).lyric_field == after
+    formats.write_lyrics(path, after, before)
+    assert formats.read_tags(path).lyric_field == before
+
+
+def test_manual_removal_rechecks_all_copies_and_undo_protects_later_edits(client, cfg):  # noqa: F811
+    folder, url = _album(cfg)
+    path = folder / "02 Track.m4a"
+    audio = MP4(path)
+    audio["©lyr"] = [TIMED, PLAIN, "Third"]
+    audio.save()
+    _provider(client, lambda _: pytest.fail("No lookup for local copies"))
+    key = _keys(client, url)[1]
+    for invalid in ([1, 1], [4], [1, 2, 3]):
+        assert "HX-Retarget" in _apply(client, url, key, remove=invalid).headers
+    assert "HX-Retarget" in _apply(client, url, key, pick=7, remove=[1]).headers
+    changed = TIMED.replace("01.40", "01.41")
+    audio["©lyr"] = [changed, PLAIN, "Third"]
+    audio.save()
+    assert "HX-Retarget" in _apply(client, url, key, remove=[2]).headers
+    assert MP4(path)["©lyr"] == [changed, PLAIN, "Third"]
+    _apply(client, url, _keys(client, url)[1], remove=[2])
+    assert MP4(path)["©lyr"] == [changed, "Third"]
+    undo = _undo(_html(client.get(url.removesuffix("/lyrics"))))
+    audio = MP4(path)
+    audio["©lyr"] = [changed, "Later"]
+    audio.save()
+    _post(client, *undo)
+    assert MP4(path)["©lyr"] == [changed, "Later"]
 
 
 def test_history_page_keeps_the_whole_lyrics_action(client, cfg):  # noqa: F811

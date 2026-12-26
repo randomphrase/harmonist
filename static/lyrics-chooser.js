@@ -70,6 +70,7 @@
     function renderNext(panel) {
         const chooser = panel.closest('[data-lyrics-chooser]');
         const track = chooser.querySelector(`[data-lyric-row="${panel.dataset.lyricPanel}"]`);
+        if (track.querySelector('[data-removals]')) return;
         const selected = panel.querySelector('[data-picked]');
         track.querySelector('[data-empty]').hidden = !!selected;
         track.querySelector('[data-next]').hidden = !selected;
@@ -96,6 +97,13 @@
         if (excerpt) words.append(excerpt.cloneNode(true));
     }
 
+    function stageRemoval(button, remove) {
+        button.removeAttribute('data-suggested');
+        button.toggleAttribute('data-staged', remove);
+        button.setAttribute('aria-label', (remove ? 'Keep ' : 'Remove ') + button.dataset.label);
+        button.title = remove ? 'Keep this copy' : 'Remove this copy on Apply';
+    }
+
     function collect(chooser) {
         const changes = [];
         for (const panel of chooser.querySelectorAll('[data-lyric-panel]')) {
@@ -115,13 +123,31 @@
             }
             if (picked || edit.reject.length || edit.allow.length) changes.push(edit);
         }
+        for (const group of chooser.querySelectorAll('[data-removals]')) {
+            const buttons = Array.from(group.querySelectorAll('[data-remove-copy]'));
+            const staged = buttons.filter(b => b.hasAttribute('data-staged'));
+            // Keep a survivor. Removing a suggested duplicate's counterpart
+            // withdraws the suggestion, so that swap is always available.
+            for (const button of buttons) {
+                button.disabled = staged.length === buttons.length - 1 && !staged.includes(button) &&
+                    !group.querySelector(`[data-suggested][data-keeper="${button.dataset.removeCopy}"]`);
+            }
+            if (!staged.length) continue;
+            const track = group.dataset.removals;
+            const remove = staged.map(b => Number(b.dataset.removeCopy));
+            const existing = changes.find(edit => edit.track === track);
+            if (existing) existing.remove = remove;
+            else changes.push({track, remove});
+        }
         chooser.querySelector('#lyrics-changes').value = JSON.stringify(changes);
         chooser.querySelector('[data-apply]').hidden = !changes.length;
         const choices = chooser.querySelectorAll('[data-picked]:not([data-suggested])').length;
-        const suggestions = chooser.querySelectorAll('[data-suggested]').length;
+        const suggestions = chooser.querySelectorAll('[data-picked][data-suggested]').length;
+        const removals = chooser.querySelectorAll('[data-remove-copy][data-staged]').length;
         chooser.querySelector('[data-counts]').textContent = [
             choices ? `${choices} chosen` : '',
             suggestions ? `${suggestions} suggested` : '',
+            removals ? `${removals} removal${removals === 1 ? '' : 's'}` : '',
         ].filter(Boolean).join(' · ');
     }
 
@@ -246,6 +272,14 @@
         }
         const chooser = button.closest('[data-lyrics-chooser]');
         if (!chooser) return;
+        if (button.matches('[data-remove-copy]')) {
+            const group = button.closest('[data-removals]');
+            const twin = group.querySelector(`[data-suggested][data-keeper="${button.dataset.removeCopy}"]`);
+            if (twin) stageRemoval(twin, false);
+            stageRemoval(button, !button.hasAttribute('data-staged'));
+            collect(chooser);
+            return;
+        }
         // The shared row step has selected the next radio. Its panel has its
         // own controls, so keep keyboard focus with the arrow that moved.
         if (button.matches('[data-art-step]') && event.detail === 0) {

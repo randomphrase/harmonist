@@ -14,10 +14,18 @@ from typing import NamedTuple
 from . import album_files, formats, lyric_coverage, sidecar
 from .formats.lyrics import Field, Local, Source, digest, parse
 from .formats.owned import Owned
-from .models import Album, LyricVersion, Sidecar, TrackLyrics
+from .models import Album, LyricSource, LyricVersion, Sidecar, TrackLyrics
 
 log = logging.getLogger(__name__)
 EXTENSIONS = {".lrc", ".elrc"}
+
+
+class CopyRow(NamedTuple):
+    source: Source
+    duplicate: bool
+    # One-based position of the English copy that makes XXX redundant.
+    keeper: int | None
+    record: int | None
 
 
 class Track(NamedTuple):
@@ -36,7 +44,7 @@ class Track(NamedTuple):
     lyric_field: Field | None
     path: Path
     no_lyrics_work: str | None = None
-    embedded_record: int | None = None
+    embedded_source: LyricSource | None = None
     has_adjacent_lyrics: bool = False
 
     @property
@@ -70,9 +78,49 @@ class Track(NamedTuple):
         return bool(self.lyric_field and self.lyric_field.track_language == "zxx")
 
     @property
-    def can_mark_no_lyrics(self) -> bool:
-        """The listener can explicitly replace any reversible field."""
-        return self.searchable and self.lyric_field is not None
+    def can_replace(self) -> bool:
+        """Whole-track choices are only safe with a single target."""
+        return self.searchable and self.lyric_field is not None and not self.lyric_field.additional
+
+    @property
+    def can_remove(self) -> bool:
+        return bool(self.searchable and self.lyric_field and self.lyric_field.additional)
+
+    @property
+    def copy_rows(self) -> list[CopyRow]:
+        """Use complete tag values, including cues the display parser strips."""
+        if not self.lyric_field or not self.lyric_field.additional:
+            record = self.embedded_source.record_id if self.embedded_source else None
+            return [
+                CopyRow(s, False, None, None if s.tag.lower() in EXTENSIONS else record)
+                for s in self.sources
+            ]
+        copies = self.lyric_field.copies
+        counts = Counter((c.text, c.description) for c in copies)
+        english = {
+            (c.text, c.description): i
+            for i, c in enumerate(copies, 1)
+            if c.tag == "USLT" and c.language == "eng"
+        }
+        rows = []
+        for copy in copies:
+            source = copy.source
+            content = (copy.text, copy.description)
+            keeper = None
+            if copy.tag == "USLT" and copy.language == "XXX" and source.text:
+                keeper = english.get(content)
+            record = None
+            if (
+                self.embedded_source
+                and copy.text
+                and digest(copy.text) == self.embedded_source.digest
+            ):
+                record = self.embedded_source.record_id
+            rows.append(CopyRow(source, bool(source.text and counts[content] > 1), keeper, record))
+        rows.extend(
+            CopyRow(s, False, None, None) for s in self.sources if s.tag.lower() in EXTENSIONS
+        )
+        return rows
 
     @property
     def suggest_no_lyrics(self) -> bool:
@@ -98,8 +146,7 @@ class Track(NamedTuple):
     @property
     def can_suggest(self) -> bool:
         return (
-            self.searchable
-            and self.lyric_field is not None
+            self.can_replace
             and not self.errors
             and not self.no_lyrics_work
             and not self.marked_no_lyrics
@@ -240,16 +287,17 @@ def tracks(
             if not carried or carried == recording:
                 no_lyrics_work = work
         choices = owner.lrclib.get(track_id, TrackLyrics()) if owner and track_id else TrackLyrics()
-        embedded_record = None
+        embedded_source = None
         if (
             choices.source
             and matched
             and choices.source.release == matched.mb_release_id
             and tags.lyric_field
-            and tags.lyric_field.text
-            and choices.source.digest == digest(tags.lyric_field.text)
+            and any(
+                c.text and choices.source.digest == digest(c.text) for c in tags.lyric_field.copies
+            )
         ):
-            embedded_record = choices.source.record_id
+            embedded_source = choices.source
         rows.append(
             Track(
                 names.name_of(path),
@@ -267,7 +315,7 @@ def tracks(
                 tags.lyric_field,
                 path,
                 no_lyrics_work,
-                embedded_record,
+                embedded_source,
                 has_adjacent_lyrics=bool(files),
             )
         )

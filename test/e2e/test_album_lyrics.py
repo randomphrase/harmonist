@@ -289,10 +289,13 @@ def test_local_lyrics_land_in_their_own_section(browser_factory, lyrics_server, 
     page.context.close()
 
 
-def test_local_copies_browse_independently_of_the_lyrics_picker(browser_factory, lyrics_server):
+def test_review_duplicate_removals_independently_of_the_lyrics_picker(
+    browser_factory, lyrics_server
+):
     base, root = lyrics_server
     folder = root / "Stillwater" / "Fever Dog"
-    for path in sorted(folder.glob("*.mp3"))[:2]:
+    paths = sorted(folder.glob("*.mp3"))[:2]
+    for path in paths:
         tags = ID3(path)
         for lang in ("eng", "XXX"):
             tags.add(USLT(encoding=3, lang=lang, desc="", text="Same words in both copies"))
@@ -301,9 +304,6 @@ def test_local_copies_browse_independently_of_the_lyrics_picker(browser_factory,
     page = browser_factory().new_page()
     page.goto(f"{base}/album/demo-rel-fever-std")
     finder = page.locator("#lyrics-finder")
-    finder.get_by_role("button", name="Find lyrics").click()
-    picker = finder.locator("[data-lyric-panel]:visible")
-    pw.expect(picker.locator("[data-read]:visible")).to_be_visible()
     current = finder.locator("[data-current]")
     second = current.nth(1)
     credit = second.locator("[data-copy]:not([inert]) .art-row__meta-plain")
@@ -313,14 +313,37 @@ def test_local_copies_browse_independently_of_the_lyrics_picker(browser_factory,
         "Plain text · Embedded · USLT · eng",
         "Plain text · Embedded · USLT · XXX",
     }
-    pw.expect(current.first.get_by_role("radio")).to_be_checked()
     pw.expect(current.first.locator("[data-position]")).to_have_text("1 of 2")
+    search = finder.get_by_role("button", name="Find lyrics")
+    search.click()
+    picker = finder.locator("[data-lyric-panel]:visible")
+    pw.expect(picker.locator("[data-read]:visible")).to_be_visible()
+    pw.expect(current.first.get_by_role("radio")).to_be_checked()
+    pw.expect(second.locator("[data-read]:visible")).to_have_count(2)
     pw.expect(picker.locator("[data-position]")).to_have_text("1 of 3")
     pw.expect(picker.locator("[data-choose]")).to_be_disabled()
-    pw.expect(finder.locator("[data-counts]")).to_have_text("1 suggested")
+    pw.expect(finder.locator("[data-counts]")).to_have_text("1 suggested · 2 removals")
+    keep = second.get_by_role("button", name="Keep copy 2")
+    keep.click()
+    pw.expect(finder.locator("[data-counts]")).to_have_text("1 suggested · 1 removal")
+    second.get_by_role("button", name="Remove copy 1").press("Enter")
+    pw.expect(second.get_by_role("button", name="Keep copy 1")).to_be_visible()
+    pw.expect(second.get_by_role("button", name="Remove copy 2")).to_be_disabled()
+    pw.expect(current.first.get_by_role("radio")).to_be_checked()
     picker.get_by_role("button", name="Next version").click()
     pw.expect(picker.locator("[data-position]")).to_have_text("2 of 3")
-    pw.expect(second.locator("[data-position]")).to_have_text("2 of 2")
+    pw.expect(current.first.get_by_role("button", name="Keep copy 2")).to_be_visible()
+    finder.get_by_role("button", name="Cancel").click()
+    pw.expect(search).to_be_visible()
+    assert all(len(ID3(path).getall("USLT")) == 2 for path in paths)
+    search.click()
+    pw.expect(keep).to_be_visible()
+    # Choosing to remove eng withdraws the suggested removal of its twin.
+    second.get_by_role("button", name="Remove copy 1").click()
+    pw.expect(second.get_by_role("button", name="Remove copy 2")).to_be_disabled()
+    finder.get_by_role("button", name="Apply lyrics").click()
+    pw.expect(search).to_be_visible()
+    assert [[f.lang for f in ID3(p).getall("USLT")] for p in paths] == [["eng"], ["XXX"]]
     page.context.close()
 
 

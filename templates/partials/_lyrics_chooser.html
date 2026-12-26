@@ -1,10 +1,11 @@
 {% import 'partials/_picker_controls.html' as controls %}
 {% from 'partials/_lyric_words.html' import current, declined_versions, loading_preview, no_lyrics_language, record_link, summary_grid, track_heading, version_nav %}
 {% set active = results.values() | selectattr('has_choices') | first %}
+{% set editable = active or results.values() | selectattr('track.can_remove') | first %}
 <div data-lyrics-chooser {% if results.values()|selectattr('interrupted')|first %}data-interrupted{% endif %}>
     <h3 class="absolute right-0 -top-5.5 -translate-y-1/2 font-bold text-ink"><a class="mbid" href="https://lrclib.net/" target="_blank" rel="noopener noreferrer">LRCLIB ↗</a>{% if demo_mode %} · Demo{% endif %}</h3>
-    <div{% if active %} class="art-layout art-layout--pick" style="--art-layout-rows: {{ lyric_tracks|length + 2 }}"{% endif %}>
-        {% if not active %}
+    <div{% if editable %} class="art-layout art-layout--pick" style="--art-layout-rows: {{ lyric_tracks|length + 2 }}"{% endif %}>
+        {% if not editable %}
         {{ summary_grid(lyric_tracks, results=results) }}
         {% else %}
         <form id="lyrics-pick" class="art-compare art-compare--pick">
@@ -18,7 +19,7 @@
                 <div class="art-row wrap-anywhere" data-lyric-row="{{ number }}" data-title="{{ title }}"
                      {% if not track.sources and (track.no_lyrics_work or track.marked_no_lyrics or (found and not result.candidates)) %}data-compact{% endif %}>
                     {{ current(track, results, number if found else none, result is sameas active) }}
-                    {% if found %}
+                    {% if found and not track.can_remove %}
                     <div data-empty>
                         {% if not result.candidates and track.rejected %}
                         {{ declined_versions(track) }}
@@ -26,7 +27,7 @@
                         {% if track.lyric_field %}
                         <span class="art-row__slot" aria-hidden="true"><span>Next</span></span>
                         {% else %}
-                        <span class="text-warning">Multiple lyrics fields or a native synced tag. Can’t replace safely.</span>
+                        <span class="text-warning">Can’t replace this lyrics tag safely.</span>
                         {% endif %}
                     </div>
                     <div data-next hidden class="min-w-0 space-y-2">
@@ -40,7 +41,7 @@
                         </div>
                         <div data-next-facts></div>
                     </div>
-                    {% if track.can_mark_no_lyrics %}
+                    {% if track.can_replace %}
                     <template data-mark-facts>
                         <div class="art-row__facts">
                             {{ no_lyrics_language() }}
@@ -50,23 +51,23 @@
                         </div>
                     </template>
                     {% endif %}
-                    {% elif track.rejected %}
+                    {% elif not found and track.rejected %}
                     {{ declined_versions(track) }}
                     {% endif %}
                 </div>
                 {% if found %}
                 {% set show_marker = track.suggest_no_lyrics or not result.candidates %}
                 <div class="art-pick__picker" data-lyric-panel="{{ number }}" data-track="{{ track.key }}" data-title="{{ title }}"
-                     {% if not track.lyric_field %}data-locked{% endif %} style="--art-pick-row: {{ number + 1 }}">
+                     {% if not track.can_replace %}data-locked{% endif %} style="--art-pick-row: {{ number + 1 }}">
                     {% call controls.row_controls() %}
                         {{ controls.use_for(number, title, "Put this version in Next for " ~ title,
                                             "Already in Next for " ~ title, submit=false,
-                                            disabled=not track.lyric_field or (not show_marker and not result.candidates[0].previewable)) }}
+                                            disabled=not track.can_replace or (not show_marker and not result.candidates[0].previewable)) }}
                     {% endcall %}
                     {% set track_key = track.key %}
                     {% set suggestions = result.suggestions %}
                     <ul class="grid">
-                        {% if track.can_mark_no_lyrics %}
+                        {% if track.can_replace %}
                         <li data-mark {% if track.suggest_no_lyrics %}data-picked data-suggested{% endif %} {% if not show_marker %}inert{% endif %}
                             class="col-start-1 row-start-1 min-w-0">
                             <div class="lyric-heading"><span class="art-row__who">No lyrics</span></div>
@@ -104,7 +105,7 @@
                         </li>
                         {% endfor %}
                     </ul>
-                    {{ version_nav(result.candidates|length, has_marker=track.can_mark_no_lyrics) }}
+                    {{ version_nav(result.candidates|length, has_marker=track.can_replace) }}
                 </div>
                 {% endif %}
                 {% endfor %}
@@ -112,7 +113,7 @@
         </form>
         {% endif %}
         <div class="art-apply flex flex-wrap items-center gap-2">
-            {% if active %}
+            {% if editable %}
             <input type="hidden" name="changes" id="lyrics-changes">
             <button type="button" data-apply hidden hx-post="/album/{{ album.id }}/lyrics/apply"
                     hx-include="#lyrics-changes" hx-swap="none"
@@ -126,7 +127,7 @@
             <button type="button" class="btn text-2xs"
                     hx-get="/album/{{ album.id }}/lyrics" hx-target="#lyrics-finder" hx-swap="innerHTML settle:0ms"
                     hx-disabled-elt="this, #lyrics-finder button:enabled, #lyrics-finder input:enabled">Cancel</button>
-            {% if active %}
+            {% if editable %}
             <span class="font-medium tabular-nums" role="status" data-counts></span>
             {% endif %}
         </div>

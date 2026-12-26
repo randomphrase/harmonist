@@ -164,7 +164,7 @@ class Result:
 
     @property
     def has_choices(self) -> bool:
-        return bool(self.candidates or self.track.can_mark_no_lyrics)
+        return bool(self.candidates or self.track.can_replace)
 
     @property
     def suggestions(self) -> list[Candidate]:

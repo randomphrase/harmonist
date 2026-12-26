@@ -214,7 +214,10 @@ def read_tags(path: Path) -> TrackTags:
     if (
         stamp is not None
         and not tags.unreadable
-        and (not tags.lyric_field or len(tags.lyric_field.text or "") <= _CACHE_LYRIC_CHARS)
+        and (
+            not tags.lyric_field
+            or sum(len(c.text or "") for c in tags.lyric_field.copies) <= _CACHE_LYRIC_CHARS
+        )
         and sum(len(source.text) for source in tags.lyrics) <= _CACHE_LYRIC_CHARS
     ):
         with _read_lock:

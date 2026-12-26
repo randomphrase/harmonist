@@ -256,7 +256,9 @@ def read_scan_fields(path: Path) -> ScanFields:
         release_group_id=_txxx(tags, TXXX_RELEASE_GROUP_ID),
         artist=_text(tags, "TPE1"),
         lyrics=lyrics.Local.of(_lyrics(tags), target),
-        lyric_target=bool((_text(tags, "TIT2") or "").strip()) and target is not None,
+        lyric_target=bool((_text(tags, "TIT2") or "").strip())
+        and target is not None
+        and not target.additional,
         codec="MP3",
         has_cover=bool(tags and tags.getall("APIC")),
         art=EmbeddedArt.of(*cover) if (cover := _cover_of(tags)) else None,
@@ -278,19 +280,27 @@ def read_scan_fields(path: Path) -> ScanFields:
 
 def _lyric_field(tags: ID3 | None) -> lyrics.Field | None:
     frames = tags.getall("USLT") if tags is not None else []
-    if len(frames) > 1 or (tags is not None and any(f.type == 1 for f in tags.getall("SYLT"))):
+    if tags is not None and any(f.type == 1 for f in tags.getall("SYLT")):
         return None
     tlan = tags.get("TLAN") if tags else None
     language = lyrics.track_language(tlan.text, int(tlan.encoding)) if tlan else ""
     if not frames:
         return lyrics.Field("USLT", language="und", track_language=language)
-    frame = frames[0]
-    return lyrics.Field("USLT", frame.text, frame.lang, frame.desc, int(frame.encoding), language)
+    # Mutagen can reorder frames on save. Their identity is language and description.
+    copies = [
+        lyrics.Copy("USLT", frame.text, frame.lang, frame.desc, int(frame.encoding))
+        for frame in sorted(frames, key=lambda f: (f.lang.casefold(), f.desc, f.lang))
+    ]
+    return lyrics.Field.from_copies(copies, language)
 
 
 def write_lyrics(path: Path, before: lyrics.Field, after: lyrics.Field) -> None:
     audio = MP3(path)
-    if _lyric_field(audio.tags) != before or after.tag != "USLT":
+    if (
+        _lyric_field(audio.tags) != before
+        or after.tag != "USLT"
+        or any(copy.tag != "USLT" for copy in after.additional)
+    ):
         raise ValueError("Embedded lyrics changed. Reload the album and try again.")
     if audio.tags is None:
         audio.add_tags()
@@ -305,14 +315,16 @@ def write_lyrics(path: Path, before: lyrics.Field, after: lyrics.Field) -> None:
             )
         else:
             raise ValueError("Cannot restore this track language.")
-    audio.tags.delall("USLT")
-    if after.text is not None:
+    original, target = set(before.copies), set(after.copies)
+    for copy in original - target:
+        del audio.tags[f"USLT:{copy.description}:{copy.language}"]
+    for copy in target - original:
         audio.tags.add(
             USLT(
-                encoding=after.encoding,
-                lang=after.language,
-                desc=after.description,
-                text=after.text,
+                encoding=copy.encoding,
+                lang=copy.language,
+                desc=copy.description,
+                text=copy.text,
             )
         )
     audio.save()

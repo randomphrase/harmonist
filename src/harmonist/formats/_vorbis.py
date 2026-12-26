@@ -319,7 +319,9 @@ class VorbisTagger:
             album_title=first(KEY_ALBUM),
             art_pending=art_pending,
             lyrics=lyrics.Local.of(_lyrics(tags), target),
-            lyric_target=bool((first(KEY_TITLE) or "").strip()) and target is not None,
+            lyric_target=bool((first(KEY_TITLE) or "").strip())
+            and target is not None
+            and not target.additional,
             art=art,
             # Vorbis field names are case-insensitive, and so is `tags.get`.
             provenance=ProvenanceTags(

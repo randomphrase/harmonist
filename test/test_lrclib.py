@@ -793,7 +793,7 @@ def test_vanished_rejected_version_does_not_block_a_new_candidate(client, cfg): 
     assert sidecar.read(folder) == stored
 
 
-def test_ambiguous_embedded_fields_only_allow_preferences(client, cfg):  # noqa: F811
+def test_multiple_copies_allow_preferences_but_block_whole_track_replacement(client, cfg):  # noqa: F811
     folder, url = _album(cfg)
     file = folder / "02 Track.m4a"
     audio = MP4(file)
@@ -815,6 +815,7 @@ def test_ambiguous_embedded_fields_only_allow_preferences(client, cfg):  # noqa:
     key = _keys(client, url)[1]
     result = _html(client.post(url, data={"track": key}))
     assert result.select_one("[data-locked] [data-choose][disabled]")
+    assert len(result.select("[data-remove-copy]")) == 2
     assert not result.select("[data-picked], [data-mark]")
     assert "HX-Retarget" in _apply(client, url, key, pick="no-lyrics").headers
     assert "HX-Retarget" in _apply(client, url, key, pick=7).headers

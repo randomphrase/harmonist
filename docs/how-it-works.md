@@ -76,10 +76,11 @@ lyrics or conflicting language tags, Harmonist summarises the whole album
 without offering a search. The individual work links remain available.
 An unknown work or an unreadable file leaves the question open.
 
-Every editable track also offers **No lyrics** manually, even if the file
-contains words or a placeholder such as “Instrumental”. Applying this choice
-removes the embedded lyrics and sets the track language to `zxx`. Undo
-restores the previous lyrics and language. Neighbouring files stay intact.
+On editable tracks with zero or one embedded copy, **No lyrics** is also
+a manual choice, even when the file contains words or a placeholder such
+as “Instrumental”. Applying it removes the embedded lyrics and sets the
+track language to `zxx`. Undo restores the previous lyrics and language.
+Neighbouring files stay intact.
 A track marked `zxx` stays out of automatic suggestions and **Likely missing
 lyrics**. Choosing words manually clears that marker and leaves other
 languages alone.
@@ -112,12 +113,19 @@ proposed upgrade from line to word timing turns out to lack word cues,
 Harmonist tries the next eligible version. Recordings of similar length
 can have different intros that put every line out of time.
 
-**Apply lyrics** embeds everything in **Next**, including suggestions.
+When a track has several embedded copies, Harmonist can remove individual
+copies as long as one remains. On MP3s it suggests removing an `XXX` copy
+when an `eng` copy has exactly the same words, timestamps and description.
+The copies can use different text encodings. Each suggestion can be
+dismissed, and **History** can restore the original set.
+
+**Apply lyrics** writes every change in **Next**, including suggested removals.
 An empty **Next** leaves the track’s lyrics alone. Before making any changes,
 Harmonist checks each selected or newly declined version with LRCLIB.
 An unavailable version or a change since preview stops the batch.
-Files with multiple embedded versions or native ID3 synchronised lyrics
-can be searched, but can’t be selected for replacement.
+LRCLIB replacements are available once a track has at most one embedded
+copy. Native ID3 synchronised lyrics and neighbouring lyrics files stay
+read-only.
 
 When Harmonist embeds lyrics, it saves the LRCLIB record ID and a
 fingerprint of the lyrics in the album’s `.harmonist.json` under the
