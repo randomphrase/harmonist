@@ -23,6 +23,7 @@ class Change(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
     track: str = Field(pattern="^[0-9a-f]{64}$")
     pick: PositiveInt | Literal["no-lyrics"] | None = None
+    word_upgrade: bool = False
     reject: list[PositiveInt] = Field(default_factory=list, max_length=100)
     allow: list[PositiveInt] = Field(default_factory=list, max_length=100)
     seen: dict[str, str] = Field(default_factory=dict)
@@ -78,6 +79,14 @@ async def prepare(
         for record in edit.reject:
             rejected[previews[record].version] = None
         pick = previews[edit.pick] if isinstance(edit.pick, int) else edit.pick
+        # Apply can overtake the preview queue. Never write a line or plain
+        # fallback for an automatic word upgrade, even without a seen digest.
+        if (
+            edit.word_upgrade
+            and isinstance(pick, lrclib.Preview)
+            and pick.source.timing != "Word-synced"
+        ):
+            raise Stale("The suggested lyrics lack word timing. Review Next and try again.")
         decisions[edit.track] = Prepared(tuple(rejected), pick)
     return decisions
 

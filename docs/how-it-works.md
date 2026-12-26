@@ -97,11 +97,15 @@ have timed lyrics. Both tags and a unique MusicBrainz release track ID on
 the matched release are required. Other tracks stay visible for comparison.
 
 After a search, **Next** can fill a gap or suggest timed lyrics in place
-of plain text. The title and artist must match and the running times must
-be within two seconds. When versions tie, the first eligible one in picker
-order goes into **Next**. Tracks with timed lyrics stay under manual control.
-The picker and **Next** load previews automatically, one at a time. Recordings of
-similar length can have different intros that put every line out of time.
+of plain text. A track with just one embedded copy of line-synced lyrics
+and no neighbouring lyrics file can also get a word-synced suggestion.
+The title and artist must match and the running times must be within two
+seconds. The first eligible version in picker order goes into **Next**.
+
+The picker and **Next** load previews automatically, one at a time. If a
+proposed upgrade from line to word timing turns out to lack word cues,
+Harmonist tries the next eligible version. Recordings of similar length
+can have different intros that put every line out of time.
 
 **Apply lyrics** embeds everything in **Next**, including suggestions.
 An empty **Next** leaves the track’s lyrics alone. Before making any changes,

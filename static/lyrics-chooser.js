@@ -10,6 +10,22 @@
         row.removeAttribute('data-suggested');
     }
 
+    function checkWordUpgrade(panel, row, timing) {
+        if (timing === 'Word-synced' || !row.hasAttribute('data-word-upgrade')) return;
+        // A shared preview can rule out a later candidate before we reach it.
+        // Only advance a draft the listener hasn't changed.
+        row.removeAttribute('data-word-upgrade');
+        if (!row.hasAttribute('data-suggested')) return;
+        clearPick(row);
+        const next = panel.querySelector('[data-word-upgrade]:not(:has(:checked))');
+        if (next) {
+            next.setAttribute('data-picked', '');
+            next.setAttribute('data-suggested', '');
+        }
+        const visible = visibleChoice(panel);
+        show(panel, next && visible === row ? next : visible);
+    }
+
     // Keep just one request in flight. Re-read the current choices after each
     // response so browsing takes priority and a discarded draft leaves the queue.
     let pending;
@@ -86,6 +102,7 @@
             const picked = panel.querySelector('[data-picked]');
             const edit = {track: panel.dataset.track, reject: [], allow: [], seen: {}};
             if (picked) edit.pick = picked.hasAttribute('data-mark') ? 'no-lyrics' : Number(picked.dataset.version);
+            if (picked?.matches('[data-suggested][data-word-upgrade]')) edit.word_upgrade = true;
             for (const row of versions(panel)) {
                 const box = row.querySelector('[data-dont-suggest]');
                 if (!box) continue;
@@ -100,6 +117,12 @@
         }
         chooser.querySelector('#lyrics-changes').value = JSON.stringify(changes);
         chooser.querySelector('[data-apply]').hidden = !changes.length;
+        const choices = chooser.querySelectorAll('[data-picked]:not([data-suggested])').length;
+        const suggestions = chooser.querySelectorAll('[data-suggested]').length;
+        chooser.querySelector('[data-counts]').textContent = [
+            choices ? `${choices} chosen` : '',
+            suggestions ? `${suggestions} suggested` : '',
+        ].filter(Boolean).join(' · ');
     }
 
     function update(chooser, changed) {
@@ -107,12 +130,6 @@
             renderNext(panel);
             show(panel);
         }
-        const choices = chooser.querySelectorAll('[data-picked]:not([data-suggested])').length;
-        const suggestions = chooser.querySelectorAll('[data-suggested]').length;
-        chooser.querySelector('[data-counts]').textContent = [
-            choices ? `${choices} chosen` : '',
-            suggestions ? `${suggestions} suggested` : '',
-        ].filter(Boolean).join(' · ');
         collect(chooser);
     }
 
@@ -174,9 +191,12 @@
                     preview.replaceChildren(...target.cloneNode(true).childNodes);
                 }
                 // A summary describes availability. The preview is what Apply writes.
-                row.querySelector('[data-timing]').textContent =
-                    preview.querySelector('[data-preview-timing]').dataset.previewTiming;
-                if (chosen(row)) renderNext(row.closest('[data-lyric-panel]'));
+                const timing = preview.querySelector('[data-preview-timing]').dataset.previewTiming;
+                row.querySelector('[data-timing]').textContent = timing;
+                const panel = row.closest('[data-lyric-panel]');
+                const picked = chosen(row);
+                checkWordUpgrade(panel, row, timing);
+                if (picked) renderNext(panel);
             }
             collect(chooser);
             if (!chooser.querySelector('.lyrics-preview [role="alert"]')) {

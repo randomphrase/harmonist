@@ -390,7 +390,14 @@ The same ranking can supply a draft for review when a track has no lyrics
 or would gain timing. This requires matching names, a known duration within
 tolerance and a previewable result after excluding declined versions.
 Equally ranked versions keep their picker order. The first eligible one
-is a draft the listener can change before applying. A single unambiguous work
+is a draft the listener can change before applying. For a single embedded
+line-synced copy, only word timing is an improvement. Neighbouring lyrics
+can take precedence in a player, so they rule out this suggestion. The
+summary can overstate the timing available in the full record. A fallback
+to line or plain text remains a manual choice even if the listener applies
+the draft before its preview loads.
+
+A single unambiguous work
 marked [No lyrics](https://musicbrainz.org/doc/Style/Work) takes priority
 over an LRCLIB match, which can belong to a different recording. That work
 can suggest the track language `zxx` only where local lyrics and language
@@ -406,12 +413,12 @@ album ID enter a search. Renaming a file leaves its decisions intact.
 
 As with [artwork](artwork.md), declining a version keeps it out of suggestions
 while leaving it available for manual use. The listener can choose it and
-decline future suggestions of it independently. There are no automatic
-upgrades. On a repeat search, a previously declined record is checked once
-per batch. A digest covers the text ready to embed, including every
-line and word timestamp. Only line endings are normalised. This
-distinguishes a correction even when the summary and the displayed words
-look identical. A new ID or changed digest is eligible again.
+decline future suggestions of it independently. On a repeat search,
+Harmonist checks each previously declined record once per batch. A digest
+covers the text ready to embed, including every line and word timestamp.
+Only line endings are normalised. This distinguishes a correction even
+when the summary and the displayed words look identical. A new ID or
+changed digest is eligible again.
 
 Applying the draft verifies each selected or newly declined record once.
 A revision since preview needs a fresh review. The verified response

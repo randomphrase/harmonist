@@ -64,7 +64,7 @@
                                             disabled=not track.lyric_field or (not show_marker and not result.candidates[0].previewable)) }}
                     {% endcall %}
                     {% set track_key = track.key %}
-                    {% set suggestion = result.suggestion %}
+                    {% set suggestions = result.suggestions %}
                     <ul class="grid">
                         {% if track.can_mark_no_lyrics %}
                         <li data-mark {% if track.suggest_no_lyrics %}data-picked data-suggested{% endif %} {% if not show_marker %}inert{% endif %}
@@ -75,7 +75,9 @@
                         {% for item in result.candidates %}
                         {% set preview = result.checked.get(item.id) %}
                         {% set rejected = preview and preview.version in track.rejected %}
-                        <li data-version="{{ item.id }}" {% if item is sameas suggestion %}data-picked data-suggested{% endif %} {% if show_marker or not loop.first %}inert{% endif %} class="col-start-1 row-start-1 min-w-0 space-y-2 wrap-anywhere">
+                        <li data-version="{{ item.id }}" {% if item is sameas (suggestions|first) %}data-picked data-suggested{% endif %}
+                            {% if track.single_line_synced_copy and item in suggestions %}data-word-upgrade{% endif %}
+                            {% if show_marker or not loop.first %}inert{% endif %} class="col-start-1 row-start-1 min-w-0 space-y-2 wrap-anywhere">
                             {{ track_heading(item.track_name, item.artist_name, item.duration) }}
                             {% if item.previewable %}
                             <div class="lyrics-preview">

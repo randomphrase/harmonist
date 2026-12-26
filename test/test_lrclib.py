@@ -351,6 +351,89 @@ def test_suggestions_take_the_first_eligible_improvement_in_picker_order(client,
     assert sidecar.read(folder) == before
 
 
+def test_only_a_single_embedded_line_copy_gets_a_word_upgrade(client, cfg):  # noqa: F811
+    folder, url = _album(cfg)
+    path = folder / "02 Track.m4a"
+    line = _record(1, timed=True) | {"duration": 1, "albumName": "Local release"}
+    word = _record(2, timed=True) | {"duration": 2, "hasWordSync": True}
+
+    def search(*records, index=1):
+        def respond(request):
+            assert request.url.path == "/api/v2/search"  # Previews stay queued.
+            return httpx.Response(200, json=records)
+
+        _provider(client, respond)
+        result = _html(client.post(url, data={"track": _keys(client, url)[index]}))
+        assert len(result.select("[data-version]")) == len(records)
+        return [v["data-version"] for v in result.select("[data-suggested]")]
+
+    audio = MP4(path)
+    audio["©lyr"] = ["[00:01]Local line"]
+    audio.save()
+    # The album match ranks first but adds no timing. The two word versions tie.
+    assert search(line, word, word | {"id": 3, "duration": 1}) == ["2"]
+    assert search(line, word | {"duration": 8}, word | {"id": 3, "artistName": "Other"}) == []
+    assert search(word | {"trackName": "Timed"}, index=2) == []  # Only a neighbouring LRC.
+    path.with_suffix(".elrc").write_text("Local translation")
+    assert search(word) == []
+    path.with_suffix(".elrc").write_text("[ar:Artist]\n[00:00.00]\n")
+    assert search(word) == []  # The player can still open a file without displayable words.
+    path.with_suffix(".elrc").unlink()
+    audio["©lyr"] = ["[00:01]First copy", "[00:02]Second copy"]
+    audio.save()
+    assert search(word) == []
+
+
+def test_word_upgrade_respects_declines_and_checked_timing(client, cfg):  # noqa: F811
+    folder, url = _album(cfg)
+    audio = MP4(folder / "02 Track.m4a")
+    audio["©lyr"] = ["[00:01]Local line"]
+    audio.save()
+    word = _record(7, timed=True) | {"duration": 1, "hasWordSync": True}
+    words = "[00:01]<00:01>One <00:02>two"
+
+    def respond(request):
+        if request.url.path == "/api/v2/search":
+            return httpx.Response(200, json=[word, word | {"id": 8}])
+        assert request.url.path == "/api/get/7"
+        return httpx.Response(200, json=word | {"syncedLyrics": words, "plainLyrics": "One two"})
+
+    def suggestion():
+        result = _html(client.post(url, data={"track": _keys(client, url)[1]}))
+        return result.select_one("[data-suggested]")["data-version"]
+
+    _provider(client, respond)
+    _html(_apply(client, url, _keys(client, url)[1], reject=[7]))
+    assert suggestion() == "8"
+    words = "[00:01]One two"  # New digest, but the promised word timings are missing.
+    assert suggestion() == "8"
+    words = "[00:01]<00:01>One <00:03>two"
+    assert suggestion() == "7"
+    _apply(client, url, _keys(client, url)[1], pick=7, word_upgrade=True)
+    assert MP4(folder / "02 Track.m4a")["©lyr"] == [words]
+    again = _html(client.post(url, data={"track": _keys(client, url)[1]}))
+    assert len(again.select("[data-version]")) == 2
+    assert not again.select("[data-suggested]")
+
+
+def test_apply_before_word_preview_cannot_downgrade_a_suggestion(client, cfg):  # noqa: F811
+    folder, url = _album(cfg)
+    path = folder / "02 Track.m4a"
+    audio = MP4(path)
+    audio["©lyr"] = ["[00:01]Keep me"]
+    audio.save()
+    key = _keys(client, url)[1]
+    fallback = _record(7) | {"hasWordSync": True, "syncedLyrics": None, "plainLyrics": "Plain"}
+    _provider(client, lambda request: httpx.Response(200, json=fallback))
+    before = path.read_bytes()
+    response = _apply(client, url, key, pick=7, word_upgrade=True)
+    assert "word timing" in _html(response).text
+    assert path.read_bytes() == before
+    # The listener can still explicitly choose this version.
+    _apply(client, url, key, pick=7)
+    assert MP4(path)["©lyr"] == ["Plain"]
+
+
 def test_bad_candidates_do_not_discard_usable_results_or_later_tracks(client, cfg, caplog):  # noqa: F811
     _, url = _album(cfg)
     keys = _keys(client, url)

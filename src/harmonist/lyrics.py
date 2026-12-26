@@ -37,6 +37,7 @@ class Track(NamedTuple):
     path: Path
     no_lyrics_work: str | None = None
     embedded_record: int | None = None
+    has_adjacent_lyrics: bool = False
 
     @property
     def rejected(self) -> tuple[LyricVersion, ...]:
@@ -87,17 +88,22 @@ class Track(NamedTuple):
         )
 
     @property
-    def has_adjacent_lyrics(self) -> bool:
-        return any(source.tag.lower() in EXTENSIONS for source in self.sources)
+    def single_line_synced_copy(self) -> bool:
+        return (
+            len(self.sources) == 1
+            and self.sources[0].timing == "Line-synced"
+            and not self.has_adjacent_lyrics
+        )
 
     @property
     def can_suggest(self) -> bool:
         return (
             self.searchable
+            and self.lyric_field is not None
             and not self.errors
             and not self.no_lyrics_work
             and not self.marked_no_lyrics
-            and self.timing in ("", "Plain text")
+            and (self.timing in ("", "Plain text") or self.single_line_synced_copy)
         )
 
     @property
@@ -195,7 +201,9 @@ def tracks(
             errors.append("Couldn’t read embedded tags")
         if path.parent in unavailable:
             errors.append("Couldn’t check for lyrics files")
-        neighbours, failures = _adjacent(adjacent.get(path.with_suffix(""), []))
+        # A neighbouring file can take precedence even if it has no readable lines.
+        files = adjacent.get(path.with_suffix(""), [])
+        neighbours, failures = _adjacent(files)
         sources.extend(neighbours)
         errors.extend(failures)
         owner = owners[path.parent] if owners is not None else matched
@@ -246,6 +254,7 @@ def tracks(
                 path,
                 no_lyrics_work,
                 embedded_record,
+                has_adjacent_lyrics=bool(files),
             )
         )
     return rows

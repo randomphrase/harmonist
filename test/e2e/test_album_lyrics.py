@@ -98,6 +98,39 @@ def test_record_links_follow_the_excerpt_and_keep_the_draft(
     context.close()
 
 
+def test_word_upgrade_skips_a_line_fallback_only_for_the_timed_track(
+    browser_factory, record_links_server
+):
+    base, root = record_links_server
+    _reset_demo_library(base)
+    audio = MP4(next(root.glob("Dingoes*/Little*/01 Pavlov's Bell.m4a")))
+    audio["©nam"] = ["Timing test"]
+    audio["©lyr"] = ["[00:00]Local line"]
+    audio.save()
+    page = browser_factory().new_page()
+    page.goto(f"{base}/album/demo-rel-dingoes")
+    finder = page.locator("#lyrics-finder")
+    held = []
+    page.route("**/lyrics/1", lambda route: held.append(route), times=1)
+    with page.expect_request("**/lyrics/1"):
+        finder.get_by_role("button", name="Find lyrics").click()
+    draft = finder.locator("[data-lyric-row] [data-next]")
+    pw.expect(draft.first).to_contain_text("LRCLIB #1")
+    changes = finder.locator("#lyrics-changes")
+    assert changes.evaluate("el => JSON.parse(el.value)[0].word_upgrade") is True
+    held.pop().continue_()
+    pw.expect(draft.first).to_contain_text("Two words")
+    pw.expect(draft.first).to_contain_text("Word-synced · LRCLIB #5")
+    pw.expect(draft.nth(1)).to_contain_text("Line-synced · LRCLIB #1")
+    picker = finder.locator("[data-lyric-panel]:visible")
+    pw.expect(picker.locator("[data-version]:visible")).to_contain_text("Two words")
+    picker.get_by_role("button", name="Previous version").click()
+    picker.locator("[data-choose]").click()
+    pw.expect(draft.first).to_contain_text("Line-synced · LRCLIB #1")
+    assert not changes.evaluate("el => JSON.parse(el.value)[0].word_upgrade")
+    page.context.close()
+
+
 @pytest.mark.parametrize("engine", ["chromium", "webkit"])
 def test_local_lyrics_land_in_their_own_section(browser_factory, lyrics_server, engine):
     base, root = lyrics_server

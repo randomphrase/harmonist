@@ -6,6 +6,7 @@ versions follow [semantic versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **Find lyrics** now suggests word-synced replacements for tracks with a single embedded copy of line-synced lyrics (#1354).
 - **Keyboard navigation** has a clearer focus outline across search fields, buttons, links and menus (#1349).
 - **Activity** no longer reports applying or undoing lyrics as an external re-tag (#1351).
 - **LRCLIB links** open the source record for proposed lyrics. Newly embedded lyrics keep their source in `.harmonist.json`. Existing lyrics lose any links recorded only in History (#1333, #1348).

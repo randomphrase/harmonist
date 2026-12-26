@@ -167,11 +167,14 @@ class Result:
         return bool(self.candidates or self.track.can_mark_no_lyrics)
 
     @property
-    def suggestion(self) -> Candidate | None:
-        """The first eligible draft in picker order, including when ranks tie."""
+    def suggestions(self) -> list[Candidate]:
+        """Eligible drafts in picker order. A word timing claim may fall
+        through to the next match when the preview arrives."""
         track = self.track
-        if not track.lyric_field or not track.can_suggest:
-            return None
+        if not track.can_suggest:
+            return []
+        require_word_sync = track.single_line_synced_copy
+        eligible = []
         for item in self.candidates:
             if not item.previewable or (track.sources and not item.timed):
                 continue
@@ -180,8 +183,13 @@ class Result:
             preview = self.checked.get(item.id)
             if preview and preview.version in track.rejected:
                 continue
-            return item
-        return None
+            timing = preview.source.timing if preview else item.timing
+            if require_word_sync and timing != "Word-synced":
+                continue
+            eligible.append(item)
+            if not require_word_sync:
+                break
+        return eligible
 
 
 def _retry_delay(response: httpx.Response) -> float:
