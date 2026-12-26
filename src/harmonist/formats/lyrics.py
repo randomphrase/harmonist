@@ -10,6 +10,8 @@ from dataclasses import astuple, dataclass, field, replace
 from enum import IntFlag, auto
 from typing import Any, Literal
 
+from mutagen.mp4 import MP4FreeForm
+
 
 @dataclass(frozen=True, slots=True)
 class Source:
@@ -105,14 +107,33 @@ def digest(text: str) -> str:
     return hashlib.sha256(text.replace("\r\n", "\n").replace("\r", "\n").encode()).hexdigest()
 
 
-type TrackLanguage = Literal["", "zxx", "other"]
+@dataclass(frozen=True, slots=True)
+class TextLanguage:
+    """Vorbis comments or ID3 TLAN, including every value and the ID3 encoding."""
+
+    values: tuple[str, ...]
+    encoding: int = 3
 
 
-def track_language(values: list[str] | list[bytes]) -> TrackLanguage:
-    """Only a standalone zxx belongs to the lyrics editor. Leave all other values intact."""
+@dataclass(frozen=True, slots=True)
+class MP4Language:
+    """Keep freeform bytes (hex), data format and version reversible in JSON."""
+
+    atoms: tuple[tuple[str, int, int], ...]
+
+    @property
+    def values(self) -> tuple[str, ...]:
+        return tuple(bytes.fromhex(data).decode("utf-8", "replace") for data, _, _ in self.atoms)
+
+
+# Older text-only backups used "other" for a language they never changed.
+type TrackLanguage = Literal["", "zxx", "other"] | TextLanguage | MP4Language
+
+
+def track_language(values: list[str], encoding: int = 3) -> TrackLanguage:
     if not values:
         return ""
-    return "zxx" if values == ["zxx"] or values == [b"zxx"] else "other"
+    return "zxx" if values == ["zxx"] else TextLanguage(tuple(values), encoding)
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,9 +153,11 @@ class Field:
     track_language: TrackLanguage = ""
 
     def with_no_lyrics(self) -> Field:
-        if self.track_language or self.text is not None:
-            raise ValueError("The track already has a language or lyrics.")
-        return replace(self, track_language="zxx")
+        # Match what a fresh read returns after removing the whole lyrics tag,
+        # including the USLT frame's language, description and encoding.
+        if self.tag == "USLT":
+            return Field("USLT", language="und", track_language="zxx")
+        return Field("©lyr" if self.tag == "©lyr" else "LYRICS", track_language="zxx")
 
     def with_text(self, text: str) -> Field:
         # A timed replacement belongs in LYRICS even if the old words were
@@ -149,21 +172,29 @@ class Field:
 
     @property
     def fingerprint(self) -> str:
-        """The exact local value. Even a line-ending edit belongs to the owner."""
+        """Text-only changes and credits have no claim on other languages."""
+        return self._fingerprint(include_language=self.track_language == "zxx")
+
+    @property
+    def review_fingerprint(self) -> str:
+        """A manual No lyrics choice can replace the reviewed language too."""
+        return self._fingerprint(include_language=bool(self.track_language))
+
+    def _fingerprint(self, *, include_language: bool) -> str:
         values = astuple(self)
-        # Ordinary lyrics history predates the marker and has no claim on
-        # unrelated track languages. Keep its five-field fingerprint.
-        if self.track_language != "zxx":
+        # Preserve historical five-field digests when no language is involved.
+        if not include_language:
             values = values[:-1]
         return hashlib.sha256(json.dumps(values).encode()).hexdigest()
 
     def restore(self, backup: Field, expected: str) -> Field | None:
+        if self.track_language == "zxx" or backup.track_language == "zxx":
+            if self.review_fingerprint != expected or backup.track_language == "other":
+                return None
+            return backup
         if self.fingerprint != expected:
             return None
-        if backup.track_language == "zxx":
-            return None if self.track_language == "other" else backup
-        # Remove only our marker. A language added since a text-only edit stays.
-        return replace(backup, track_language="other" if self.track_language == "other" else "")
+        return replace(backup, track_language=self.track_language)
 
     @property
     def timing(self) -> str:
@@ -185,7 +216,16 @@ def text_field(tags: Any, key: Literal["©lyr", "LYRICS"]) -> Field | None:
         entries.extend(Field("UNSYNCEDLYRICS", v) for v in tags.get("UNSYNCEDLYRICS", []))
     if entries and (len(entries) > 1 or not isinstance(entries[0].text, str)):
         return None
-    language = track_language(tags.get(_language_key(key), []))
+    values = tags.get(_language_key(key), [])
+    language: TrackLanguage
+    if key == "©lyr" and values:
+        language = (
+            "zxx"
+            if values == [b"zxx"]
+            else MP4Language(tuple((v.hex(), int(v.dataformat), v.version) for v in values))
+        )
+    else:
+        language = track_language(values)
     return replace(entries[0] if entries else Field(key), track_language=language)
 
 
@@ -196,12 +236,21 @@ def write_text(audio: Any, key: Literal["©lyr", "LYRICS"], before: Field, after
     if audio.tags is None:
         audio.add_tags()
     if before.track_language != after.track_language:
-        if "other" in (before.track_language, after.track_language):
-            raise ValueError("Cannot replace another track language.")
-        if after.track_language == "zxx":
-            audio.tags[_language_key(key)] = [b"zxx"] if key == "©lyr" else ["zxx"]
+        name = _language_key(key)
+        language = after.track_language
+        if language == "zxx":
+            audio.tags[name] = [b"zxx"] if key == "©lyr" else ["zxx"]
+        elif not language:
+            del audio.tags[name]
+        elif key == "©lyr" and isinstance(language, MP4Language):
+            audio.tags[name] = [
+                MP4FreeForm(bytes.fromhex(data), dataformat=fmt, version=version)
+                for data, fmt, version in language.atoms
+            ]
+        elif key == "LYRICS" and isinstance(language, TextLanguage):
+            audio.tags[name] = list(language.values)
         else:
-            del audio.tags[_language_key(key)]
+            raise ValueError("Cannot restore this track language.")
     if before.text is not None:
         del audio.tags[before.tag]
     if after.text is not None:

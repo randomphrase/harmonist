@@ -395,8 +395,10 @@ marked [No lyrics](https://musicbrainz.org/doc/Style/Work) takes priority
 over an LRCLIB match, which can belong to a different recording. That work
 can suggest the track language `zxx` only where local lyrics and language
 are absent. A search miss or LRCLIB instrumental label alone supplies no
-such evidence. An existing `zxx` blocks automatic suggestions. The listener
-can still choose words manually. Only the listener can apply a draft.
+such evidence. An existing `zxx` blocks automatic suggestions. Only the
+listener can decide whether existing text is a placeholder worth replacing
+with **No lyrics**, or whether a recording marked `zxx` has words after all.
+Only the listener can apply a draft.
 
 A release track identifies one position even when the recording occurs
 twice. Only files with a unique release track ID and the matched release’s

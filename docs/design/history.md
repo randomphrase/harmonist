@@ -185,8 +185,11 @@ visible row would cut a change off from its backup.
 
 The `zxx` marker belongs to the recording’s [language tag](https://picard-docs.musicbrainz.org/en/latest/appendices/tag_mapping.html#language).
 Putting a placeholder in the lyrics field would make it look like words to
-readers. Choosing words removes a standalone `zxx`, so the marker and the
-words share a backup and an Undo. Other track languages stay outside this write.
+readers. Choosing **No lyrics** can replace both words and a track language,
+so the two share a backup and an Undo. Restoring a language requires its
+original values and encoding. Choosing words clears a standalone `zxx`.
+Ordinary text changes leave other languages alone, including later edits
+to them when undoing the text change.
 
 An exact fingerprint protects later edits, including timestamp-only changes
 that leave the preview identical. Undo has no dependency on LRCLIB and leaves

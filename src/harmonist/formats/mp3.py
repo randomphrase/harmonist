@@ -280,7 +280,8 @@ def _lyric_field(tags: ID3 | None) -> lyrics.Field | None:
     frames = tags.getall("USLT") if tags is not None else []
     if len(frames) > 1 or (tags is not None and any(f.type == 1 for f in tags.getall("SYLT"))):
         return None
-    language = lyrics.track_language(tags["TLAN"].text if tags and "TLAN" in tags else [])
+    tlan = tags.get("TLAN") if tags else None
+    language = lyrics.track_language(tlan.text, int(tlan.encoding)) if tlan else ""
     if not frames:
         return lyrics.Field("USLT", language="und", track_language=language)
     frame = frames[0]
@@ -294,12 +295,16 @@ def write_lyrics(path: Path, before: lyrics.Field, after: lyrics.Field) -> None:
     if audio.tags is None:
         audio.add_tags()
     if before.track_language != after.track_language:
-        if "other" in (before.track_language, after.track_language):
-            raise ValueError("Cannot replace another track language.")
         if after.track_language == "zxx":
             audio.tags.add(TLAN(encoding=3, text=["zxx"]))
-        else:
+        elif not after.track_language:
             audio.tags.delall("TLAN")
+        elif isinstance(after.track_language, lyrics.TextLanguage):
+            audio.tags.add(
+                TLAN(encoding=after.track_language.encoding, text=list(after.track_language.values))
+            )
+        else:
+            raise ValueError("Cannot restore this track language.")
     audio.tags.delall("USLT")
     if after.text is not None:
         audio.tags.add(

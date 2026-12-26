@@ -53,7 +53,7 @@ class Track(NamedTuple):
             self.release_track_id,
             self.rejected,
             # A timestamp-only edit can leave the entire excerpt identical.
-            self.lyric_field.fingerprint if self.lyric_field else None,
+            self.lyric_field.review_fingerprint if self.lyric_field else None,
         )
         return hashlib.sha256(repr(fields).encode()).hexdigest()
 
@@ -67,15 +67,25 @@ class Track(NamedTuple):
 
     @property
     def can_mark_no_lyrics(self) -> bool:
-        """A language marker never replaces words or another language."""
+        """The listener can explicitly replace any reversible field."""
+        return self.searchable and self.lyric_field is not None
+
+    @property
+    def suggest_no_lyrics(self) -> bool:
+        """MusicBrainz can fill an empty track, never propose deleting local tags."""
         return (
-            self.searchable
+            self.no_lyrics_work is not None
+            and self.searchable
             and not self.sources
             and not self.errors
             and self.lyric_field is not None
             and self.lyric_field.text is None
             and not self.lyric_field.track_language
         )
+
+    @property
+    def has_adjacent_lyrics(self) -> bool:
+        return any(source.tag.lower() in EXTENSIONS for source in self.sources)
 
     @property
     def can_suggest(self) -> bool:
@@ -165,8 +175,8 @@ def tracks(
     }
     adjacent: dict[Path, list[Path]] = defaultdict(list)
     unavailable = set()
-    # Preview and text replacement need only the audio tags. Marking a
-    # recording wordless also requires checking neighbouring lyrics.
+    # Neighbouring lyrics inform the display and automatic suggestions.
+    # Manual choices only change embedded fields.
     directories = {path.parent for path, _ in audio} if external else set()
     for directory in directories:
         try:

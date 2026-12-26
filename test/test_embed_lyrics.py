@@ -8,8 +8,8 @@ from dataclasses import replace
 import httpx
 import pytest
 from mutagen import File
-from mutagen.id3 import USLT
-from mutagen.mp4 import MP4
+from mutagen.id3 import TLAN, USLT
+from mutagen.mp4 import MP4, AtomDataType, MP4FreeForm
 
 from harmonist import activity, activity_store, formats, sidecar
 from harmonist.formats.lyrics import Local
@@ -208,19 +208,56 @@ def test_mark_no_lyrics_then_override_and_undo_both(client, cfg):  # noqa: F811
     assert calls == [7]
 
 
-def test_no_lyrics_protects_existing_text_and_language(client, cfg):  # noqa: F811
+def test_manual_no_lyrics_replaces_reviewed_tags_and_undo_restores_them(client, cfg):  # noqa: F811
+    folder, url, _, calls, _ = _choices(client, cfg)
+    first, second, third, _ = sorted(folder.glob("*.m4a"))
+    audio = MP4(first)
+    audio[LANGUAGE] = [MP4FreeForm(b"fra", dataformat=AtomDataType.IMPLICIT), b"eng"]
+    audio["©lyr"] = [TIMED]
+    audio.save()
+    original = MP4(first)[LANGUAGE]
+    adjacent = third.with_suffix(".lrc")
+    words = adjacent.read_bytes()
+    album = url.removesuffix("/lyrics")
+
+    def mark():
+        edits = [{"track": key, "pick": "no-lyrics"} for key in _keys(client, url)]
+        _post(client, url + "/apply", {"changes": json.dumps(edits)})
+
+    mark()
+    for path in (first, second, third):
+        assert MP4(path)[LANGUAGE] == [b"zxx"]
+        assert "©lyr" not in MP4(path)
+    assert adjacent.read_bytes() == words
+    events = activity_store.album_history("rel-lyrics")
+    mark()
+    assert activity_store.album_history("rel-lyrics") == events
+    _post(client, *_undo(_html(client.get(album))))
+    assert MP4(first)[LANGUAGE] == original
+    assert MP4(first)["©lyr"] == [TIMED]
+    assert MP4(second)["©lyr"] == ["My private words"] and LANGUAGE not in MP4(second)
+    assert LANGUAGE not in MP4(third) and adjacent.read_bytes() == words
+    _post(client, *_undo(_html(client.get(album))))
+    assert MP4(first)[LANGUAGE] == [b"zxx"] and "©lyr" not in MP4(first)
+    assert not calls
+
+
+def test_no_lyrics_rechecks_the_reviewed_language_and_words(client, cfg):  # noqa: F811
     folder, url, _, calls, _ = _choices(client, cfg)
     first = folder / "01 Track.m4a"
     audio = MP4(first)
-    audio[LANGUAGE] = [b"fra", b"eng"]
+    audio[LANGUAGE] = [b"fra"]
+    audio["©lyr"] = [TIMED]
     audio.save()
-    before = [p.read_bytes() for p in sorted(folder.glob("*.m4a"))]
-    # Other languages, embedded words and neighbouring words all take priority.
-    for key in _keys(client, url):
+    for tag, new in [(LANGUAGE, [b"fra", b"eng"]), ("©lyr", [TIMED.replace("01.40", "01.50")])]:
+        key = _keys(client, url)[0]
+        audio[tag] = new
+        audio.save()
+        before = first.read_bytes()
         data = {"changes": json.dumps([{"track": key, "pick": "no-lyrics"}])}
         refused = _post(client, url + "/apply", data)
         assert refused.headers["HX-Retarget"] == "#lyrics-apply-error"
-    assert [p.read_bytes() for p in sorted(folder.glob("*.m4a"))] == before
+        assert first.read_bytes() == before
     assert not calls
     key = _keys(client, url)[0]
     _post(client, url + "/apply", {"changes": json.dumps([{"track": key, "pick": 7}])})
@@ -248,6 +285,42 @@ def test_undo_never_replaces_a_later_language_with_zxx(client, cfg):  # noqa: F8
     assert MP4(first)["©lyr"] == [TIMED]
     assert MP4(second)["©lyr"] == ["My private words"]
     assert MP4(first)[LANGUAGE] == MP4(second)[LANGUAGE] == [b"fra"]
+
+
+@pytest.mark.parametrize(
+    "fixture", ["sine.flac", "sine.opus", "sine.m4a", "sine-aac.m4a", "sine.mp3"]
+)
+def test_no_lyrics_replacement_round_trips_the_original_fields(tmp_path, fixture):
+    path = tmp_path / fixture
+    shutil.copyfile(FIXTURES_DIR / fixture, path)
+    formats.write_tags(path, _tagset(), None)
+    audio = File(path)
+    if path.suffix == ".mp3":
+        audio.tags.add(USLT(encoding=1, lang="fra", desc="Notes", text=PLAIN))
+        audio.tags.add(TLAN(encoding=1, text=["fra", "eng"]))
+    elif path.suffix == ".m4a":
+        audio["©lyr"] = ["Instrumental"]
+        audio[LANGUAGE] = [b"fra", b"eng"]
+    else:
+        audio["UNSYNCEDLYRICS"] = ["Arbitrary placeholder"]
+        audio["LANGUAGE"] = ["fra", "eng"]
+    audio.save()
+    old = formats.read_tags(path).lyric_field
+    assert old is not None
+    marked = old.with_no_lyrics()
+    formats.write_lyrics(path, old, marked)
+    current = formats.read_tags(path).lyric_field
+    assert current == marked and current.text is None and current.track_language == "zxx"
+    assert not formats.read_tags(path).lyrics
+    formats.write_lyrics(path, marked, old)
+    assert formats.read_tags(path).lyric_field == old
+    restored = File(path)
+    if path.suffix == ".mp3":
+        assert restored["TLAN"].text == ["fra", "eng"] and restored["TLAN"].encoding == 1
+    elif path.suffix == ".m4a":
+        assert restored[LANGUAGE] == [b"fra", b"eng"]
+    else:
+        assert restored["LANGUAGE"] == ["fra", "eng"]
 
 
 @pytest.mark.parametrize(

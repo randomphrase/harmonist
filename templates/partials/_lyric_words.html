@@ -89,6 +89,7 @@
     </div>
     {% endfor %}
     {{ version_nav(track.sources|length, 'local lyrics for ' ~ title) }}
+    {% if track.marked_no_lyrics %}<span class="art-row__meta-plain">No lyrics · Embedded · zxx</span>{% endif %}
     {% elif track.no_lyrics_work or track.marked_no_lyrics %}
     <span class="art-row__meta-plain">
         {% if track.no_lyrics_work %}

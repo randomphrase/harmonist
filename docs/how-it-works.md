@@ -68,14 +68,16 @@ particular search result.
 **No lyrics** means the recording has no linguistic content. That can
 include wordless singing. A single work explicitly marked
 [No lyrics on MusicBrainz](https://musicbrainz.org/doc/Style/Work)
-provides a link to the work and a suggestion in **Next**. The same choice
-is available manually even when LRCLIB finds nothing. Both require a
-matched track with no existing lyrics or language tag.
+provides a link to the work. Harmonist suggests **No lyrics** only when
+the track has no local lyrics or language tag.
 
-**Apply lyrics** writes the track language `zxx` for this choice. It leaves
-the lyrics field empty. A track already marked `zxx` stays out of automatic
-suggestions and **Likely missing lyrics**. Choosing words manually replaces
-that marker. Other language tags stay intact.
+Every editable track also offers **No lyrics** manually, even if the file
+contains words or a placeholder such as “Instrumental”. Applying this choice
+removes the embedded lyrics and sets the track language to `zxx`. Undo
+restores the previous lyrics and language. Neighbouring files stay intact.
+A track marked `zxx` stays out of automatic suggestions and **Likely missing
+lyrics**. Choosing words manually clears that marker and leaves other
+languages alone.
 
 The Library counts an album if any track qualifies. **Has lyrics** includes
 local text in any timing format and skips labels such as “Instrumental”.

@@ -168,11 +168,25 @@ def test_no_lyrics_work_in_summary_search_and_cancel(client, cfg, monkeypatch): 
     adjacent.write_text(LRC)
     local = _html(client.get(url))
     assert "Private words" in local.text and not local.select("[data-current] a.mbid")
-    assert not _html(client.post(url, data={"track": key})).select("[data-mark]")
+    editor = _html(client.post(url, data={"track": key}))
+    assert editor.select_one("[data-mark]:not([inert])")
+    assert not editor.select("[data-picked]")
     adjacent.write_bytes(b"\xff")
     error = _html(client.get(url))
     assert "Couldn’t read" in error.text and not error.select("[data-current] a.mbid")
     adjacent.unlink()
+    # Even an unambiguous wordless work can't queue removal of local tags.
+    for tag, value in [("©lyr", "Instrumental"), ("----:com.apple.iTunes:LANGUAGE", b"eng")]:
+        audio = MP4(path)
+        audio[tag] = [value]
+        audio.save()
+        current_key = _html(client.get(url)).select_one('input[name="track"]')["value"]
+        _provider(client, lambda _: httpx.Response(200, json=[candidate]))
+        editor = _html(client.post(url, data={"track": current_key}))
+        assert editor.select_one("[data-mark][inert]")
+        assert not editor.select("[data-picked]")
+        del audio[tag]
+        audio.save()
     audio = MP4(path)
     audio[ATOM_MB_TRACK_ID] = [b"another-recording"]
     audio.save()

@@ -46,7 +46,7 @@
                     {% endif %}
                 </div>
                 {% if found %}
-                {% set show_marker = track.can_mark_no_lyrics and (track.no_lyrics_work or not result.candidates) %}
+                {% set show_marker = track.suggest_no_lyrics or not result.candidates %}
                 <div class="art-pick__picker" data-lyric-panel="{{ number }}" data-track="{{ track.key }}" data-title="{{ title }}"
                      {% if not track.lyric_field %}data-locked{% endif %} style="--art-pick-row: {{ number + 1 }}">
                     {% call controls.row_controls() %}
@@ -58,10 +58,19 @@
                     {% set suggestion = result.suggestion %}
                     <ul class="grid">
                         {% if track.can_mark_no_lyrics %}
-                        <li data-mark {% if track.no_lyrics_work %}data-picked data-suggested{% endif %} {% if not show_marker %}inert{% endif %}
+                        <li data-mark {% if track.suggest_no_lyrics %}data-picked data-suggested{% endif %} {% if not show_marker %}inert{% endif %}
                             class="col-start-1 row-start-1 min-w-0 space-y-2">
                             <div class="lyric-heading"><span class="art-row__who">No lyrics</span></div>
-                            <div class="art-row__facts"><span class="art-row__meta-plain">Track language · zxx</span></div>
+                            <div class="art-row__facts wrap-anywhere">
+                                {% set language = track.lyric_field.track_language %}
+                                <span class="art-row__meta-plain">Track language · {% if language and not track.marked_no_lyrics %}{{ language.values|join(', ') }} → {% endif %}zxx</span>
+                                {% if track.lyric_field.text is not none %}
+                                <span class="text-amber-700">Removes embedded lyrics on Apply.</span>
+                                {% endif %}
+                                {% if track.has_adjacent_lyrics %}
+                                <span class="art-row__meta-plain">Leaves neighbouring lyrics files unchanged.</span>
+                                {% endif %}
+                            </div>
                         </li>
                         {% endif %}
                         {% for item in result.candidates %}

@@ -41,17 +41,15 @@ async def prepare(
     jobs: background.Jobs, provider: lrclib.Client, album: Album, edits: list[Change]
 ) -> dict[str, Prepared]:
     # Validate the entire selection before the first provider request.
-    marking = any(e.pick == "no-lyrics" for e in edits)
     rows = {
         t.key: t
-        for t in await jobs.io.run(lambda: lyrics.read_album(album, external=marking))
+        for t in await jobs.io.run(lambda: lyrics.read_album(album, external=False))
         if t.release_track_id
     }
     if len({e.track for e in edits}) != len(edits) or any(
         e.track not in rows
         or (not e.clear and not rows[e.track].searchable)
         or (e.pick and (e.clear or not rows[e.track].lyric_field))
-        or (e.pick == "no-lyrics" and not rows[e.track].can_mark_no_lyrics)
         for e in edits
     ):
         raise Stale("Tracks, lyrics or preferences changed. Reload the album and try again.")

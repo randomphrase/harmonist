@@ -760,6 +760,49 @@ def test_lyrics_choices_and_suggestions_are_independent_per_track(
     page.context.close()
 
 
+def test_replace_embedded_words_with_no_lyrics(browser_factory, lyrics_server):
+    base, root = lyrics_server
+    path = next(root.glob("Dingoes*/Little*/01 Pavlov's Bell.m4a"))
+    audio = MP4(path)
+    audio["©lyr"] = ["Instrumental"]
+    audio.save()
+    page = browser_factory("chromium").new_page()
+    page.on("dialog", lambda dialog: dialog.accept())
+    page.goto(f"{base}/album/demo-rel-dingoes")
+    section = page.locator("#album-lyrics")
+    search = section.get_by_role("button", name="Find lyrics")
+    row = section.locator("[data-lyric-row]").first
+    panel = section.locator("[data-lyric-panel]:visible")
+    draft = row.locator("[data-next]")
+
+    def stage():
+        search.click()
+        pw.expect(draft.locator("[data-read]")).to_be_visible()
+        previous = panel.get_by_role("button", name="Previous version")
+        pw.expect(previous).to_be_enabled()
+        previous.click()
+        pw.expect(panel.locator("[data-mark]")).to_contain_text("Removes embedded lyrics")
+        pw.expect(draft.locator("[data-read]")).to_be_visible()
+        panel.locator("[data-choose]").click()
+        pw.expect(draft).to_contain_text("Removes embedded lyrics")
+        pw.expect(draft).to_contain_text("zxx")
+        pw.expect(row.locator("[data-current]")).to_contain_text("Instrumental")
+
+    stage()
+    section.get_by_role("button", name="Cancel").click()
+    pw.expect(search).to_be_visible()
+    assert MP4(path)["©lyr"] == ["Instrumental"]
+    stage()
+    section.get_by_role("button", name="Apply lyrics").click()
+    current = section.locator("#lyrics-local [data-current]").first
+    pw.expect(current).to_contain_text("Embedded · zxx")
+    assert "©lyr" not in MP4(path)
+    page.get_by_role("button", name="Undo this lyrics change").click()
+    pw.expect(current).to_contain_text("Instrumental")
+    assert "----:com.apple.iTunes:LANGUAGE" not in MP4(path)
+    page.context.close()
+
+
 def test_apply_lyrics_and_undo_from_history(browser_factory, lyrics_server):
     base, root = lyrics_server
     folder = root / "Dingoes Ate My Baby" / "Little Bit o' Hoot, Whole Lotta Nanny"

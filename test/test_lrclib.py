@@ -234,6 +234,24 @@ def test_word_timing_and_instrumentals_are_evidence_not_selections(client, cfg):
     assert not candidate.difference(None)
 
 
+def test_instrumental_result_still_offers_manual_no_lyrics(client, cfg):  # noqa: F811
+    folder, url = _album(cfg)
+    audio = MP4(folder / "02 Track.m4a")
+    audio["©lyr"] = ["Instrumental"]
+    audio["----:com.apple.iTunes:LANGUAGE"] = [b"eng", b"fra"]
+    audio.save()
+    silent = _record(12) | {"instrumental": True, "hasPlainLyrics": False}
+    _provider(client, lambda _: httpx.Response(200, json=[silent]))
+    key = _keys(client, url)[1]
+    editor = _html(client.post(url, data={"track": key}))
+    panel = editor.select_one('[data-lyric-panel="2"]')
+    assert panel.select_one('[data-version="12"]:not([inert])')
+    assert panel.select_one('button[data-step="-1"] [data-mark-label]')
+    marker = panel.select_one("[data-mark][inert]")
+    assert "eng, fra → zxx" in marker.text and "Removes embedded lyrics" in marker.text
+    assert not panel.select("[data-picked]")
+
+
 def test_search_and_preview_can_change_under_the_same_track_id(client, cfg):  # noqa: F811
     _, url = _album(cfg)
     versions = [_record(7)]
@@ -689,7 +707,8 @@ def test_ambiguous_embedded_fields_only_allow_preferences(client, cfg):  # noqa:
     key = _keys(client, url)[1]
     result = _html(client.post(url, data={"track": key}))
     assert result.select_one("[data-locked] [data-choose][disabled]")
-    assert not result.select("[data-picked]")
+    assert not result.select("[data-picked], [data-mark]")
+    assert "HX-Retarget" in _apply(client, url, key, pick="no-lyrics").headers
     assert "HX-Retarget" in _apply(client, url, key, pick=7).headers
     assert calls == ["/api/v2/search"]
     _html(_apply(client, url, key, reject=[7]))

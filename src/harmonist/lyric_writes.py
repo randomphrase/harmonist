@@ -124,7 +124,7 @@ def apply(album: Album, decisions: dict[str, lyric_choices.Prepared]) -> tuple[i
     """Verify the batch under one reservation. A failed backup or file write
     leaves the suggestion preferences intact."""
     marking = any(d.pick == "no-lyrics" for d in decisions.values())
-    rows = {t.key: t for t in lyrics.read_album(album, external=marking) if t.release_track_id}
+    rows = {t.key: t for t in lyrics.read_album(album, external=False) if t.release_track_id}
     if not decisions.keys() <= rows.keys():
         raise Stale("Tracks, lyrics or preferences changed. Reload the album and try again.")
     batch = [(rows[key], decision) for key, decision in decisions.items()]
@@ -137,7 +137,9 @@ def apply(album: Album, decisions: dict[str, lyric_choices.Prepared]) -> tuple[i
         if preview == "no-lyrics":
             if not row.can_mark_no_lyrics:
                 raise Stale("Lyrics changed. Reload the album and try again.")
-            edits.append(Edit(row, before, before.with_no_lyrics()))
+            marked = before.with_no_lyrics()
+            if before != marked:
+                edits.append(Edit(row, before, marked))
             continue
         if (
             not row.marked_no_lyrics
@@ -225,6 +227,13 @@ def _write(album: Album, edits: Sequence[Edit], *, undo: bool) -> int:
             raise OSError(f"{row.filename} changed during backup. Stopped writing lyrics.")
         with tagger.metadata_write(row.path):
             formats.write_lyrics(row.path, edit.before, edit.after)
+        # Undoing a marker can restore another language. Reversing that
+        # restoration must protect the exact restored language as well.
+        after = (
+            edit.after.review_fingerprint
+            if edit.before.track_language == "zxx"
+            else edit.after.fingerprint
+        )
         event = audit.record(
             "lyrics.track",
             album_id=album.id,
@@ -233,7 +242,7 @@ def _write(album: Album, edits: Sequence[Edit], *, undo: bool) -> int:
             lrclib=edit.record_id,
             before=edit.before.timing,
             after=edit.after.timing,
-            digest=edit.after.fingerprint,
+            digest=after,
         )
         position = str(row.number) if row.number is not None else None
         if position and row.disc and row.disc > 1:
@@ -246,7 +255,7 @@ def _write(album: Album, edits: Sequence[Edit], *, undo: bool) -> int:
             changes={
                 "lyrics": {
                     "release": album.sidecar.mb_release_id,
-                    "after": edit.after.fingerprint,
+                    "after": after,
                     "timing": edit.after.timing,
                 }
             },
