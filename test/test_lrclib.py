@@ -12,7 +12,7 @@ from mutagen.mp4 import MP4
 
 from harmonist import activity_store, sidecar
 from harmonist.formats.m4a import ATOM_MB_ALBUM_ID, ATOM_MB_RELEASE_TRACK_ID, ATOM_MB_TRACK_ID
-from harmonist.models import LyricVersion, Sidecar
+from harmonist.models import LyricVersion, Sidecar, TrackLyrics
 from test.helpers import finish_writes, finished_message
 from test.test_web import _id_for, _make_album, cfg, client  # noqa: F401
 
@@ -488,11 +488,12 @@ def test_preferences_follow_release_tracks_and_only_exact_versions_are_rejected(
     )
     stored = sidecar.read(folder)
     assert stored.notes == "Keep me"
-    assert stored.lrclib["rt-1"] == (LyricVersion(7, hashlib.sha256(words.encode()).hexdigest()),)
+    version = {"record_id": 7, "digest": hashlib.sha256(words.encode()).hexdigest()}
     raw = sidecar.sidecar_path(folder).read_text()
     assert json.loads(raw)["lrclib"] == {
         "rt-1": {
-            "rejected": [{"record_id": 7, "digest": hashlib.sha256(words.encode()).hexdigest()}]
+            "source": {**version, "release": "rel-lyrics"},
+            "rejected": [version],
         }
     }
     assert "First line" not in raw and "01 Track" not in raw
@@ -511,7 +512,9 @@ def test_preferences_follow_release_tracks_and_only_exact_versions_are_rejected(
     assert "Updated" in corrected.text
     assert sidecar.read(folder) == stored
     _html(_apply(client, url, key, clear=True))
-    assert "lrclib" not in json.loads(sidecar.sidecar_path(folder).read_text())
+    assert json.loads(sidecar.sidecar_path(folder).read_text())["lrclib"] == {
+        "rt-1": {"source": {**version, "release": "rel-lyrics"}}
+    }
 
 
 def test_rejected_version_is_skipped_until_corrected(client, cfg):  # noqa: F811
@@ -568,7 +571,7 @@ def test_apply_cannot_substitute_new_words_or_clobber_a_concurrent_rejection(cli
     assert sidecar.read(folder) == before
 
     # A second tab saves while this request is waiting on LRCLIB.
-    other = replace(before, lrclib={"rt-1": (LyricVersion(8, "a" * 64),)})
+    other = replace(before, lrclib={"rt-1": TrackLyrics(rejected=(LyricVersion(8, "a" * 64),))})
 
     def concurrent(request):
         sidecar.write(folder, other)
@@ -604,7 +607,7 @@ def test_provider_failure_leaves_the_whole_batch_untouched(client, cfg):  # noqa
     assert "no longer available" in event.message
 
 
-def test_only_rejected_versions_are_read_and_validated(tmp_path):
+def test_sources_and_rejected_versions_round_trip_independently(tmp_path):
     path = sidecar.sidecar_path(tmp_path)
     sidecar.write(tmp_path, Sidecar(mb_release_id="rel"))
     raw = json.loads(path.read_text())
@@ -615,7 +618,26 @@ def test_only_rejected_versions_are_read_and_validated(tmp_path):
     assert sidecar.read(tmp_path).lrclib == {}
     raw["lrclib"] = {"rt": {"rejected": [{"record_id": 3, "digest": "b" * 64}]}}
     path.write_text(json.dumps(raw))
-    assert sidecar.read(tmp_path).lrclib == {"rt": (LyricVersion(3, "b" * 64),)}
+    assert sidecar.read(tmp_path).lrclib["rt"].rejected == (LyricVersion(3, "b" * 64),)
+    source = {"record_id": 4, "digest": "c" * 64, "release": "rel"}
+    raw["lrclib"]["rt"]["source"] = source
+    path.write_text(json.dumps(raw))
+    saved = sidecar.read(tmp_path)
+    assert saved is not None
+    sidecar.write(tmp_path, saved)
+    assert sidecar.read(tmp_path) == saved
+    assert json.loads(path.read_text())["lrclib"] == raw["lrclib"]
+    for bad_source in [
+        None,
+        {},
+        source | {"release": ""},
+        source | {"record_id": True},
+        source | {"digest": "invalid"},
+    ]:
+        raw["lrclib"] = {"rt": {"source": bad_source}}
+        path.write_text(json.dumps(raw))
+        with pytest.raises(sidecar.InvalidSidecarError):
+            sidecar.read(tmp_path)
     for bad in ({"record_id": True, "digest": "a" * 64}, {"record_id": 3, "digest": "not-a-hash"}):
         raw["lrclib"] = {"rt": {"rejected": [bad]}}
         path.write_text(json.dumps(raw))
@@ -640,10 +662,11 @@ def test_decisions_write_only_the_owning_folder_and_audit_changes(client, cfg): 
             200, json=_record(7) | {"plainLyrics": "Secret words", "syncedLyrics": None}
         ),
     )
-    _html(_apply(client, url, key, reject=[7]))
+    _html(_apply(client, url, key, pick=7, reject=[7]))
     assert sidecar.sidecar_path(first).read_bytes() == original
     assert sidecar.read(second).notes == "Disc two"
     assert list(sidecar.read(second).lrclib) == ["rt-2"]
+    assert sidecar.read(second).lrclib["rt-2"].source.record_id == 7
     assert (
         next(iter(scanner.scan(cfg.paths.music_dir))).sidecar.lrclib == sidecar.read(second).lrclib
     )
@@ -654,7 +677,9 @@ def test_decisions_write_only_the_owning_folder_and_audit_changes(client, cfg): 
     _html(_apply(client, url, key, reject=[7]))
     assert saved_path.stat().st_ino == inode
     events = activity_store.recent(50, source=activity_store.Source.AUDIT)
-    changes = [e for e in events if "lrclib=" in e.message]
+    changes = [
+        e for e in events if e.message.startswith("sidecar.update ") and "lrclib=" in e.message
+    ]
     assert len(changes) == 1 and "rt-2" in changes[0].message
     assert changes[0].album_id == "rel-lyrics" and "Secret words" not in changes[0].message
 
@@ -712,5 +737,5 @@ def test_ambiguous_embedded_fields_only_allow_preferences(client, cfg):  # noqa:
     assert "HX-Retarget" in _apply(client, url, key, pick=7).headers
     assert calls == ["/api/v2/search"]
     _html(_apply(client, url, key, reject=[7]))
-    assert sidecar.read(folder).lrclib["rt-2"][0].record_id == 7
+    assert sidecar.read(folder).lrclib["rt-2"].rejected[0].record_id == 7
     assert file.read_bytes() == original

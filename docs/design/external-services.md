@@ -416,17 +416,19 @@ look identical. A new ID or changed digest is eligible again.
 Applying the draft verifies each selected or newly declined record once.
 A revision since preview needs a fresh review. The verified response
 supplies the original text, since a display excerpt loses timing. After
-embedding, the file itself holds the selection. Only declined versions
-need ongoing storage in the sidecar. The words stay out of the sidecar
-and the audit log. The only text needed in
+embedding, the file itself holds the lyrics. The words stay out of the
+sidecar and the audit log. The only text needed in
 [History](history.md#undoing-embedded-lyrics) is what a write would destroy.
 
-The source credit belongs to the completed write. The album’s audit record
-identifies the LRCLIB entry, and the attached change identifies the release,
-release track and exact embedded field. Matching all three lets Undo recover
-an earlier credit and prevents an edit to the timing alone from inheriting
-one. The link opens the provider’s current record, which may have changed
-since Apply. A copy of the music folder without its History loses this credit.
+The file cannot identify which LRCLIB record supplied those words. That
+credit belongs with the album so it survives a move or a fresh activity
+database. The folder’s sidecar pairs the record ID with a SHA-256 digest
+of the embedded lyrics, calculated in the same way as for declined versions.
+The release, unique release track and digest must all match before the link
+appears. A change to one word’s timing invalidates the credit. Unrelated
+tag edits leave it intact. History supplies no fallback.
+The link opens the provider’s current record, which may have changed
+since Apply.
 
 ## Bandcamp
 

@@ -110,12 +110,17 @@ An unavailable version or a change since preview stops the batch.
 Files with multiple embedded versions or native ID3 synchronised lyrics
 can be searched, but can’t be selected for replacement.
 
-The same action saves **Don’t suggest** preferences in the album’s
-`.harmonist.json`, keyed by release track ID. **Cancel** discards both
-the selections and any unsaved preference changes. A declined version stays
-available to preview and choose manually. On a later search, Harmonist
-compares its record ID and fingerprint. Corrected words or timing make
-it eligible again, even when LRCLIB reuses the same ID.
+When Harmonist embeds lyrics, it saves the LRCLIB record ID and a
+fingerprint of the lyrics in the album’s `.harmonist.json` under the
+release track ID. The source link follows the album when copied with its
+sidecar. Changing the words or timing hides the link. Renaming the file
+or editing unrelated tags leaves it intact.
+
+The same action saves **Don’t suggest** preferences in the sidecar.
+**Cancel** discards both the selections and any unsaved preference changes.
+A declined version stays available to preview and choose manually. On a
+later search, Harmonist compares its record ID and fingerprint. Corrected
+words or timing make it eligible again, even when LRCLIB reuses the same ID.
 
 Harmonist embeds word-synced lyrics as enhanced LRC, with timestamps
 beside the words. When word timings are missing or unusable, it falls back
@@ -687,7 +692,7 @@ five artwork changes. If it can't keep a copy, it leaves the image alone rather
 than replace it.
 
 Embedded lyrics have their own **Undo** in album History. It can remove an
-addition or restore the previous words, timing or **No lyrics** marker.
+addition or restore the previous words, timing, source link or **No lyrics** marker.
 A later edit, even to a single timestamp, stays in place. Undo leaves
 **Don’t suggest** preferences intact.
 

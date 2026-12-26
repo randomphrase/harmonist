@@ -320,6 +320,19 @@ class LyricVersion:
     digest: str
 
 
+@dataclass(frozen=True)
+class LyricSource(LyricVersion):
+    """The release in force when Harmonist embedded this version."""
+
+    release: str
+
+
+@dataclass(frozen=True)
+class TrackLyrics:
+    rejected: tuple[LyricVersion, ...] = ()
+    source: LyricSource | None = None
+
+
 @dataclass
 class Sidecar:
     """Per-album persisted state — the on-disk `.harmonist.json`.
@@ -355,8 +368,8 @@ class Sidecar:
     # A request for alternatives on THIS release; rejected uploads are album decisions.
     artwork_watch: ArtworkWatch | None = None
     artwork_rejected: tuple[str, ...] = ()
-    # Versions declined for each release track remain available for manual use.
-    lrclib: dict[str, tuple[LyricVersion, ...]] = field(default_factory=dict)
+    # Each release track can have a current source and independent exclusions.
+    lrclib: dict[str, TrackLyrics] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

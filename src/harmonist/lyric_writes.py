@@ -10,10 +10,11 @@ from __future__ import annotations
 
 import logging
 import stat
-from collections.abc import Sequence
-from dataclasses import asdict, dataclass
+from collections.abc import Iterator, Sequence
+from dataclasses import asdict, dataclass, replace
+from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, PositiveInt
 
 from . import (
     activity_store,
@@ -27,9 +28,9 @@ from . import (
     tagger,
 )
 from .formats.lyrics import Field, digest
-from .job_store import AlbumHistory, JobStore
+from .job_store import AlbumHistory
 from .lyric_choices import Stale
-from .models import Album
+from .models import Album, LyricSource, TrackLyrics
 
 log = logging.getLogger(__name__)
 
@@ -50,6 +51,7 @@ class Change(BaseModel):
     before: Field
     after: str
     timing: str
+    previous_record: PositiveInt | None = None
 
 
 @dataclass(frozen=True)
@@ -60,42 +62,23 @@ class Restore:
     position: str | None
 
 
-async def credits(album: Album, store: JobStore) -> lyrics.Credits:
-    """Newest direct write of each exact value, so Undo can recover an older credit."""
-    if not album.sidecar or not album.sidecar.mb_release_id:
-        return {}
-    result: lyrics.Credits = {}
-    for message, row in await store.lyric_history(album.id):
-        change = row.changes.get("lyrics")
-        if not (
-            row.track_ref
-            and isinstance(change, dict)
-            and change.get("release") == album.sidecar.mb_release_id
-            and isinstance(after := change.get("after"), str)
-        ):
-            continue
-        # Read from the right. A filename can itself contain ' lrclib='.
-        # Undo and language-only writes have lrclib=-.
-        record = message.rpartition(" lrclib=")[2].partition(" ")[0]
-        if record.isascii() and record.isdecimal() and len(record) <= 19 and int(record) > 0:
-            result.setdefault((row.track_ref, after), int(record))
-    return result
-
-
 def history_rows(history: AlbumHistory) -> dict[int, list[Restore]]:
     """Group by the same user-facing History entries as tags and artwork."""
     result = {}
     for anchor, records in tag_history.group_records(history.events, history.detail).items():
-        backups = {
-            r.track_ref: r.changes["lyric_backup"] for r in records if "lyric_backup" in r.changes
-        }
+        backups = {r.track_ref: r.changes for r in records if "lyric_backup" in r.changes}
         rows = []
         for record in records:
             if "lyrics" not in record.changes:
                 continue
             try:
+                backup = backups[record.track_ref]
                 change = Change.model_validate(
-                    dict(record.changes["lyrics"], before=backups[record.track_ref])
+                    dict(
+                        record.changes["lyrics"],
+                        before=backup["lyric_backup"],
+                        previous_record=backup.get("lyric_record"),
+                    )
                 )
             except KeyError, TypeError, ValueError:
                 log.warning(
@@ -123,7 +106,6 @@ def history_summary(history: AlbumHistory) -> dict[int, tuple[tag_history.FieldC
 def apply(album: Album, decisions: dict[str, lyric_choices.Prepared]) -> tuple[int, bool]:
     """Verify the batch under one reservation. A failed backup or file write
     leaves the suggestion preferences intact."""
-    marking = any(d.pick == "no-lyrics" for d in decisions.values())
     rows = {t.key: t for t in lyrics.read_album(album, external=False) if t.release_track_id}
     if not decisions.keys() <= rows.keys():
         raise Stale("Tracks, lyrics or preferences changed. Reload the album and try again.")
@@ -150,18 +132,7 @@ def apply(album: Album, decisions: dict[str, lyric_choices.Prepared]) -> tuple[i
         edits.append(
             Edit(row, before, before.with_text(preview.content), preview.version.record_id)
         )
-    count = _write(album, edits, undo=False)
-    try:
-        preferences = lyric_choices.save_rejections(album, batch)
-    except (OSError, sidecar.InvalidSidecarError, sidecar.UnsupportedSchemaVersionError) as error:
-        if not count:
-            raise
-        outcome = "Updated lyrics tags" if marking else "Embedded lyrics"
-        raise OSError(
-            f"{outcome} in {count} track{'s' if count != 1 else ''}. "
-            "Couldn’t finish saving lyrics preferences. The file changes can be undone in History."
-        ) from error
-    return count, preferences
+    return _write(album, edits, undo=False, batch=batch)
 
 
 def restore(album: Album, plan: Sequence[Restore]) -> tuple[int, list[str]]:
@@ -184,13 +155,63 @@ def restore(album: Album, plan: Sequence[Restore]) -> tuple[int, list[str]]:
         ):
             skipped.append(item.file)
             continue
-        edits.append(Edit(row, row.lyric_field, target))
-    return _write(album, edits, undo=True), skipped
+        edits.append(Edit(row, row.lyric_field, target, item.change.previous_record))
+    count, _ = _write(album, edits, undo=True)
+    return count, skipped
 
 
-def _write(album: Album, edits: Sequence[Edit], *, undo: bool) -> int:
+def _write(
+    album: Album,
+    edits: Sequence[Edit],
+    *,
+    undo: bool,
+    batch: Sequence[tuple[lyrics.Track, lyric_choices.Prepared]] = (),
+) -> tuple[int, bool]:
+    # Keep the source of every completed write, even if a later file fails.
+    # Preference changes still wait for the whole batch to succeed.
+    pending: dict[Path, tuple[lyrics.Track, TrackLyrics]] = {}
+    try:
+        for edit in _write_tags(album, edits, undo=undo):
+            row = edit.track
+            source = None
+            if edit.record_id and edit.after.text:
+                assert album.sidecar and album.sidecar.mb_release_id
+                source = LyricSource(
+                    edit.record_id, digest(edit.after.text), album.sidecar.mb_release_id
+                )
+            pending[row.path] = (row, replace(row.lrclib, source=source))
+    finally:
+        if pending and len(pending) < len(edits):
+            try:
+                lyric_choices.save(album, pending.values())
+            except OSError, sidecar.InvalidSidecarError, sidecar.UnsupportedSchemaVersionError:
+                # The file failure still needs to reach the caller.
+                log.exception("Couldn’t save sources after a partial lyrics write for %s", album.id)
+
+    count = len(edits)
+    for row, decision in batch:
+        if row.rejected != decision.rejected:
+            _, choices = pending.get(row.path, (row, row.lrclib))
+            pending[row.path] = (row, replace(choices, rejected=decision.rejected))
+    try:
+        saved = lyric_choices.save(album, pending.values())
+    except (OSError, sidecar.InvalidSidecarError, sidecar.UnsupportedSchemaVersionError) as error:
+        if not count:
+            raise
+        outcome = "Restored lyrics" if undo else "Embedded lyrics"
+        if not undo and any(d.pick == "no-lyrics" for _, d in batch):
+            outcome = "Updated lyrics tags"
+        raise OSError(
+            f"{outcome} in {count} track{'s' if count != 1 else ''}. "
+            "Couldn’t finish saving lyrics sources or preferences. "
+            "The file changes can be undone in History."
+        ) from error
+    return count, saved
+
+
+def _write_tags(album: Album, edits: Sequence[Edit], *, undo: bool) -> Iterator[Edit]:
     if not edits:
-        return 0
+        return
     assert album.sidecar and album.sidecar.mb_release_id
     signatures = {}
     for edit in edits:
@@ -215,7 +236,7 @@ def _write(album: Album, edits: Sequence[Edit], *, undo: bool) -> int:
             event,
             file=row.filename,
             track_ref=row.release_track_id,
-            changes={"lyric_backup": asdict(edit.before)},
+            changes={"lyric_backup": asdict(edit.before), "lyric_record": row.embedded_record},
         ):
             raise OSError("Couldn’t keep the lyrics for Undo. No files changed.")
 
@@ -263,4 +284,4 @@ def _write(album: Album, edits: Sequence[Edit], *, undo: bool) -> int:
             raise OSError(
                 f"Lyrics changed on {row.filename}, but recording Undo failed. Stopped writing."
             )
-    return len(edits)
+        yield edit

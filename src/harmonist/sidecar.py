@@ -23,11 +23,13 @@ from .models import (
     BorrowedArtwork,
     FoundBy,
     IncludedPregap,
+    LyricSource,
     LyricVersion,
     MatchCandidate,
     MismatchDismissal,
     Sidecar,
     TrackComparison,
+    TrackLyrics,
 )
 from .provenance import Origin
 
@@ -300,7 +302,7 @@ def _audit_sidecar_change(album_dir: Path, old: Sidecar | None, new: Sidecar) ->
         the album page suggests once the release gets its own front.
       * `artwork_watch` / `artwork_rejected` — the request for alternatives and
         excluded uploads, neither recoverable from the current cover.
-      * `lrclib` — versions declined for each release track.
+      * `lrclib` — source and declined versions for each release track.
 
     Deliberately NOT audited, so the narrowness here is a choice rather than an
     oversight:
@@ -479,10 +481,17 @@ def _to_dict(s: Sidecar) -> dict[str, Any]:
     if s.artwork_rejected:
         d["artwork_rejected"] = list(s.artwork_rejected)
     if s.lrclib:
-        d["lrclib"] = {
-            track: {"rejected": [asdict(v) for v in rejected]}
-            for track, rejected in s.lrclib.items()
-        }
+        entries = {}
+        for track, entry in s.lrclib.items():
+            item: dict[str, object] = {}
+            if entry.source:
+                item["source"] = asdict(entry.source)
+            if entry.rejected:
+                item["rejected"] = [asdict(v) for v in entry.rejected]
+            if item:
+                entries[track] = item
+        if entries:
+            d["lrclib"] = entries
     return d
 
 
@@ -531,7 +540,7 @@ def _lyric_version(raw: object) -> LyricVersion:
     raise InvalidSidecarError("invalid LRCLIB version")
 
 
-def _lrclib_from(raw: object) -> dict[str, tuple[LyricVersion, ...]]:
+def _lrclib_from(raw: object) -> dict[str, TrackLyrics]:
     if raw is None:
         return {}
     if not isinstance(raw, dict):
@@ -543,8 +552,17 @@ def _lrclib_from(raw: object) -> dict[str, tuple[LyricVersion, ...]]:
         rejected = value.get("rejected", [])
         if not isinstance(rejected, list):
             raise InvalidSidecarError("invalid LRCLIB rejections")
-        if rejected:
-            decisions[track] = tuple(dict.fromkeys(map(_lyric_version, rejected)))
+        source = None
+        if "source" in value:
+            version = _lyric_version(value["source"])
+            release = value["source"].get("release")
+            if not isinstance(release, str) or not release.strip():
+                raise InvalidSidecarError("invalid LRCLIB source release")
+            source = LyricSource(version.record_id, version.digest, release)
+        if rejected or source:
+            decisions[track] = TrackLyrics(
+                tuple(dict.fromkeys(map(_lyric_version, rejected))), source
+            )
     return decisions
 
 

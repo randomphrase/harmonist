@@ -12,13 +12,12 @@ from pathlib import Path
 from typing import NamedTuple
 
 from . import album_files, formats, lyric_coverage, sidecar
-from .formats.lyrics import Field, Local, Source, parse
+from .formats.lyrics import Field, Local, Source, digest, parse
 from .formats.owned import Owned
-from .models import Album, LyricVersion, Sidecar
+from .models import Album, LyricVersion, Sidecar, TrackLyrics
 
 log = logging.getLogger(__name__)
 EXTENSIONS = {".lrc", ".elrc"}
-type Credits = dict[tuple[str, str], int]  # (release track ID, field fingerprint) → LRCLIB ID
 
 
 class Track(NamedTuple):
@@ -33,11 +32,15 @@ class Track(NamedTuple):
     duration_ms: int | None
     folder: Path
     release_track_id: str | None
-    rejected: tuple[LyricVersion, ...]
+    lrclib: TrackLyrics
     lyric_field: Field | None
     path: Path
     no_lyrics_work: str | None = None
     embedded_record: int | None = None
+
+    @property
+    def rejected(self) -> tuple[LyricVersion, ...]:
+        return self.lrclib.rejected
 
     @property
     def key(self) -> str:
@@ -51,7 +54,7 @@ class Track(NamedTuple):
             self.album,
             self.duration_ms,
             self.release_track_id,
-            self.rejected,
+            self.lrclib,
             # A timestamp-only edit can leave the entire excerpt identical.
             self.lyric_field.review_fingerprint if self.lyric_field else None,
         )
@@ -148,13 +151,11 @@ def scan_adjacent(tags: formats.ScanFields, files: Sequence[Path]) -> formats.Sc
     return tags._replace(lyrics=local | Local.UNREADABLE if errors else local)
 
 
-def read_album(
-    album: Album, *, external: bool = True, credits: Credits | None = None
-) -> list[Track]:
+def read_album(album: Album, *, external: bool = True) -> list[Track]:
     """Check the actual owner of each file before a lookup or decision."""
     audio = [(p, formats.read_tags(p)) for p in album_files.for_paths(album.folders)]
     owners = {folder: sidecar.read(folder) for folder in album.folders}
-    return tracks(album, audio, owners=owners, external=external, credits=credits)
+    return tracks(album, audio, owners=owners, external=external)
 
 
 def tracks(
@@ -163,7 +164,6 @@ def tracks(
     *,
     owners: dict[Path, Sidecar | None] | None = None,
     external: bool = True,
-    credits: Credits | None = None,
 ) -> list[Track]:
     """Keep external lyrics independent of the audio tag cache. One directory
     listing per folder avoids two failed file opens per track on a NAS."""
@@ -217,9 +217,17 @@ def tracks(
             carried = tags.owned.get(Owned.MB_TRACK_ID)
             if not carried or carried == recording:
                 no_lyrics_work = work
+        choices = owner.lrclib.get(track_id, TrackLyrics()) if owner and track_id else TrackLyrics()
         embedded_record = None
-        if credits and track_id and tags.lyric_field and tags.lyric_field.text:
-            embedded_record = credits.get((track_id, tags.lyric_field.fingerprint))
+        if (
+            choices.source
+            and matched
+            and choices.source.release == matched.mb_release_id
+            and tags.lyric_field
+            and tags.lyric_field.text
+            and choices.source.digest == digest(tags.lyric_field.text)
+        ):
+            embedded_record = choices.source.record_id
         rows.append(
             Track(
                 names.name_of(path),
@@ -233,7 +241,7 @@ def tracks(
                 tags.duration_ms,
                 path.parent,
                 track_id,
-                owner.lrclib.get(track_id, ()) if owner and track_id else (),
+                choices,
                 tags.lyric_field,
                 path,
                 no_lyrics_work,

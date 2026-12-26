@@ -14,7 +14,7 @@ from mutagen.mp4 import MP4, AtomDataType, MP4FreeForm
 from harmonist import activity, activity_store, formats, sidecar
 from harmonist.formats.lyrics import Local
 from harmonist.formats.m4a import ATOM_MB_RELEASE_TRACK_ID
-from harmonist.models import LyricVersion
+from harmonist.models import LyricSource, LyricVersion, TrackLyrics
 from test.helpers import finish_writes, finished_message
 from test.test_formats import FIXTURES_DIR, _tagset
 from test.test_lrclib import _album, _html, _keys, _provider
@@ -366,7 +366,17 @@ def test_embed_and_undo_follow_release_tracks_and_keep_other_edits(client, cfg):
     assert MP4(first)["©lyr"] == [TIMED]
     assert MP4(second)["©lyr"] == [PLAIN]
     assert formats.read_tags(first).lyrics[0].timing == "Word-synced"
-    assert sidecar.sidecar_path(folder).read_bytes() == original
+    sources = json.loads(sidecar.sidecar_path(folder).read_text())["lrclib"]
+    assert sources == {
+        track: {
+            "source": {
+                "record_id": record,
+                "digest": hashlib.sha256(text.encode()).hexdigest(),
+                "release": "rel-lyrics",
+            }
+        }
+        for track, record, text in [("rt-1", 7, TIMED), ("rt-2", 8, PLAIN)]
+    }
     assert third.with_suffix(".lrc").read_bytes() == other
     history = _html(client.get(url.removesuffix("/lyrics")))
     assert "My private words" not in history.select_one(".album-history").text
@@ -389,6 +399,7 @@ def test_embed_and_undo_follow_release_tracks_and_keep_other_edits(client, cfg):
     assert "©lyr" not in MP4(first)
     assert MP4(second)["©lyr"] == ["My private words"]
     assert MP4(second)["©cmt"] == ["Independent edit"]
+    assert sidecar.sidecar_path(folder).read_bytes() == original
     assert not _html(client.get(url)).select("[data-current] a")
     _post(client, undo, form)
     events = activity_store.album_history("rel-lyrics")
@@ -417,9 +428,6 @@ def test_current_links_require_the_written_track_and_exact_embedded_field(client
     audio = MP4(second)
     audio["©lyr"] = ["[00:01]" + PLAIN]
     audio.save()
-    for i in range(201):
-        activity.record(f"Later {i}", album_id="rel-lyrics")
-
     page = _html(client.get(url))
     copies = page.select("[data-current]")[0].select("[data-copy]")
     assert len(copies) == 2
@@ -429,19 +437,76 @@ def test_current_links_require_the_written_track_and_exact_embedded_field(client
     assert calls == [7, 8]
 
 
-def test_unavailable_lyric_history_keeps_local_lyrics_readable(client, cfg, monkeypatch):  # noqa: F811
-    from unittest.mock import AsyncMock
+def test_source_follows_sidecar_without_history_or_other_tag_dependencies(client, cfg):  # noqa: F811
+    folder, url, _, calls, _ = _choices(client, cfg)
+    path = folder / "01 Track.m4a"
+    audio = MP4(path)
+    audio["©lyr"] = [TIMED]
+    audio.save()
+    sc = sidecar.sidecar_path(folder)
+    raw = json.loads(sc.read_text())
+    source = {
+        "record_id": 42,
+        "release": "rel-lyrics",
+        "digest": hashlib.sha256(TIMED.encode()).hexdigest(),
+    }
+    raw["lrclib"] = {"rt-1": {"source": source}}
+    sc.write_text(json.dumps(raw))
+    original = sc.read_bytes()
+    for line_end in ("\n", "\r\n"):
+        audio["©lyr"] = [TIMED.replace("\n", line_end)]
+        audio["©cmt"] = ["Unrelated edit"]
+        audio[LANGUAGE] = [b"fra"]
+        audio.save()
+        page = _html(client.get(url))
+        assert page.select_one("[data-current] a")["href"] == "https://lrclib.net/tracks/42"
+    assert sc.read_bytes() == original
+    audio["©lyr"] = [TIMED.replace("01.40", "01.75")]
+    audio.save()
+    assert not _html(client.get(url)).select("[data-current] a")
+    audio["©lyr"] = [TIMED]
+    audio.save()
+    source["release"] = "different-release"
+    sc.write_text(json.dumps(raw))
+    assert not _html(client.get(url)).select("[data-current] a")
+    assert not calls
 
-    _, url, data, calls, _ = _choices(client, cfg)
+
+def test_existing_history_never_backfills_a_missing_source(client, cfg):  # noqa: F811
+    folder, url, data, calls, _ = _choices(client, cfg)
+    original = sidecar.sidecar_path(folder).read_bytes()
     _post(client, url + "/apply", data)
-    store = client.app.state.scan_runner.jobs.store
-    monkeypatch.setattr(
-        store, "lyric_history", AsyncMock(side_effect=activity_store.StoreUnavailableError)
-    )
+    sidecar.sidecar_path(folder).write_bytes(original)
     page = _html(client.get(url))
-    assert "Lyrics history unavailable" in page.select_one('[role="alert"]').text
     assert "Rain falls" in page.select_one("[data-current]").text
     assert not page.select("[data-current] a")
+    assert sidecar.sidecar_path(folder).read_bytes() == original
+    assert calls == [7, 8]
+
+
+def test_replacement_and_no_lyrics_undo_restore_only_the_previous_source(client, cfg):  # noqa: F811
+    folder, url, _, calls, _ = _choices(client, cfg)
+    album = url.removesuffix("/lyrics")
+
+    def pick(value):
+        edit = {"track": _keys(client, url)[0], "pick": value}
+        _post(client, url + "/apply", {"changes": json.dumps([edit])})
+
+    def source():
+        stored = json.loads(sidecar.sidecar_path(folder).read_text())
+        return stored.get("lrclib", {}).get("rt-1", {}).get("source", {}).get("record_id")
+
+    pick(7)
+    assert source() == 7
+    pick(8)
+    assert source() == 8
+    undo = _undo(_html(client.get(album)))
+    pick("no-lyrics")
+    assert source() is None
+    _post(client, *_undo(_html(client.get(album))))
+    assert source() == 8
+    _post(client, *undo)
+    assert source() == 7
     assert calls == [7, 8]
 
 
@@ -462,7 +527,9 @@ def test_rechecked_once_and_undo_skips_even_a_timing_only_edit(client, cfg):  # 
     assert MP4(second)["©lyr"] == ["My private words"]
 
 
-@pytest.mark.parametrize("change", ["provider", "local", "duplicate", "unavailable", "rejected"])
+@pytest.mark.parametrize(
+    "change", ["provider", "local", "duplicate", "unavailable", "rejected", "source"]
+)
 def test_stale_or_unavailable_batch_changes_no_files(client, cfg, change):  # noqa: F811
     folder, url, data, calls, replies = _choices(client, cfg)
     first, second, *_ = sorted(folder.glob("*.m4a"))
@@ -479,17 +546,18 @@ def test_stale_or_unavailable_batch_changes_no_files(client, cfg, change):  # no
     else:
         saved = sidecar.read(folder)
         assert saved is not None
-        pick = LyricVersion(7, "a" * 64)
-        sidecar.write(
-            folder,
-            replace(saved, lrclib={"rt-1": (pick,)}),
+        choices = (
+            TrackLyrics(source=LyricSource(7, "a" * 64, "rel-lyrics"))
+            if change == "source"
+            else TrackLyrics(rejected=(LyricVersion(7, "a" * 64),))
         )
+        sidecar.write(folder, replace(saved, lrclib={"rt-1": choices}))
     before = [p.read_bytes() for p in (first, second)]
     response = _post(client, url + "/apply", data)
     assert "album-write-accepted" not in response.headers.get("HX-Trigger", "")
     assert response.headers["HX-Retarget"] == "#lyrics-apply-error"
     assert [p.read_bytes() for p in (first, second)] == before
-    if change in ("local", "duplicate", "rejected"):
+    if change in ("local", "duplicate", "rejected", "source"):
         assert not calls
 
 
@@ -608,7 +676,8 @@ def test_another_file_at_the_same_path_during_backup_is_left_alone(client, cfg, 
     assert MP4(second)["©lyr"] == ["My private words"]
 
 
-def test_undo_after_partial_write_restores_only_the_completed_file(client, cfg, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("sidecar_error", [False, True])
+def test_partial_write_and_undo(client, cfg, monkeypatch, caplog, sidecar_error):  # noqa: F811
     folder, url, data, _, _ = _choices(client, cfg, (TIMED, TIMED), record_ids=(7, 7))
     first, second, *_ = sorted(folder.glob("*.m4a"))
     write = formats.write_lyrics
@@ -619,13 +688,30 @@ def test_undo_after_partial_write_restores_only_the_completed_file(client, cfg, 
         write(path, before, after)
 
     monkeypatch.setattr(formats, "write_lyrics", fail_second)
-    _post(client, url + "/apply", data)
+    if sidecar_error:
+
+        def fail_save(*args):
+            raise OSError("Sidecar unavailable")
+
+        monkeypatch.setattr(sidecar, "write", fail_save)
+    edits = json.loads(data["changes"])
+    edits[0]["reject"] = [7]
+    _post(client, url + "/apply", {"changes": json.dumps(edits)})
     assert "Read-only file" in finished_message()
     assert MP4(first)["©lyr"] == [TIMED]
     assert MP4(second)["©lyr"] == ["My private words"]
+    stored = sidecar.read(folder).lrclib
+    if sidecar_error:
+        assert not stored
+        assert "Sidecar unavailable" in caplog.text
+    else:
+        assert list(stored) == ["rt-1"]
+        assert stored["rt-1"].source.record_id == 7
+        assert not stored["rt-1"].rejected
     undo, form = _undo(_html(client.get(url.removesuffix("/lyrics"))))
     _post(client, undo, form)
     assert "©lyr" not in MP4(first)
+    assert not sidecar.read(folder).lrclib
     assert MP4(second)["©lyr"] == ["My private words"]
 
 
@@ -636,7 +722,8 @@ def test_apply_saves_flags_even_when_the_same_lyrics_are_already_embedded(client
     _post(client, url + "/apply", {"changes": json.dumps(edits)})
     assert calls == [7, 8]
     saved = sidecar.read(folder)
-    assert saved.lrclib == {"rt-1": (LyricVersion(7, edits[0]["seen"]["7"]),)}
+    assert saved.lrclib["rt-1"].rejected == (LyricVersion(7, edits[0]["seen"]["7"]),)
+    assert saved.lrclib["rt-1"].source.record_id == 7
     undo, form = _undo(_html(client.get(url.removesuffix("/lyrics"))))
     first = folder / "01 Track.m4a"
     before = first.read_bytes()
@@ -644,7 +731,8 @@ def test_apply_saves_flags_even_when_the_same_lyrics_are_already_embedded(client
     _post(
         client, url + "/apply", {"changes": json.dumps([{"track": key, "pick": 7, "reject": [8]}])}
     )
-    assert len(sidecar.read(folder).lrclib["rt-1"]) == 2
+    assert len(sidecar.read(folder).lrclib["rt-1"].rejected) == 2
+    assert sidecar.read(folder).lrclib["rt-1"].source == saved.lrclib["rt-1"].source
     assert first.read_bytes() == before
     assert (
         sum(
@@ -655,7 +743,8 @@ def test_apply_saves_flags_even_when_the_same_lyrics_are_already_embedded(client
     )
     _post(client, undo, form)
     assert "©lyr" not in MP4(first)
-    assert len(sidecar.read(folder).lrclib["rt-1"]) == 2
+    assert len(sidecar.read(folder).lrclib["rt-1"].rejected) == 2
+    assert sidecar.read(folder).lrclib["rt-1"].source is None
 
 
 def test_failed_preferences_report_completed_embeds_and_leave_undo(client, cfg, monkeypatch):  # noqa: F811

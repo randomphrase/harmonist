@@ -6,6 +6,7 @@ versions follow [semantic versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **LRCLIB links** open the source record for proposed lyrics. Newly embedded lyrics keep their source in `.harmonist.json`. Existing lyrics lose any links recorded only in History (#1333, #1348).
 - **Release searches** highlight artist names that differ from your tags, and warnings and errors use consistent colours throughout Harmonist (#1345).
 - **No lyrics** is available for every editable track, even when it already has words, a placeholder or a language tag (#1343).
 - **Library** refreshes in batches while startup checks tags and artwork (#1341).
@@ -16,7 +17,6 @@ versions follow [semantic versioning](https://semver.org).
 - **Word-synced lyrics** from LRCLIB keep their word timings when embedded (#1331).
 - **Lyrics changes in History** use the same compact track list as tag updates (#1332).
 - **Find lyrics** suggests the first eligible version in picker order when matches tie (#1334).
-- **LRCLIB links** open the source record for proposed lyrics and for embedded lyrics that still match a write in History (#1333).
 
 ## [1.38.0] - 2026-12-23
 

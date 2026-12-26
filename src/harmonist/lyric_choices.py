@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Annotated, Literal
@@ -9,7 +10,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt, TypeAdapter
 
 from . import background, lrclib, lyrics, sidecar
-from .models import Album, LyricVersion, Sidecar
+from .models import Album, LyricVersion, Sidecar, TrackLyrics
 
 
 class Stale(Exception):
@@ -81,12 +82,12 @@ async def prepare(
     return decisions
 
 
-def save_rejections(album: Album, batch: list[tuple[lyrics.Track, Prepared]]) -> bool:
-    """Apply just the changed flags to each file’s own sidecar. Read it after
+def save(album: Album, changes: Iterable[tuple[lyrics.Track, TrackLyrics]]) -> bool:
+    """Save sources and preferences once per owning folder. Read it after
     embedding so even unrelated edits during a slow file write survive."""
     pending: dict[Path, Sidecar] = {}
-    for track, prepared in batch:
-        if track.rejected == prepared.rejected:
+    for track, choices in changes:
+        if track.lrclib == choices:
             continue
         track_id = track.release_track_id
         folder = track.folder
@@ -96,12 +97,12 @@ def save_rejections(album: Album, batch: list[tuple[lyrics.Track, Prepared]]) ->
             or not owner
             or not album.sidecar
             or owner.mb_release_id != album.sidecar.mb_release_id
-            or owner.lrclib.get(track_id, ()) != track.rejected
+            or owner.lrclib.get(track_id, TrackLyrics()) != track.lrclib
         ):
-            raise OSError("The album changed. Couldn’t save lyrics preferences.")
+            raise OSError("The album changed. Couldn’t save lyrics sources or preferences.")
         saved = owner.lrclib.copy()
-        if prepared.rejected:
-            saved[track_id] = prepared.rejected
+        if choices.source or choices.rejected:
+            saved[track_id] = choices
         else:
             saved.pop(track_id)
         pending[folder] = replace(owner, lrclib=saved)

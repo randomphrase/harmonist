@@ -178,6 +178,9 @@ filename alone could point to a different performance or disc.
 A provider ID and digest can verify a new download. They cannot recover
 a listener’s original words, timing, language or description. The original
 field, including absence, belongs in private text detail in `activity.db`.
+The backup also keeps the previous LRCLIB record ID if the sidecar credit
+matched those lyrics. Undo can then restore the credit alongside the words
+without guessing which record supplied them.
 The same rule applies when Undo removes or replaces lyrics. A failed backup
 stops the batch. Only completed writes appear as changes, so a partial run can
 still be undone. The History window includes the whole action when its oldest

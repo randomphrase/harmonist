@@ -476,10 +476,11 @@ If LRCLIB is busy or unavailable, wait before searching the album again.
 Earlier results stay visible. A failed preview pauses automatic loading
 until you retry it or start a new search.
 
-If applying lyrics reports that it couldn’t save preferences after writing
-the files, the embedded lyrics are already in place. Album History can
-undo those changes. Check that Harmonist can write the album’s sidecar
-before retrying the **Don’t suggest** changes.
+If applying lyrics reports that it couldn’t save sources or preferences
+after writing the files, the embedded lyrics are already in place. Check
+that Harmonist can write the album’s sidecar. To record a missing source
+link, undo the change in album History and apply the lyrics again.
+Reapplying identical lyrics skips the write.
 
 ### A player doesn’t show newly embedded lyrics
 

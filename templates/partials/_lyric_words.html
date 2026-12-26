@@ -20,10 +20,6 @@
     {%- endif %}
 {%- endmacro %}
 
-{% macro history_warning() -%}
-    <p role="alert" class="text-warning">Lyrics history unavailable. Can’t verify sources for embedded lyrics.</p>
-{%- endmacro %}
-
 {% macro loading_preview() -%}
     {% from 'partials/_reread_icons.html' import reread_spinner %}
     <span data-loading role="status" class="art-row__art items-center justify-center gap-1 text-muted">{{ reread_spinner() }} Loading preview…</span>

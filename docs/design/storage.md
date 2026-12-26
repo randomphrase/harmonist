@@ -91,7 +91,7 @@ breadcrumbs ("matched via barcode on…") belong in `activity.db`.
 | `notes` | Legacy. Written and carried, but nothing reads it. |
 | `artwork_watch` | The user's request for alternatives on a particular release, including smaller images. Applying artwork ends it; a rematch lapses it. This intent cannot be recovered from the files. |
 | `artwork_rejected` | CAA upload IDs the user excluded from suggestions for this album. The picker can restore each one; the same ID is excluded through every listing. |
-| `lrclib` | Declined versions by MusicBrainz release track ID in the folder holding each file. A record ID and digest distinguish corrections from the version the listener declined. This preference cannot be recovered from the audio. |
+| `lrclib` | Each MusicBrainz release track in the file’s folder can have a `source` and `rejected` versions. The audio alone cannot identify the provider record or the listener’s preferences. A record ID and lyrics digest identify a version. The source also records the release to prevent a rematch inheriting the link. |
 
 ### Which fields are audited
 
