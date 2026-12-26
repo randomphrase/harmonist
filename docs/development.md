@@ -8,9 +8,9 @@ It is defined by `.devcontainer/devcontainer.json`, so the
 run it the same way. Emacs stays on the host, including when managed by Nix Home
 Manager. The container user is `vscode`; on Linux hosts the CLI matches its
 UID/GID to yours, so files written in the checkout keep your ownership.
-This remapping happens after the Dockerfile's ownership setup. Full setup repairs
-ownership of `/opt/venv` and the reused download-cache volume for the resulting
-user; ordinary attachments only check dependencies.
+This remapping happens after the Dockerfile's ownership setup. Full setup gives
+the remapped user ownership of `/opt/venv` and both Docker volumes (the uv cache
+and `node_modules`). Ordinary attachments only check dependencies.
 
 ## Host prerequisites
 
@@ -184,9 +184,13 @@ font stylesheets, font files and licenses into the Python image. The app serves
 those files locally, so a page asks no other host for anything; Node and
 `node_modules` are not runtime dependencies.
 
-The devcontainer setup builds the same files. For development outside the
-container, Node 24 or newer and npm are needed once after cloning, and after
-changes to the lockfile:
+The devcontainer mounts a separate Docker volume at `node_modules/` for each
+workspace. This lets `npm ci` replace packages even when the host checkout
+contains packages owned by another user. The generated files in `static/vendor/`
+remain visible on the host.
+
+For development outside the container, Node 24 or newer and npm are needed
+once after cloning, and after changes to the lockfile:
 
 ```sh
 make browser-assets

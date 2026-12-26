@@ -18,7 +18,8 @@
     "HARMONIST_CONFIG_DIR": "${containerWorkspaceFolder}/.dev-data/config"
   },
   "mounts": [
-    "source=harmonist-uv-cache,target=/home/vscode/.cache/uv,type=volume"
+    "source=harmonist-uv-cache,target=/home/vscode/.cache/uv,type=volume",
+    "source=harmonist-node-modules-${devcontainerId},target=${containerWorkspaceFolder}/node_modules,type=volume,volume-nocopy"
   ],
   "postCreateCommand": "bash .devcontainer/setup.sh",
   "postAttachCommand": "bash .devcontainer/setup.sh --check",

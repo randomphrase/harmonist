@@ -26,9 +26,15 @@ if [[ "$(pwd -P)" != "${HARMONIST_DEV_WORKSPACE:?Recreate the devcontainer to id
   exit 1
 fi
 
+# Older containers expose the host's node_modules. Never chown that tree.
+if ! mountpoint -q --nofollow node_modules; then
+  echo "Recreate the devcontainer to mount its node_modules volume." >&2
+  exit 1
+fi
+
 # Dev Containers remaps Linux UIDs after the Dockerfile's ownership setup.
-# It fixes the home directory, but not /opt/venv or an existing cache volume.
-sudo chown -R "$(id -u):$(id -g)" /opt/venv /home/vscode/.cache/uv
+# The virtual environment and reused volumes need the resulting UID and GID.
+sudo chown -R "$(id -u):$(id -g)" /opt/venv /home/vscode/.cache/uv node_modules
 
 uv sync --locked --extra dev --extra e2e
 playwright install --with-deps chromium webkit
