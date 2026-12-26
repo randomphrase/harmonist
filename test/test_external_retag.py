@@ -28,12 +28,19 @@ from harmonist import (
     artwork_store,
     cover_art,
     derived,
+    lrclib,
+    lyric_choices,
+    lyric_writes,
+    lyrics,
     reconcile,
     tag_history,
     tagger,
 )
 from harmonist import sidecar as sidecar_mod
-from harmonist.models import Sidecar
+from harmonist.formats.lyrics import Source, digest
+from harmonist.formats.m4a import ATOM_MB_RELEASE_TRACK_ID
+from harmonist.job_store import AlbumHistory
+from harmonist.models import LyricVersion, Sidecar
 from harmonist.scanner import scan
 from harmonist.web.scan_runner import ScanRunner
 from test.async_reconcile import reconcile_pending_orphans
@@ -63,6 +70,8 @@ def _album(root: Path, *, tagged_at: datetime, files_at: datetime | None = None)
         a["\xa9alb"] = ["Album"]
         a["\xa9ART"] = ["Artist"]
         a["trkn"] = [(i, 2)]
+        a["\xa9nam"] = [f"Track {i}"]
+        a[ATOM_MB_RELEASE_TRACK_ID] = [f"track-{i}".encode()]
         a["----:com.apple.iTunes:MusicBrainz Album Id"] = [MBID.encode()]
         a.save()
     sidecar_mod.write(d, Sidecar(mb_release_id=MBID, tagged_at=tagged_at))
@@ -196,8 +205,8 @@ def test_the_notice_names_the_album(tmp_path, audit_db):
 # Harmonist's own writes (#979)
 # ---------------------------------------------------------------------------
 #
-# Writing artwork, and undoing a tagging or an artwork change, write the files
-# without moving `tagged_at`, so by mtime alone each looks like a Picard re-tag.
+# Artwork changes, lyrics changes and Undo write files without advancing
+# `tagged_at`, so by mtime alone each looks like a Picard re-tag.
 # These go through the real writers: the check was first proved with an audit
 # line written by hand, which agreed with its own list of names and nothing
 # else — and the artwork action, which arrived later with lines of its own, was
@@ -290,6 +299,36 @@ def test_harmonists_own_write_is_not_reported_as_external(
     assert passes == [0, 0]
     messages = [e.message for e in activity_store.recent(50)]
     assert not any("re-tagged outside Harmonist" in m for m in messages)
+
+
+@pytest.mark.parametrize("operation", ["embed", "no-lyrics", "undo"])
+def test_lyrics_write_explains_only_its_own_file_change(tmp_path, audit_db, operation):
+    folder = _tagged_long_ago(tmp_path)
+    album = scan(tmp_path)[0]
+    tagged_at = album.sidecar.tagged_at
+    track = lyrics.read_album(album)[0]
+    text = "Test words"
+    preview = lrclib.Preview(
+        Source("LRCLIB", "Plain text", text), LyricVersion(7, digest(text)), text
+    )
+    decision = lyric_choices.Prepared((), "no-lyrics" if operation == "no-lyrics" else preview)
+    with activity_store.action():
+        assert lyric_writes.apply(album, {track.key: decision})[0] == 1
+    if operation == "undo":
+        events = activity_store.album_history(album.id)
+        history = AlbumHistory(events, activity_store.tag_changes_for([e.id for e in events]))
+        [plan] = lyric_writes.history_rows(history).values()
+        _forget_history(tmp_path)  # Only the Undo can explain the new mtime.
+        with activity_store.action():
+            assert lyric_writes.restore(album, plan) == (1, [])
+
+    assert reconcile.looks_externally_retagged(scan(tmp_path)[0])
+    assert [_run(tmp_path)["adopted_external"] for _ in range(2)] == [0, 0]
+    assert sidecar_mod.read(folder).tagged_at == tagged_at
+    assert not any("re-tagged outside Harmonist" in e.message for e in activity_store.recent(50))
+
+    _touch(folder, datetime.now(UTC) + timedelta(minutes=1))
+    assert _run(tmp_path)["adopted_external"] == 1
 
 
 def test_a_retag_after_harmonists_own_write_is_still_noticed(tmp_path, stores):

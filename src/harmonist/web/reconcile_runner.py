@@ -463,9 +463,7 @@ async def _harmonist_wrote_last_async(
     )
 
 
-#: The line Harmonist records for each file it writes, just AFTER the write:
-#: `tag.track` for a tagging or an artwork change (the record History renders
-#: and Undo reads), `tag.revert.track` and `artwork.restore` for the two Undos.
-#: An action's own summary line (`tag.album`, `artwork.update`) is recorded
-#: before its first write, so it cannot account for the files as they were left.
-_OWN_WRITES = frozenset({"tag.track", "tag.revert.track", "artwork.restore"})
+#: Only per-file events recorded after a successful write can explain the mtime.
+#: Both applying and undoing lyrics emit `lyrics.track`. Action summaries and
+#: backups precede the writes, which can still fail.
+_OWN_WRITES = frozenset({"tag.track", "tag.revert.track", "artwork.restore", "lyrics.track"})

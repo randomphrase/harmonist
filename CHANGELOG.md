@@ -6,6 +6,7 @@ versions follow [semantic versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **Activity** no longer reports applying or undoing lyrics as an external re-tag (#1351).
 - **LRCLIB links** open the source record for proposed lyrics. Newly embedded lyrics keep their source in `.harmonist.json`. Existing lyrics lose any links recorded only in History (#1333, #1348).
 - **Release searches** highlight artist names that differ from your tags, and warnings and errors use consistent colours throughout Harmonist (#1345).
 - **No lyrics** is available for every editable track, even when it already has words, a placeholder or a language tag (#1343).
