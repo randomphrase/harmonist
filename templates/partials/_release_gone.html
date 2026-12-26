@@ -43,15 +43,15 @@
 {% include 'partials/_artwork_section.html' %}
 
 <div id="album-alert-{{ album.id }}" hx-swap-oob="true">
-    <div class="border border-amber-300 bg-amber-50 rounded-lg p-3 mb-3 flex items-start gap-3">
+    <div class="border border-warning-line bg-warning-soft rounded-lg p-3 mb-3 flex items-start gap-3">
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"
-             class="text-amber-700 flex-shrink-0 mt-0.5" aria-hidden="true">
+             class="text-warning flex-shrink-0 mt-0.5" aria-hidden="true">
             <path stroke-linecap="round" stroke-linejoin="round"
                   d="M12 9v4m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/>
         </svg>
         <div class="flex-1 min-w-0">
-            <p class="text-xs font-bold text-amber-900">This release is gone from MusicBrainz</p>
-            <p class="text-2xs text-amber-800 mt-0.5">
+            <p class="text-xs font-bold text-warning-heading">This release is gone from MusicBrainz</p>
+            <p class="text-2xs text-warning-strong mt-0.5">
                 It was deleted there — usually because it was a duplicate. Your files are
                 untouched and still carry its tags, but Harmonist can't compare them against
                 anything or re-tag them until the album points at a release that exists.
@@ -65,7 +65,7 @@
                 hx-swap="none" hx-disabled-elt="this"
                 hx-on::after-request="if (event.detail.successful) window.location.href = '/'"
                 hx-confirm="Send this album to Needs MBID so you can pick a release that exists? Your files keep their current tags until you re-tag."
-                class="flex-shrink-0 px-3 py-1.5 bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 rounded text-xs font-bold uppercase tracking-widest transition"
+                class="flex-shrink-0 px-3 py-1.5 bg-warning-action hover:bg-warning-action-hover text-warning-heading border border-warning-line rounded text-xs font-bold uppercase tracking-widest transition"
                 {# The accessible name must CONTAIN the visible text (WCAG "label
                    in name"), or voice control saying "Find a new release" cannot
                    reach it — an aria-label replaces the label rather than adding

@@ -20,10 +20,10 @@
     <span class="art-row__meta">{{ facts or '' }}{% if oversize %}
         {% set limit = '{:,}'.format(image_size_limit) %}
         {% if incoming %}
-        <span class="art-row__oversize text-amber-700"
+        <span class="art-row__oversize text-warning"
               title="Re-encoded to {{ limit }} bytes or less as it's written">will be reduced to fit</span>
         {% else %}
-        <span class="art-row__oversize text-amber-700"
+        <span class="art-row__oversize text-warning"
               title="Over {{ limit }} bytes">over image size limit</span>
         {% endif %}{% endif %}</span>
 {%- endmacro %}

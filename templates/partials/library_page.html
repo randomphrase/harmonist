@@ -109,7 +109,7 @@
     <input type="search" id="library-search" name="q" value="{{ q or '' }}"
            hx-preserve="true" autocomplete="off"
            placeholder="Search artist or album"
-           class="flex-1 min-w-0 bg-white border border-line rounded px-2 py-1 text-sm text-ink placeholder:text-muted focus:border-accent outline-none">
+           class="flex-1 min-w-0 bg-control border border-line rounded px-2 py-1 text-sm text-ink placeholder:text-muted focus:border-accent outline-none">
     <button type="submit"
             class="w-20 shrink-0 px-3 py-1 rounded border border-line bg-surface hover:bg-line text-sm font-bold text-ink transition">
         Search
@@ -137,7 +137,7 @@
    selected controls always remain removable, even after a background change. #}
 {% if total_done %}
 {% set chip = "px-2 py-0.5 rounded-full border text-xs font-bold transition" %}
-{% set chip_on = chip ~ " bg-accent border-accent text-white" %}
+{% set chip_on = chip ~ " bg-accent-fill border-accent text-on-accent" %}
 {% set chip_off = chip ~ " bg-surface border-line text-muted hover:text-accent hover:border-accent" %}
 {% set chip_dead = chip ~ " border-transparent text-muted opacity-40 cursor-default select-none" %}
 {# Counts include search and the other selections. A category choice replaces
@@ -311,7 +311,7 @@
     <label for="library-limit"
            class="text-xs text-muted uppercase tracking-widest font-bold">Show</label>
     <select id="library-limit" name="limit"
-            class="bg-white border border-line rounded px-1.5 py-0.5 text-xs text-ink focus:border-accent outline-none">
+            class="bg-control border border-line rounded px-1.5 py-0.5 text-xs text-ink focus:border-accent outline-none">
         {# An off-menu size — hand-typed, or remembered from a build that offered
            different ones — is shown rather than silently swapped for a neighbour,
            so the control never misreports the page. #}

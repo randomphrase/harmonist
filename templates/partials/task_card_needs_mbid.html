@@ -1,7 +1,7 @@
 {% set sc = album.sidecar %}
 {% set candidate = sc.mb_match_candidate if sc else None %}
 {% set has_store_url = sc and sc.store_url %}
-<div id="task-{{ album.id }}" class="relative p-4 rounded-lg bg-white border {% if candidate %}border-amber-300{% elif has_store_url %}border-bc-teal/40{% else %}border-line{% endif %}">
+<div id="task-{{ album.id }}" class="relative p-4 rounded-lg bg-panel border {% if candidate %}border-warning-line{% elif has_store_url %}border-bc-teal/40{% else %}border-line{% endif %}">
     {% include 'partials/_tagging_overlay.html' %}
     {# The header names confirmed identity only; the proposal owns its link. #}
     {% include 'partials/_album_header.html' %}

@@ -2,11 +2,11 @@
     {% if previous_release %}
     <button type="button" hx-post="/library/{{ album.id }}/rematch/undo"
             hx-swap="none" hx-disabled-elt="this"
-            class="px-3 py-1.5 bg-white hover:bg-surface text-ink border border-line rounded text-xs font-bold uppercase tracking-widest transition">Revert to Previous</button>
+            class="px-3 py-1.5 bg-control hover:bg-surface text-ink border border-line rounded text-xs font-bold uppercase tracking-widest transition">Revert to Previous</button>
     {% endif %}
 </div>
 {% if siblings_error %}
-<p role="alert" class="text-xs text-amber-700">{{ siblings_error }}</p>
+<p role="alert" class="text-xs text-warning">{{ siblings_error }}</p>
 {% if siblings_retryable %}
 <button type="button" hx-get="/manual/{{ album.id }}/siblings?on_album_page={{ 'true' if on_album_page else 'false' }}&amp;reread=true"
         hx-target="closest [id^=release-siblings-]" hx-swap="innerHTML settle:0ms" hx-disabled-elt="this"

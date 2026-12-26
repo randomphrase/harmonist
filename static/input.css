@@ -43,7 +43,7 @@
 
 /* The Inbox's tag-update rows (#273): one bordered list per group, each album a
    compact row of cover, name and the update's lead change rows. */
-.update-cards { border: 1px solid var(--color-line); border-radius: .375rem; background: #fff; }
+.update-cards { border: 1px solid var(--color-line); border-radius: .375rem; background: var(--color-panel); }
 /* The cover is as tall as a title line and three change rows, the most a card
    shows before its Show all button. */
 .update-card { display: grid; grid-template-columns: 5.5rem minmax(0, 1fr); gap: .75rem; padding: .625rem .75rem; }
@@ -73,7 +73,7 @@
 }
 .art-card {
   display: flex; flex-direction: column; gap: .5rem; min-width: 0; padding: .75rem;
-  border: 1px solid var(--color-line); border-radius: .375rem; background: #fff;
+  border: 1px solid var(--color-line); border-radius: .375rem; background: var(--color-panel);
 }
 .art-card__head { display: flex; align-items: flex-start; gap: .5rem; }
 .art-card__head .update-pick { margin-top: .2rem; flex: none; }
@@ -87,7 +87,7 @@
    margin is the facts' height, lifting the arrow by half of it. */
 .art-card__arrow { align-self: center; margin-bottom: calc(2.6 * var(--text-2xs) + .25rem); color: var(--color-muted); }
 .art-card:has(.update-pick:checked:enabled),
-.art-card--applying { border-color: var(--color-mb-purple); background: color-mix(in srgb, var(--color-mb-purple) 5%, #fff); }
+.art-card--applying { border-color: var(--color-mb-purple); background: color-mix(in srgb, var(--color-mb-purple) 5%, var(--color-panel)); }
 .art-card--queued > :not(.art-card__head) { opacity: .5; }
 .art-card--applying .update-card__place { color: var(--color-mb-purple); }
 /* Every Inbox section's heading (#1186, #1217, #1221): a band whose whole
@@ -101,7 +101,7 @@
    release or an artist to be identified, teal Bandcamp, purple a write from
    MusicBrainz, red something only fixable outside Harmonist, grey nothing
    known yet. */
-.inbox-fold--orange { --fold: var(--color-accent); --fold-soft: var(--color-accent-soft); --fold-ink: var(--color-accent-dark); }
+.inbox-fold--orange { --fold: var(--color-accent); --fold-soft: var(--color-accent-soft); --fold-ink: var(--color-accent-strong); }
 .inbox-fold--teal {
   --fold: color-mix(in srgb, var(--color-bc-teal) 40%, transparent);
   --fold-soft: var(--color-bc-teal-soft); --fold-ink: var(--color-bc-teal-dark);
@@ -110,8 +110,8 @@
   --fold: var(--color-mb-purple);
   --fold-soft: color-mix(in srgb, var(--color-mb-purple) 10%, transparent); --fold-ink: var(--color-mb-purple);
 }
-.inbox-fold--red { --fold: var(--color-red-400); --fold-soft: var(--color-red-50); --fold-ink: var(--color-red-700); }
-.inbox-fold--grey { --fold: var(--color-zinc-300); --fold-soft: var(--color-surface); --fold-ink: var(--color-ink); }
+.inbox-fold--red { --fold: var(--color-danger-edge); --fold-soft: var(--color-danger-soft); --fold-ink: var(--color-danger); }
+.inbox-fold--grey { --fold: var(--color-line-strong); --fold-soft: var(--color-surface); --fold-ink: var(--color-ink); }
 .inbox-fold__head, .inbox-fold__band { border-left: 4px solid var(--fold); background: var(--fold-soft); }
 .inbox-fold__head { list-style: none; cursor: pointer; user-select: none; border-radius: .375rem; }
 .inbox-fold__head::-webkit-details-marker { display: none; }
@@ -152,9 +152,9 @@
 .inbox-pager__step {
   display: inline-flex; align-items: center; justify-content: center; width: 1.75rem; height: 1.75rem;
   border: 1px solid color-mix(in srgb, var(--fold-ink) 30%, transparent); border-radius: .25rem;
-  background: #fff; color: var(--fold-ink); font-size: .875rem; font-weight: 700; cursor: pointer;
+  background: var(--color-control); color: var(--fold-ink); font-size: .875rem; font-weight: 700; cursor: pointer;
 }
-.inbox-pager__step:hover:not(:disabled) { background: color-mix(in srgb, var(--fold-ink) 10%, #fff); }
+.inbox-pager__step:hover:not(:disabled) { background: color-mix(in srgb, var(--fold-ink) 10%, var(--color-control)); }
 .inbox-pager__step:disabled { opacity: .35; cursor: default; }
 .inbox-pager__range {
   min-width: 6.5em; text-align: center; font-size: var(--text-xs); color: var(--color-muted);
@@ -175,7 +175,7 @@
 .nfo-card__count { flex: none; font-size: .6875rem; color: var(--color-muted); font-variant-numeric: tabular-nums; }
 .nfo-card .update-card__place { margin-left: 0; flex: none; }
 .nfo-card:has(.update-pick:checked:enabled) .nfo-card__line,
-.nfo-card--applying .nfo-card__line { background: color-mix(in srgb, var(--color-mb-purple) 8%, #fff); }
+.nfo-card--applying .nfo-card__line { background: color-mix(in srgb, var(--color-mb-purple) 8%, var(--color-panel)); }
 .nfo-card--queued .nfo-card__line > :not(.update-pick) { opacity: .5; }
 .nfo-card--applying .update-card__place { color: var(--color-mb-purple); }
 /* Show all / Show fewer (#801): the full list replaces the lead rows while
@@ -198,7 +198,7 @@
 .update-pick, .update-group__all { width: 1rem; height: 1rem; accent-color: var(--color-mb-purple); cursor: pointer; }
 .update-pick:disabled, .update-group__all:disabled { cursor: default; }
 .update-card:has(.update-pick:checked:enabled),
-.update-card--applying { background: color-mix(in srgb, var(--color-mb-purple) 5%, #fff); }
+.update-card--applying { background: color-mix(in srgb, var(--color-mb-purple) 5%, var(--color-panel)); }
 /* While a selection is written: the cards waiting their turn recede, and the
    one being written says so. */
 .update-card--queued > :not(.update-card__pick) { opacity: .5; }
@@ -339,9 +339,9 @@
   display: none;
 }
 .audio-recording + .audio-recording { margin-top: .25rem; }
-.audio-different { background: var(--color-amber-50); }
-.audio-different .audio-track { box-shadow: inset 3px 0 var(--color-amber-500); }
-.audio-flag { display: block; color: var(--color-amber-800); font-weight: 600; }
+.audio-different { background: var(--color-warning-soft); }
+.audio-different .audio-track { box-shadow: inset 3px 0 var(--color-warning-mark); }
+.audio-flag { display: block; color: var(--color-warning-strong); font-weight: 600; }
 .audio-strip { display: block; width: 100%; margin-top: .17rem; border-radius: 2px; }
 .audio-label { display: none; }
 
@@ -354,7 +354,7 @@
     padding: .65rem; gap: .6rem;
   }
   .audio-results :is(th, td) { padding: 0; }
-  .audio-different { box-shadow: inset 3px 0 var(--color-amber-500); }
+  .audio-different { box-shadow: inset 3px 0 var(--color-warning-mark); }
   .audio-different .audio-track { box-shadow: none; }
   .audio-label { display: block; margin-bottom: .2rem; letter-spacing: .04em; }
   .audio-track, .audio-score { grid-column: 1 / -1; }
@@ -405,7 +405,7 @@
 .track-display-choice:hover { color: var(--color-ink); }
 .track-display-choice:has(input:checked) > span {
     color: var(--color-ink);
-    background: white;
+    background: var(--color-control);
     border-color: var(--color-line);
 }
 .track-display-choice:has(input:focus-visible) > span {
@@ -414,43 +414,80 @@
 }
 
 @theme {
-  /* Badge colours — RESERVED for MB / Bandcamp branding so they pop against
-     the accent-coloured chrome. Do NOT use these for general chrome (links,
-     buttons, tabs) — that's what --color-accent is for. mb-orange is the
-     MusicBrainz mark's hex; the Needs Sync state uses Tailwind amber so it
-     doesn't collide with the orange accent. */
-  --color-mb-purple: #BA478F;  /* and in `.mb-mark`'s hexagon, which can't read it */
-  --color-mb-orange: #EB743B;
-  --color-bc-teal: #00A19D;
-  /* mb-purple at 15% composited on white, as an OPAQUE colour. The pills on
-     the inbox get the same tint from `bg-mb-purple/15`, which works because
-     they sit on the page's white ground — over a cover image that same class
-     is translucent and the artwork bleeds through the badge (#293). Anything
-     that tints on top of album art needs the flat value, not the alpha. */
-  --color-mb-purple-soft: #F5E3EE;
-  /* The one exception to the "badges only" rule above: the Sync Bandcamp
-     control is Bandcamp's own action, so it wears teal rather than the general
-     accent (#399). Deliberately a TINT with dark teal text, not a solid teal
-     fill — at full strength it outshouted the orange chrome around it. */
-  --color-bc-teal-dark: #008985;   /* text on the tint */
-  --color-bc-teal-soft: #D9F1F0;   /* the tint itself */
-
-  /* Primary accent — orange. Contrasts with the purple/teal badges. Hue-
-     neutral token name so the colour can change without touching templates.
-     Used for links, the active tab, and primary buttons. */
-  --color-accent: #E8722C;
-  --color-accent-dark: #CC5F1E;   /* hover / pressed */
-  --color-accent-soft: #FBEDDF;   /* tints, selected backgrounds */
-
-  /* Light theme: Bandcamp-style flat surfaces. Hierarchy comes from weight
-     + whitespace + hairline borders, not drop-shadows. `ink` = primary text,
-     `muted` = secondary, `line` = hairline borders, `bar` = the dark utility
-     strip (status bar / banners). */
+  /* Shared light palette. Use the role of the surface even where several
+     happen to be white. Panels include cards, dialogs and popovers. */
+  --color-canvas: var(--color-white);
+  --color-panel: var(--color-white);
+  --color-control: var(--color-white);
+  --color-surface: #F4F5F6;
   --color-ink: #1A1A1A;
   --color-muted: #6B7280;
   --color-line: #E5E7EB;
-  --color-surface: #F4F5F6;   /* subtle panels on white */
-  --color-bar: #1F2430;       /* dark utility bar (status / terms-style) */
+  --color-line-strong: var(--color-zinc-300);
+
+  /* A link and a solid button have different contrast requirements. Pair
+     each solid fill with its on-* foreground. */
+  --color-accent: #E8722C;
+  --color-accent-strong: #CC5F1E;
+  --color-accent-soft: #FBEDDF;
+  --color-accent-fill: var(--color-accent);
+  --color-accent-hover: var(--color-accent-strong);
+  --color-on-accent: var(--color-white);
+
+  /* Reserve these for MusicBrainz and Bandcamp. Badges over artwork need
+     opaque fills (#293), including the 15% purple tint on white. */
+  --color-mb-purple: #BA478F;
+  --color-mb-orange: #EB743B;
+  --color-mb-purple-soft: #F5E3EE;
+  --color-mb-fill: var(--color-mb-purple);
+  --color-on-mb: var(--color-white);
+  --color-bc-teal: #00A19D;
+  --color-bc-fill: var(--color-bc-teal);
+  --color-on-bc: var(--color-white);
+  /* Sync Bandcamp uses a tint to keep the primary action prominent (#399). */
+  --color-bc-teal-dark: #008985;
+  --color-bc-teal-soft: #D9F1F0;
+  --color-art-mat: var(--color-white);
+  --color-art-overlay: rgb(0 0 0 / .7);
+  --color-on-art-overlay: var(--color-white);
+
+  /* Notices, changed values and activity markers. */
+  --color-warning: var(--color-amber-700);
+  --color-warning-strong: var(--color-amber-800);
+  --color-warning-heading: var(--color-amber-900);
+  --color-warning-hover: var(--color-amber-950);
+  --color-warning-soft: var(--color-amber-50);
+  --color-warning-line: var(--color-amber-300);
+  --color-warning-line-soft: var(--color-amber-200);
+  --color-warning-mark: var(--color-amber-500);
+  --color-warning-action: var(--color-amber-100);
+  --color-warning-action-hover: var(--color-amber-200);
+  --color-danger: var(--color-red-700);
+  --color-danger-accent: var(--color-red-600);
+  --color-danger-soft: var(--color-red-50);
+  --color-danger-line: var(--color-red-300);
+  --color-danger-edge: var(--color-red-400);
+  --color-danger-mark: var(--color-red-500);
+  --color-success: var(--color-teal-700);
+
+  /* Status messages already sit on a dark ground in the light theme. */
+  --color-bar: #1F2430;
+  --color-bar-ink: var(--color-white);
+  --color-bar-muted: var(--color-slate-300);
+  --color-bar-accent: var(--color-accent-soft);
+  --color-bar-mb: var(--color-mb-purple);
+  --color-bar-info: var(--color-bc-teal);
+  --color-bar-warning: var(--color-amber-300);
+  --color-bar-danger: var(--color-red-300);
+  --color-flash: var(--color-slate-700);
+  --color-flash-ink: var(--color-slate-200);
+  --color-flash-line: var(--color-slate-600);
+
+  /* Data URLs cannot read currentColor. Match the arrow to muted and the
+     two hexagons to mb-purple at rest (55%) and on hover (100%). */
+  --background-image-tag-turn: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%236B7280' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1 4H6A6 6 0 0 1 12 10V14.5'/%3E%3Cpath d='M9 11.5L12 14.5L15 11.5'/%3E%3C/svg%3E");
+  --background-image-mb-mark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23BA478F' fill-opacity='.55' d='M12 2L21 7L21 17L12 22L3 17L3 7Z'/%3E%3C/svg%3E");
+  --background-image-mb-mark-hover: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23BA478F' d='M12 2L21 7L21 17L12 22L3 17L3 7Z'/%3E%3C/svg%3E");
 
   /* Typography — served from static/vendor, linked in base.html (#1029) */
   --font-sans: "Inter Variable", system-ui, sans-serif;
@@ -619,12 +656,12 @@ button[disabled],
 #album-audio-warning:not(:has(> *)) { display: none; }
 .album-page .album-notice,
 .album-page .album-findings:has(.album-update__legend, .album-update__answers > *) {
-  border-inline-start: 3px solid var(--color-amber-500);
+  border-inline-start: 3px solid var(--color-warning-mark);
   padding-inline-start: calc(1rem - 2px);
 }
 .album-page .album-notice--update,
 .album-page .album-findings:has(.album-update__legend, .album-update__answers > *) {
-  border-inline-start-color: color-mix(in srgb, var(--color-mb-purple) 47%, white);
+  border-inline-start-color: color-mix(in srgb, var(--color-mb-purple) 47%, var(--color-canvas));
 }
 .album-notice__choice {
   display: inline-flex; gap: .375rem; align-items: center; cursor: pointer; user-select: none;
@@ -718,19 +755,19 @@ button[disabled],
 /* The user's own setting arriving (#685): off MusicBrainz's purple ramp, and
    marked so by a dotted edge — artwork's dashed one says the same, in purple. */
 .sev--settings {
-  background: #fff; color: var(--color-muted);
+  background: var(--color-panel); color: var(--color-muted);
   border: 1px dotted color-mix(in srgb, var(--color-muted) 70%, transparent);
 }
-.sev--cosmetic { background: #fff; color: var(--color-muted); border-color: var(--color-line); }
+.sev--cosmetic { background: var(--color-panel); color: var(--color-muted); border-color: var(--color-line); }
 .sev--enrichment {
-  background: #fff; color: var(--color-mb-purple);
+  background: var(--color-panel); color: var(--color-mb-purple);
   border-color: color-mix(in srgb, var(--color-mb-purple) 45%, transparent);
 }
 .sev--identity {
   background: var(--color-mb-purple-soft); color: var(--color-mb-purple);
   border-color: color-mix(in srgb, var(--color-mb-purple) 50%, transparent);
 }
-.sev--structure { background: var(--color-mb-purple); color: #fff; border-color: var(--color-mb-purple); }
+.sev--structure { background: var(--color-mb-fill); color: var(--color-on-mb); border-color: var(--color-mb-fill); }
 /* The button fits its current label. The menu occupies the top layer, so opening
    it does not add a row or move the Library grid. */
 .library-update-button {
@@ -744,7 +781,7 @@ button[disabled],
   position: fixed; inset: auto; margin: 0; padding: .25rem;
   width: 14rem; max-width: calc(100vw - 1rem); overflow-y: auto;
   border: 1px solid var(--color-line); border-radius: .5rem;
-  background: var(--color-white); color: var(--color-ink);
+  background: var(--color-panel); color: var(--color-ink);
   box-shadow: 0 8px 24px #0002;
   font-family: var(--font-sans); font-size: var(--text-xs); line-height: 1.25rem;
 }
@@ -776,7 +813,7 @@ button.library-update-option:focus-visible { background: var(--color-surface); c
 /* Artwork has no rank on this scale — it is a fifth level on its own axis — so
    it is marked out by a dashed edge instead of a place in the fill ramp. */
 .sev--artwork {
-  background: #fff; color: var(--color-mb-purple);
+  background: var(--color-panel); color: var(--color-mb-purple);
   border: 1px dashed color-mix(in srgb, var(--color-mb-purple) 60%, transparent);
 }
 /* The band's own rules retired with it in #366, and the trail is worth keeping
@@ -934,10 +971,10 @@ button.library-update-option:focus-visible { background: var(--color-surface); c
   display: inline-flex;
   align-items: center;
   padding: .125rem .375rem;
-  border: 1px solid var(--color-amber-300);
+  border: 1px solid var(--color-warning-line);
   border-radius: .25rem;
-  background: var(--color-amber-50);
-  color: var(--color-amber-700);
+  background: var(--color-warning-soft);
+  color: var(--color-warning);
   font-size: .6875rem;
   line-height: 1rem;
   font-weight: 700;
@@ -964,15 +1001,12 @@ button.library-update-option:focus-visible { background: var(--color-surface); c
    and looks the same whatever the font. Not a glyph: U+2935 is also an emoji,
    and U+21B4's square corner reads as "continued on the next line", which is
    the misreading this is here to stop. Its foot dips just below the baseline,
-   toward the line below.
-
-   An image can't take `currentColor`, so the muted grey of the other arrows is
-   spelt out: keep it in step with `--color-muted`. */
+   toward the line below. */
 .tag-pair__turn { margin-left: .3rem; }
 .tag-pair__turn::before {
   content: "\2060";
   padding-left: .95em;
-  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%236B7280' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1 4H6A6 6 0 0 1 12 10V14.5'/%3E%3Cpath d='M9 11.5L12 14.5L15 11.5'/%3E%3C/svg%3E")
+  background: var(--background-image-tag-turn)
     0 calc(.969em - .8em) / .95em .95em no-repeat;
 }
 
@@ -997,11 +1031,7 @@ button.library-update-option:focus-visible { background: var(--color-surface); c
    a table cell drops a `clip-path`ed one altogether; gradients pieced into a
    hexagon left seams in Chromium. It is set down from the top of the line's
    text by Inter's ascent (.969em), so it sits where the `<svg>` sat, its foot
-   on the baseline.
-
-   An image can't take `currentColor`, so the purple is spelt out here, once
-   at the 55% the hexagon rests at and once at full strength under the
-   pointer: keep it in step with `--color-mb-purple`. */
+   on the baseline. */
 .mb-mark {
   margin-left: .3rem;
   cursor: help;
@@ -1009,11 +1039,11 @@ button.library-update-option:focus-visible { background: var(--color-surface); c
 .mb-mark::before {
   content: "\2060";
   padding-left: 9px;
-  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23BA478F' fill-opacity='.55' d='M12 2L21 7L21 17L12 22L3 17L3 7Z'/%3E%3C/svg%3E")
+  background: var(--background-image-mb-mark)
     0 calc(.969em - 8.5px) / 9px 9px no-repeat;
 }
 .mb-mark:hover::before, .mb-mark:focus-visible::before {
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23BA478F' d='M12 2L21 7L21 17L12 22L3 17L3 7Z'/%3E%3C/svg%3E");
+  background-image: var(--background-image-mb-mark-hover);
 }
 /* A MusicBrainz id, shown as the name it stands for (#298). Underlined on hover
    only: three of these sit in a nineteen-row reference table, and a permanent
@@ -1045,7 +1075,7 @@ button.library-update-option:focus-visible { background: var(--color-surface); c
 
 .tag-fields__arrow { color: var(--color-muted); margin: 0 .35rem; }
 .tag-fields__absent { color: var(--color-muted); }
-.tag-fields__unreadable { color: var(--color-amber-700); font-style: italic; }
+.tag-fields__unreadable { color: var(--color-warning); font-style: italic; }
 
 /* How a flag's "No" is written (#383). Its own line under the values rather than
    a pill beside them: the pills state facts about the tracks, and this is about
@@ -1551,7 +1581,7 @@ button.library-update-option:focus-visible { background: var(--color-surface); c
 .track-diff__absent { color: var(--color-muted); }
 /* "Couldn't read" is the one that IS a warning: the file is there and won't
    open, which is a failing disk or a bad download, not a tagging question. */
-.track-diff__unreadable { color: var(--color-amber-700); }
+.track-diff__unreadable { color: var(--color-warning); }
 
 /* Album-page history: "Show details" (checked by default) hides the raw audit
    rows, leaving the plain-language entries. Done in CSS because the page already
@@ -1767,14 +1797,14 @@ dialog::backdrop {
   overscroll-behavior: contain;
   border: 1px solid var(--color-line);
   border-radius: .5rem;
-  background: #fff;
+  background: var(--color-panel);
   box-shadow: 0 25px 50px -12px rgb(0 0 0 / .25);
 }
 .review-dialog__head {
   position: sticky; top: 0; z-index: 2;
   display: flex; align-items: center; justify-content: space-between; gap: .75rem;
   padding: .75rem 1rem;
-  background: #fff;
+  background: var(--color-panel);
   border-bottom: 1px solid var(--color-line);
 }
 .review-dialog__body { padding: 1rem; }
@@ -1782,7 +1812,7 @@ dialog::backdrop {
   position: sticky; bottom: 0; z-index: 2;
   margin-inline: -1rem;
   padding: .75rem 1rem;
-  background: #fff;
+  background: var(--color-panel);
   border-top: 1px solid var(--color-line);
 }
 @media (max-width: 639px) {
@@ -1861,7 +1891,7 @@ dialog::backdrop {
   padding: .6rem;
   border: 1.5px solid var(--color-mb-purple);
   border-radius: 8px;
-  background: #fff;
+  background: var(--color-panel);
 }
 .art-pick__ghost { display: none; }
 .art-pick__ghost-facts { display: grid; width: 100%; }
@@ -1928,7 +1958,7 @@ dialog::backdrop {
   padding: 0;
   border: 1px solid var(--color-line);
   border-radius: 999px;
-  background: #fff;
+  background: var(--color-control);
   color: var(--color-ink);
   cursor: pointer;
 }
@@ -1982,7 +2012,7 @@ dialog::backdrop {
   padding: .35rem .75rem;
   border: 1px solid var(--color-mb-purple);
   border-radius: 4px;
-  background: #fff;
+  background: var(--color-control);
   color: var(--color-mb-purple);
   font-size: var(--text-2xs);
   font-weight: 700;
@@ -1991,7 +2021,7 @@ dialog::backdrop {
   text-transform: uppercase;
   cursor: pointer;
 }
-.art-embiggen:hover { background: var(--color-mb-purple); color: #fff; }
+.art-embiggen:hover { background: var(--color-mb-fill); color: var(--color-on-mb); }
 /* The scale control, here and in the viewer: Fit and how far it shrinks the
    image, or 100%. */
 .art-zoom {
@@ -2000,7 +2030,7 @@ dialog::backdrop {
   padding: 0 .7rem;
   border: 1px solid var(--color-line);
   border-radius: 999px;
-  background: #fff;
+  background: var(--color-control);
   color: var(--color-ink);
   font-size: .72rem;
   font-variant-numeric: tabular-nums;
@@ -2099,7 +2129,7 @@ dialog::backdrop {
   padding: 0;
   border: 1px solid var(--color-line);
   border-radius: 999px;
-  background: #fff;
+  background: var(--color-control);
   color: var(--color-muted);
   cursor: pointer;
 }
@@ -2120,14 +2150,14 @@ dialog::backdrop {
   text-align: center;
   border: 0;
   border-radius: 4px;
-  background: var(--color-mb-purple);
-  color: #fff;
+  background: var(--color-mb-fill);
+  color: var(--color-on-mb);
   font-size: .75rem;
   font-weight: 700;
   line-height: 1.9rem;
   cursor: pointer;
 }
-.art-pick__use:hover { background: color-mix(in srgb, var(--color-mb-purple) 85%, #000); }
+.art-pick__use:hover { background: color-mix(in srgb, var(--color-mb-fill) 85%, var(--color-black)); }
 /* The ✓ is hidden until the section's generated rules show it, for a row
    that already has the image the picker shows. */
 .art-pick__use--done {
@@ -2325,7 +2355,7 @@ dialog::backdrop {
   padding: 0 0 .75rem;
   border: 1px solid var(--color-line);
   border-radius: 6px;
-  background: #fff;
+  background: var(--color-panel);
   box-shadow: 0 6px 24px rgb(0 0 0 / .14);
   overflow: hidden;
 }
@@ -2453,8 +2483,8 @@ dialog::backdrop {
   margin-bottom: .85rem;
   padding: .35rem .8rem;
   border-radius: 999px;
-  background: rgb(0 0 0 / .7);
-  color: #fff;
+  background: var(--color-art-overlay);
+  color: var(--color-on-art-overlay);
   font-size: .75rem;
 }
 .art-pick__picker:popover-open .art-max__status:empty { display: none; }
@@ -2829,7 +2859,7 @@ button.art-row__art--absent:hover {
   min-width: 0;
   padding: .45rem .5rem .45rem .85rem;
   border-bottom: 1px solid var(--color-line);
-  background: #fff;
+  background: var(--color-panel);
 }
 .art-full__nav { display: flex; flex: none; align-items: center; gap: .3rem; }
 .art-full__who {

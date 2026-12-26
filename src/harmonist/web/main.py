@@ -15018,10 +15018,10 @@ def _flash(message: str, *, level: str) -> str:
     fragment consistent with it.
     """
     classes = {
-        "info": "bg-bc-teal/10 text-bc-teal border-bc-teal/30",
-        "warning": "bg-amber-500/10 text-amber-300 border-amber-500/30",
-        "error": "bg-red-500/10 text-red-300 border-red-500/30",
-    }.get(level, "bg-slate-700/30 text-slate-200 border-slate-600")
+        "info": "bg-bc-teal/10 text-bar-info border-bc-teal/30",
+        "warning": "bg-warning-mark/10 text-bar-warning border-warning-mark/30",
+        "error": "bg-danger-mark/10 text-bar-danger border-danger-mark/30",
+    }.get(level, "bg-flash/30 text-flash-ink border-flash-line")
     return (
         f'<div class="px-4 py-2 border rounded {classes} text-sm font-bold">'
         f"{html.escape(message)}</div>"
@@ -15288,7 +15288,7 @@ def _close_finder(request: Request, response: HTMLResponse, key: str) -> HTMLRes
 def _identify_problem(message: str) -> HTMLResponse:
     """Why an NFO write wasn't made, for the finder to show above its rows."""
     return HTMLResponse(
-        f'<p role="alert" class="text-xs text-red-700 px-2 py-1 break-words">'
+        f'<p role="alert" class="text-xs text-danger px-2 py-1 break-words">'
         f"{html.escape(message)}</p>"
     )
 

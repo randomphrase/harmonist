@@ -16,9 +16,9 @@
        the response, which is rendered with none of this template around it. #}
     <input type="hidden" name="on_album_page" value="{{ 'true' if on_album_page | default(false) else 'false' }}">
     <input type="text" name="artist" value="{{ album.artist }}" placeholder="Artist"
-           class="flex-1 min-w-0 bg-white border border-line rounded px-3 py-1.5 text-xs text-ink focus:border-mb-purple outline-none">
+           class="flex-1 min-w-0 bg-control border border-line rounded px-3 py-1.5 text-xs text-ink focus:border-mb-purple outline-none">
     <input type="text" name="title" value="{{ album.title }}" placeholder="Album"
-           class="flex-1 min-w-0 bg-white border border-line rounded px-3 py-1.5 text-xs text-ink focus:border-mb-purple outline-none">
+           class="flex-1 min-w-0 bg-control border border-line rounded px-3 py-1.5 text-xs text-ink focus:border-mb-purple outline-none">
     <button type="submit"
             class="px-3 py-1.5 bg-surface hover:bg-line text-ink border border-line rounded text-xs font-bold uppercase tracking-widest transition whitespace-nowrap">
         Search

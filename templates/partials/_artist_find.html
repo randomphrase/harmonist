@@ -52,7 +52,7 @@
             {% for hint in offered %}
             {% set suggested = hint == hints.suggestion %}
             {% call artist_candidate({'id': hint.mbid, 'name': hint.name, 'disambiguation': hint.disambiguation}, suggested=suggested) %}
-            <div class="text-xs {% if suggested %}text-amber-700 font-bold{% else %}text-muted{% endif %}">
+            <div class="text-xs {% if suggested %}text-warning font-bold{% else %}text-muted{% endif %}">
                 On {{ hint.credited }} of {{ hints.albums }} album{{ 's' if hints.albums != 1 }}
             </div>
             {{ identify_button(artist.key, file_key, hint.mbid, '#artist-contained-problem-' ~ file_key, '#artist-find-' ~ file_key ~ ' button', suggested=suggested) }}
@@ -67,7 +67,7 @@
             <input type="hidden" name="file" value="{{ file_key }}">
             <input type="text" name="name" value="{{ artist.name }}" placeholder="Artist"
                    aria-label="Artist name to search MusicBrainz for"
-                   class="flex-1 min-w-0 bg-white border border-line rounded px-3 py-1.5 text-xs text-ink focus:border-mb-purple outline-none">
+                   class="flex-1 min-w-0 bg-control border border-line rounded px-3 py-1.5 text-xs text-ink focus:border-mb-purple outline-none">
             <button type="submit"
                     class="px-3 py-1.5 bg-surface hover:bg-line text-ink border border-line rounded text-xs font-bold uppercase tracking-widest transition whitespace-nowrap">
                 Search
@@ -84,7 +84,7 @@
             <input type="text" name="artist" required value="{{ profile.mbid or '' }}"
                    placeholder="MB artist URL or 36-char MBID"
                    aria-label="MusicBrainz artist URL or MBID"
-                   class="flex-grow min-w-0 bg-white border border-line rounded px-3 py-1.5 text-xs text-ink focus:border-mb-purple outline-none font-mono">
+                   class="flex-grow min-w-0 bg-control border border-line rounded px-3 py-1.5 text-xs text-ink focus:border-mb-purple outline-none font-mono">
             <button type="submit"
                     class="px-3 py-1.5 bg-surface hover:bg-line text-ink border border-line rounded text-xs font-bold uppercase tracking-widest transition whitespace-nowrap">
                 Look up

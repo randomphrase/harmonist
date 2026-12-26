@@ -3,7 +3,7 @@
 <span hidden data-digest="{{ preview.version.digest }}" data-preview-timing="{{ preview.source.timing }}"></span>
 {{ excerpt(preview.source, 'LRCLIB #' ~ record_id) }}
 {% else %}
-{% if warning %}<p role="alert" class="mb-1 text-amber-700">{{ warning }}</p>{% endif %}
+{% if warning %}<p role="alert" class="mb-1 text-warning">{{ warning }}</p>{% endif %}
 <button type="button" hx-post="/album/{{ album.id }}/lyrics/{{ record_id }}"
         hx-target="closest .lyrics-preview" hx-swap="innerHTML settle:0ms" hx-disabled-elt="this" hx-params="track"
         hx-vals='{{ {"track": track_key} | tojson }}'

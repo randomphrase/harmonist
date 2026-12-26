@@ -7,7 +7,7 @@
    The border reflects how far along it is, as an album card's does: amber
    when the folder has a suggestion. Expects `card`, an
    `artists.Unidentified`. #}
-<div id="artist-task-{{ card.key }}" class="relative p-4 rounded-lg bg-white border {% if card.hints.suggestion %}border-amber-300{% else %}border-line{% endif %}">
+<div id="artist-task-{{ card.key }}" class="relative p-4 rounded-lg bg-panel border {% if card.hints.suggestion %}border-warning-line{% else %}border-line{% endif %}">
     <div class="mb-3 min-w-0">
         <h3 class="text-lg font-bold text-ink truncate">
             <a href="/artist/{{ card.key }}" class="app-link transition">{{ card.name }}</a>

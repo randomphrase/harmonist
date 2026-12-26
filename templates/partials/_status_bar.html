@@ -278,8 +278,8 @@
                 ? `${sync.done.toLocaleString()}/${sync.total.toLocaleString()}` : '';
             const item = sync.current_item ? esc(sync.current_item) : '';
             const details = [prog, item].filter(Boolean).join(' · ') || null;
-            const pill = `<span class="px-3 py-0.5 bg-amber-500/15 text-amber-300 border border-amber-500/40 rounded-full font-bold text-xs">Syncing</span>`;
-            syncDisplay = pill + (details ? `<span class="ml-2 text-slate-300">${details}</span>` : '');
+            const pill = `<span class="px-3 py-0.5 bg-warning-mark/15 text-bar-warning border border-warning-mark/40 rounded-full font-bold text-xs">Syncing</span>`;
+            syncDisplay = pill + (details ? `<span class="ml-2 text-bar-muted">${details}</span>` : '');
         } else {
             syncDisplay = null;
             // Once, when a sync ends while the page is open — as a closing line
@@ -303,8 +303,8 @@
             const prog = reconcile.total ? `${reconcile.completed}/${reconcile.total}` : '';
             const item = reconcile.current_item ? esc(reconcile.current_item) : '';
             const details = [item, prog].filter(Boolean).join(' · ');
-            const pill = `<span class="px-3 py-0.5 bg-mb-purple/15 text-mb-purple border border-mb-purple/40 rounded-full font-bold text-xs">Reconciling</span>`;
-            reconcileDisplay = pill + (details ? `<span class="ml-2 text-slate-300">${details}</span>` : '');
+            const pill = `<span class="px-3 py-0.5 bg-mb-purple/15 text-bar-mb border border-mb-purple/40 rounded-full font-bold text-xs">Reconciling</span>`;
+            reconcileDisplay = pill + (details ? `<span class="ml-2 text-bar-muted">${details}</span>` : '');
             // (Tab badges come from data.counts above — live_counts now moves
             // as reconcile files each album, so no reconcile-specific path here.)
         } else {
@@ -351,8 +351,8 @@
         lastScanState = scan.state;
         if (scan.state === 'scanning') {
             const prog = `${scan.dirs_scanned} dirs · ${scan.albums_found} albums · ${scan.artists_found} artists`;
-            const pill = `<span class="px-3 py-0.5 bg-mb-purple/15 text-mb-purple border border-mb-purple/40 rounded-full font-bold text-xs">Scanning</span>`;
-            scanDisplay = pill + `<span class="ml-2 text-slate-300">${prog}</span>`;
+            const pill = `<span class="px-3 py-0.5 bg-mb-purple/15 text-bar-mb border border-mb-purple/40 rounded-full font-bold text-xs">Scanning</span>`;
+            scanDisplay = pill + `<span class="ml-2 text-bar-muted">${prog}</span>`;
         } else {
             scanDisplay = null;
         }
@@ -375,8 +375,8 @@
                 ? ` · track ${Math.min(job.step.done + 1, job.step.total).toLocaleString()}/${job.step.total.toLocaleString()}`
                 : '';
             const prog = `${job.done.toLocaleString()}/${job.total.toLocaleString()}${item}${step}${more}`;
-            const pill = `<span class="px-3 py-0.5 bg-mb-purple/15 text-mb-purple border border-mb-purple/40 rounded-full font-bold text-xs">${esc(job.label)}</span>`;
-            jobDisplay = pill + `<span class="ml-2 min-w-0 break-words text-slate-300">${prog}</span>`;
+            const pill = `<span class="px-3 py-0.5 bg-mb-purple/15 text-bar-mb border border-mb-purple/40 rounded-full font-bold text-xs">${esc(job.label)}</span>`;
+            jobDisplay = pill + `<span class="ml-2 min-w-0 break-words text-bar-muted">${prog}</span>`;
             if (job.foreground) writeDisplay = jobDisplay;
         } else {
             jobDisplay = null;
@@ -396,9 +396,9 @@
     // We render the verb as a level-coloured pill, then the details in plain
     // text — keeps the bar visually light when details run long.
     function pillClasses(level) {
-        if (level === 'error')   return 'bg-red-500/15 text-red-300 border border-red-500/40';
-        if (level === 'warning') return 'bg-amber-500/15 text-amber-300 border border-amber-500/40';
-        return 'bg-accent/20 text-accent-soft border border-accent/50';
+        if (level === 'error')   return 'bg-danger-mark/15 text-bar-danger border border-danger-mark/40';
+        if (level === 'warning') return 'bg-warning-mark/15 text-bar-warning border border-warning-mark/40';
+        return 'bg-accent/20 text-bar-accent border border-accent/50';
     }
     // `album` is the album the action concerned, carried as its own field (see
     // _flash_response). The bar has no album column, so it inlines the name ahead
@@ -408,7 +408,7 @@
         const pill = `<span class="px-3 py-0.5 rounded-full font-bold text-xs ${pillClasses(level)}">${esc(verb)}</span>`;
         const rest = [album, details].filter(Boolean).map(esc).join(' — ');
         if (!rest) return pill;
-        return pill + `<span class="ml-2 text-slate-300">${rest}</span>`;
+        return pill + `<span class="ml-2 text-bar-muted">${rest}</span>`;
     }
     // Into the flash slot, for REPORT_MS if it is only a report. The caller
     // renders, as the poll renders once for everything it changed.
@@ -479,7 +479,7 @@
         const d = evt.detail || {};
         pageReload = d.reload;
         pageDisplay = `<span class="px-3 py-0.5 rounded-full font-bold text-xs ${pillClasses('warning')}">${esc(d.verb)}</span>`
-            + '<button type="button" data-page-reload class="ml-3 px-2.5 py-0.5 rounded border border-white/30 text-xs font-semibold hover:bg-white/10 transition">Reload</button>';
+            + '<button type="button" data-page-reload class="ml-3 px-2.5 py-0.5 rounded border border-bar-ink/30 text-xs font-semibold hover:bg-bar-ink/10 transition">Reload</button>';
         renderStatus();
     });
     document.body.addEventListener('click', function (evt) {

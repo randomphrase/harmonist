@@ -19,13 +19,13 @@
                match.LENGTH_TOLERANCE_MS). #}
             {% set delta_class = 'text-muted' %}
             {% if tc.delta_ms is not none and tc.delta_ms > 4000 %}
-                {% set delta_class = 'text-amber-700 font-bold' %}
+                {% set delta_class = 'text-warning font-bold' %}
             {% endif %}
             {# Flag on-disk titles that differ from MB — only where the caller asks
                (the verify-tagging view), so the pre-link suggestion card, where
                differing titles are normal, stays uncluttered. #}
             {% set title_diff = highlight_titles | default(false) and tc.title_differs %}
-            {% set title_class = 'text-amber-700 font-semibold' if title_diff else 'text-ink' %}
+            {% set title_class = 'text-warning font-semibold' if title_diff else 'text-ink' %}
             <tr class="border-b border-line last:border-0">
                 <td class="py-1 px-2 truncate max-w-xs {{ title_class }}" title="{{ tc.file_name or '' }}">
                     {% if tc.file_name %}

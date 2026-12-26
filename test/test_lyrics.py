@@ -107,7 +107,7 @@ def test_folded_lyrics_say_when_a_file_could_not_be_read(client, cfg):  # noqa: 
     (folder / "01 Track.lrc").write_bytes(b"\xff\xfe\x00")
     digest = _page(client, cfg, folder).select_one("#album-lyrics .album-fold__digest")
     assert digest.get_text(strip=True) == "1 couldn’t be read"
-    assert "text-amber-700" in digest["class"]
+    assert "text-warning" in digest["class"]
 
 
 def test_album_without_lyrics_has_one_empty_state(client, cfg):  # noqa: F811

@@ -53,7 +53,7 @@
 {% if artwork.cover_unreadable %}
 {# "Couldn't read it" and "there isn't one" lead to opposite conclusions about
    what applying would write, so the section says which (#112). #}
-<p class="text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded px-3 py-2">
+<p class="text-sm text-warning bg-warning-soft border border-warning-line-soft rounded px-3 py-2">
     This album has a folder cover, but Harmonist couldn't read it — so what
     applying the artwork would write can't be shown. The error is in the
     application log.
@@ -66,7 +66,7 @@
    which is the thing to look at before pressing again. Amber, because the user
    asked for something and it did not happen. #}
 {% if artwork_changed_since %}
-<p class="text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded px-3 py-2">
+<p class="text-sm text-warning bg-warning-soft border border-warning-line-soft rounded px-3 py-2">
     This album's artwork changed after the page showed it, so nothing was
     written. This is what applying would do now.
 </p>
@@ -76,7 +76,7 @@
    ordinary plan, and saying so is the point: falling back to it in silence
    would write something other than what was asked for. #}
 {% if artwork_choice_unavailable %}
-<p class="text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded px-3 py-2">
+<p class="text-sm text-warning bg-warning-soft border border-warning-line-soft rounded px-3 py-2">
     That image isn't here any more — press Use again to choose it. This is the
     ordinary artwork for this album.
 </p>
@@ -651,7 +651,7 @@
 {% endif %}
 </div>
 {# A refused Apply leaves the reviewed plan and its controls in place (#1223). #}
-<div id="artwork-apply-error" role="alert" class="empty:hidden [&>div]:text-amber-800"></div>
+<div id="artwork-apply-error" role="alert" class="empty:hidden [&>div]:text-warning-strong"></div>
 
 {# The full-size views, one per distinct image. A popover rather than a
    hand-rolled overlay: it brings its own dismiss, Escape handling and top-layer

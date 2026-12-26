@@ -14,7 +14,7 @@
    answered, and the album's folders are held until the write ends. #}
 {% set writing = overlay_id is not defined and album_writing(album) %}
 <div id="{{ overlay_id|default('tagging') }}-{{ album.id }}"{% if writing %} data-writing{% endif %}
-     class="tagging-overlay absolute inset-0 z-20 items-center justify-center gap-2 rounded-lg bg-white/85 backdrop-blur-sm">
+     class="tagging-overlay absolute inset-0 z-20 items-center justify-center gap-2 rounded-lg bg-panel/85 backdrop-blur-sm">
     <svg class="animate-spin h-4 w-4 text-mb-purple" viewBox="0 0 24 24" fill="none" aria-hidden="true">
         <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
         <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.4 0 0 5.4 0 12h4z"></path>

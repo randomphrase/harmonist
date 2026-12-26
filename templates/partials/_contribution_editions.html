@@ -81,7 +81,7 @@
         {% if contribution.accepted %}{{ dont_warn() }}{% endif %}
     </div>
     {% if editions_error %}
-    <p role="alert" class="text-amber-700">{{ editions_error }} Refresh MusicBrainz in the album header to try again.</p>
+    <p role="alert" class="text-warning">{{ editions_error }} Refresh MusicBrainz in the album header to try again.</p>
     {% else %}
     <p class="text-sm text-ink"><strong>The check is incomplete:</strong>
         {% if check.truncated %}only the first 100 releases in this release group were checked.{% else %}{{ check.unknown }} release{{ 's' if check.unknown != 1 else '' }} in this release group {{ 'have' if check.unknown != 1 else 'has' }} unspecified media.{% endif %}

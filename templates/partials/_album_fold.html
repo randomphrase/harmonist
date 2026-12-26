@@ -9,7 +9,7 @@
    something to look at: it is coloured, and it opens the section. `digest_id`
    is for a digest that a later response fills in. #}
 {% macro fold_digest(text='', finding=false, id=none, oob=false, stays=false) -%}
-<span{% if id %} id="{{ id }}"{% endif %}{% if oob %} hx-swap-oob="true"{% endif %}{% if finding %} data-finding{% endif %} class="album-fold__digest{{ ' album-fold__digest--stays' if stays }} min-w-0 text-xs {{ 'text-amber-700 font-semibold' if finding else 'text-muted' }}">{{ text }}</span>
+<span{% if id %} id="{{ id }}"{% endif %}{% if oob %} hx-swap-oob="true"{% endif %}{% if finding %} data-finding{% endif %} class="album-fold__digest{{ ' album-fold__digest--stays' if stays }} min-w-0 text-xs {{ 'text-warning font-semibold' if finding else 'text-muted' }}">{{ text }}</span>
 {%- endmacro %}
 
 {% macro fold_heading(title, digest='', finding=false, digest_id=none, stays=false) -%}

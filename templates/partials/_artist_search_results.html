@@ -6,7 +6,7 @@
    Expects `results`, `total`, `query`, `artist_key`, `file_key` and `error`. #}
 {% from 'partials/_artist_candidate.html' import artist_candidate, identify_button %}
 {% if error %}
-<p role="alert" class="text-xs text-red-700 px-2 py-1">{{ error }}</p>
+<p role="alert" class="text-xs text-danger px-2 py-1">{{ error }}</p>
 {% elif not results %}
 <p class="text-muted text-xs italic px-2 py-1">No matches.</p>
 {% else %}

@@ -182,7 +182,7 @@ def test_suggestion_requires_one_exact_url_and_matching_count(library, monkeypat
     assert bool(suggestion) is (kind == "unique")
     if suggestion:
         assert "Store URL matches" in suggestion.text
-        assert "bg-amber-50/40" in suggestion["class"]
+        assert "bg-warning-soft/40" in suggestion["class"]
     if kind in {"unknown", "truncated"}:
         # No finding, so no choices to review, until the group is compared.
         assert "The check is incomplete" in page.text

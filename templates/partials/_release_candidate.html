@@ -8,13 +8,13 @@
 {% macro review_button(url, suggested=false, indicator=none) -%}
 <button type="button" hx-get="{{ url }}" hx-target="#modal" hx-swap="innerHTML" hx-disabled-elt="this"
         {% if indicator %}hx-indicator="{{ indicator }}"{% endif %}
-        class="px-2 py-1 {% if suggested %}bg-accent hover:bg-accent-dark text-white border border-accent{% else %}bg-mb-purple/15 hover:bg-mb-purple/25 text-mb-purple border border-mb-purple/30{% endif %} rounded text-xs font-bold uppercase tracking-widest transition whitespace-nowrap">Review</button>
+        class="px-2 py-1 {% if suggested %}bg-accent-fill hover:bg-accent-hover text-on-accent border border-accent{% else %}bg-mb-purple/15 hover:bg-mb-purple/25 text-mb-purple border border-mb-purple/30{% endif %} rounded text-xs font-bold uppercase tracking-widest transition whitespace-nowrap">Review</button>
 {%- endmacro %}
 
 {% macro release_candidate(r, local_track_count, local_artist, suggested=false, store_match=false, barcode_match=false, store_pages=none, restored=false, suggested_label='Suggested digital release', disc_id_match=false) %}
 {% set tc_mismatch = r.track_count and local_track_count and r.track_count != local_track_count %}
 {% set artist_mismatch = local_artist and r.artist and (r.artist | lower | trim) != (local_artist | lower | trim) %}
-<div class="release-candidate flex flex-wrap items-center justify-between gap-2 p-2 rounded border border-line hover:border-mb-purple/40 transition {% if suggested %}bg-amber-50/40{% else %}bg-surface{% endif %}"
+<div class="release-candidate flex flex-wrap items-center justify-between gap-2 p-2 rounded border border-line hover:border-mb-purple/40 transition {% if suggested %}bg-warning-soft/40{% else %}bg-surface{% endif %}"
      role="listitem"{% if suggested %} aria-label="{{ suggested_label }}"{% endif %}>
     <div class="min-w-0 flex-1">
         <div class="text-sm text-ink break-words">
@@ -23,11 +23,11 @@
             <a href="https://musicbrainz.org/release/{{ r.id }}" target="_blank" rel="noopener"
                title="View this release on MusicBrainz"
                class="font-bold text-mb-purple hover:underline">{{ release_name(r.title, r.disambiguation) }} <span class="text-xs" aria-hidden="true">↗</span></a>
-            {% if r.artist %}<span class="text-muted{% if artist_mismatch %} text-amber-600{% endif %}"
+            {% if r.artist %}<span class="text-muted"
                   {% if artist_mismatch %}title="Differs from your tag: {{ local_artist }}"{% endif %}> — {{ r.artist }}</span>{% endif %}
         </div>
         <div class="text-2xs text-muted">
-            {% if r.track_count %}<span class="{% if tc_mismatch %}line-through text-red-600 decoration-red-600{% endif %}"
+            {% if r.track_count %}<span class="{% if tc_mismatch %}line-through text-danger-accent decoration-danger-accent{% endif %}"
                   {% if tc_mismatch %}title="MusicBrainz lists {{ r.track_count }} tracks; your album has {{ local_track_count }} file{{ 's' if local_track_count != 1 else '' }}"{% endif %}>{{ r.track_count }} tracks</span>{% else %}? tracks{% endif %}
             {% if r.media %} · {{ r.media }}{% endif %}
             · {{ r.date or '?' }} · {{ r.country or '?' }} · {{ r.status or '?' }}
@@ -38,7 +38,7 @@
     </div>
     <div class="flex items-center gap-2 flex-shrink-0">
         {% if store_match or barcode_match or disc_id_match or store_pages or restored %}
-        <div class="text-xs {% if suggested %}text-amber-700 font-bold{% else %}text-muted{% endif %}">
+        <div class="text-xs {% if suggested %}text-warning font-bold{% else %}text-muted{% endif %}">
             {% if store_match %}<div class="text-accent font-bold">Store URL matches</div>{% endif %}
             {% if barcode_match %}<div>Barcode matches</div>{% endif %}
             {% if disc_id_match %}<div>Disc ID matches</div>{% endif %}

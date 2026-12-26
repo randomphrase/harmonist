@@ -11,7 +11,7 @@
     <span id="artwork-watch-progress" class="htmx-indicator text-xs text-muted">{{ 'Saving…' if artwork_watching else 'Starting watch…' }}</span>
 </form>
 {% if artwork_watch_error %}
-<p role="alert" class="text-xs text-amber-700">{{ artwork_watch_error }}</p>
+<p role="alert" class="text-xs text-warning">{{ artwork_watch_error }}</p>
 {% endif %}
 {% endif %}
 </div>

@@ -61,7 +61,7 @@
             {% else %}
             <button hx-post="/pending/{{ p.item_id }}/download" hx-target="#pending-section" hx-swap="morph:outerHTML"
                     hx-include="[data-inbox-paging]"
-                    class="px-2.5 py-1 text-xs font-bold rounded bg-accent text-white hover:bg-accent-dark transition">Download</button>
+                    class="px-2.5 py-1 text-xs font-bold rounded bg-accent-fill text-on-accent hover:bg-accent-hover transition">Download</button>
             <button hx-post="/pending/{{ p.item_id }}/skip" hx-target="#pending-section" hx-swap="morph:outerHTML"
                     hx-include="[data-inbox-paging]"
                     class="px-2.5 py-1 text-xs font-bold rounded border border-line text-muted hover:text-ink transition">Don't&nbsp;download</button>
@@ -73,7 +73,7 @@
        seeded with the auto-match. Highlighted when we found a likely match, or
        more than one, which it names rather than shows. #}
     <div class="mt-2 rounded border px-2 py-2 space-y-1.5 transition
-                {% if sugg or alike %}border-accent/40 bg-accent-soft{% else %}border-line bg-white/40{% endif %}">
+                {% if sugg or alike %}border-accent/40 bg-accent-soft{% else %}border-line bg-panel/40{% endif %}">
         {% if alike %}
         {% if alike.albums %}<p class="text-xs text-ink">Looks like {{ alike.albums }} albums you have: decide it here.</p>{% endif %}
         {% if alike.same_address %}<p class="text-xs text-ink">Looks like {{ alike.same_address|join(', ') }}, at /{{ alike.slug }} on another Bandcamp page: decide it here.</p>{% endif %}
@@ -85,7 +85,7 @@
                    hx-get="/pending/{{ p.item_id }}/match/results"
                    hx-trigger="keyup changed delay:250ms, search"
                    hx-target="#match-results-{{ p.item_id }}"
-                   class="flex-grow min-w-0 px-2 py-1 text-xs border border-line rounded bg-white">
+                   class="flex-grow min-w-0 px-2 py-1 text-xs border border-line rounded bg-control">
         </div>
         <div id="match-results-{{ p.item_id }}">
             {% include 'partials/_pending_match_results.html' %}

@@ -10,7 +10,7 @@
    Keep an empty target so a manual check can deliver the first finding. #}
 <div id="album-audio-warning"{% if refresh_damage|default(false) %} hx-swap-oob="true"{% endif %}>
 {% if audio_findings is none %}
-    <p role="alert" class="text-xs text-amber-700">Couldn’t read saved audio warnings. Reload the album to try again.</p>
+    <p role="alert" class="text-xs text-warning">Couldn’t read saved audio warnings. Reload the album to try again.</p>
 {% elif audio_findings %}
 {% set finding = audio_findings[album.id] %}
 <section aria-labelledby="audio-warning-heading" class="album-notice border border-line rounded-lg p-4 flex flex-col gap-3">

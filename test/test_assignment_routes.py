@@ -313,7 +313,7 @@ def test_editor_keeps_disc_context_and_number_changes_with_entries(client, cfg, 
     assert note["aria-label"] == f"Track numbering changes from {disc}.2 to {disc}.1"
     # Written as the columns write it, so the note reads as the same numbers.
     assert note.get_text(strip=True) == ("2-2 → 2-1" if disc == 2 else "2 → 1")
-    assert "bg-amber-50" in rows[0]["class"]
+    assert "bg-warning-soft" in rows[0]["class"]
 
 
 def test_no_match_candidate_has_an_actionable_description(client, cfg, monkeypatch):

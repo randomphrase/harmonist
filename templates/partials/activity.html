@@ -13,8 +13,8 @@
    re-polled every 2s, so a silently empty feed is precisely how a broken store
    would go unnoticed for weeks on an unattended NAS (#104). #}
 {% if store_unavailable %}
-<div class="p-6 text-center border border-amber-200 bg-amber-50 rounded-lg">
-    <p class="text-amber-700">
+<div class="p-6 text-center border border-warning-line-soft bg-warning-soft rounded-lg">
+    <p class="text-warning">
         <span class="font-bold">Activity unavailable.</span>
         Harmonist couldn't read its history store, so this feed can't be shown —
         this does <em>not</em> mean nothing has happened. The error is in the
@@ -63,8 +63,8 @@
         </time>
         <span class="flex-shrink-0 w-1.5 h-1.5 rounded-full
             {% if e.source == 'audit' %}bg-line
-            {% elif e.level == 'error' %}bg-red-500
-            {% elif e.level == 'warning' %}bg-amber-500
+            {% elif e.level == 'error' %}bg-danger-mark
+            {% elif e.level == 'warning' %}bg-warning-mark
             {% else %}bg-accent{% endif %}"
             aria-hidden="true"></span>
         {# Album name leads (it's the subject), then the message — both left-aligned
@@ -76,8 +76,8 @@
            (not hx-get) keeps the deep link shareable and reload-proof. #}
         <span class="min-w-0 break-words
             {% if e.source == 'audit' %}font-mono text-2xs text-muted
-            {% elif e.level == 'error' %}text-red-700
-            {% elif e.level == 'warning' %}text-amber-700
+            {% elif e.level == 'error' %}text-danger
+            {% elif e.level == 'warning' %}text-warning
             {% else %}text-ink{% endif %}">
             {% if e.album_label %}{% if e.album_id %}<a
                 href="/album/{{ e.album_id | urlencode }}"

@@ -17,7 +17,7 @@
    is the red one, and it is what an album with NO stored answer still gets —
    there the fetch failing means the section has nothing at all to show. #}
 {% if refresh_error %}
-<p class="text-2xs text-amber-700 mb-2">
+<p class="text-2xs text-warning mb-2">
     Couldn't read MusicBrainz again just now ({{ refresh_error }}) — this
     comparison is the answer from {{ ago(mb_read_at) }}.
 </p>

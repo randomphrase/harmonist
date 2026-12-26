@@ -18,7 +18,7 @@
      class="assignment-editor mb-3 space-y-2">
 {% endif %}
 <div class="assignment-content track-display space-y-3">
-        {% if error %}<p role="alert" class="text-sm text-amber-700">{{ error }}</p>{% endif %}
+        {% if error %}<p role="alert" class="text-sm text-warning">{{ error }}</p>{% endif %}
         {% set has_suggestion = replacement or chosen or (album.sidecar and album.sidecar.mb_match_candidate) %}
         {% if has_suggestion or panel %}
         <div class="flex flex-wrap items-center justify-between gap-2">
@@ -37,7 +37,7 @@
         {% endif %}
         {% if panel %}
         {% if panel.review_reasons %}
-        <ul class="text-xs text-amber-700 space-y-1">
+        <ul class="text-xs text-warning space-y-1">
             {% for reason in panel.review_reasons %}<li data-structural-reason>{{ reason }}</li>{% endfor %}
         </ul>
         {% endif %}
@@ -120,12 +120,12 @@
                                     <span>Disc {{ mb_disc }} from <span class="font-semibold" title="{{ part.path }}">{{ rel_path(part.path, cfg.paths.music_dir) }}</span></span>
                                     <button type="submit" name="fill_remove" value="{{ mb_disc }}"
                                             aria-label="Remove {{ rel_path(part.path, cfg.paths.music_dir) }} from disc {{ mb_disc }}"
-                                            class="px-2 py-1 bg-white hover:bg-surface text-ink border border-line rounded text-2xs font-bold uppercase tracking-widest transition">Remove</button>
+                                            class="px-2 py-1 bg-control hover:bg-surface text-ink border border-line rounded text-2xs font-bold uppercase tracking-widest transition">Remove</button>
                                 </div>
                                 {% else %}
                                 {% set choices = fill_choices[mb_disc] %}
                                 <select name="fill_add" aria-label="Fill disc {{ mb_disc }} from another folder" data-review-change
-                                        class="max-w-full bg-white border border-line rounded px-2 py-1 text-xs text-ink focus:border-accent">
+                                        class="max-w-full bg-control border border-line rounded px-2 py-1 text-xs text-ink focus:border-accent">
                                     <option value="">Fill disc {{ mb_disc }} from another folder…</option>
                                     {% for fits, label in [(true, 'Track lengths match'), (false, choices[0].album.track_count ~ ' files')] %}
                                     {% set group = choices|selectattr('fits', 'equalto', fits)|list %}
@@ -160,11 +160,11 @@
                         {% set mb_length = included.pregap_length + included.first_length if included else mb.length if mb else none %}
                         {% set renumbered = disk and mb and (disk.number.split('.')[1] != mb.number.split('.')[1] or (disk.number.split('.')[0] != '?' and disk.number.split('.')[0] != mb.number.split('.')[0])) %}
                         <tbody class="track-diff__track">
-                        <tr class="{{ 'bg-amber-50' if (disk and not mb) or (mb and not disk) or renumbered else '' }}" data-assignment-row="{{ row }}">
+                        <tr class="{{ 'bg-warning-soft' if (disk and not mb) or (mb and not disk) or renumbered else '' }}" data-assignment-row="{{ row }}">
                             <td rowspan="{{ 2 if included else 1 }}" class="track-diff__num assignment-entry">
                                 {% if disk %}
                                     <span title="Current on-disk track number">{{ disk.number|replace('.', '-') if counts.multidisc else disk.number.split('.')[1] }}</span>
-                                    {% if renumbered %}<div class="text-2xs text-amber-700 whitespace-nowrap" aria-label="Track numbering changes from {{ disk.number }} to {{ mb.number }}">{{ disk.number|replace('.', '-') if counts.multidisc else disk.number.split('.')[1] }} → {{ mb.number|replace('.', '-') if counts.multidisc else mb.number.split('.')[1] }}</div>{% endif %}
+                                    {% if renumbered %}<div class="text-2xs text-warning whitespace-nowrap" aria-label="Track numbering changes from {{ disk.number }} to {{ mb.number }}">{{ disk.number|replace('.', '-') if counts.multidisc else disk.number.split('.')[1] }} → {{ mb.number|replace('.', '-') if counts.multidisc else mb.number.split('.')[1] }}</div>{% endif %}
                                 {% else %}—{% endif %}
                             </td>
                             <td rowspan="{{ 2 if included else 1 }}" class="assignment-entry">
@@ -186,8 +186,8 @@
                             <td class="assignment-entry text-mb-purple">
                                 <div class="flex items-start justify-between gap-2">
                                     <div>
-                                        <span class="{{ 'text-amber-700' if disk and not mb else '' }}">{{ mb.title if mb else 'Unassigned' if disk else '—' }}</span>
-                                        {% if (panel.disk_order[row], panel.mb_order[row]) in panel.proposed %}<div class="text-2xs text-amber-700" data-proposed-pair>Proposed assignment</div>{% endif %}
+                                        <span class="{{ 'text-warning' if disk and not mb else '' }}">{{ mb.title if mb else 'Unassigned' if disk else '—' }}</span>
+                                        {% if (panel.disk_order[row], panel.mb_order[row]) in panel.proposed %}<div class="text-2xs text-warning" data-proposed-pair>Proposed assignment</div>{% endif %}
                                     </div>
                                     {% if not cancel %}<div class="whitespace-nowrap shrink-0">{{ arrows('mb', row, panel.mb_order[row] if mb else 'gap-' ~ (panel.mb_order[:row]|select('none')|list|length), panel.rows|length, folded_slots) }}</div>{% endif %}
                                 </div>
@@ -196,7 +196,7 @@
                                 {{ duration(mb_length) if mb else '—' }}
                                 {% if not included and disk and mb and disk.length is not none and mb_length is not none %}
                                     {% set delta = (disk.length - mb_length)|abs %}
-                                    {% if (delta / 1000)|round|int > 0 %}<span class="text-2xs whitespace-nowrap {{ 'text-amber-700 font-bold' if delta > 4000 else 'text-muted' }}" title="Duration difference"> · Δ {{ (delta / 1000)|round|int }}s</span>{% endif %}
+                                    {% if (delta / 1000)|round|int > 0 %}<span class="text-2xs whitespace-nowrap {{ 'text-warning font-bold' if delta > 4000 else 'text-muted' }}" title="Duration difference"> · Δ {{ (delta / 1000)|round|int }}s</span>{% endif %}
                                 {% endif %}
                             </td>
                         </tr>
@@ -212,7 +212,7 @@
                 </table>
             </div>
             {% for pregap in panel.unavailable_pregaps %}
-            <label class="flex items-center gap-1.5 text-xs text-amber-700">
+            <label class="flex items-center gap-1.5 text-xs text-warning">
                 <input type="checkbox" name="included_pregaps" value="{{ pregap }}" id="included-pregap-{{ album.id }}-{{ pregap }}" checked data-review-change>
                 Previously included pregap — these files or assignments no longer qualify
             </label>
@@ -224,23 +224,23 @@
                    the review is confirmed; on a tagged album it writes. #}
                 {% if has_suggestion %}
                 <button type="submit" name="assignment_action" value="review"
-                        class="px-3 py-1.5 bg-accent hover:bg-accent-dark text-white rounded text-xs font-bold uppercase tracking-widest transition">Done</button>
+                        class="px-3 py-1.5 bg-accent-fill hover:bg-accent-hover text-on-accent rounded text-xs font-bold uppercase tracking-widest transition">Done</button>
                 <button type="submit" name="assignment_action" value="reset"
-                        class="px-3 py-1.5 bg-white hover:bg-surface text-ink border border-line rounded text-xs font-bold uppercase tracking-widest transition">Reset</button>
+                        class="px-3 py-1.5 bg-control hover:bg-surface text-ink border border-line rounded text-xs font-bold uppercase tracking-widest transition">Reset</button>
                 {% else %}
                 <button type="button" hx-post="{{ review_url('/confirm/' ~ album.id ~ '/accept', review) }}" hx-include="closest form"
                         {% if not on_album_page %}hx-sync="body:queue last"{% endif %}
                         hx-target="#assignment-error-{{ album.id }}-tracks" hx-swap="none" hx-disabled-elt="this"
                         hx-indicator="#assignment-progress-{{ album.id }}"
-                        class="px-3 py-1.5 bg-accent hover:bg-accent-dark text-white rounded text-xs font-bold uppercase tracking-widest transition">Apply assignments</button>
+                        class="px-3 py-1.5 bg-accent-fill hover:bg-accent-hover text-on-accent rounded text-xs font-bold uppercase tracking-widest transition">Apply assignments</button>
                 <button type="button" hx-get="{{ review_url('/assignments/' ~ album.id ~ '?album_tracks=' ~ ('true' if album_tracks else 'false') ~ '&on_album_page=' ~ ('true' if on_album_page else 'false'), review) }}"
                         hx-target="closest .assignment-content" hx-swap="outerHTML" hx-disabled-elt="this"
-                        class="px-3 py-1.5 bg-white hover:bg-surface text-ink border border-line rounded text-xs font-bold uppercase tracking-widest transition">Reset</button>
+                        class="px-3 py-1.5 bg-control hover:bg-surface text-ink border border-line rounded text-xs font-bold uppercase tracking-widest transition">Reset</button>
                 {% endif %}
                 {% include 'partials/_assignment_cancel.html' %}
             </div>
             {% endif %}
-            {% if assignment_error %}<p role="alert" class="text-sm text-amber-700">{{ assignment_error }}</p>{% endif %}
+            {% if assignment_error %}<p role="alert" class="text-sm text-warning">{{ assignment_error }}</p>{% endif %}
             {% if assignment_changes %}
             <details class="text-xs py-2"><summary class="cursor-pointer font-semibold">Tag changes</summary>
                 {% for path, fields in assignment_changes.items() %}
@@ -280,7 +280,7 @@
         {% else %}
         <div class="flex flex-wrap gap-3 text-xs">
             <button hx-get="{{ review_url('/assignments/' ~ album.id ~ '?reread=true&cancel=' ~ ('true' if cancel else 'false') ~ '&album_tracks=' ~ ('true' if album_tracks else 'false') ~ '&on_album_page=' ~ ('true' if on_album_page else 'false'), review) }}"
-                    hx-target="closest .assignment-content" hx-swap="outerHTML" hx-disabled-elt="this" class="px-3 py-1.5 bg-white hover:bg-surface text-ink border border-line rounded font-bold uppercase tracking-widest transition">{{ 'Read MusicBrainz' if cancel else 'Refresh MusicBrainz and reset' }}</button>
+                    hx-target="closest .assignment-content" hx-swap="outerHTML" hx-disabled-elt="this" class="px-3 py-1.5 bg-control hover:bg-surface text-ink border border-line rounded font-bold uppercase tracking-widest transition">{{ 'Read MusicBrainz' if cancel else 'Refresh MusicBrainz and reset' }}</button>
             {% if not cancel %}{% include 'partials/_assignment_cancel.html' %}{% else %}{% include 'partials/_assignment_edit_button.html' %}{% include 'partials/_assignment_view_actions.html' %}{% endif %}
         </div>
         {% endif %}

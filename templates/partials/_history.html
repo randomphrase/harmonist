@@ -57,7 +57,7 @@
        page must not make the second one when it means the first — that's the
        lie #104 is about. No count either: 0 would be just as wrong. #}
     {% if unavailable %}
-    <p class="text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded px-3 py-2">
+    <p class="text-sm text-warning bg-warning-soft border border-warning-line-soft rounded px-3 py-2">
         <span class="font-bold">History unavailable.</span>
         Harmonist couldn't read its history store, so {{ subject }} records
         can't be shown — this does <em>not</em> mean nothing was recorded.
@@ -80,14 +80,14 @@
                it looks identical on the ordinary one-line rows. #}
             <span class="flex-shrink-0 w-1.5 h-1.5 rounded-full self-start mt-[0.4rem]
                 {% if e.source == 'audit' %}bg-line
-                {% elif e.level == 'error' %}bg-red-500
-                {% elif e.level == 'warning' %}bg-amber-500
+                {% elif e.level == 'error' %}bg-danger-mark
+                {% elif e.level == 'warning' %}bg-warning-mark
                 {% else %}bg-accent{% endif %}"
                 aria-hidden="true"></span>
             <div class="flex-1 min-w-0 break-words
                 {% if e.source == 'audit' %}font-mono text-2xs text-muted
-                {% elif e.level == 'error' %}text-red-700
-                {% elif e.level == 'warning' %}text-amber-700
+                {% elif e.level == 'error' %}text-danger
+                {% elif e.level == 'warning' %}text-warning
                 {% else %}text-ink{% endif %}">
                 {{ caller(e) }}
             </div>

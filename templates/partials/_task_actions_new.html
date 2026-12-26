@@ -20,7 +20,7 @@
     <button hx-post="/reconcile/{{ album.id }}"
             hx-swap="none" hx-disabled-elt="this"
             {{ reload_on_success(on_album) }}
-            class="px-3 py-1.5 bg-accent hover:bg-accent-dark text-white rounded text-xs font-bold uppercase tracking-widest transition"
+            class="px-3 py-1.5 bg-accent-fill hover:bg-accent-hover text-on-accent rounded text-xs font-bold uppercase tracking-widest transition"
             title="Derive a sidecar from existing MB tags + ©cmt evidence">
         Reconcile from tags
     </button>

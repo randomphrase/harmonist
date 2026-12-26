@@ -21,7 +21,7 @@
 {%- endmacro %}
 
 {% macro history_warning() -%}
-    <p role="alert" class="text-amber-700">Lyrics history unavailable. Can’t verify sources for embedded lyrics.</p>
+    <p role="alert" class="text-warning">Lyrics history unavailable. Can’t verify sources for embedded lyrics.</p>
 {%- endmacro %}
 
 {% macro loading_preview() -%}
@@ -111,8 +111,8 @@
     {% if number %}<span class="art-row__art art-row__art--none" aria-hidden="true"></span>{% endif %}
     {% if not track.errors %}<span class="art-row__meta-plain">No local lyrics</span>{% endif %}
     {% endif %}
-    {% for error in track.errors %}<span class="block text-amber-700">{{ error }}</span>{% endfor %}
-    {% if result and result.error %}<span role="alert" class="block text-amber-700">{{ result.error }}</span>
+    {% for error in track.errors %}<span class="block text-warning">{{ error }}</span>{% endfor %}
+    {% if result and result.error %}<span role="alert" class="block text-warning">{{ result.error }}</span>
     {% elif result and not result.candidates %}<span class="block art-row__meta-plain">No results</span>
     {% elif results and not result %}
     <span class="block art-row__meta-plain">Not searched{% if not track.release_track_id %} · No unique release track match{% elif not track.searchable %} · Needs title and artist{% endif %}</span>

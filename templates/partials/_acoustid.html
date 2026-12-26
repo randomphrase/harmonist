@@ -29,7 +29,7 @@
                 aria-label="Check audio again with AcoustID"
                 title="Refresh AcoustID matches and retry failed checks. Unchanged files keep their fingerprints.">{{ reread_icon() }}
                 {% else %}
-                class="sm:-my-1.5 px-3 py-1.5 bg-white hover:bg-surface border border-line rounded font-bold">Check audio
+                class="sm:-my-1.5 px-3 py-1.5 bg-control hover:bg-surface border border-line rounded font-bold">Check audio
                 {% endif %}
         </button>
         <span id="audio-progress" role="status" class="mb-refreshing w-4 h-4 items-center justify-center text-muted">
@@ -37,14 +37,14 @@
         </span>
     </dd>
 </dl>
-{% if audio.warning %}<p role="alert" class="w-full text-xs text-amber-700">{{ audio.warning }}</p>{% endif %}
+{% if audio.warning %}<p role="alert" class="w-full text-xs text-warning">{{ audio.warning }}</p>{% endif %}
 {% if audio.rows %}
 {% set all_agree = audio.agreements == audio.rows|length %}
 {% set summary = audio.summary %}
 <div class="w-full flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
     {% if summary %}
     <p role="status" class="text-ink">
-        {% if all_agree %}<span aria-hidden="true" class="text-teal-700">✓</span> {% endif %}{{ summary }}
+        {% if all_agree %}<span aria-hidden="true" class="text-success">✓</span> {% endif %}{{ summary }}
     </p>
     {% endif %}
     <label class="ml-auto inline-flex items-center gap-1 cursor-pointer text-muted">
@@ -127,7 +127,7 @@
                 {% for recording in match.recordings %}
                 <div class="audio-recording">
                     {% if expected and recording.id|string == expected.id %}
-                    <span class="text-teal-700" title="Same recording">✓<span class="sr-only">Same recording</span></span>
+                    <span class="text-success" title="Same recording">✓<span class="sr-only">Same recording</span></span>
                     {{ recording_link(recording.id, recording.title or expected.title) }}
                     {% else %}
                     {% if listed %}<span class="text-muted">Also linked</span> · {% endif %}

@@ -1,4 +1,4 @@
-{% set cancel_class = 'px-3 py-1.5 bg-white hover:bg-surface text-ink border border-line rounded text-xs font-bold uppercase tracking-widest transition' %}
+{% set cancel_class = 'px-3 py-1.5 bg-control hover:bg-surface text-ink border border-line rounded text-xs font-bold uppercase tracking-widest transition' %}
 {% if album_tracks %}
 <button type="button" class="{{ cancel_class }}"
         onclick="const editor = document.getElementById('album-track-editor'); editor.dataset.reviewOpened = 'true'; editor.replaceChildren(); document.querySelector('#album-tracks [aria-controls=album-track-editor]')?.focus()">Cancel</button>

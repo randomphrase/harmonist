@@ -1,7 +1,7 @@
 {# Local album search results for a Match panel. `results` is a list of Albums,
    `item_id` the pending purchase, `q` the query. #}
 {% if results %}
-<ul class="divide-y divide-line border border-line rounded bg-white/60 max-h-64 overflow-auto">
+<ul class="divide-y divide-line border border-line rounded bg-panel/60 max-h-64 overflow-auto">
     {% for a in results %}
     <li class="flex items-center justify-between gap-2 px-2 py-1.5">
         {# Open the album's page to check it's the right release before linking.
@@ -20,7 +20,7 @@
         </a>
         <button hx-post="/pending/{{ item_id }}/match" hx-vals='{"album_id": "{{ a.id }}"}'
                 hx-target="#pending-section" hx-swap="morph:outerHTML" hx-include="[data-inbox-paging]"
-                class="px-2 py-0.5 text-xs font-bold rounded bg-accent text-white hover:bg-accent-dark shrink-0 transition">Link</button>
+                class="px-2 py-0.5 text-xs font-bold rounded bg-accent-fill text-on-accent hover:bg-accent-hover shrink-0 transition">Link</button>
     </li>
     {% endfor %}
 </ul>
