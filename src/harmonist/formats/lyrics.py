@@ -151,6 +151,17 @@ class Copy:
 
 
 @dataclass(frozen=True, slots=True)
+class Cleanup:
+    """One-based (remove, keep) positions bound to the reviewed tag values.
+
+    The scan can retain this proposal without retaining the words.
+    """
+
+    fingerprint: str
+    pairs: tuple[tuple[int, int], ...]
+
+
+@dataclass(frozen=True, slots=True)
 class Field(Copy):
     """The complete reversible snapshot. Keep the first value in the original
     backup shape so older single-copy History entries are still restorable."""
@@ -178,6 +189,31 @@ class Field(Copy):
             return ()
         first = Copy(self.tag, self.text, self.language, self.description, self.encoding)
         return (first, *self.additional)
+
+    @property
+    def cleanup(self) -> Cleanup | None:
+        """Match complete ID3 text and descriptions, including all timing cues.
+
+        ID3 identifies a USLT frame by language and description. A different
+        encoding can represent the same text, but an empty cue is not a lyric.
+        """
+        if self.tag != "USLT" or not self.additional:
+            return None
+        copies = self.copies
+        english = {
+            (c.text, c.description): i
+            for i, c in enumerate(copies, 1)
+            if c.tag == "USLT" and c.language == "eng"
+        }
+        pairs = tuple(
+            (i, keeper)
+            for i, c in enumerate(copies, 1)
+            if c.tag == "USLT"
+            and c.language == "XXX"
+            and (keeper := english.get((c.text, c.description)))
+            and c.source.text
+        )
+        return Cleanup(self.review_fingerprint, pairs) if pairs else None
 
     def without(self, positions: AbstractSet[int]) -> Field:
         """Positions are one-based within the reviewed snapshot, never the preview."""

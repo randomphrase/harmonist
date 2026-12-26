@@ -97,18 +97,12 @@ class Track(NamedTuple):
             ]
         copies = self.lyric_field.copies
         counts = Counter((c.text, c.description) for c in copies)
-        english = {
-            (c.text, c.description): i
-            for i, c in enumerate(copies, 1)
-            if c.tag == "USLT" and c.language == "eng"
-        }
+        cleanup = self.lyric_field.cleanup
+        keepers = dict(cleanup.pairs) if cleanup else {}
         rows = []
-        for copy in copies:
+        for index, copy in enumerate(copies, 1):
             source = copy.source
             content = (copy.text, copy.description)
-            keeper = None
-            if copy.tag == "USLT" and copy.language == "XXX" and source.text:
-                keeper = english.get(content)
             record = None
             if (
                 self.embedded_source
@@ -116,7 +110,8 @@ class Track(NamedTuple):
                 and digest(copy.text) == self.embedded_source.digest
             ):
                 record = self.embedded_source.record_id
-            rows.append(CopyRow(source, bool(source.text and counts[content] > 1), keeper, record))
+            duplicate = bool(source.text and counts[content] > 1)
+            rows.append(CopyRow(source, duplicate, keepers.get(index), record))
         rows.extend(
             CopyRow(s, False, None, None) for s in self.sources if s.tag.lower() in EXTENSIONS
         )

@@ -17,6 +17,29 @@ LRC = "[ar:Example]\n[00:01.25]Private words\n[00:03.00]Next line"
 ELRC = "[00:01.00]<00:01.00>Private <00:01.65>words"
 
 
+def test_cleanup_proposes_only_exact_pairs_and_binds_the_whole_snapshot():
+    from harmonist.formats.lyrics import Copy, Field
+
+    copies = [
+        Copy("USLT", LRC, "eng", encoding=1),
+        Copy("USLT", ELRC, "eng", "live"),
+        Copy("USLT", LRC, "fra"),
+        Copy("USLT", LRC, "XXX"),
+        Copy("USLT", ELRC, "XXX", "live"),
+        Copy("USLT", ELRC, "XXX", "translation"),
+    ]
+    field = Field.from_copies(copies, "")
+    proposal = field.cleanup
+    assert proposal is not None
+    assert proposal.pairs == ((4, 1), (5, 2))
+    assert proposal.fingerprint == field.review_fingerprint
+    assert "Private" not in repr(proposal)
+    assert field.without({4, 5}).cleanup is None
+    assert Field.from_copies(copies[:-1], "").cleanup != proposal
+    blank = [Copy("USLT", "[00:01.00]", lang) for lang in ("eng", "XXX")]
+    assert Field.from_copies(blank, "").cleanup is None
+
+
 def test_empty_end_cues_do_not_imply_word_sync():
     from harmonist.formats.lyrics import parse
 
