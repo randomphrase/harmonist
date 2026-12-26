@@ -119,8 +119,9 @@ copies as long as one remains. On MP3s it suggests removing an `XXX` copy
 when an `eng` copy has exactly the same words, timestamps and description.
 The copies can use different text encodings.
 
-These suggestions come from the local scan. They can be reviewed on one
-album or across several albums in the Inbox without contacting LRCLIB.
+The **Cleanup** badge identifies these suggestions from the local scan.
+The affected tracks can be reviewed on one album or across several albums
+in the Inbox without contacting LRCLIB.
 Nothing is removed automatically. Apply checks each album against the
 reviewed copies and skips an album if its suggestions have changed.
 Each album has its own **Undo** in History.

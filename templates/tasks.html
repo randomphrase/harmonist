@@ -263,7 +263,12 @@
 {% endif %}
 
 {% if lyrics_cards|default([]) and not reconciling %}
+{% for level in lyrics_levels %}
+{% set group = lyrics_cards | selectattr('1.significance', 'equalto', level) | list %}
+{% if group and level == 'cleanup' %}
 {% include 'partials/_lyrics_cleanup.html' %}
+{% endif %}
+{% endfor %}
 {% endif %}
 
 {# Identified artists' updates the Inbox takes (#1078), one group per level,

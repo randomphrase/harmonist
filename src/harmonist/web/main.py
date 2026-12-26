@@ -1148,6 +1148,8 @@ def create_app(
     templates.env.globals["update_levels"] = tuple(reversed(owned.ORDER))
     # Widest first, as the tag levels are listed (#852).
     templates.env.globals["artwork_operations"] = tuple(reversed(artwork_updates.ORDER))
+    templates.env.globals["lyrics_levels"] = tuple(lyric_coverage.Significance)
+    templates.env.globals["update_lead_rows"] = gardener.LEAD_ROWS
     templates.env.globals["held_reason"] = auto_apply.held_reason
     templates.env.globals["artwork_held_reason"] = auto_apply.artwork_held_reason
     templates.env.globals["artwork_queued"] = auto_apply.artwork_queued
@@ -2473,6 +2475,10 @@ def _library_page_vars(
     # Tiles reuse the filter's decision, including the same clock reading at
     # the seven-day boundary. No separate age rule lives in the template.
     new_album_ids = {done[i].id for i in matches["new"]}
+    lyrics_updates = {
+        done[i].id: lyric_coverage.Significance.CLEANUP
+        for i in matches[lyric_coverage.Finding.CLEANUP]
+    }
     artwork_operations = {
         done[i].id: operation
         for slug, operation in (
@@ -2543,6 +2549,7 @@ def _library_page_vars(
     return {
         "rows": rows,
         "new_album_ids": new_album_ids,
+        "lyrics_updates": lyrics_updates,
         "artwork_operations": artwork_operations,
         "page": page,
         "total_pages": total_pages,
@@ -7498,7 +7505,7 @@ def _artwork_cards(
     ]
 
 
-def _lyrics_cards(albums: list[Album]) -> list[tuple[Album, lyric_coverage.CleanupPlan]]:
+def _lyrics_cards(albums: list[Album]) -> list[tuple[Album, lyric_coverage.LyricsPlan]]:
     return [(a, plan) for a in albums if (plan := lyric_coverage.cleanup(a))]
 
 

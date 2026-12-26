@@ -146,6 +146,8 @@ class ScanFields(NamedTuple):
     # Other readers can also return has_cover without art on a corrupt picture.
     art_pending: bool = False
     lyric_cleanup: LyricCleanup | None = None
+    # Only proposed changes need a title in the Inbox. Never retain the words.
+    lyric_title: str | None = None
 
 
 @dataclass

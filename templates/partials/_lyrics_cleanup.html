@@ -1,5 +1,7 @@
+{% from 'partials/_update_card.html' import album_card, change_list %}
+{% from 'partials/_lyric_words.html' import track_position %}
 {% set busy = applying_updates() %}
-{% set page = inbox_pages.of('lyrics', lyrics_cards|length) %}
+{% set page = inbox_pages.of('lyrics', group|length) %}
 <section id="inbox-lyrics" class="mt-6 update-group" data-count-noun="album">
     {% set buttons %}
     {% for verb, action in [('Apply', 'apply'), ('Keep both', 'keep')] %}
@@ -10,31 +12,36 @@
     </button>
     {% endfor %}
     {% endset %}
+    {% set title %}Lyrics updates {{ severity_chip(level) }}{% endset %}
     {% set line %}Apply keeps the English (eng) lyrics and removes identical XXX copies. Keep both hides these suggestions until the lyrics change.{% endset %}
-    {% call inbox_fold('group-LYRICS-CLEANUP', 'inbox-lyrics-head', 'Lyrics cleanup', page.total,
+    {% call inbox_fold('group-LYRICS-CLEANUP', 'inbox-lyrics-head', title, page.total,
                        line=line, page=page, label='lyrics cleanup', buttons=buttons,
-                       busy=busy, applying=any_queued(lyrics_queued, lyrics_cards | map(attribute='0'))) %}
-    <div id="lyrics-cards-{{ page.first_row }}-{{ page.size }}" class="art-grid mt-3">
-        {% for album, proposal in lyrics_cards[page.start:page.stop] %}
-        {% set place = lyrics_queued(album) %}
+                       busy=busy, applying=any_queued(lyrics_queued, group | map(attribute='0'))) %}
+    <div id="lyrics-cards-{{ page.first_row }}-{{ page.size }}" class="update-cards update-cards--pickable mt-3">
+        {% for album, proposal in group[page.start:page.stop] %}
         {% set selection = album.id ~ ':' ~ proposal.fingerprint %}
-        <div id="task-lyrics-{{ album.id }}" class="art-card{% if place %} art-card--{{ place }}{% endif %}">
-            <div class="art-card__head">
-                <input type="checkbox" class="update-pick" name="album" value="{{ selection }}"
-                       data-pick="lyrics:{{ selection }}" aria-label="Select {{ album.title }}"
-                       {% if place %}checked{% endif %} {% if busy %}disabled{% endif %}>
-                <div class="min-w-0">
-                    <h3 class="text-sm truncate" title="{{ album.title }}">
-                        <a href="/album/{{ album.id }}#album-lyrics" class="app-link font-bold text-ink transition">{{ album.title }}</a>
-                    </h3>
-                    <p class="text-xs text-muted truncate" title="{{ album.artist }}">{{ album.artist }}</p>
-                </div>
-                {% if place %}
-                <span class="update-card__place" role="status">{{ 'Applying…' if place == 'applying' else 'Queued' }}</span>
-                {% endif %}
-            </div>
-            <p class="text-xs">{{ proposal.copies }} duplicate{{ 's' if proposal.copies != 1 }} on {{ proposal.tracks }} track{{ 's' if proposal.tracks != 1 }}</p>
-        </div>
+        {% call album_card(album, 'task-lyrics-' ~ album.id, lyrics_queued(album), busy,
+                           selection, 'lyrics:' ~ selection, '#album-lyrics') %}
+            {% set rows = proposal.rows(album) %}
+            {% set lead = rows if rows|length <= update_lead_rows + 1 else rows[:update_lead_rows] %}
+            {% call(tracks, compact) change_list('lyrics-changes-' ~ album.id, rows, lead, 'tracks') %}
+            <dl class="tag-changes">
+                <dt>{{ proposal.copies }} duplicate{{ 's' if proposal.copies != 1 }}</dt>
+                <dd>
+                    <ol class="tag-changes__lines">
+                        {% for filename, tags in tracks %}
+                        {% set count = tags.lyric_cleanup.pairs | length %}
+                        <li class="tag-changes__line">
+                            <span class="tag-changes__num" title="{{ filename }}">{{ track_position(tags.disc_num, tags.track_num) or '—' }}</span>
+                            <span class="tag-changes__pair wrap-anywhere">{{ tags.lyric_title or filename }}
+                                {%- if count > 1 %}<span class="tag-changes__reach">{{ count }} duplicates</span>{% endif %}</span>
+                        </li>
+                        {% endfor %}
+                    </ol>
+                </dd>
+            </dl>
+            {% endcall %}
+        {% endcall %}
         {% endfor %}
     </div>
     {% endcall %}

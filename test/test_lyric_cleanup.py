@@ -53,11 +53,48 @@ def test_scan_proposal_needs_a_unique_match_and_no_reread(tmp_path, monkeypatch)
         context.setattr(formats, "read_tags", lambda _: pytest.fail("unexpected file read"))
         plan = lyric_coverage.cleanup(album)
         assert plan and (plan.tracks, plan.copies) == (1, 1)
+        assert plan.significance is lyric_coverage.Significance.CLEANUP
     [row] = lyrics.read_album(album)
     assert row.cleanup == album.scanned_audio[0][2].lyric_cleanup
     shutil.copyfile(path, path.with_name("same-track.mp3"))
     assert not lyric_coverage.cleanup(scanner.scan(tmp_path)[0])
     assert not lyric_coverage.cleanup(replace(album, sidecar=None))
+
+
+def test_cleanup_badges_and_affected_tracks_use_the_reviewed_scan(client, cfg):  # noqa: F811
+    root = cfg.paths.music_dir
+    path = _album(root, "One", mbid="rel-One", fixture="sine.mp3")
+    # Leave the first track alone. The filenames sort differently from the tags.
+    for disc, number, title in [(2, 1, "Finale"), (1, 10, "Interlude"), (1, 2, "Two & Three")]:
+        song = path.with_name(f"{title}.mp3")
+        shutil.copyfile(path, song)
+        tags = _tagset(
+            mb_album_id="rel-One",
+            mb_release_track_id=f"rt-{disc}-{number}",
+            disc_num=disc,
+            track_num=number,
+            title=title,
+        )
+        formats.write_tags(song, tags, None)
+        _pair(song)
+    [token] = _select(client)
+    library = _html(client.get("/library"))
+    assert library.select_one("#lib-rel-One .sev").get_text(strip=True) == "Cleanup"
+    summary = _html(client.get("/album/rel-One/lyrics"))
+    assert summary.select_one("#lyrics-local .sev").get_text(strip=True) == "Cleanup"
+    page = _html(client.get("/tasks"))
+    assert page.select_one("#inbox-lyrics-head .sev").get_text(strip=True) == "Cleanup"
+    card = page.select_one("#task-lyrics-rel-One")
+    assert card.select_one(".update-pick")["value"] == token
+    assert [line.get_text(" ", strip=True) for line in card.select(".tag-changes__line")] == [
+        "1.2 Two & Three",
+        "1.10 Interlude",
+        "2.1 Finale",
+    ]
+    assert not card.select(".update-card__more")
+    assert "Private" not in card.get_text()
+    _act(client, "keep", [token])
+    assert not _html(client.get("/library")).select("#lib-rel-One .sev--cleanup")
 
 
 def test_keep_both_round_trip_refresh_and_resume(client, cfg):  # noqa: F811

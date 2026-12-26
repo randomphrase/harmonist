@@ -726,7 +726,8 @@ button[data-globals-off]:disabled { cursor: not-allowed; }
   background: var(--color-panel); color: var(--color-muted);
   border: 1px dotted color-mix(in srgb, var(--color-muted) 70%, transparent);
 }
-.sev--cosmetic { background: var(--color-panel); color: var(--color-muted); border-color: var(--color-line); }
+.sev--cosmetic,
+.sev--cleanup { background: var(--color-panel); color: var(--color-muted); border-color: var(--color-line); }
 .sev--enrichment {
   background: var(--color-panel); color: var(--color-mb-purple);
   border-color: color-mix(in srgb, var(--color-mb-purple) 45%, transparent);

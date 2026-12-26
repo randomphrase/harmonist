@@ -1,0 +1,47 @@
+{# A tag or lyrics update. The caller owns the reviewed selection token
+   and its namespace so the same album can appear in both groups. #}
+{% macro album_card(album, id, place, busy, value, pick, anchor='') -%}
+<div id="{{ id }}" class="update-card{% if place %} update-card--{{ place }}{% endif %}">
+    {% if pick %}
+    <label class="update-card__pick">
+        <input type="checkbox" class="update-pick" name="album" value="{{ value }}"
+               data-pick="{{ pick }}"
+               aria-label="Select {{ album.title }}"{% if place %} checked{% endif %}{% if busy %} disabled{% endif %}>
+    </label>
+    {% endif %}
+    {% if album.has_cover %}
+    <img src="/cover/{{ album.id }}" loading="lazy" onerror="this.style.visibility='hidden'" alt=""
+         width="88" height="88" class="update-card__cover">
+    {% else %}
+    <div class="update-card__cover" aria-hidden="true"></div>
+    {% endif %}
+    <div class="min-w-0">
+        <h3 class="text-sm truncate">
+            <a href="/album/{{ album.id }}{{ anchor }}" class="app-link font-bold text-ink transition">{{ album.title }}</a>
+            <span class="ml-1.5 text-xs text-muted">{{ album.artist }}</span>
+            {% if place %}
+            <span class="update-card__place" role="status">{{ 'Applying…' if place == 'applying' else 'Queued' }}</span>
+            {% endif %}
+        </h3>
+        {{ caller() }}
+    </div>
+</div>
+{%- endmacro %}
+
+{# The Inbox keeps this disclosure open across refreshes by its controls id.
+   The caller draws the same rows in compact and expanded views. #}
+{% macro change_list(id, rows, lead, noun) -%}
+{% set more = rows | length > lead | length %}
+<div class="update-card__lead mt-1.5">
+    {{ caller(lead, more) }}
+</div>
+{% if more %}
+<div id="{{ id }}" class="update-card__all mt-1.5">
+    {{ caller(rows, false) }}
+</div>
+<button type="button" class="update-card__more" aria-expanded="false" aria-controls="{{ id }}">
+    <span class="update-card__more-show">Show all {{ rows | length }} {{ noun }}</span>
+    <span class="update-card__more-hide">Show fewer</span>
+</button>
+{% endif %}
+{%- endmacro %}

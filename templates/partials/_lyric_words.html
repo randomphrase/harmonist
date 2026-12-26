@@ -78,12 +78,15 @@
     </span>
 {% endmacro %}
 
+{% macro track_position(disc, number) -%}
+{{ ((disc ~ '.' if disc is not none else '') ~ number) if number is not none else '' }}
+{%- endmacro %}
+
 {# The track heading stays put as the excerpt and its source change together. #}
 {% macro current(track, results=none, number=none, checked=false, cleanup_only=false) %}
 {% set result = results.get(track.release_track_id) if results else none %}
 {% set title = track.title or track.filename %}
-{% set disc = track.disc ~ '.' if track.disc is not none else '' %}
-{% set track_no = disc ~ track.number if track.number is not none else '' %}
+{% set track_no = track_position(track.disc, track.number) %}
 {% set grouped = (result or cleanup_only) and track.can_remove %}
 {% set copies = track.copy_rows %}
 <div data-current {% if grouped %}data-removals="{{ track.key }}"{% endif %}

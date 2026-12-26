@@ -353,6 +353,12 @@ at the press could write a release nobody had looked at.
 
 ### Local lyrics cleanup
 
+Lyrics updates have their own significance levels. A decision to apply
+cosmetic tag changes automatically says nothing about removing an embedded
+copy of the lyrics. **Cleanup** is the first level. As with tags, the kind
+of change is independent of the choices to apply it, send it to the Inbox
+or log it.
+
 Two copies can be deliberately kept for player compatibility. Even an
 exact duplicate therefore needs review. The scan already sees the tags
 needed to propose a removal, so discovery and review can stay independent

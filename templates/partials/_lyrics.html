@@ -1,4 +1,5 @@
 {% from 'partials/_lyric_words.html' import summary_grid %}
+{% from 'macros.html' import severity_chip %}
 {% set wordless = all_no_lyrics(lyric_tracks) %}
 {% set searchable = [] if wordless else lyric_tracks | selectattr('searchable') | list %}
 {% if oob %}
@@ -26,11 +27,14 @@
     </form>
     {% endif %}
     {% if lyric_tracks|selectattr('cleanup')|first %}
-    <button type="button" class="btn text-xs mb-3"
+    <div class="flex items-center gap-2 flex-wrap mb-3">
+    {{ severity_chip('cleanup') }}
+    <button type="button" class="btn text-xs"
             hx-get="/album/{{ album.id }}/lyrics?cleanup=true" hx-target="#lyrics-finder"
             hx-swap="innerHTML settle:0ms" hx-disabled-elt="#lyrics-local button">
         Review duplicate lyrics
     </button>
+    </div>
     {% endif %}
     {% if lyric_tracks|selectattr('rejected')|first or lyric_tracks|selectattr('sources')|first
           or lyric_tracks|selectattr('errors')|first or lyric_tracks|selectattr('no_lyrics_work')|first

@@ -50,7 +50,8 @@
 
    `owned.Significance` ranks five levels by how much of the album they call into
    question — settings, cosmetic, enrichment, identity, structure. Artwork is not
-   among them: it has its own chip below (#468).
+   among them: it has its own chip below (#468). Lyrics levels share the
+   rendering but have their own significance and routing (#1359).
 
    Settings (#685) is the one level MusicBrainz did not cause: the user's own
    tagging setting arriving. So it sits OUTSIDE the purple, in grey, and its edge
@@ -77,6 +78,7 @@
 {% macro severity_icon(significance) -%}
 {% set _s = significance | string %}
 {% if _s == 'cosmetic' %}<span class="sev__aa" aria-hidden="true">Aa</span>
+{% elif _s == 'cleanup' %}<svg class="sev__g" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v10a4 3.5 0 1 0 3 3.4V10l9-2v5a4 3.5 0 1 0 3 3.4V2Z"/></svg>
 {% elif _s == 'enrichment' %}<svg class="sev__g" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
 {% elif _s == 'settings' %}<svg class="sev__g" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2.2" fill="currentColor" stroke="none"/><circle cx="16" cy="12" r="2.2" fill="currentColor" stroke="none"/><circle cx="7" cy="18" r="2.2" fill="currentColor" stroke="none"/></svg>
 {% elif _s == 'structure' %}<svg class="sev__g" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 20V4M7 4L3.5 7.5M7 4l3.5 3.5M17 4v16M17 20l-3.5-3.5M17 20l3.5-3.5"/></svg>
@@ -87,6 +89,7 @@
 {% macro severity_chip(significance) -%}
 {% set _s = significance | string %}
 {% set _spec = {
+    'cleanup':    ('Cleanup',    'sev--cleanup'),
     'settings':   ('Settings',   'sev--settings'),
     'cosmetic':   ('Cosmetic',   'sev--cosmetic'),
     'enrichment': ('Enrichment', 'sev--enrichment'),
@@ -95,7 +98,7 @@
 } %}
 {% if _s in _spec %}
 {% set label, cls = _spec[_s] %}
-<span class="sev {{ cls }}" title="How far this update reaches: {{ label|lower }}. Harmonist ranks a change by how much of the album it calls into question.">
+<span class="sev {{ cls }}" title="{% if _s == 'cleanup' %}Duplicate embedded lyrics are available for review.{% else %}How far this update reaches: {{ label|lower }}. Harmonist ranks a change by how much of the album it calls into question.{% endif %}">
     {{ severity_icon(significance) }}
     {{ label }}
 </span>

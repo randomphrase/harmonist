@@ -1,6 +1,7 @@
 """The Lyrics section must land beside Tracks after the HTMX comparison."""
 
 import os
+import shutil
 
 import pytest
 from mutagen.id3 import ID3, USLT
@@ -8,6 +9,7 @@ from mutagen.mp4 import MP4
 from test.e2e.conftest import _reset_demo_library, _run_demo_server
 
 from harmonist.formats.m4a import ATOM_MB_RELEASE_TRACK_ID
+from harmonist.formats.mp3 import TXXX_RELEASE_TRACK_ID
 
 pytestmark = pytest.mark.skipif(os.environ.get("RUN_E2E") != "1", reason="e2e disabled")
 pw = pytest.importorskip("playwright.sync_api")
@@ -286,6 +288,39 @@ def test_local_lyrics_land_in_their_own_section(browser_factory, lyrics_server, 
         pw.expect(excerpts.last).to_have_accessible_name(
             "Read full lyrics for Hellmouth Lullaby · Plain text · Embedded · ©lyr"
         )
+    page.context.close()
+
+
+def test_cleanup_track_list_expands_independently_of_selection(browser_factory, lyrics_server):
+    base, root = lyrics_server
+    folder = root / "Stillwater" / "Fever Dog"
+    fourth = folder / "04 Encore.mp3"
+    shutil.copyfile(next(folder.glob("*.mp3")), fourth)
+    for path in folder.glob("*.mp3"):
+        tags = ID3(path)
+        if path == fourth:
+            tags["TIT2"].text = ["Encore"]
+            tags["TRCK"].text = ["4/4"]
+            tags[f"TXXX:{TXXX_RELEASE_TRACK_ID}"].text = ["rt-encore"]
+        for lang in ("eng", "XXX"):
+            tags.add(USLT(encoding=3, lang=lang, desc="", text="Two identical copies"))
+        tags.save()
+
+    page = browser_factory().new_page(viewport={"width": 390, "height": 844})
+    page.goto(f"{base}/album/demo-rel-fever-std")
+    page.goto(f"{base}/?tab=inbox")
+    card = page.locator("#task-lyrics-demo-rel-fever-std")
+    pick = card.get_by_role("checkbox")
+    pick.check()
+    tracks = card.locator(".tag-changes__line:visible")
+    pw.expect(tracks).to_have_count(2)
+    card.get_by_role("button", name="Show all 4 tracks").press("Enter")
+    pw.expect(tracks).to_have_count(4)
+    pw.expect(tracks.last).to_contain_text("Encore")
+    pw.expect(pick).to_be_checked()
+    card.get_by_role("button", name="Show fewer").click()
+    pw.expect(tracks).to_have_count(2)
+    pw.expect(pick).to_be_checked()
     page.context.close()
 
 

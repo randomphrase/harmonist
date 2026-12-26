@@ -6,8 +6,9 @@ from collections import Counter
 from dataclasses import dataclass
 from enum import StrEnum
 
-from . import credits, mb_tracks
+from . import album_files, credits, mb_tracks
 from .formats.lyrics import Cleanup, Local
+from .formats.types import ScanFields
 from .models import Album, AlbumState, Release, Track
 
 
@@ -18,24 +19,50 @@ class Finding(StrEnum):
     CLEANUP = "duplicate-lyrics"
 
 
+class Significance(StrEnum):
+    """The kind of lyrics change, independent of where it is routed."""
+
+    CLEANUP = "cleanup"
+
+
 @dataclass(frozen=True)
-class CleanupPlan:
+class LyricsPlan:
     """What a single album card authorises, independent of scan order."""
 
+    significance: Significance
     fingerprint: str
-    tracks: int
+    track_ids: frozenset[str]
     copies: int
 
+    @property
+    def tracks(self) -> int:
+        return len(self.track_ids)
 
-def plan(release: str, proposals: dict[str, Cleanup]) -> CleanupPlan | None:
+    def rows(self, album: Album) -> list[tuple[str, ScanFields]]:
+        """Only the reviewed tracks, in disc order. Resolve names for visible cards only."""
+        names = album_files.Naming(album.path, [path for path, _, _ in album.scanned_audio])
+        return sorted(
+            [
+                (names.name_of(path), tags)
+                for path, _, tags in album.scanned_audio
+                if tags.release_track_id in self.track_ids
+            ],
+            key=lambda row: (row[1].disc_num or 1, row[1].track_num or 0, row[0]),
+        )
+
+
+def plan(release: str, proposals: dict[str, Cleanup]) -> LyricsPlan | None:
     if not proposals:
         return None
     reviewed = [(key, p.fingerprint, p.pairs) for key, p in sorted(proposals.items())]
-    fingerprint = hashlib.sha256(json.dumps([release, reviewed]).encode()).hexdigest()
-    return CleanupPlan(fingerprint, len(reviewed), sum(len(p.pairs) for p in proposals.values()))
+    level = Significance.CLEANUP
+    fingerprint = hashlib.sha256(json.dumps([release, level, reviewed]).encode()).hexdigest()
+    return LyricsPlan(
+        level, fingerprint, frozenset(proposals), sum(len(p.pairs) for p in proposals.values())
+    )
 
 
-def cleanup(album: Album) -> CleanupPlan | None:
+def cleanup(album: Album) -> LyricsPlan | None:
     """Only reviewed local copies on uniquely matched Library tracks."""
     sc = album.sidecar
     if (

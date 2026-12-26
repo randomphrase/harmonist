@@ -15,58 +15,18 @@
    drawn at: that is what the user reviewed. While a selection is being applied
    (`busy`, any group's) none can be ticked, and each of its cards says whether
    it waits its turn or is being written. #}
+{% from 'partials/_update_card.html' import album_card, change_list %}
 {% set why = held_reason(album) %}
-{% set changes = album.update_changes %}
-{% set whole = album.update_lead | length == changes | length %}
-{% set place = update_queued(album) %}
-<div id="task-{{ album.id }}" class="update-card{% if place %} update-card--{{ place }}{% endif %}">
-    {% if pickable %}
-    <label class="update-card__pick">
-        <input type="checkbox" class="update-pick" name="album" value="{{ album.id }}:{{ album.mb_version }}"
-               data-pick="tags:{{ album.id }}"
-               aria-label="Select {{ album.title }}"{% if place %} checked{% endif %}{% if busy %} disabled{% endif %}>
-    </label>
+{% call album_card(album, 'task-' ~ album.id, update_queued(album), busy,
+                   album.id ~ ':' ~ album.mb_version, 'tags:' ~ album.id if pickable else none) %}
+    {% if why %}
+    <p class="mt-1 text-xs text-warning">Not applied automatically: {{ why }}</p>
     {% endif %}
-    {% if album.has_cover %}
-    <img src="/cover/{{ album.id }}" loading="lazy" onerror="this.style.visibility='hidden'" alt=""
-         width="88" height="88" class="update-card__cover">
-    {% else %}
-    <div class="update-card__cover" aria-hidden="true"></div>
+    {% if album.update_lead %}
+    {% call(changes, compact) change_list('update-changes-' ~ album.id, album.update_changes, album.update_lead, 'changes') %}
+        {% include 'partials/_tag_changes.html' %}
+    {% endcall %}
+    {% elif album.update_note %}
+    <p class="mt-1 text-xs text-muted">{{ album.update_note }}</p>
     {% endif %}
-    <div class="min-w-0">
-        <h3 class="text-sm truncate">
-            <a href="/album/{{ album.id }}" class="app-link font-bold text-ink transition">{{ album.title }}</a>
-            <span class="ml-1.5 text-xs text-muted">{{ album.artist }}</span>
-            {% if place %}
-            <span class="update-card__place" role="status">{{ 'Applying…' if place == 'applying' else 'Queued' }}</span>
-            {% endif %}
-        </h3>
-        {% if why %}
-        <p class="mt-1 text-xs text-warning">Not applied automatically: {{ why }}</p>
-        {% endif %}
-        {% if album.update_lead %}
-        {# Hidden while the full list is shown, which includes these. Compact
-           only when it is a glimpse, so a field whose tracks changed
-           differently shows one of them here; when the lead is the whole list
-           it shows as many as History would, since nothing else on the card
-           does. #}
-        <div class="update-card__lead mt-1.5">
-            {% with changes = album.update_lead, compact = not whole %}{% include 'partials/_tag_changes.html' %}{% endwith %}
-        </div>
-        {% elif album.update_note %}
-        <p class="mt-1 text-xs text-muted">{{ album.update_note }}</p>
-        {% endif %}
-        {% if changes | length > album.update_lead | length %}
-        {# Shown in place of the lead rows while the button below is expanded
-           (CSS, off `aria-expanded`). The button stays below the rows either
-           way, so it doesn't move out from under the pointer (#801). #}
-        <div id="update-changes-{{ album.id }}" class="update-card__all mt-1.5">
-            {% include 'partials/_tag_changes.html' %}
-        </div>
-        <button type="button" class="update-card__more" aria-expanded="false" aria-controls="update-changes-{{ album.id }}">
-            <span class="update-card__more-show">Show all {{ changes | length }} changes</span>
-            <span class="update-card__more-hide">Show fewer</span>
-        </button>
-        {% endif %}
-    </div>
-</div>
+{% endcall %}
