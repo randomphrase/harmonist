@@ -15018,13 +15018,11 @@ def _flash(message: str, *, level: str) -> str:
     fragment consistent with it.
     """
     classes = {
-        "info": "bg-bc-teal/10 text-bar-info border-bc-teal/30",
-        "warning": "bg-warning-mark/10 text-bar-warning border-warning-mark/30",
-        "error": "bg-danger-mark/10 text-bar-danger border-danger-mark/30",
-    }.get(level, "bg-flash/30 text-flash-ink border-flash-line")
+        "warning": "notice-warning",
+        "error": "notice-danger",
+    }.get(level, "border border-line bg-surface text-ink")
     return (
-        f'<div class="px-4 py-2 border rounded {classes} text-sm font-bold">'
-        f"{html.escape(message)}</div>"
+        f'<div class="px-4 py-2 rounded {classes} text-sm font-bold">{html.escape(message)}</div>'
     )
 
 

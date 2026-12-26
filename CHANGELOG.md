@@ -6,6 +6,7 @@ versions follow [semantic versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **Release searches** highlight artist names that differ from your tags, and warnings and errors use consistent colours throughout Harmonist (#1345).
 - **No lyrics** is available for every editable track, even when it already has words, a placeholder or a language tag (#1343).
 - **Library** refreshes in batches while startup checks tags and artwork (#1341).
 - **Startup** shows the Library sooner by checking embedded M4A and FLAC covers in the background (#1046).

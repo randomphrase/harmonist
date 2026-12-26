@@ -23,11 +23,11 @@
             <a href="https://musicbrainz.org/release/{{ r.id }}" target="_blank" rel="noopener"
                title="View this release on MusicBrainz"
                class="font-bold text-mb-purple hover:underline">{{ release_name(r.title, r.disambiguation) }} <span class="text-xs" aria-hidden="true">↗</span></a>
-            {% if r.artist %}<span class="text-muted"
+            {% if r.artist %}<span class="{{ 'text-warning' if artist_mismatch else 'text-muted' }}"
                   {% if artist_mismatch %}title="Differs from your tag: {{ local_artist }}"{% endif %}> — {{ r.artist }}</span>{% endif %}
         </div>
         <div class="text-2xs text-muted">
-            {% if r.track_count %}<span class="{% if tc_mismatch %}line-through text-danger-accent decoration-danger-accent{% endif %}"
+            {% if r.track_count %}<span class="{% if tc_mismatch %}line-through text-danger{% endif %}"
                   {% if tc_mismatch %}title="MusicBrainz lists {{ r.track_count }} tracks; your album has {{ local_track_count }} file{{ 's' if local_track_count != 1 else '' }}"{% endif %}>{{ r.track_count }} tracks</span>{% else %}? tracks{% endif %}
             {% if r.media %} · {{ r.media }}{% endif %}
             · {{ r.date or '?' }} · {{ r.country or '?' }} · {{ r.status or '?' }}

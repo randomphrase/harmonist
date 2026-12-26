@@ -13,8 +13,8 @@
    re-polled every 2s, so a silently empty feed is precisely how a broken store
    would go unnoticed for weeks on an unattended NAS (#104). #}
 {% if store_unavailable %}
-<div class="p-6 text-center border border-warning-line-soft bg-warning-soft rounded-lg">
-    <p class="text-warning">
+<div class="p-6 text-center notice-warning rounded-lg">
+    <p>
         <span class="font-bold">Activity unavailable.</span>
         Harmonist couldn't read its history store, so this feed can't be shown —
         this does <em>not</em> mean nothing has happened. The error is in the

@@ -278,7 +278,7 @@
                 ? `${sync.done.toLocaleString()}/${sync.total.toLocaleString()}` : '';
             const item = sync.current_item ? esc(sync.current_item) : '';
             const details = [prog, item].filter(Boolean).join(' · ') || null;
-            const pill = `<span class="px-3 py-0.5 bg-warning-mark/15 text-bar-warning border border-warning-mark/40 rounded-full font-bold text-xs">Syncing</span>`;
+            const pill = statusPill('Syncing');
             syncDisplay = pill + (details ? `<span class="ml-2 text-bar-muted">${details}</span>` : '');
         } else {
             syncDisplay = null;
@@ -303,7 +303,7 @@
             const prog = reconcile.total ? `${reconcile.completed}/${reconcile.total}` : '';
             const item = reconcile.current_item ? esc(reconcile.current_item) : '';
             const details = [item, prog].filter(Boolean).join(' · ');
-            const pill = `<span class="px-3 py-0.5 bg-mb-purple/15 text-bar-mb border border-mb-purple/40 rounded-full font-bold text-xs">Reconciling</span>`;
+            const pill = statusPill('Reconciling');
             reconcileDisplay = pill + (details ? `<span class="ml-2 text-bar-muted">${details}</span>` : '');
             // (Tab badges come from data.counts above — live_counts now moves
             // as reconcile files each album, so no reconcile-specific path here.)
@@ -351,7 +351,7 @@
         lastScanState = scan.state;
         if (scan.state === 'scanning') {
             const prog = `${scan.dirs_scanned} dirs · ${scan.albums_found} albums · ${scan.artists_found} artists`;
-            const pill = `<span class="px-3 py-0.5 bg-mb-purple/15 text-bar-mb border border-mb-purple/40 rounded-full font-bold text-xs">Scanning</span>`;
+            const pill = statusPill('Scanning');
             scanDisplay = pill + `<span class="ml-2 text-bar-muted">${prog}</span>`;
         } else {
             scanDisplay = null;
@@ -375,7 +375,7 @@
                 ? ` · track ${Math.min(job.step.done + 1, job.step.total).toLocaleString()}/${job.step.total.toLocaleString()}`
                 : '';
             const prog = `${job.done.toLocaleString()}/${job.total.toLocaleString()}${item}${step}${more}`;
-            const pill = `<span class="px-3 py-0.5 bg-mb-purple/15 text-bar-mb border border-mb-purple/40 rounded-full font-bold text-xs">${esc(job.label)}</span>`;
+            const pill = statusPill(job.label);
             jobDisplay = pill + `<span class="ml-2 min-w-0 break-words text-bar-muted">${prog}</span>`;
             if (job.foreground) writeDisplay = jobDisplay;
         } else {
@@ -395,17 +395,17 @@
     //   HX-Trigger: {"harmonist-status": {"verb": "...", "details": "...", "level": "..."}}
     // We render the verb as a level-coloured pill, then the details in plain
     // text — keeps the bar visually light when details run long.
-    function pillClasses(level) {
-        if (level === 'error')   return 'bg-danger-mark/15 text-bar-danger border border-danger-mark/40';
-        if (level === 'warning') return 'bg-warning-mark/15 text-bar-warning border border-warning-mark/40';
-        return 'bg-accent/20 text-bar-accent border border-accent/50';
+    function statusPill(label, level) {
+        const tone = level === 'error' ? 'text-bar-danger'
+            : level === 'warning' ? 'text-bar-warning' : 'text-bar-ink';
+        return `<span class="px-3 py-0.5 rounded-full font-bold text-xs border border-current/40 bg-bar-ink/10 ${tone}">${esc(label)}</span>`;
     }
     // `album` is the album the action concerned, carried as its own field (see
     // _flash_response). The bar has no album column, so it inlines the name ahead
     // of the details — "[Needs review] Geogaddi — Store URL match found". Without
     // it a bare "[Needs review]" gives no clue WHICH album it concerns.
     function renderActionMessage(verb, details, level, album) {
-        const pill = `<span class="px-3 py-0.5 rounded-full font-bold text-xs ${pillClasses(level)}">${esc(verb)}</span>`;
+        const pill = statusPill(verb, level);
         const rest = [album, details].filter(Boolean).map(esc).join(' — ');
         if (!rest) return pill;
         return pill + `<span class="ml-2 text-bar-muted">${rest}</span>`;
@@ -478,7 +478,7 @@
     document.body.addEventListener('harmonist-page-changed', function (evt) {
         const d = evt.detail || {};
         pageReload = d.reload;
-        pageDisplay = `<span class="px-3 py-0.5 rounded-full font-bold text-xs ${pillClasses('warning')}">${esc(d.verb)}</span>`
+        pageDisplay = statusPill(d.verb, 'warning')
             + '<button type="button" data-page-reload class="ml-3 px-2.5 py-0.5 rounded border border-bar-ink/30 text-xs font-semibold hover:bg-bar-ink/10 transition">Reload</button>';
         renderStatus();
     });

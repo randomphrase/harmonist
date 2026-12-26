@@ -20,6 +20,90 @@
 @source "../templates/**/*.html";
 @source "../src/harmonist/web/main.py";
 
+@theme {
+  /* Shared light palette. Use the role of the surface even where several
+     happen to be white. Panels include cards, dialogs and popovers. */
+  --color-canvas: var(--color-white);
+  --color-panel: var(--color-white);
+  --color-control: var(--color-white);
+  --color-surface: #F4F5F6;
+  --color-ink: #1A1A1A;
+  --color-muted: #6B7280;
+  --color-line: #E5E7EB;
+
+  /* A link and a solid button have different contrast requirements. Pair
+     each solid fill with its on-* foreground. */
+  --color-accent: #E8722C;
+  --color-accent-strong: #CC5F1E;
+  --color-accent-soft: #FBEDDF;
+  --color-accent-fill: var(--color-accent);
+  --color-accent-hover: var(--color-accent-strong);
+  --color-on-accent: var(--color-white);
+
+  /* Reserve these for MusicBrainz and Bandcamp. Badges over artwork need
+     opaque fills (#293), including the 15% purple tint on white. */
+  --color-mb-purple: #BA478F;
+  --color-mb-orange: #EB743B;
+  --color-mb-purple-soft: #F5E3EE;
+  --color-mb-fill: var(--color-mb-purple);
+  --color-on-mb: var(--color-white);
+  --color-bc-teal: #00A19D;
+  --color-bc-fill: var(--color-bc-teal);
+  --color-on-bc: var(--color-white);
+  /* Sync Bandcamp uses a tint to keep the primary action prominent (#399). */
+  --color-bc-teal-dark: #008985;
+  --color-bc-teal-soft: #D9F1F0;
+  --color-art-mat: var(--color-white);
+  --color-art-overlay: rgb(0 0 0 / .7);
+  --color-on-art-overlay: var(--color-white);
+
+  /* Notices, changed values and activity markers. */
+  --color-warning: var(--color-amber-800);
+  --color-warning-soft: var(--color-amber-50);
+  --color-warning-line: var(--color-amber-300);
+  --color-warning-mark: var(--color-amber-500);
+  --color-danger: var(--color-red-700);
+  --color-danger-soft: var(--color-red-50);
+  --color-danger-line: var(--color-red-300);
+  --color-danger-mark: var(--color-red-500);
+  --color-success: var(--color-teal-700);
+
+  /* Status messages already sit on a dark ground in the light theme. */
+  --color-bar: #1F2430;
+  --color-bar-ink: var(--color-white);
+  --color-bar-muted: var(--color-slate-300);
+  --color-bar-warning: var(--color-amber-300);
+  --color-bar-danger: var(--color-red-300);
+
+  /* Data URLs cannot read currentColor. Match the arrow to muted and the
+     two hexagons to mb-purple at rest (55%) and on hover (100%). */
+  --background-image-tag-turn: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%236B7280' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1 4H6A6 6 0 0 1 12 10V14.5'/%3E%3Cpath d='M9 11.5L12 14.5L15 11.5'/%3E%3C/svg%3E");
+  --background-image-mb-mark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23BA478F' fill-opacity='.55' d='M12 2L21 7L21 17L12 22L3 17L3 7Z'/%3E%3C/svg%3E");
+  --background-image-mb-mark-hover: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23BA478F' d='M12 2L21 7L21 17L12 22L3 17L3 7Z'/%3E%3C/svg%3E");
+
+  /* Typography — served from static/vendor, linked in base.html (#1029) */
+  --font-sans: "Inter Variable", system-ui, sans-serif;
+  --font-mono: "Fira Code Variable", ui-monospace, "SFMono-Regular", monospace;
+
+  /* Extra-small text — tighter than Tailwind's text-xs (12px). Used for
+     uppercase tracking-widest labels and metadata captions. */
+  --text-2xs: 0.625rem;
+  --text-2xs--line-height: 0.875rem;
+}
+
+/* Notices share their colours across full pages and HTMX fragments.
+   Layout and type size depend on where the message appears. */
+.notice-warning {
+  color: var(--color-warning);
+  background: var(--color-warning-soft);
+  border: 1px solid var(--color-warning-line);
+}
+.notice-danger {
+  color: var(--color-danger);
+  background: var(--color-danger-soft);
+  border: 1px solid var(--color-danger-line);
+}
+
 /* A Settings example: a small table headed by what it compares (#678), so it
    reads as an example rather than stray text. The written-as column is what the
    setting produces, so it carries the emphasis. */
@@ -110,8 +194,8 @@
   --fold: var(--color-mb-purple);
   --fold-soft: color-mix(in srgb, var(--color-mb-purple) 10%, transparent); --fold-ink: var(--color-mb-purple);
 }
-.inbox-fold--red { --fold: var(--color-danger-edge); --fold-soft: var(--color-danger-soft); --fold-ink: var(--color-danger); }
-.inbox-fold--grey { --fold: var(--color-line-strong); --fold-soft: var(--color-surface); --fold-ink: var(--color-ink); }
+.inbox-fold--red { --fold: var(--color-danger-mark); --fold-soft: var(--color-danger-soft); --fold-ink: var(--color-danger); }
+.inbox-fold--grey { --fold: var(--color-line); --fold-soft: var(--color-surface); --fold-ink: var(--color-ink); }
 .inbox-fold__head, .inbox-fold__band { border-left: 4px solid var(--fold); background: var(--fold-soft); }
 .inbox-fold__head { list-style: none; cursor: pointer; user-select: none; border-radius: .375rem; }
 .inbox-fold__head::-webkit-details-marker { display: none; }
@@ -341,7 +425,7 @@
 .audio-recording + .audio-recording { margin-top: .25rem; }
 .audio-different { background: var(--color-warning-soft); }
 .audio-different .audio-track { box-shadow: inset 3px 0 var(--color-warning-mark); }
-.audio-flag { display: block; color: var(--color-warning-strong); font-weight: 600; }
+.audio-flag { display: block; color: var(--color-warning); font-weight: 600; }
 .audio-strip { display: block; width: 100%; margin-top: .17rem; border-radius: 2px; }
 .audio-label { display: none; }
 
@@ -411,92 +495,6 @@
 .track-display-choice:has(input:focus-visible) > span {
     outline: 2px solid var(--color-accent);
     outline-offset: 3px;
-}
-
-@theme {
-  /* Shared light palette. Use the role of the surface even where several
-     happen to be white. Panels include cards, dialogs and popovers. */
-  --color-canvas: var(--color-white);
-  --color-panel: var(--color-white);
-  --color-control: var(--color-white);
-  --color-surface: #F4F5F6;
-  --color-ink: #1A1A1A;
-  --color-muted: #6B7280;
-  --color-line: #E5E7EB;
-  --color-line-strong: var(--color-zinc-300);
-
-  /* A link and a solid button have different contrast requirements. Pair
-     each solid fill with its on-* foreground. */
-  --color-accent: #E8722C;
-  --color-accent-strong: #CC5F1E;
-  --color-accent-soft: #FBEDDF;
-  --color-accent-fill: var(--color-accent);
-  --color-accent-hover: var(--color-accent-strong);
-  --color-on-accent: var(--color-white);
-
-  /* Reserve these for MusicBrainz and Bandcamp. Badges over artwork need
-     opaque fills (#293), including the 15% purple tint on white. */
-  --color-mb-purple: #BA478F;
-  --color-mb-orange: #EB743B;
-  --color-mb-purple-soft: #F5E3EE;
-  --color-mb-fill: var(--color-mb-purple);
-  --color-on-mb: var(--color-white);
-  --color-bc-teal: #00A19D;
-  --color-bc-fill: var(--color-bc-teal);
-  --color-on-bc: var(--color-white);
-  /* Sync Bandcamp uses a tint to keep the primary action prominent (#399). */
-  --color-bc-teal-dark: #008985;
-  --color-bc-teal-soft: #D9F1F0;
-  --color-art-mat: var(--color-white);
-  --color-art-overlay: rgb(0 0 0 / .7);
-  --color-on-art-overlay: var(--color-white);
-
-  /* Notices, changed values and activity markers. */
-  --color-warning: var(--color-amber-700);
-  --color-warning-strong: var(--color-amber-800);
-  --color-warning-heading: var(--color-amber-900);
-  --color-warning-hover: var(--color-amber-950);
-  --color-warning-soft: var(--color-amber-50);
-  --color-warning-line: var(--color-amber-300);
-  --color-warning-line-soft: var(--color-amber-200);
-  --color-warning-mark: var(--color-amber-500);
-  --color-warning-action: var(--color-amber-100);
-  --color-warning-action-hover: var(--color-amber-200);
-  --color-danger: var(--color-red-700);
-  --color-danger-accent: var(--color-red-600);
-  --color-danger-soft: var(--color-red-50);
-  --color-danger-line: var(--color-red-300);
-  --color-danger-edge: var(--color-red-400);
-  --color-danger-mark: var(--color-red-500);
-  --color-success: var(--color-teal-700);
-
-  /* Status messages already sit on a dark ground in the light theme. */
-  --color-bar: #1F2430;
-  --color-bar-ink: var(--color-white);
-  --color-bar-muted: var(--color-slate-300);
-  --color-bar-accent: var(--color-accent-soft);
-  --color-bar-mb: var(--color-mb-purple);
-  --color-bar-info: var(--color-bc-teal);
-  --color-bar-warning: var(--color-amber-300);
-  --color-bar-danger: var(--color-red-300);
-  --color-flash: var(--color-slate-700);
-  --color-flash-ink: var(--color-slate-200);
-  --color-flash-line: var(--color-slate-600);
-
-  /* Data URLs cannot read currentColor. Match the arrow to muted and the
-     two hexagons to mb-purple at rest (55%) and on hover (100%). */
-  --background-image-tag-turn: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%236B7280' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1 4H6A6 6 0 0 1 12 10V14.5'/%3E%3Cpath d='M9 11.5L12 14.5L15 11.5'/%3E%3C/svg%3E");
-  --background-image-mb-mark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23BA478F' fill-opacity='.55' d='M12 2L21 7L21 17L12 22L3 17L3 7Z'/%3E%3C/svg%3E");
-  --background-image-mb-mark-hover: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23BA478F' d='M12 2L21 7L21 17L12 22L3 17L3 7Z'/%3E%3C/svg%3E");
-
-  /* Typography — served from static/vendor, linked in base.html (#1029) */
-  --font-sans: "Inter Variable", system-ui, sans-serif;
-  --font-mono: "Fira Code Variable", ui-monospace, "SFMono-Regular", monospace;
-
-  /* Extra-small text — tighter than Tailwind's text-xs (12px). Used for
-     uppercase tracking-widest labels and metadata captions. */
-  --text-2xs: 0.625rem;
-  --text-2xs--line-height: 0.875rem;
 }
 
 /* In-progress feedback for slow actions (MB lookup, tagging). Buttons use

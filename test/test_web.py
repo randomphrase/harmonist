@@ -1685,7 +1685,12 @@ def _searched(*rows: dict[str, object]) -> tuple[list[dict[str, object]], int]:
 
 
 def test_manual_search_returns_results(client, cfg, monkeypatch):
+    from bs4 import BeautifulSoup
+
     d = _make_album(cfg, "Search Album")
+    audio = MP4(d / "01 Track.m4a")
+    audio["aART"] = ["Local Artist"]
+    audio.save()
     aid = _id_for(cfg, d)
     monkeypatch.setattr(
         "harmonist.mb_search.search_releases",
@@ -1704,7 +1709,7 @@ def test_manual_search_returns_results(client, cfg, monkeypatch):
             {
                 "id": "rel-2",
                 "title": "Result B",
-                "artist": "X",
+                "artist": "Local Artist",
                 "date": "2021",
                 "country": "US",
                 "status": "Official",
@@ -1723,6 +1728,10 @@ def test_manual_search_returns_results(client, cfg, monkeypatch):
     # Each row links out to the release on MusicBrainz for closer inspection.
     assert "musicbrainz.org/release/rel-1" in r.text
     assert "musicbrainz.org/release/rel-2" in r.text
+    # The first credit differs from the local artist, the second agrees.
+    rows = BeautifulSoup(r.text, "html.parser").select(".release-candidate")
+    assert rows[0].select_one('.text-warning[title="Differs from your tag: Local Artist"]')
+    assert rows[1].select_one(".text-muted").get_text(strip=True) == "— Local Artist"
     # The local album has 1 file; both results (10/12 tracks) mismatch and are
     # struck through with an explanatory tooltip.
     assert "line-through" in r.text
