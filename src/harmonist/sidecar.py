@@ -303,6 +303,7 @@ def _audit_sidecar_change(album_dir: Path, old: Sidecar | None, new: Sidecar) ->
       * `artwork_watch` / `artwork_rejected` — the request for alternatives and
         excluded uploads, neither recoverable from the current cover.
       * `lrclib` — source and declined versions for each release track.
+      * `kept_lyric_copies` — local cleanup declined for specific copies.
 
     Deliberately NOT audited, so the narrowness here is a choice rather than an
     oversight:
@@ -373,6 +374,12 @@ def _audit_sidecar_change(album_dir: Path, old: Sidecar | None, new: Sidecar) ->
         changes["artwork_watch"] = f"{old.artwork_watch}->{new.artwork_watch}"
     if old.artwork_rejected != new.artwork_rejected:
         changes["artwork_rejected"] = f"{old.artwork_rejected}->{new.artwork_rejected}"
+    if old.kept_lyric_copies != new.kept_lyric_copies:
+        changes["kept_lyric_copies"] = ", ".join(
+            f"{track} {old.kept_lyric_copies.get(track)}->{new.kept_lyric_copies.get(track)}"
+            for track in sorted(old.kept_lyric_copies.keys() | new.kept_lyric_copies.keys())
+            if old.kept_lyric_copies.get(track) != new.kept_lyric_copies.get(track)
+        )
     if old.lrclib != new.lrclib:
         changes["lrclib"] = ", ".join(
             f"{track} {old.lrclib.get(track)}->{new.lrclib.get(track)}"
@@ -480,6 +487,8 @@ def _to_dict(s: Sidecar) -> dict[str, Any]:
         }
     if s.artwork_rejected:
         d["artwork_rejected"] = list(s.artwork_rejected)
+    if s.kept_lyric_copies:
+        d["kept_lyric_copies"] = s.kept_lyric_copies
     if s.lrclib:
         entries = {}
         for track, entry in s.lrclib.items():
@@ -538,6 +547,20 @@ def _lyric_version(raw: object) -> LyricVersion:
         ):
             return LyricVersion(record, digest)
     raise InvalidSidecarError("invalid LRCLIB version")
+
+
+def _kept_lyric_copies(raw: object) -> dict[str, str]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict) or any(
+        not isinstance(track, str)
+        or not track.strip()
+        or not isinstance(value, str)
+        or not re.fullmatch("[0-9a-f]{64}", value)
+        for track, value in raw.items()
+    ):
+        raise InvalidSidecarError("invalid kept_lyric_copies")
+    return raw
 
 
 def _lrclib_from(raw: object) -> dict[str, TrackLyrics]:
@@ -795,6 +818,7 @@ def _from_dict(d: dict[str, Any], source_path: Path) -> Sidecar:
         artwork_watch=_artwork_watch_from(d.get("artwork_watch")),
         artwork_rejected=_artwork_rejected_from(d.get("artwork_rejected")),
         lrclib=_lrclib_from(d.get("lrclib")),
+        kept_lyric_copies=_kept_lyric_copies(d.get("kept_lyric_copies")),
     )
 
 

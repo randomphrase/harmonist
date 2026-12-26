@@ -367,6 +367,7 @@ _LIBRARY_LYRICS = {
     lyric_coverage.Finding.PRESENT: "Has lyrics",
     lyric_coverage.Finding.MISSING: "Likely missing lyrics",
     lyric_coverage.Finding.UPGRADE: "Can upgrade lyrics",
+    lyric_coverage.Finding.CLEANUP: "Duplicate lyrics",
 }
 
 
@@ -1150,6 +1151,7 @@ def create_app(
     templates.env.globals["held_reason"] = auto_apply.held_reason
     templates.env.globals["artwork_held_reason"] = auto_apply.artwork_held_reason
     templates.env.globals["artwork_queued"] = auto_apply.artwork_queued
+    templates.env.globals["lyrics_queued"] = auto_apply.lyrics_queued
     templates.env.globals["update_queued"] = auto_apply.queued
     templates.env.globals["artist_update_queued"] = auto_apply.artist_queued
     templates.env.globals["artist_nfo_queued"] = auto_apply.nfo_queued
@@ -6004,6 +6006,31 @@ def _start_bulk_artwork_apply(app: FastAPI, chosen: Mapping[str, str]) -> str | 
     )
 
 
+def _start_lyrics_cleanup(app: FastAPI, chosen: Mapping[str, str], *, keep: bool) -> str | None:
+    state = app.state
+    runner: ScanRunner = state.scan_runner
+    if state.sync_runner.is_running or state.reconcile_runner.is_running:
+        return "A sync or reconcile is running"
+    if not runner.has_completed():
+        return "The library hasn't finished scanning yet"
+    if not keep and not state.cfg.demo_mode and not activity_store.persistent():
+        return "History is unavailable. Nothing applied."
+    albums = [a for a in runner.albums() if a.id in chosen and a.state in _TERMINAL_STATES]
+    if len(albums) != len(chosen):
+        return "The selection changed. Review the current albums."
+    with album_writes.using(runner.jobs.writes):
+        todo = auto_apply.claim_lyrics(albums, chosen)
+    if todo is None:
+        return "Updates are already being applied"
+
+    async def run() -> None:
+        await auto_apply.write_claimed_lyrics(todo, chosen, runner.jobs, keep=keep)
+
+    return _submit_async_apply_pass(
+        runner.jobs, "lyrics-cleanup", run, auto_apply.release_lyrics_claim
+    )
+
+
 def _start_bulk_artist_apply(app: FastAPI, chosen: Mapping[str, str]) -> str | None:
     """Write the Inbox artist updates the user selected (#1078), in the
     background, standing aside as `_start_bulk_apply` does and sharing its
@@ -7471,6 +7498,10 @@ def _artwork_cards(
     ]
 
 
+def _lyrics_cards(albums: list[Album]) -> list[tuple[Album, lyric_coverage.CleanupPlan]]:
+    return [(a, plan) for a in albums if (plan := lyric_coverage.cleanup(a))]
+
+
 def _bandcamp_configured(cfg: config_mod.Config) -> bool:
     """True when a non-empty cookies file is present, i.e. Bandcamp sync
     has been set up. Drives the header's Sync vs Set-up button.
@@ -8069,6 +8100,7 @@ def _register_routes(app: FastAPI) -> None:
             damaged=routing.damaged,
             updates=_review_updates(request, albums, ignored),
             artwork_cards=_artwork_cards(request, albums),
+            lyrics_cards=_lyrics_cards(albums),
             **_artist_update_ctx(artist_listing),
             **_nfo_create_ctx(nfo_cards),
             total_albums=len(albums),
@@ -9441,6 +9473,7 @@ def _register_routes(app: FastAPI) -> None:
             damaged=routing.damaged,
             updates=_review_updates(request, albums, ignored),
             artwork_cards=_artwork_cards(request, albums),
+            lyrics_cards=_lyrics_cards(albums),
             artist_cards=_artist_cards(request, albums),
             **_artist_update_ctx(artist_listing),
             **_nfo_create_ctx(nfo_cards),
@@ -10109,6 +10142,7 @@ def _register_routes(app: FastAPI) -> None:
         # And the artwork updates routed to it (#852), each its own card: an
         # album with both a tag and an artwork update has two things to look at.
         counts["inbox"] += len(_review_artwork(request, albums))
+        counts["inbox"] += len(_lyrics_cards(albums))
         # And identified artists' updates routed to it (#1078), a card per file.
         # None counted while the store can't be read; the Inbox says so.
         counts["inbox"] += len(artist_listing.cards or [])
@@ -10371,6 +10405,7 @@ def _register_routes(app: FastAPI) -> None:
         request: Request,
         album_id: AlbumRouteId,
         track: list[str] = Form(default=[]),
+        cleanup: bool = False,
     ) -> Response:
         """Find lyrics sends only the eligible tracks shown when the button was pressed."""
         request.state.skip_rescan = True
@@ -10390,6 +10425,7 @@ def _register_routes(app: FastAPI) -> None:
             await _log_lyrics_exception(jobs, album, "Cannot read tracks for lyrics search")
             tracks = []
             warning = "Couldn’t read the album’s files."
+        local = cleanup and request.method == "GET" and any(t.cleanup for t in tracks)
         if tracks and request.method == "POST":
             chosen = set(track)
             selected = [t for t in tracks if t.searchable and t.key in chosen]
@@ -10412,16 +10448,33 @@ def _register_routes(app: FastAPI) -> None:
         return await jobs.io.run(
             lambda: _templates(request).TemplateResponse(
                 request,
-                "partials/_lyrics_chooser.html" if results else "partials/_lyrics.html",
+                "partials/_lyrics_chooser.html" if results or local else "partials/_lyrics.html",
                 _ctx(
                     request,
                     album=album,
                     lyric_tracks=tracks,
                     results={r.track.release_track_id: r for r in results},
+                    cleanup_only=local,
                     lyrics_warning=warning,
                 ),
                 headers={"Cache-Control": "no-store"},
             )
+        )
+
+    @app.post("/album/{album_id}/lyrics/resume-cleanup", response_class=HTMLResponse)
+    async def resume_lyrics_cleanup(
+        request: Request, album_id: AlbumRouteId, track: str = Form()
+    ) -> Response:
+        request.state.skip_rescan = True
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+        album = await jobs.io.run(partial(_find_album, request, album_id))
+
+        def write() -> _AlbumOutcome:
+            lyric_writes.resume_cleanup(album, track)
+            return _AlbumOutcome("Restored lyrics cleanup suggestion")
+
+        return await _accept_album_write_async(
+            request, album, "Restoring lyrics suggestion", lambda: jobs.write_io.run(write)
         )
 
     @app.post("/album/{album_id}/lyrics/apply", response_class=HTMLResponse)
@@ -14542,6 +14595,39 @@ def _register_routes(app: FastAPI) -> None:
         count = len(chosen)
         return await _flash_response_async(
             request, "Applying updates", f"{count} album{'s' if count != 1 else ''} selected"
+        )
+
+    @app.post("/lyrics-updates/{action}", response_class=HTMLResponse)
+    async def review_lyrics_cleanup(
+        request: Request, action: Literal["apply", "keep"], album: list[str] = Form(default=[])
+    ) -> Response:
+        request.state.skip_rescan = True
+        chosen: dict[str, str] = {}
+        for value in album:
+            album_id, _, fingerprint = value.rpartition(":")
+            if not album_id or album_id in chosen or not re.fullmatch("[0-9a-f]{64}", fingerprint):
+                raise HTTPException(422, "Invalid lyrics selection.")
+            chosen[album_id] = fingerprint
+        if not chosen or len(chosen) > max(inbox_pages.SIZES):
+            return await _flash_response_async(
+                request,
+                "Nothing applied",
+                "Select albums on the current page.",
+                level=Level.WARNING,
+                tasks_changed=False,
+            )
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+        keep = action == "keep"
+        refused = await jobs.io.run(partial(_start_lyrics_cleanup, request.app, chosen, keep=keep))
+        if refused is not None:
+            return await _flash_response_async(
+                request, "Not applied", refused, level=Level.WARNING, tasks_changed=False
+            )
+        count = len(chosen)
+        return await _flash_response_async(
+            request,
+            "Keeping duplicate lyrics" if keep else "Removing duplicate lyrics",
+            f"{count} album{'s' if count != 1 else ''} selected",
         )
 
     @app.post("/artwork-updates/apply", response_class=HTMLResponse)

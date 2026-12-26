@@ -311,5 +311,5 @@ def test_library_menu_counts_and_selects_without_lookups(client, cfg, monkeypatc
         assert {el["id"] for el in page.select('[id^="lib-"]')} == {"lib-" + n for n in names}
         assert [
             el.text.strip() for el in page.select("#library-lyrics-menu .library-update-count")
-        ] == ["2", "1", "1"]
+        ] == ["2", "1", "1", "0"]
     assert not calls

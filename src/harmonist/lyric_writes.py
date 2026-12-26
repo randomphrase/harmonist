@@ -22,6 +22,7 @@ from . import (
     audit,
     formats,
     lyric_choices,
+    lyric_coverage,
     lyrics,
     sidecar,
     tag_history,
@@ -30,7 +31,7 @@ from . import (
 from .formats.lyrics import Field, digest
 from .job_store import AlbumHistory
 from .lyric_choices import Stale
-from .models import Album, LyricSource, TrackLyrics
+from .models import Album, LyricSource, Sidecar, TrackLyrics
 
 log = logging.getLogger(__name__)
 
@@ -113,6 +114,83 @@ def apply(album: Album, decisions: dict[str, lyric_choices.Prepared]) -> tuple[i
     if not decisions.keys() <= rows.keys():
         raise Stale("Tracks, lyrics or preferences changed. Reload the album and try again.")
     batch = [(rows[key], decision) for key, decision in decisions.items()]
+    return _apply_batch(album, batch)
+
+
+def cleanup(album: Album, fingerprint: str, *, keep: bool) -> int:
+    """Rebuild the entire reviewed album under its reservation, without LRCLIB."""
+    release = album.sidecar.mb_release_id if album.sidecar else None
+    if not release:
+        raise Stale("The album match changed after review.")
+    rows = lyrics.read_album(album, external=False)
+    proposals = {
+        row.release_track_id: proposal
+        for row in rows
+        if row.release_track_id and (proposal := row.cleanup)
+    }
+    reviewed = lyric_coverage.plan(release, proposals)
+    if not reviewed or reviewed.fingerprint != fingerprint:
+        raise Stale("The lyrics or album match changed after review.")
+    targets = [row for row in rows if row.release_track_id in proposals]
+    audit.record(
+        "lyrics.keep" if keep else "lyrics.cleanup",
+        album_id=album.id,
+        tracks=reviewed.tracks,
+        copies=reviewed.copies,
+        plan=reviewed.fingerprint,
+    )
+    if keep:
+        _save_kept(album, targets, keep=True)
+        return len(targets)
+    batch = [
+        (
+            row,
+            lyric_choices.Prepared(
+                row.rejected, remove=frozenset(i for i, _ in proposals[row.release_track_id].pairs)
+            ),
+        )
+        for row in targets
+        if row.release_track_id
+    ]
+    count, _ = _apply_batch(album, batch)
+    return count
+
+
+def resume_cleanup(album: Album, key: str) -> None:
+    for row in lyrics.read_album(album, external=False):
+        if row.key == key and row.keeping_copies:
+            _save_kept(album, [row], keep=False)
+            return
+    raise Stale("The track or its lyrics changed. Reload the album and try again.")
+
+
+def _save_kept(album: Album, rows: Sequence[lyrics.Track], *, keep: bool) -> None:
+    pending: dict[Path, Sidecar] = {}
+    for row in rows:
+        owner = pending.get(row.folder) or sidecar.read(row.folder)
+        track = row.release_track_id
+        if (
+            not owner
+            or not track
+            or not album.sidecar
+            or not row.lyric_field
+            or owner.mb_release_id != album.sidecar.mb_release_id
+            or owner.kept_lyric_copies.get(track) != row.kept_copies
+        ):
+            raise Stale("The lyrics preferences changed after review.")
+        kept = owner.kept_lyric_copies.copy()
+        if keep:
+            kept[track] = row.lyric_field.review_fingerprint
+        else:
+            del kept[track]
+        pending[row.folder] = replace(owner, kept_lyric_copies=kept)
+    for path, updated in pending.items():
+        sidecar.write(path, updated)
+
+
+def _apply_batch(
+    album: Album, batch: Sequence[tuple[lyrics.Track, lyric_choices.Prepared]]
+) -> tuple[int, bool]:
     edits = []
     for row, decision in batch:
         if decision.remove:

@@ -15,6 +15,7 @@ from typing import Any, NamedTuple
 from mutagen import MutagenError
 
 from ..images import Size, digest, dimensions, mime_of
+from .lyrics import Cleanup as LyricCleanup
 from .lyrics import Field as LyricField
 from .lyrics import Local as LocalLyrics
 from .lyrics import Source as LyricSource
@@ -144,6 +145,7 @@ class ScanFields(NamedTuple):
     # Startup saw the picture header and deliberately skipped the image (#1046).
     # Other readers can also return has_cover without art on a corrupt picture.
     art_pending: bool = False
+    lyric_cleanup: LyricCleanup | None = None
 
 
 @dataclass

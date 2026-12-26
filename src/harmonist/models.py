@@ -370,6 +370,8 @@ class Sidecar:
     artwork_rejected: tuple[str, ...] = ()
     # Each release track can have a current source and independent exclusions.
     lrclib: dict[str, TrackLyrics] = field(default_factory=dict)
+    # Keep both, by release track and the set of embedded copies reviewed.
+    kept_lyric_copies: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

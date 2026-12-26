@@ -242,6 +242,7 @@ def read_scan_fields(path: Path) -> ScanFields:
     tags = audio.tags
     ufid = tags.get(f"UFID:{UFID_OWNER}") if tags is not None else None
     target = _lyric_field(tags)
+    titled = bool((_text(tags, "TIT2") or "").strip())
     return ScanFields(
         album_title=_text(tags, "TALB"),
         provenance=_provenance(tags),
@@ -256,9 +257,8 @@ def read_scan_fields(path: Path) -> ScanFields:
         release_group_id=_txxx(tags, TXXX_RELEASE_GROUP_ID),
         artist=_text(tags, "TPE1"),
         lyrics=lyrics.Local.of(_lyrics(tags), target),
-        lyric_target=bool((_text(tags, "TIT2") or "").strip())
-        and target is not None
-        and not target.additional,
+        lyric_target=titled and target is not None and not target.additional,
+        lyric_cleanup=target.cleanup if titled and target else None,
         codec="MP3",
         has_cover=bool(tags and tags.getall("APIC")),
         art=EmbeddedArt.of(*cover) if (cover := _cover_of(tags)) else None,

@@ -351,6 +351,20 @@ page has already read a release past its TTL again, holding Apply until it
 answered ([external services](external-services.md#the-cache)). Fetching afresh
 at the press could write a release nobody had looked at.
 
+### Local lyrics cleanup
+
+Two copies can be deliberately kept for player compatibility. Even an
+exact duplicate therefore needs review. The scan already sees the tags
+needed to propose a removal, so discovery and review can stay independent
+of a provider search. The Library, Inbox and album editor share the same
+test for a duplicate.
+
+An album selection approves specific removals. A count would miss a
+change to timing or to the copy being kept. The review covers both sides
+of each pair and the full set of copies on each affected track. An album
+that changes under review can wait without blocking other albums. Each
+album retains its own History and Undo.
+
 ### Applying a selection
 
 Updates waiting in the Inbox can be selected and applied together. It is the

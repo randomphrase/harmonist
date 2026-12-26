@@ -289,6 +289,54 @@ def test_local_lyrics_land_in_their_own_section(browser_factory, lyrics_server, 
     page.context.close()
 
 
+def test_inbox_lyrics_cleanup_without_search(browser_factory, lyrics_server, htmx_ready):
+    base, root = lyrics_server
+    path = next((root / "Stillwater" / "Fever Dog").glob("*.mp3"))
+    tags = ID3(path)
+    for lang in ("eng", "XXX"):
+        tags.add(USLT(encoding=3, lang=lang, desc="", text="Two identical copies"))
+    tags.save()
+    page = browser_factory().new_page()
+    searches = []
+    page.on(
+        "request",
+        lambda req: (
+            searches.append(req.url)
+            if req.method == "POST" and req.url.endswith("/lyrics")
+            else None
+        ),
+    )
+    album = f"{base}/album/demo-rel-fever-std"
+    # Opening the album publishes the edited tags in the scan snapshot.
+    page.goto(album)
+    inbox = f"{base}/?tab=inbox"
+    page.goto(inbox)
+    group = page.locator("#inbox-lyrics")
+    pw.expect(group).to_contain_text("1 duplicate")
+    group.get_by_role("link", name="Fever Dog").click()
+    section = page.locator("#album-lyrics")
+    htmx_ready(section.get_by_role("button", name="Review duplicate lyrics")).click()
+    pw.expect(section.locator("[data-staged]")).to_have_count(1)
+    pw.expect(section.locator("[data-lyric-panel]")).to_have_count(0)
+    htmx_ready(section.get_by_role("button", name="Cancel")).click()
+    pw.expect(section.locator("#lyrics-local")).to_be_visible()
+    page.goto(inbox)
+    group.locator(".update-group__all").check()
+    htmx_ready(group.locator('[hx-post="/lyrics-updates/keep"]')).click()
+    pw.expect(group).to_have_count(0)
+    assert len(ID3(path).getall("USLT")) == 2
+    page.goto(album)
+    htmx_ready(section.locator("[data-resume-cleanup]")).click()
+    pw.expect(section.get_by_role("button", name="Review duplicate lyrics")).to_be_visible()
+    page.goto(inbox)
+    group.locator(".update-pick").check()
+    htmx_ready(group.locator('[hx-post="/lyrics-updates/apply"]')).click()
+    pw.expect(group).to_have_count(0)
+    assert [frame.lang for frame in ID3(path).getall("USLT")] == ["eng"]
+    assert not searches
+    page.context.close()
+
+
 def test_review_duplicate_removals_independently_of_the_lyrics_picker(
     browser_factory, lyrics_server
 ):

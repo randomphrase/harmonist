@@ -386,6 +386,7 @@
     function albumWriteLabel(path) {
         if (/^\/(tags|artwork|lyrics)\/restore\//.test(path)) return 'Undoing…';
         if (path.endsWith('/lyrics/apply')) return 'Applying lyrics…';
+        if (path.endsWith('/lyrics/resume-cleanup')) return 'Restoring suggestion…';
         if (path.endsWith('/artwork/update')) return 'Applying artwork…';
         if (path.startsWith('/retag/') || path.startsWith('/confirm/')) return 'Tagging…';
         return null;

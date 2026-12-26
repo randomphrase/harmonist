@@ -1,24 +1,26 @@
 {% import 'partials/_picker_controls.html' as controls %}
 {% from 'partials/_lyric_words.html' import current, declined_versions, loading_preview, no_lyrics_language, record_link, summary_grid, track_heading, version_nav %}
 {% set active = results.values() | selectattr('has_choices') | first %}
-{% set editable = active or results.values() | selectattr('track.can_remove') | first %}
+{% set editable = cleanup_only or active or results.values() | selectattr('track.can_remove') | first %}
 <div data-lyrics-chooser {% if results.values()|selectattr('interrupted')|first %}data-interrupted{% endif %}>
+    {% if not cleanup_only %}
     <h3 class="absolute right-0 -top-5.5 -translate-y-1/2 font-bold text-ink"><a class="mbid" href="https://lrclib.net/" target="_blank" rel="noopener noreferrer">LRCLIB ↗</a>{% if demo_mode %} · Demo{% endif %}</h3>
-    <div{% if editable %} class="art-layout art-layout--pick" style="--art-layout-rows: {{ lyric_tracks|length + 2 }}"{% endif %}>
+    {% endif %}
+    <div{% if editable %} class="art-layout{% if not cleanup_only %} art-layout--pick{% endif %}" style="--art-layout-rows: {{ lyric_tracks|length + 2 }}"{% endif %}>
         {% if not editable %}
         {{ summary_grid(lyric_tracks, results=results) }}
         {% else %}
         <form id="lyrics-pick" class="art-compare art-compare--pick">
             <div class="art-rows">
                 <div class="art-rows__head"><div>Current</div><div>Next</div></div>
-                {% for track in lyric_tracks %}
+                {% for track in lyric_tracks if not cleanup_only or track.cleanup %}
                 {% set result = results.get(track.release_track_id) %}
                 {% set found = result and result.has_choices %}
                 {% set number = loop.index %}
                 {% set title = track.title or track.filename %}
                 <div class="art-row wrap-anywhere" data-lyric-row="{{ number }}" data-title="{{ title }}"
                      {% if not track.sources and (track.no_lyrics_work or track.marked_no_lyrics or (found and not result.candidates)) %}data-compact{% endif %}>
-                    {{ current(track, results, number if found else none, result is sameas active) }}
+                    {{ current(track, results, number if found else none, result is sameas active, cleanup_only) }}
                     {% if found and not track.can_remove %}
                     <div data-empty>
                         {% if not result.candidates and track.rejected %}
@@ -51,7 +53,7 @@
                         </div>
                     </template>
                     {% endif %}
-                    {% elif not found and track.rejected %}
+                    {% elif not found and track.rejected and not cleanup_only %}
                     {{ declined_versions(track) }}
                     {% endif %}
                 </div>
@@ -119,7 +121,7 @@
                     hx-include="#lyrics-changes" hx-swap="none"
                     hx-disabled-elt="this, #lyrics-finder button:enabled, #lyrics-finder input:enabled"
                     class="btn btn-apply text-2xs group/apply"
-                    title="Apply all choices in Next and save “Don’t suggest” preferences">
+                    title="{{ 'Apply the removals in Next' if cleanup_only else 'Apply all choices in Next and save “Don’t suggest” preferences' }}">
                 <span class="group-[.htmx-request]/apply:hidden">Apply lyrics</span>
                 <span class="hidden group-[.htmx-request]/apply:inline" role="status">Applying lyrics…</span>
             </button>

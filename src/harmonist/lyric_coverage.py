@@ -1,18 +1,67 @@
 """Work evidence for the Library and album page, from the same release snapshot."""
 
+import hashlib
+import json
 from collections import Counter
 from dataclasses import dataclass
 from enum import StrEnum
 
 from . import credits, mb_tracks
-from .formats.lyrics import Local
-from .models import Album, Release, Track
+from .formats.lyrics import Cleanup, Local
+from .models import Album, AlbumState, Release, Track
 
 
 class Finding(StrEnum):
     PRESENT = "has-lyrics"
     MISSING = "likely-missing-lyrics"
     UPGRADE = "can-upgrade-lyrics"
+    CLEANUP = "duplicate-lyrics"
+
+
+@dataclass(frozen=True)
+class CleanupPlan:
+    """What a single album card authorises, independent of scan order."""
+
+    fingerprint: str
+    tracks: int
+    copies: int
+
+
+def plan(release: str, proposals: dict[str, Cleanup]) -> CleanupPlan | None:
+    if not proposals:
+        return None
+    reviewed = [(key, p.fingerprint, p.pairs) for key, p in sorted(proposals.items())]
+    fingerprint = hashlib.sha256(json.dumps([release, reviewed]).encode()).hexdigest()
+    return CleanupPlan(fingerprint, len(reviewed), sum(len(p.pairs) for p in proposals.values()))
+
+
+def cleanup(album: Album) -> CleanupPlan | None:
+    """Only reviewed local copies on uniquely matched Library tracks."""
+    sc = album.sidecar
+    if (
+        not sc
+        or not sc.mb_release_id
+        or album.state not in (AlbumState.COMPLETE, AlbumState.INCOMPLETE)
+    ):
+        return None
+    if not any(tags.lyric_cleanup for _, _, tags in album.scanned_audio):
+        return None
+    counts = Counter(tags.release_track_id for _, _, tags in album.scanned_audio)
+    return plan(
+        sc.mb_release_id,
+        {
+            track: proposal
+            for _, _, tags in album.scanned_audio
+            if (proposal := tags.lyric_cleanup)
+            and not tags.unreadable
+            and tags.album_id == sc.mb_release_id
+            and (track := tags.release_track_id)
+            and track.strip()
+            and counts[track] == 1
+            and (tags.artist or "").strip()
+            and sc.kept_lyric_copies.get(track) != proposal.fingerprint
+        },
+    )
 
 
 @dataclass(frozen=True)
@@ -90,6 +139,8 @@ def findings(album: Album) -> frozenset[Finding]:
     expected = dict(for_album(album).expected)
     counts = Counter(tags.release_track_id for _, _, tags in album.scanned_audio)
     found: set[Finding] = set()
+    if cleanup(album):
+        found.add(Finding.CLEANUP)
     for _, _, tags in album.scanned_audio:
         local = tags.lyrics
         if local & Local.TEXT:

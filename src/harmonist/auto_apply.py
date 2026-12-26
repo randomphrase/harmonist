@@ -54,6 +54,8 @@ from . import (
     derived,
     gardener,
     library_titles,
+    lyric_choices,
+    lyric_writes,
     mb_cache,
     progress,
     retag,
@@ -287,6 +289,7 @@ async def _write_album[T](
                 with owner.queue_lock:
                     owner.queue.pop(album.id, None)
                     owner.artwork_queue.pop(album.id, None)
+                    owner.lyrics_queue.pop(album.id, None)
             if on_processed is not None:
                 await write_io.run(partial(on_processed, album))
 
@@ -757,7 +760,7 @@ def is_applying() -> bool:
     refused."""
     owner = album_writes.current()
     with owner.queue_lock:
-        return bool(owner.queue or owner.artwork_queue or owner.artist_queue)
+        return bool(owner.queue or owner.artwork_queue or owner.lyrics_queue or owner.artist_queue)
 
 
 def any_queued[T](place: Callable[[T], str | None], items: Iterable[T]) -> bool:
@@ -784,16 +787,32 @@ def artwork_queued(album: Album) -> str | None:
         return owner.artwork_queue.get(album.id)
 
 
+def lyrics_queued(album: Album) -> str | None:
+    owner = album_writes.current()
+    with owner.queue_lock:
+        return owner.lyrics_queue.get(album.id)
+
+
+def claim_lyrics(albums: Sequence[Album], chosen: Mapping[str, str]) -> list[Album] | None:
+    return _claim_selection(albums, chosen, album_writes.current().lyrics_queue)
+
+
 def claim_artwork(albums: Sequence[Album], chosen: Mapping[str, str]) -> list[Album] | None:
     """Take the pass for the artwork updates the user selected in the Inbox
     (#859) and mark them queued, or None while another pass is writing, as
     `claim` does for tags. `write_claimed_artwork` must follow."""
+    return _claim_selection(albums, chosen, album_writes.current().artwork_queue)
+
+
+def _claim_selection(
+    albums: Sequence[Album], chosen: Mapping[str, str], queue: dict[str, str]
+) -> list[Album] | None:
     owner = album_writes.current()
     if not owner.pass_lock.acquire(blocking=False):
         return None
     todo = [a for a in albums if a.id in chosen]
     with owner.queue_lock:
-        owner.artwork_queue.update({a.id: "queued" for a in todo})
+        queue.update({a.id: "queued" for a in todo})
     return todo
 
 
@@ -819,23 +838,88 @@ async def write_claimed_artwork(
 
     Await each complete album operation; `on_processed` as for `apply_due`.
     """
+    return await _write_selection(
+        todo,
+        "Applying artwork",
+        album_writes.current().artwork_queue,
+        release_artwork_claim,
+        lambda album: _apply_chosen_artwork_one(album, chosen[album.id], cfg),
+        lambda album, jobs: _apply_artwork_async(album, cfg, jobs, fingerprint=chosen[album.id]),
+        io=io,
+        write_io=write_io,
+        on_processed=on_processed,
+    )
+
+
+async def write_claimed_lyrics(
+    todo: Sequence[Album], chosen: Mapping[str, str], jobs: background.Jobs, *, keep: bool
+) -> ChosenResult:
+    """A local, selected pass. Never part of the unattended apply tick."""
+
+    def write(album: Album) -> bool:
+        try:
+            count = lyric_writes.cleanup(album, chosen[album.id], keep=keep)
+        except lyric_choices.Stale as error:
+            activity.warning(
+                f"Lyrics cleanup skipped — {error}", album_id=album.id, album_label=album.label
+            )
+            return False
+        except Exception as error:
+            # Per-album boundary. Record failures independently and continue the selection.
+            log.exception(
+                "Could not update duplicate lyrics for %s", album.path, extra={"_activity": True}
+            )
+            activity.error(
+                f"Lyrics cleanup failed — {error}", album_id=album.id, album_label=album.label
+            )
+            return False
+        outcome = "Kept duplicate lyrics" if keep else "Removed duplicate lyrics"
+        activity.info(
+            f"{outcome} — {count} track{'s' if count != 1 else ''}",
+            album_id=album.id,
+            album_label=album.label,
+        )
+        return True
+
+    return await _write_selection(
+        todo,
+        "Keeping duplicate lyrics" if keep else "Removing duplicate lyrics",
+        album_writes.current().lyrics_queue,
+        release_lyrics_claim,
+        write,
+        lambda album, owner: owner.write_io.run(partial(write, album)),
+        io=jobs.io,
+        write_io=jobs.write_io,
+    )
+
+
+async def _write_selection(
+    todo: Sequence[Album],
+    label: str,
+    queue: dict[str, str],
+    release: Callable[[], None],
+    write: Callable[[Album], bool | str | None],
+    native: Callable[[Album, background.Jobs], Awaitable[bool | str | None]],
+    *,
+    io: async_workers.Workers,
+    write_io: async_workers.Workers,
+    on_processed: Callable[[Album], None] | None = None,
+) -> ChosenResult:
     try:
         applied = failed = 0
-        with progress.job("Applying artwork", total=len(todo)) as job:
+        with progress.job(label, total=len(todo)) as job:
             for album in background.items(job.items(todo, lambda a: a.label)):
                 owner = album_writes.current()
                 with owner.queue_lock:
-                    owner.artwork_queue[album.id] = "applying"
+                    queue[album.id] = "applying"
                 try:
                     outcome = await _write_album(
                         album,
-                        partial(_apply_chosen_artwork_one, album, chosen[album.id], cfg),
+                        partial(write, album),
                         on_processed,
                         io=io,
                         write_io=write_io,
-                        native=partial(
-                            _apply_artwork_async, album, cfg, fingerprint=chosen[album.id]
-                        ),
+                        native=partial(native, album),
                         selected=True,
                     )
                     if outcome is True:
@@ -846,12 +930,19 @@ async def write_claimed_artwork(
                     failed += 1
                 finally:
                     with owner.queue_lock:
-                        owner.artwork_queue.pop(album.id, None)
+                        queue.pop(album.id, None)
             job.closing = _chosen_summary(applied, failed)
-        log.info("bulk artwork apply: %d album(s) updated, %d not", applied, failed)
+        log.info("%s: %d album(s) updated, %d not", label, applied, failed)
         return ChosenResult(applied=applied, failed=failed)
     finally:
-        release_artwork_claim()
+        release()
+
+
+def release_lyrics_claim() -> None:
+    owner = album_writes.current()
+    with owner.queue_lock:
+        owner.lyrics_queue.clear()
+    owner.pass_lock.release()
 
 
 def release_artwork_claim() -> None:

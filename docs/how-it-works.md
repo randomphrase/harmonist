@@ -94,7 +94,8 @@ inconclusive matches stay out of that list.
 
 **Can upgrade lyrics** finds plain or line-synced text on tracks eligible
 for replacement. Only a search can tell whether a word-synced version is
-available. All three filters work offline.
+available. **Duplicate lyrics** finds albums with a suggested removal.
+All four filters work offline.
 
 Opening the album stays local. **Find lyrics** sends the title and track
 artist of every eligible song on the album to
@@ -116,8 +117,18 @@ can have different intros that put every line out of time.
 When a track has several embedded copies, Harmonist can remove individual
 copies as long as one remains. On MP3s it suggests removing an `XXX` copy
 when an `eng` copy has exactly the same words, timestamps and description.
-The copies can use different text encodings. Each suggestion can be
-dismissed, and **History** can restore the original set.
+The copies can use different text encodings.
+
+These suggestions come from the local scan. They can be reviewed on one
+album or across several albums in the Inbox without contacting LRCLIB.
+Nothing is removed automatically. Apply checks each album against the
+reviewed copies and skips an album if its suggestions have changed.
+Each album has its own **Undo** in History.
+
+**Keep both** leaves the files alone and remembers the decision in
+`.harmonist.json` for each affected track. A change to the copies, even
+just their timing, makes them eligible for review again. **Suggest cleanup
+again** on the album reopens the decision for one track.
 
 **Apply lyrics** writes every change in **Next**, including suggested removals.
 An empty **Next** leaves the track’s lyrics alone. Before making any changes,
@@ -378,7 +389,7 @@ marked "New".](images/library.png)
 | **Audio** | contain a file of the selected codec. **Mixed formats only** finds albums with more than one codec, such as one MP3 among FLACs. **Decoding errors only** finds albums with [saved audio gaps](#audio-integrity), including muted warnings. These filters combine at album level, so the gap can be on a different track. |
 | **Tag updates** | have tag changes waiting for review, including missing metadata and differences from MusicBrainz or the current tagging settings. Updates can be narrowed to **Structure**, **Identity**, **Enrichment**, **Cosmetic** or **Settings**; [keeping tags up to date](#keeping-tags-up-to-date) explains each. |
 | **Artwork updates** | have an **Addition** or **Replacement** waiting for review. An addition fills empty places; a replacement overwrites at least one existing image and may also fill gaps. |
-| **Lyrics** | have a track with lyrics, one that's likely missing them, or one whose lyrics could be upgraded. See [lyrics](#lyrics). |
+| **Lyrics** | have a track with lyrics, one that's likely missing them, or one with a possible upgrade or duplicate removal. See [lyrics](#lyrics). |
 | **AcoustID** | have a particular [audio check result](#checking-audio-with-acoustid) or files still to check. Available when AcoustID is configured. |
 | **Possible mismatch** | may be matched to the wrong release. See [when the match might be wrong](#when-the-match-might-be-wrong). |
 | **MB contributions** | have a release that's missing something you could add. See [giving back to MusicBrainz](#giving-back-to-musicbrainz). |

@@ -6,6 +6,8 @@ versions follow [semantic versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **Lyrics cleanup** finds duplicate embedded lyrics in the Library and lets you review several albums at once in the Inbox (#1359).
+
 - **Find lyrics** lets you remove individual embedded copies and suggests removing an `XXX` copy when it duplicates the English lyrics (#1358).
 - **Lyrics** stays folded and skips the search offer when MusicBrainz marks every track “No lyrics” and the files agree (#1360).
 - **Light theme** makes small text, buttons, badges and highlighted changes easier to read (#1355).

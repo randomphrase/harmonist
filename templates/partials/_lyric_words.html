@@ -79,12 +79,12 @@
 {% endmacro %}
 
 {# The track heading stays put as the excerpt and its source change together. #}
-{% macro current(track, results=none, number=none, checked=false) %}
+{% macro current(track, results=none, number=none, checked=false, cleanup_only=false) %}
 {% set result = results.get(track.release_track_id) if results else none %}
 {% set title = track.title or track.filename %}
 {% set disc = track.disc ~ '.' if track.disc is not none else '' %}
 {% set track_no = disc ~ track.number if track.number is not none else '' %}
-{% set grouped = result and track.can_remove %}
+{% set grouped = (result or cleanup_only) and track.can_remove %}
 {% set copies = track.copy_rows %}
 <div data-current {% if grouped %}data-removals="{{ track.key }}"{% endif %}
      class="min-w-0 {{ 'lyric-copies' if grouped else 'lyric-current' }}">
@@ -156,6 +156,12 @@
     {% for track in tracks %}
     <li class="min-w-0 space-y-2 wrap-anywhere" data-title="{{ track.title or track.filename }}">
         {{ current(track, results) }}
+        {% if album_id and track.keeping_copies %}
+        <button type="button" data-resume-cleanup class="text-xs text-accent hover:underline"
+                hx-post="/album/{{ album_id }}/lyrics/resume-cleanup" hx-swap="none"
+                hx-vals='{{ {"track": track.key} | tojson }}' hx-disabled-elt="this"
+                aria-label="Suggest cleanup again for {{ track.title }}">Suggest cleanup again</button>
+        {% endif %}
         {% if track.rejected %}{{ declined_versions(track, album_id) }}{% endif %}
     </li>
     {% endfor %}

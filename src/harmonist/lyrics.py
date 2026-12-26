@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from . import album_files, formats, lyric_coverage, sidecar
-from .formats.lyrics import Field, Local, Source, digest, parse
+from .formats.lyrics import Cleanup, Field, Local, Source, digest, parse
 from .formats.owned import Owned
 from .models import Album, LyricSource, LyricVersion, Sidecar, TrackLyrics
 
@@ -46,6 +46,7 @@ class Track(NamedTuple):
     no_lyrics_work: str | None = None
     embedded_source: LyricSource | None = None
     has_adjacent_lyrics: bool = False
+    kept_copies: str | None = None
 
     @property
     def rejected(self) -> tuple[LyricVersion, ...]:
@@ -64,6 +65,7 @@ class Track(NamedTuple):
             self.duration_ms,
             self.release_track_id,
             self.lrclib,
+            self.kept_copies,
             # A timestamp-only edit can leave the entire excerpt identical.
             self.lyric_field.review_fingerprint if self.lyric_field else None,
         )
@@ -87,6 +89,23 @@ class Track(NamedTuple):
         return bool(self.searchable and self.lyric_field and self.lyric_field.additional)
 
     @property
+    def cleanup(self) -> Cleanup | None:
+        if self.can_remove and self.lyric_field:
+            proposal = self.lyric_field.cleanup
+            if proposal and proposal.fingerprint != self.kept_copies:
+                return proposal
+        return None
+
+    @property
+    def keeping_copies(self) -> bool:
+        return bool(
+            self.kept_copies
+            and self.can_remove
+            and self.lyric_field
+            and self.kept_copies == self.lyric_field.review_fingerprint
+        )
+
+    @property
     def copy_rows(self) -> list[CopyRow]:
         """Use complete tag values, including cues the display parser strips."""
         if not self.lyric_field or not self.lyric_field.additional:
@@ -97,7 +116,7 @@ class Track(NamedTuple):
             ]
         copies = self.lyric_field.copies
         counts = Counter((c.text, c.description) for c in copies)
-        cleanup = self.lyric_field.cleanup
+        cleanup = self.cleanup
         keepers = dict(cleanup.pairs) if cleanup else {}
         rows = []
         for index, copy in enumerate(copies, 1):
@@ -312,6 +331,7 @@ def tracks(
                 no_lyrics_work,
                 embedded_source,
                 has_adjacent_lyrics=bool(files),
+                kept_copies=owner.kept_lyric_copies.get(track_id) if owner and track_id else None,
             )
         )
     return rows

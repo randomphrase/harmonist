@@ -7,7 +7,7 @@
 {% set reconciling = reconcile and reconcile.state == 'running' %}
 {# The tab badges come from /status `counts` (live_counts) now, not from a marker
    here. This `inbox_n` only feeds the in-page "N need attention" line below. #}
-{% set inbox_n = reconcile.inbox if reconciling else (albums|length + (pending|default([])|length) + (updates|default([])|length) + (artwork_cards|default([])|length) + (artist_cards|default([])|length) + (artist_update_cards|default([])|length) + (nfo_cards|default([])|length) + (damaged|default([], true)|length)) %}
+{% set inbox_n = reconcile.inbox if reconciling else (albums|length + (pending|default([])|length) + (updates|default([])|length) + (artwork_cards|default([])|length) + (lyrics_cards|default([])|length) + (artist_cards|default([])|length) + (artist_update_cards|default([])|length) + (nfo_cards|default([])|length) + (damaged|default([], true)|length)) %}
 <div class="flex justify-between items-baseline mb-3 text-sm flex-wrap gap-2">
     <p class="text-muted">
         <span class="font-bold text-ink">{{ inbox_n }}</span> need attention
@@ -48,7 +48,7 @@
     </p>
     <p class="text-2xs text-muted mt-1">Large libraries on a network mount can take a few minutes.</p>
 </div>
-{% elif not albums and not pending and not redownloading|default([]) and not updates|default([]) and not artwork_cards|default([]) and not artist_cards|default([]) and not artist_update_cards|default([]) and not artist_updates_unavailable|default(false) and not nfo_cards|default([]) and not nfo_cards_unavailable|default(false) and not damaged|default([]) and damaged is not none %}
+{% elif not albums and not pending and not redownloading|default([]) and not updates|default([]) and not artwork_cards|default([]) and not lyrics_cards|default([]) and not artist_cards|default([]) and not artist_update_cards|default([]) and not artist_updates_unavailable|default(false) and not nfo_cards|default([]) and not nfo_cards_unavailable|default(false) and not damaged|default([]) and damaged is not none %}
 <div class="p-10 text-center border border-line rounded-lg">
     <p class="text-muted italic">
         {% if total_albums %}
@@ -262,6 +262,10 @@
 </section>
 {% endif %}
 
+{% if lyrics_cards|default([]) and not reconciling %}
+{% include 'partials/_lyrics_cleanup.html' %}
+{% endif %}
+
 {# Identified artists' updates the Inbox takes (#1078), one group per level,
    widest first, as the tag groups are, by the same threshold; each card can
    be ticked and the group applied. Then a merge with nothing else, which has
@@ -352,7 +356,7 @@
    downloads, counting purchases, which are drawn while a reconcile runs:
    while any is listed, as one chosen for download can be undone into one to
    tick. #}
-{% if ((updates|default([]) or artwork_cards|default([]) or artist_update_cards|default([]) or nfo_cards|default([])) and not reconciling) or pending or approved_downloads|default([]) %}
+{% if ((updates|default([]) or artwork_cards|default([]) or lyrics_cards|default([]) or artist_update_cards|default([]) or nfo_cards|default([])) and not reconciling) or pending or approved_downloads|default([]) %}
 <script>
 (function () {
     // Show all / Show fewer on each update card (#801). Once per page load: the

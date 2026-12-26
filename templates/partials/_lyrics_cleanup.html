@@ -1,0 +1,41 @@
+{% set busy = applying_updates() %}
+{% set page = inbox_pages.of('lyrics', lyrics_cards|length) %}
+<section id="inbox-lyrics" class="mt-6 update-group" data-count-noun="album">
+    {% set buttons %}
+    {% for verb, action in [('Apply', 'apply'), ('Keep both', 'keep')] %}
+    <button type="button" class="album-finding__act update-group__apply btn btn-tinted" disabled
+            hx-post="/lyrics-updates/{{ action }}" hx-swap="none" hx-include="#inbox-lyrics .update-pick"
+            hx-disabled-elt="#inbox-lyrics .update-group__apply">
+        {{ verb }}{% if action == 'apply' %} <span class="update-group__count"></span>{% endif %}
+    </button>
+    {% endfor %}
+    {% endset %}
+    {% set line %}Apply keeps the English (eng) lyrics and removes identical XXX copies. Keep both hides these suggestions until the lyrics change.{% endset %}
+    {% call inbox_fold('group-LYRICS-CLEANUP', 'inbox-lyrics-head', 'Lyrics cleanup', page.total,
+                       line=line, page=page, label='lyrics cleanup', buttons=buttons,
+                       busy=busy, applying=any_queued(lyrics_queued, lyrics_cards | map(attribute='0'))) %}
+    <div id="lyrics-cards-{{ page.first_row }}-{{ page.size }}" class="art-grid mt-3">
+        {% for album, proposal in lyrics_cards[page.start:page.stop] %}
+        {% set place = lyrics_queued(album) %}
+        {% set selection = album.id ~ ':' ~ proposal.fingerprint %}
+        <div id="task-lyrics-{{ album.id }}" class="art-card{% if place %} art-card--{{ place }}{% endif %}">
+            <div class="art-card__head">
+                <input type="checkbox" class="update-pick" name="album" value="{{ selection }}"
+                       data-pick="lyrics:{{ selection }}" aria-label="Select {{ album.title }}"
+                       {% if place %}checked{% endif %} {% if busy %}disabled{% endif %}>
+                <div class="min-w-0">
+                    <h3 class="text-sm truncate" title="{{ album.title }}">
+                        <a href="/album/{{ album.id }}#album-lyrics" class="app-link font-bold text-ink transition">{{ album.title }}</a>
+                    </h3>
+                    <p class="text-xs text-muted truncate" title="{{ album.artist }}">{{ album.artist }}</p>
+                </div>
+                {% if place %}
+                <span class="update-card__place" role="status">{{ 'Applying…' if place == 'applying' else 'Queued' }}</span>
+                {% endif %}
+            </div>
+            <p class="text-xs">{{ proposal.copies }} duplicate{{ 's' if proposal.copies != 1 }} on {{ proposal.tracks }} track{{ 's' if proposal.tracks != 1 }}</p>
+        </div>
+        {% endfor %}
+    </div>
+    {% endcall %}
+</section>
