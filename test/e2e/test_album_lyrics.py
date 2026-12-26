@@ -765,6 +765,9 @@ def test_replace_embedded_words_with_no_lyrics(browser_factory, lyrics_server):
     path = next(root.glob("Dingoes*/Little*/01 Pavlov's Bell.m4a"))
     audio = MP4(path)
     audio["©lyr"] = ["Instrumental"]
+    # Two track language values still describe a single embedded lyric field.
+    language = "----:com.apple.iTunes:LANGUAGE"
+    audio[language] = [b"eng", b"fra"]
     audio.save()
     page = browser_factory("chromium").new_page()
     page.on("dialog", lambda dialog: dialog.accept())
@@ -782,6 +785,7 @@ def test_replace_embedded_words_with_no_lyrics(browser_factory, lyrics_server):
         pw.expect(previous).to_be_enabled()
         previous.click()
         pw.expect(panel.locator("[data-mark]")).to_be_visible()
+        pw.expect(panel.locator("[data-mark]")).to_have_text("No lyrics")
         pw.expect(draft.locator("[data-read]")).to_be_visible()
         panel.locator("[data-choose]").click()
         pw.expect(draft.locator("[data-next-heading]")).to_have_text("No lyrics")
@@ -799,7 +803,7 @@ def test_replace_embedded_words_with_no_lyrics(browser_factory, lyrics_server):
     assert "©lyr" not in MP4(path)
     page.get_by_role("button", name="Undo this lyrics change").click()
     pw.expect(current).to_contain_text("Instrumental")
-    assert "----:com.apple.iTunes:LANGUAGE" not in MP4(path)
+    assert MP4(path)[language] == [b"eng", b"fra"]
     page.context.close()
 
 

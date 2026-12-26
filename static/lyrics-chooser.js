@@ -68,8 +68,11 @@
         facts.replaceChildren();
         if (!selected) return;
         heading.append(selected.querySelector('.lyric-heading').cloneNode(true));
+        if (marked) {
+            facts.append(track.querySelector('[data-mark-facts]').content.cloneNode(true));
+            return;
+        }
         facts.append(selected.querySelector('.art-row__facts').cloneNode(true));
-        if (marked) return;
         const excerpt = selected.querySelector('[data-read]');
         const preview = words.querySelector('[data-next-preview]');
         preview.hidden = !!excerpt;

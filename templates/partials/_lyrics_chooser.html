@@ -41,6 +41,16 @@
                         </div>
                         <div data-next-facts></div>
                     </div>
+                    {% if track.can_mark_no_lyrics %}
+                    <template data-mark-facts>
+                        <div class="art-row__facts">
+                            <span class="art-row__meta-plain">Track language · zxx</span>
+                            {% if track.has_adjacent_lyrics %}
+                            <span class="art-row__meta-plain">Leaves neighbouring lyrics files unchanged.</span>
+                            {% endif %}
+                        </div>
+                    </template>
+                    {% endif %}
                     {% elif track.rejected %}
                     {{ declined_versions(track) }}
                     {% endif %}
@@ -59,15 +69,8 @@
                     <ul class="grid">
                         {% if track.can_mark_no_lyrics %}
                         <li data-mark {% if track.suggest_no_lyrics %}data-picked data-suggested{% endif %} {% if not show_marker %}inert{% endif %}
-                            class="col-start-1 row-start-1 min-w-0 space-y-2">
+                            class="col-start-1 row-start-1 min-w-0">
                             <div class="lyric-heading"><span class="art-row__who">No lyrics</span></div>
-                            <div class="art-row__facts wrap-anywhere">
-                                {% set language = track.lyric_field.track_language %}
-                                <span class="art-row__meta-plain">Track language · {% if language and not track.marked_no_lyrics %}{{ language.values|join(', ') }} → {% endif %}zxx</span>
-                                {% if track.has_adjacent_lyrics %}
-                                <span class="art-row__meta-plain">Leaves neighbouring lyrics files unchanged.</span>
-                                {% endif %}
-                            </div>
                         </li>
                         {% endif %}
                         {% for item in result.candidates %}

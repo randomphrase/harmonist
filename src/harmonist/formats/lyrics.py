@@ -121,10 +121,6 @@ class MP4Language:
 
     atoms: tuple[tuple[str, int, int], ...]
 
-    @property
-    def values(self) -> tuple[str, ...]:
-        return tuple(bytes.fromhex(data).decode("utf-8", "replace") for data, _, _ in self.atoms)
-
 
 # Older text-only backups used "other" for a language they never changed.
 type TrackLanguage = Literal["", "zxx", "other"] | TextLanguage | MP4Language
