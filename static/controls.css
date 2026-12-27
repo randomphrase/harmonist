@@ -37,10 +37,10 @@
   }
   .btn-apply {
     @apply border-transparent bg-mb-fill text-on-mb;
-    --btn-hover: color-mix(in srgb, var(--color-mb-fill) 85%, var(--color-black));
+    --btn-hover: var(--color-mb-hover);
   }
   .btn-bandcamp {
-    @apply whitespace-nowrap border-bc-teal/30 bg-bc-teal-soft text-bc-teal-dark;
+    @apply whitespace-nowrap border-bc-teal/30 bg-bc-teal-soft text-bc-teal-strong;
     --btn-hover: color-mix(in srgb, var(--color-bc-teal) 25%, transparent);
   }
   .btn-warning {

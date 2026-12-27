@@ -1,4 +1,4 @@
-"""Contrast of shared controls and small text on the backgrounds users see."""
+"""System theme changes and contrast on the backgrounds users see."""
 
 import os
 
@@ -8,7 +8,7 @@ pytestmark = pytest.mark.skipif(os.environ.get("RUN_E2E") != "1", reason="e2e di
 pw = pytest.importorskip("playwright.sync_api")
 
 
-def _contrast(element, paint="color"):
+def _luminances(element, paint="color"):
     # Let the browser resolve colour spaces and composite the translucent
     # highlights. The two pixels are the background and fully covered text.
     pixels = element.evaluate(
@@ -39,12 +39,53 @@ def _contrast(element, paint="color"):
         r, g, b = map(linear, rgb)
         return 0.2126 * r + 0.7152 * g + 0.0722 * b
 
-    dark, light = sorted((luminance(pixels[:3]), luminance(pixels[4:7])))
+    return luminance(pixels[:3]), luminance(pixels[4:7])
+
+
+def _contrast(element, paint="color"):
+    dark, light = sorted(_luminances(element, paint))
     return (light + 0.05) / (dark + 0.05)
 
 
-def test_light_theme_contrast(browser_factory, demo_server):
-    page = browser_factory("chromium").new_page()
+@pytest.mark.parametrize(("engine", "width"), [("chromium", 1280), ("webkit", 390)])
+def test_follows_system_theme_with_a_menu_open(
+    browser_factory, library_filters_server, htmx_ready, engine, width
+):
+    # Use a settled library so a background reconciliation cannot replace
+    # the open menu while the browser changes its colour preference.
+    page = browser_factory(engine).new_page(
+        color_scheme="dark", viewport={"width": width, "height": 850}
+    )
+    page.goto(f"{library_filters_server}/?tab=library")
+    search = htmx_ready(page.locator("#library-search"))
+    search.fill("unfinished")
+    htmx_ready(page.locator("#library-origin-button")).click()
+    menu = page.locator("#library-origin-menu")
+
+    def check_scheme(scheme):
+        # The native control, page and top-layer popover must agree. Good
+        # contrast alone would also pass on a page stuck in the light theme.
+        pw.expect(search).to_have_css("color-scheme", scheme)
+        pw.expect(menu).to_be_visible()
+        pw.expect(search).to_have_value("unfinished")
+        for surface in (page.locator("body"), search, menu):
+            background, text = _luminances(surface)
+            if scheme == "dark":
+                assert background < text, surface
+            else:
+                assert background > text, surface
+
+    check_scheme("dark")
+    page.emulate_media(color_scheme="light")
+    check_scheme("light")
+    page.emulate_media(color_scheme="dark")
+    check_scheme("dark")
+    page.context.close()
+
+
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+def test_theme_contrast(browser_factory, demo_server, scheme):
+    page = browser_factory("chromium").new_page(color_scheme=scheme)
     page.goto(f"{demo_server}/settings")
     page.add_style_tag(content="* { transition: none !important }")
     save = page.get_by_role("button", name="Save settings")

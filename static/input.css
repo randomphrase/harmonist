@@ -50,12 +50,13 @@
   --color-mb-orange: #AA420D;
   --color-mb-purple-soft: #F5E3EE;
   --color-mb-fill: #BA478F;
+  --color-mb-hover: color-mix(in srgb, var(--color-mb-fill) 85%, var(--color-ink));
   --color-on-mb: var(--color-white);
   --color-bc-teal: #00605D;
   --color-bc-fill: #007572;
   --color-on-bc: var(--color-white);
   /* Sync Bandcamp uses a tint to keep the primary action prominent (#399). */
-  --color-bc-teal-dark: #005754;
+  --color-bc-teal-strong: #005754;
   --color-bc-teal-soft: #D9F1F0;
   --color-art-mat: var(--color-white);
   --color-art-overlay: rgb(0 0 0 / .7);
@@ -79,11 +80,10 @@
   --color-bar-warning: var(--color-amber-300);
   --color-bar-danger: var(--color-red-300);
 
-  /* Data URLs cannot read currentColor. Match the arrow to muted and the
-     two hexagons to mb-purple at rest (80%) and on hover (100%). */
-  --background-image-tag-turn: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23535D6B' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1 4H6A6 6 0 0 1 12 10V14.5'/%3E%3Cpath d='M9 11.5L12 14.5L15 11.5'/%3E%3C/svg%3E");
-  --background-image-mb-mark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%238B286A' fill-opacity='.8' d='M12 2L21 7L21 17L12 22L3 17L3 7Z'/%3E%3C/svg%3E");
-  --background-image-mb-mark-hover: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%238B286A' d='M12 2L21 7L21 17L12 22L3 17L3 7Z'/%3E%3C/svg%3E");
+  /* Embedded SVGs follow the embedding element's colour scheme but cannot
+     read its variables. Match the arrow to muted and the hexagon to mb-purple. */
+  --background-image-tag-turn: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23535D6B' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cstyle%3E@media(prefers-color-scheme:dark){svg{stroke:%23B1BBC9}}%3C/style%3E%3Cpath d='M1 4H6A6 6 0 0 1 12 10V14.5'/%3E%3Cpath d='M9 11.5L12 14.5L15 11.5'/%3E%3C/svg%3E");
+  --background-image-mb-mark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cstyle%3E@media(prefers-color-scheme:dark){path{fill:%23F4ACDB}}%3C/style%3E%3Cpath fill='%238B286A' d='M12 2L21 7L21 17L12 22L3 17L3 7Z'/%3E%3C/svg%3E");
 
   /* Typography — served from static/vendor, linked in base.html (#1029) */
   --font-sans: "Inter Variable", system-ui, sans-serif;
@@ -93,6 +93,52 @@
      uppercase tracking-widest labels and metadata captions. */
   --text-2xs: 0.625rem;
   --text-2xs--line-height: 0.875rem;
+}
+
+/* Match the browser's native controls and scrollbars to the same palette as
+   the page. Dialogs and fragments swapped in by HTMX inherit these roles. */
+:root { color-scheme: light; }
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --color-canvas: #16191E;
+    --color-panel: #1E2229;
+    --color-control: #13171C;
+    --color-surface: #282E37;
+    --color-ink: #E8EBF0;
+    --color-muted: #B1BBC9;
+    --color-line: #3C444F;
+    --color-control-line: #8793A4;
+
+    --color-accent: #FFAE76;
+    --color-accent-strong: #FFC398;
+    --color-focus: #FFA260;
+    --color-accent-soft: #412C21;
+    --color-accent-fill: #F39453;
+    --color-on-accent: var(--color-canvas);
+
+    --color-mb-purple: #F4ACDB;
+    --color-mb-orange: #FFB884;
+    --color-mb-purple-soft: #432D42;
+    --color-mb-fill: #E894C6;
+    --color-on-mb: var(--color-canvas);
+    --color-bc-teal: #71DDD4;
+    --color-bc-fill: #58C6BF;
+    --color-on-bc: var(--color-canvas);
+    --color-bc-teal-strong: #90EAE2;
+    --color-bc-teal-soft: #183937;
+
+    --color-warning: var(--color-amber-300);
+    --color-warning-soft: #382E1E;
+    --color-warning-line: #88682D;
+    --color-warning-mark: var(--color-amber-400);
+    --color-danger: var(--color-red-300);
+    --color-danger-soft: #42262E;
+    --color-danger-line: #915D62;
+    --color-danger-mark: var(--color-red-400);
+    --color-success: var(--color-teal-300);
+    --color-bar: #2B3648;
+  }
 }
 
 /* A Settings example: a small table headed by what it compares (#678), so it
@@ -179,7 +225,7 @@
 .inbox-fold--orange { --fold: var(--color-accent); --fold-soft: var(--color-accent-soft); --fold-ink: var(--color-accent-strong); }
 .inbox-fold--teal {
   --fold: color-mix(in srgb, var(--color-bc-teal) 40%, transparent);
-  --fold-soft: var(--color-bc-teal-soft); --fold-ink: var(--color-bc-teal-dark);
+  --fold-soft: var(--color-bc-teal-soft); --fold-ink: var(--color-bc-teal-strong);
 }
 .inbox-fold--purple {
   --fold: var(--color-mb-purple);
@@ -1008,11 +1054,12 @@ button.library-update-option:focus-visible { background: var(--color-surface); c
 .mb-mark::before {
   content: "\2060";
   padding-left: 9px;
+  opacity: .8;
   background: var(--background-image-mb-mark)
     0 calc(.969em - 8.5px) / 9px 9px no-repeat;
 }
 .mb-mark:hover::before, .mb-mark:focus-visible::before {
-  background-image: var(--background-image-mb-mark-hover);
+  opacity: 1;
 }
 /* A MusicBrainz id, shown as the name it stands for (#298). Underlined on hover
    only: three of these sit in a nineteen-row reference table, and a permanent
@@ -1738,9 +1785,9 @@ button.library-update-option:focus-visible { background: var(--color-surface); c
 /* A comment's own line breaks are part of what it says. */
 .info-tags__value { white-space: pre-line; }
 
-/* Native <dialog> modals (see base.html modal plumbing). The dialog element is
-   an unstyled transparent shell (backdrop-click detection target); the inner
-   card carries the visual chrome. */
+/* Native dialogs otherwise use the browser's CanvasText, even when the
+   surrounding page has a different text colour. */
+dialog { color: var(--color-ink); }
 dialog::backdrop {
   background: rgb(0 0 0 / 0.4);
 }
@@ -2115,7 +2162,7 @@ dialog::backdrop {
   line-height: 1.9rem;
   cursor: pointer;
 }
-.art-pick__use:hover { background: color-mix(in srgb, var(--color-mb-fill) 85%, var(--color-black)); }
+.art-pick__use:hover { background: var(--color-mb-hover); }
 /* The ✓ is hidden until the section's generated rules show it, for a row
    that already has the image the picker shows. */
 .art-pick__use--done {

@@ -6,6 +6,7 @@ versions follow [semantic versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **Dark mode** follows your system preference and switches automatically while Harmonist is open (#1377).
 - **Find lyrics** can upgrade individual embedded copies and remove duplicates in one Apply, preserving other translations and their sources (#1375).
 - **FLAC, Ogg Vorbis and Opus** now recognise both spellings of track and disc totals used by Picard, Whipper and cyanrip (#1363).
 - **Find lyrics** lets you choose one or more languages in Next, using the existing lyric’s languages or those of a single matching MusicBrainz work as defaults (#1371).
