@@ -197,6 +197,36 @@ def test_next_language_survives_previews_and_only_applies_to_one_track(
     page.context.close()
 
 
+def test_multiple_languages_stands_alone_in_the_lyrics_picker(browser_factory, lyrics_server):
+    base, _ = lyrics_server
+    page = browser_factory("webkit").new_page(viewport={"width": 390, "height": 820})
+    page.goto(f"{base}/album/demo-rel-dingoes")
+    section = page.locator("#album-lyrics")
+    section.get_by_role("button", name="Find lyrics").click()
+    language = section.locator("[data-lyric-row]").first.locator("[data-lyric-language]")
+    pw.expect(language).to_have_text("English")
+    language.click()
+    dialog = section.get_by_role("dialog", name="Lyric languages")
+    selected = dialog.locator("[data-selected-languages] [data-code] span:first-child")
+
+    def add(query, option):
+        dialog.get_by_role("searchbox").fill(query)
+        dialog.get_by_role("button", name=option, exact=True).click()
+
+    add("art", "Artificial (Other) art")
+    pw.expect(selected).to_have_text(["English", "Artificial (Other)"])
+    add("multiple", "Multiple languages mul")
+    pw.expect(selected).to_have_text(["Multiple languages"])
+    dialog.get_by_role("button", name="Done").click()
+    pw.expect(language).to_have_text("Multiple languages")
+    language.click()
+    add("artificial", "Artificial (Other) art")
+    pw.expect(selected).to_have_text(["Artificial (Other)"])
+    dialog.get_by_role("button", name="Done").click()
+    pw.expect(language).to_have_text("Artificial (Other)")
+    page.context.close()
+
+
 def test_word_upgrade_skips_a_line_fallback_only_for_the_timed_track(
     browser_factory, record_links_server
 ):

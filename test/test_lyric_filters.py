@@ -113,7 +113,9 @@ def test_work_evidence_distinguishes_a_likely_gap_from_no_lyrics(
         ([_performance("eng", instrumental=True)], ("und",)),
         ([_performance(credit="lyricist")], ("und",)),
         ([_performance("zxx")], ("und",)),
-        ([_performance("mul")], ("und",)),
+        ([_performance("qaa")], ("art",)),
+        ([_performance("mul")], ("mul",)),
+        ([{"type": "performance", "work": {"id": "w", "languages": ["mul"]}}], ("mul",)),
     ],
 )
 def test_next_languages_need_one_unambiguous_work(tmp_path, relations, expected):
@@ -138,7 +140,11 @@ def test_next_languages_need_one_unambiguous_work(tmp_path, relations, expected)
         ("FRE", ["eng", "jpn"], ["fra"]),
         ("XXX", ["fra", "eng"], ["eng", "fra"]),
         ("und", ["eng", "zxx"], ["und"]),
-        ("und", ["eng", "qaa"], ["und"]),
+        ("und", ["eng", "qaa"], ["art", "eng"]),
+        ("und", ["eng", "qab"], ["und"]),
+        ("und", ["mul"], ["mul"]),
+        ("und", ["eng"], ["und"]),
+        ("art", ["eng", "jpn"], ["art"]),
         ("mul", ["mul"], ["mul"]),
         ("mul", ["fra", "eng"], ["eng", "fra"]),
     ],

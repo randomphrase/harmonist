@@ -619,7 +619,16 @@ def _mp3_copies(config, *, second=TIMED, description="", language="XXX"):
     return path, url
 
 
-def test_language_only_change_preserves_mp3_description_and_track_language(client, cfg):  # noqa: F811
+@pytest.mark.parametrize(
+    "code,label",
+    [("jpn", "Japanese"), ("art", "Artificial (Other)"), ("mul", "Multiple languages")],
+)
+def test_language_only_change_preserves_mp3_description_and_track_language(
+    client,  # noqa: F811
+    cfg,  # noqa: F811
+    code,
+    label,
+):
     path, url = _mp3_copies(cfg, description="Translation", language="fra")
     audio = File(path)
     del audio.tags["USLT::eng"]
@@ -632,17 +641,17 @@ def test_language_only_change_preserves_mp3_description_and_track_language(clien
         ),
     )
     key = _keys(client, url)[-1]
-    result = _apply(client, url, key, pick=7, languages=["jpn"])
+    result = _apply(client, url, key, pick=7, languages=[code])
     assert "album-write-accepted" in result.headers["HX-Trigger"]
     audio = File(path)
     [frame] = audio.tags.getall("USLT")
-    assert (frame.lang, frame.desc, frame.text) == ("jpn", "Translation", TIMED)
+    assert (frame.lang, frame.desc, frame.text) == (code, "Translation", TIMED)
     assert audio.tags["TLAN"].text == ["eng", "fra"]
     assert (
         "languages"
         not in json.loads(sidecar.sidecar_path(path.parent).read_text())["lrclib"]["rt-5"]["source"]
     )
-    assert "Japanese" in _html(client.get(url)).select("[data-current]")[-1].text
+    assert label in _html(client.get(url)).select("[data-current]")[-1].text
     _post(client, *_undo(_html(client.get(url.removesuffix("/lyrics")))))
     assert formats.read_tags(path).lyric_field == before
 
@@ -728,6 +737,31 @@ def test_lyric_language_follows_only_the_matching_source_and_undo(client, cfg): 
     assert "French" not in _html(client.get(url)).select_one("[data-current]").text
 
 
+def test_multiple_languages_and_named_set_are_distinct_on_m4a(client, cfg):  # noqa: F811
+    folder, url, _, _, _ = _choices(client, cfg)
+    path = folder / "01 Track.m4a"
+
+    def choose(*codes):
+        _apply(client, url, _keys(client, url)[0], pick=7, languages=codes)
+
+    def languages():
+        current = _html(client.get(url)).select_one("[data-current]")
+        return [pill.text for pill in current.select("[data-code]")]
+
+    choose("eng", "art")
+    assert languages() == ["Artificial (Other)", "English"]
+    stamp = path.stat().st_mtime_ns
+    choose("mul")
+    assert languages() == ["Multiple languages"]
+    assert sidecar.read(folder).lrclib["rt-1"].source.languages == ("mul",)
+    undo = _undo(_html(client.get(url.removesuffix("/lyrics"))))
+    choose("mul")
+    assert _undo(_html(client.get(url.removesuffix("/lyrics")))) == undo
+    _post(client, *undo)
+    assert languages() == ["Artificial (Other)", "English"]
+    assert path.stat().st_mtime_ns == stamp
+
+
 def test_undo_respects_clearing_the_lyric_languages(client, cfg):  # noqa: F811
     folder, url, _, _, _ = _choices(client, cfg)
     _apply(client, url, _keys(client, url)[0], pick=7, languages=["fra"])
@@ -772,7 +806,8 @@ def test_undo_from_before_language_support_protects_a_later_choice(
         (7, ["XXX"]),
         (7, ["zzz"]),
         (7, []),
-        (7, ["mul"]),
+        (7, ["qaa"]),
+        (7, ["art", "mul"]),
         (7, ["eng", "und"]),
         (7, ["eng", "mul"]),
         (7, ["fra", "fre"]),

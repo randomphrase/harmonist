@@ -111,8 +111,9 @@
     function addLanguage(dialog, code, name) {
         const list = dialog.querySelector('[data-selected-languages]');
         if (list.querySelector(`[data-code="${code}"]`)) return;
-        // An unknown set or a generic "mul" becomes specific with the first choice.
-        list.querySelector('[data-code="und"], [data-code="mul"]')?.remove();
+        // Multiple languages stands in for the whole list until the languages are named.
+        if (code === 'mul') list.replaceChildren();
+        else list.querySelector('[data-code="und"], [data-code="mul"]')?.remove();
         if (code === 'und') {
             list.append(dialog.querySelector('[data-undetermined]').content.cloneNode(true));
             return;

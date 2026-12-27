@@ -56,7 +56,7 @@ def test_cleanup_keeps_the_single_matching_language_even_with_other_versions(lan
 
 
 @pytest.mark.parametrize(
-    "language", ["", "xxx", "und", "mul", "mis", "zxx", "qaa", "zzz", "12?", "fr"]
+    "language", ["", "xxx", "und", "mul", "art", "ART", "mis", "zxx", "qaa", "zzz", "12?", "fr"]
 )
 def test_cleanup_requires_a_specific_language_on_the_frame(language):
     from harmonist.formats.lyrics import Copy, Field

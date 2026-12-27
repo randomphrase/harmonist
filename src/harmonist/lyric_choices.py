@@ -62,7 +62,7 @@ def _languages(codes: list[str] | None, current: tuple[str, ...]) -> tuple[str, 
     if codes is None:
         return current or ("und",)
     chosen = tuple(codes)
-    if chosen == ("und",) or (chosen == ("mul",) and chosen == current):
+    if chosen in {("und",), ("mul",)}:
         return chosen
     selected = lyric_languages.canonical(chosen)
     if len(selected) != len(chosen):

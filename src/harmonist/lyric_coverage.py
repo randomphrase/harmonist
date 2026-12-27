@@ -130,9 +130,14 @@ def _words(recording: Track) -> tuple[bool, str | None, tuple[str, ...]]:
             and (not listed or not language or language == "mul" or language in listed)
             and all(isinstance(c, str) for c in languages)
         ):
+            # Only MusicBrainz's private qaa means Artificial (Other) here.
+            named = lyric_languages.canonical(
+                "art" if code == "qaa" else code for code in languages - {"mul"}
+            )
             # MusicBrainz can return language=mul alongside the named languages.
-            named = lyric_languages.canonical(languages - {"mul"})
-            if "mul" not in languages or len(named) > 1:
+            if languages == {"mul"}:
+                default = ("mul",)
+            elif "mul" not in languages or len(named) > 1:
                 default = named
         if languages - {"und", "", None} or credited:
             positive = True

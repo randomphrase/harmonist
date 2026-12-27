@@ -403,6 +403,12 @@ recording match cannot tell which copy a result should replace. That
 decision belongs to the listener for each copy. Declining a provider
 version still applies to the release track as a whole.
 
+MusicBrainz uses the private code `qaa` for **Artificial (Other)**.
+That meaning belongs to MusicBrainz, so only work metadata translates
+`qaa` to the standard category `art`. A private code in a file can mean
+something else. Neither `art` nor `mul` identifies a specific language
+well enough to justify removing a matching `XXX` copy.
+
 A single unambiguous work
 marked [No lyrics](https://musicbrainz.org/doc/Style/Work) takes priority
 over an LRCLIB match, which can belong to a different recording. That work

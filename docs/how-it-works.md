@@ -123,6 +123,11 @@ work can supply a clear list of languages. Missing or conflicting evidence
 leaves the choice **Undetermined**. Languages can be added by name or
 code and removed individually before applying.
 
+**Artificial (Other)** (`art`) covers invented languages without their
+own code. It can appear alongside English or another language.
+**Multiple languages** (`mul`) stands alone when the languages are
+unknown. A list of known languages takes its place.
+
 An MP3 lyric holds one language code. For several languages Harmonist
 writes `mul` and keeps the list in `.harmonist.json` alongside the LRCLIB
 source. Other formats keep even a single lyric language in the sidecar.
