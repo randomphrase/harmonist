@@ -11,6 +11,10 @@ versions follow [semantic versioning](https://semver.org).
 - **Create artists' NFOs automatically**, or log artists found without one, with
   new choices in Settings beside the one to list them in the Inbox (#1381).
 
+### Fixed
+
+- **Reload** is now available when the page controls fail to load (#1384).
+
 ## [1.39.0] - 2026-12-27
 
 ### Added

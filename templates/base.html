@@ -10,6 +10,18 @@
     <link rel="stylesheet" href="/static/vendor/fira-code/index.css?v={{ static_version('vendor/fira-code/index.css') }}">
     <link rel="stylesheet" href="/static/harmonist.css?v={{ static_version('harmonist.css') }}">
     <script src="/static/vendor/htmx.min.js?v={{ static_version('vendor/htmx.min.js') }}"></script>
+    <script>
+        // HTMX processes the page in its DOMContentLoaded listener on document.
+        // By the time the event bubbles to window we can tell whether it started,
+        // without waiting for a single request to come back (#1384).
+        {
+            let started = false;
+            document.addEventListener('htmx:afterProcessNode', () => { started = true; }, { once: true });
+            window.addEventListener('DOMContentLoaded', () => {
+                if (!started) document.getElementById('htmx-error').hidden = false;
+            }, { once: true });
+        }
+    </script>
     {# Idiomorph: DOM-diffing swaps for the inbox (#task-list) so a rescan-driven
        re-render morphs changed nodes instead of replacing the whole list — no
        flicker, and an in-progress match search keeps focus/scroll. #}

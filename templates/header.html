@@ -77,6 +77,12 @@
             {% endif %}
         </nav>
     </div>
+    <div id="htmx-error" hidden role="alert" class="container mx-auto max-w-7xl px-4 pb-3">
+        <div class="notice notice-danger flex items-center gap-3">
+            Page controls failed to load.
+            <button type="button" class="btn" onclick="window.location.reload()">Reload</button>
+        </div>
+    </div>
     {# Single consolidated status bar — sync state, reconcile state, and
        the most recent action flash all land here via JS. Dark utility strip
        (mirrors the reference's banner) so the coloured status pills pop. #}
