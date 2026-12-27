@@ -45,6 +45,7 @@ from harmonist import (
     background,
     contributions,
     formats,
+    gardener,
     library_index,
     library_titles,
     live_counts,
@@ -874,6 +875,13 @@ class ScanRunner:
                     scanned, merged, baseline.scanned, old_positions, previous
                 )
         titles.report_changes(old_titles)
+        if self._completed_once and rebuilt:
+            # Compare only accepted snapshots, including targeted refreshes.
+            def before(album: Album) -> Album | None:
+                index = old_positions.get((album.id, album.folders))
+                return previous[index] if index is not None else None
+
+            gardener.record_lyrics_changes(rebuilt, before)
         return _Publication(results, rebuilt, changed, artist_count, failures)
 
     @staticmethod

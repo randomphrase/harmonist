@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from . import config_file
 from .artwork import FolderCoverPolicy, Operation
 from .formats.owned import Significance
+from .lyric_coverage import Significance as LyricsSignificance
 from .transforms import ArtistNames, TaggingChoices, TagTransform
 
 log = logging.getLogger(__name__)
@@ -27,6 +28,7 @@ ReviewFrom = Significance | Literal["none"]
 #: The least an artwork update must do for the Inbox to take it (#852): every
 #: addition and replacement, replacements only, or "none".
 ArtworkReviewFrom = Operation | Literal["none"]
+LyricsReviewFrom = LyricsSignificance | Literal["none"]
 
 #: Bandcamp's download formats that arrive as files Harmonist can read and tag
 #: (#627). Bandcamp also offers WAV and AIFF, and an album downloaded as either
@@ -330,6 +332,10 @@ class GardenerConfig(BaseModel):
     artwork_review_from: ArtworkReviewFrom = "none"
     artwork_apply_up_to: ArtworkReviewFrom = "none"
     artwork_activity_from: ArtworkReviewFrom = Operation.ADDITION
+    # Local duplicate removal is opt-in, independent of the MusicBrainz check.
+    lyrics_review_from: LyricsReviewFrom = LyricsSignificance.CLEANUP
+    lyrics_apply_up_to: LyricsReviewFrom = "none"
+    lyrics_activity_from: LyricsReviewFrom = LyricsSignificance.CLEANUP
 
     @field_validator("apply_up_to")
     @classmethod
@@ -566,6 +572,12 @@ def _apply_env_overrides(data: dict[str, Any]) -> dict[str, Any]:
     if v := env.get("HARMONIST_GARDENER_ARTWORK_APPLY_UP_TO"):
         # Unvalidated, for the reason the level is (above).
         gardener["artwork_apply_up_to"] = v.strip()
+    if v := env.get("HARMONIST_GARDENER_LYRICS_REVIEW_FROM"):
+        gardener["lyrics_review_from"] = v.strip()
+    if v := env.get("HARMONIST_GARDENER_LYRICS_APPLY_UP_TO"):
+        gardener["lyrics_apply_up_to"] = v.strip()
+    if v := env.get("HARMONIST_GARDENER_LYRICS_ACTIVITY_FROM"):
+        gardener["lyrics_activity_from"] = v.strip()
     if v := env.get("HARMONIST_TAGGING_FOLDER_COVER"):
         # Unvalidated, for the reason the gardener level is (above): a typo
         # should stop the container with the permitted values in the message,

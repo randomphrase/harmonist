@@ -80,6 +80,7 @@ from . import (
     background,
     contributions,
     formats,
+    lyric_coverage,
     mb_cache,
     mb_lookup,
     progress,
@@ -1753,6 +1754,39 @@ def records(significance: owned.Significance, activity_from: ReviewFrom) -> bool
     Activity feed (#1024): the chosen level and everything ranked above it, as
     for the Inbox."""
     return activity_from != "none" and owned.ranked(significance) >= owned.ranked(activity_from)
+
+
+def lyrics_outcome(level: lyric_coverage.Significance, routing: GardenerConfig) -> str:
+    """Cleanup is the sole lyrics level. As with tags, Apply wins any overlap."""
+    if level == routing.lyrics_apply_up_to:
+        return "apply"
+    if level == routing.lyrics_review_from:
+        return "review"
+    return "library"
+
+
+def record_lyrics_changes(
+    rebuilt: Sequence[Album], previous: Callable[[Album], Album | None]
+) -> None:
+    """Announce new local proposals once. The initial scan is the baseline and
+    automatic writes have their own Activity entry, independent of Log."""
+    routing = _routing_now()
+    level = routing.lyrics_activity_from
+    if level == "none" or lyrics_outcome(level, routing) == "apply":
+        return
+    found = []
+    for album in rebuilt:
+        proposal = lyric_coverage.cleanup(album)
+        if proposal and proposal.significance == level:
+            old = previous(album)
+            if old is None or lyric_coverage.cleanup(old) != proposal:
+                found.append(album)
+    with activity_store.outside_action():
+        if len(found) > NAMED_UPDATES_MAX:
+            activity.info(f"Lyrics cleanup available on {len(found)} albums")
+            return
+        for album in found:
+            activity.info("Lyrics cleanup available", album_id=album.id, album_label=album.label)
 
 
 def outcome(significance: owned.Significance, routing: GardenerConfig) -> str:

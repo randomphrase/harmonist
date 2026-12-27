@@ -25,11 +25,12 @@ replace anything waits for a person, additions and all. The plan is rebuilt
 from the files at write time, and only its additions are written. The archive's
 image comes from the local cache, as on the album page: no request.
 
-**Held updates live in memory**, like the flags they qualify: a tag update keyed
-to the MusicBrainz version it was held at, an artwork update to the plan it was
-held at. An album is retried when that moves, or after a restart, rather than
-on every pass: a failure that recurs every ten minutes is one log line repeated,
-not news.
+**Lyrics cleanup** (#1367) removes only exact duplicates. It uses the same
+local checks, backups and History as a selection from the Inbox.
+
+**Held updates live in memory**. Tag updates are keyed to their MusicBrainz
+version, artwork and lyrics to the fingerprint of their plan. A failed
+update waits for review until that changes or the application restarts.
 """
 
 from __future__ import annotations
@@ -55,6 +56,7 @@ from . import (
     gardener,
     library_titles,
     lyric_choices,
+    lyric_coverage,
     lyric_writes,
     mb_cache,
     progress,
@@ -82,6 +84,7 @@ class PassResult:
     held: int
     #: Albums whose artwork the pass added (#853).
     artwork: int = 0
+    lyrics: int = 0
 
 
 _held: dict[str, _Held] = {}
@@ -89,6 +92,7 @@ _held: dict[str, _Held] = {}
 #: fingerprint of its plan (`artwork_updates.fingerprint`) rather than a
 #: MusicBrainz version, which an artwork update does not have.
 _artwork_held: dict[str, _Held] = {}
+_lyrics_held: dict[str, _Held] = {}
 _held_lock = threading.Lock()
 # One pass at a time: the tick, a Settings save and the Settings re-check can
 # all start one, and two over the same albums would write each one twice.
@@ -123,11 +127,18 @@ def is_artwork_held(album: Album) -> bool:
     return artwork_held_reason(album) is not None
 
 
+def lyrics_held_reason(album: Album, plan: lyric_coverage.LyricsPlan) -> str | None:
+    with _held_lock:
+        entry = _lyrics_held.get(album.id)
+    return entry.reason if entry and entry.version == plan.fingerprint else None
+
+
 def reset() -> None:
-    """Forget both kinds of refusal when replacing the entire library."""
+    """Forget all refusals when replacing the entire library."""
     with _held_lock:
         _held.clear()
         _artwork_held.clear()
+        _lyrics_held.clear()
 
 
 def _hold(album: Album, reason: str) -> None:
@@ -202,10 +213,26 @@ async def apply_due(
             else []
         )
         art_todo = [a for a in art_todo if a.id not in tagged]
-        if not todo and not art_todo:
+        # Never act twice on the same pre-write snapshot. Lyrics plans use
+        # only the compact scan fields, including each pair's fingerprint.
+        busy = tagged | {a.id for a in art_todo}
+        lyrics_todo = (
+            [
+                (a, plan)
+                for a in albums
+                if a.id not in busy
+                and (plan := lyric_coverage.cleanup(a))
+                and gardener.lyrics_outcome(plan.significance, cfg.gardener) == "apply"
+                and not lyrics_held_reason(a, plan)
+            ]
+            if cfg.gardener.lyrics_apply_up_to != "none"
+            else []
+        )
+        total = len(todo) + len(art_todo) + len(lyrics_todo)
+        if not total:
             return PassResult(applied=0, held=0)
-        applied = held = added = 0
-        with progress.job("Applying updates", total=len(todo) + len(art_todo)) as job:
+        applied = held = added = cleaned = 0
+        with progress.job("Applying updates", total=total) as job:
             # Named, so the bar says which album its tracks belong to (#815).
             for album in background.items(job.items(todo, lambda a: a.label)):
                 result = await _write_album(
@@ -234,14 +261,31 @@ async def apply_due(
                     added += 1
                 elif is_artwork_held(album):
                     held += 1
-            job.closing = _summary(applied, held, added)
+            for album, proposal in background.items(
+                job.items(lyrics_todo, lambda pair: pair[0].label)
+            ):
+                write = partial(
+                    _apply_lyrics, album, proposal.fingerprint, automatic=True, demo=cfg.demo_mode
+                )
+                if await _write_album(
+                    album,
+                    write,
+                    on_processed,
+                    io=io,
+                    write_io=write_io,
+                ):
+                    cleaned += 1
+                elif lyrics_held_reason(album, proposal):
+                    held += 1
+            job.closing = _summary(applied, held, added, cleaned)
         log.info(
-            "auto-apply: %d album(s) updated, artwork added to %d, %d held for review",
+            "auto-apply: %d album(s) updated, artwork added to %d, lyrics cleaned on %d, %d held for review",
             applied,
             added,
+            cleaned,
             held,
         )
-        return PassResult(applied=applied, held=held, artwork=added)
+        return PassResult(applied=applied, held=held, artwork=added, lyrics=cleaned)
     finally:
         owner.pass_lock.release()
 
@@ -253,7 +297,7 @@ async def _write_album[T](
     *,
     io: async_workers.Workers,
     write_io: async_workers.Workers,
-    native: Callable[[background.Jobs], Awaitable[T]],
+    native: Callable[[background.Jobs], Awaitable[T]] | None = None,
     selected: bool = False,
 ) -> T | None:
     try:
@@ -278,10 +322,10 @@ async def _write_album[T](
 
     async def complete() -> T:
         try:
-            if jobs := background.current():
+            if native is not None and (jobs := background.current()):
                 return await native(jobs)
-            # Standalone callers have no application store owner. Their
-            # compatibility operation is explicitly bounded by this worker.
+            # Local lyrics cleanup runs entirely on the write worker, as do
+            # standalone callers without an application store owner.
             return await write_io.run(fn)
         finally:
             if selected:
@@ -299,13 +343,16 @@ async def _write_album[T](
         return await reservation.run_complete_async(complete, write_io)
 
 
-def _summary(applied: int, held: int, added: int = 0) -> str:
+def _summary(applied: int, held: int, added: int = 0, cleaned: int = 0) -> str:
     parts = []
-    if applied or not added:
+    if applied or not (added or cleaned):
         parts.append(f"{applied} album updated" if applied == 1 else f"{applied} albums updated")
     if added:
         art = f"{added} album" if added == 1 else f"{added} albums"
         parts.append(f"artwork added to {art}" if parts else f"Artwork added to {art}")
+    if cleaned:
+        count = f"{cleaned} album" if cleaned == 1 else f"{cleaned} albums"
+        parts.append(f"lyrics cleaned on {count}" if parts else f"Lyrics cleaned on {count}")
     if held:
         parts.append(f"{held} held for review")
     return ", ".join(parts)
@@ -851,28 +898,36 @@ async def write_claimed_artwork(
     )
 
 
-async def write_claimed_lyrics(
-    todo: Sequence[Album], chosen: Mapping[str, str], jobs: background.Jobs, *, keep: bool
-) -> ChosenResult:
-    """A local, selected pass. Never part of the unattended apply tick."""
-
-    def write(album: Album) -> bool:
-        try:
-            count = lyric_writes.cleanup(album, chosen[album.id], keep=keep)
-        except lyric_choices.Stale as error:
-            activity.warning(
-                f"Lyrics cleanup skipped — {error}", album_id=album.id, album_label=album.label
-            )
-            return False
-        except Exception as error:
-            # Per-album boundary. Record failures independently and continue the selection.
-            log.exception(
-                "Could not update duplicate lyrics for %s", album.path, extra={"_activity": True}
-            )
-            activity.error(
-                f"Lyrics cleanup failed — {error}", album_id=album.id, album_label=album.label
-            )
-            return False
+def _apply_lyrics(
+    album: Album,
+    fingerprint: str,
+    *,
+    keep: bool = False,
+    automatic: bool = False,
+    demo: bool = False,
+) -> bool:
+    """Under the same album reservation for both selected and unattended cleanup."""
+    try:
+        if automatic and not demo and not activity_store.persistent():
+            raise lyric_choices.Stale("History is unavailable. No files changed.")
+        count = lyric_writes.cleanup(album, fingerprint, keep=keep)
+    except lyric_choices.Stale as error:
+        reason = str(error)
+        activity.warning(
+            f"Lyrics cleanup skipped — {reason}", album_id=album.id, album_label=album.label
+        )
+    except Exception as error:
+        # Album boundary. One failed file must not stop unrelated albums.
+        reason = str(error) or type(error).__name__
+        log.exception(
+            "Could not update duplicate lyrics for %s", album.path, extra={"_activity": True}
+        )
+        activity.error(
+            f"Lyrics cleanup failed — {reason}", album_id=album.id, album_label=album.label
+        )
+    else:
+        with _held_lock:
+            _lyrics_held.pop(album.id, None)
         outcome = "Kept duplicate lyrics" if keep else "Removed duplicate lyrics"
         activity.info(
             f"{outcome} — {count} track{'s' if count != 1 else ''}",
@@ -880,6 +935,19 @@ async def write_claimed_lyrics(
             album_label=album.label,
         )
         return True
+    if automatic:
+        with _held_lock:
+            _lyrics_held[album.id] = _Held(fingerprint, reason)
+    return False
+
+
+async def write_claimed_lyrics(
+    todo: Sequence[Album], chosen: Mapping[str, str], jobs: background.Jobs, *, keep: bool
+) -> ChosenResult:
+    """Apply or decline the local proposals selected in the Inbox."""
+
+    def write(album: Album) -> bool:
+        return _apply_lyrics(album, chosen[album.id], keep=keep)
 
     return await _write_selection(
         todo,

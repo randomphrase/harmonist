@@ -359,8 +359,11 @@ copy of the lyrics. **Cleanup** is the first level. As with tags, the kind
 of change is independent of the choices to apply it, send it to the Inbox
 or log it.
 
-Two copies can be deliberately kept for player compatibility. Even an
-exact duplicate therefore needs review. The scan already sees the tags
+Two copies can be deliberately kept for player compatibility. That makes
+review the default. Automatic removal needs a separate opt-in and only
+covers exact duplicates. Restoring those copies while automatic removal
+is on carries the same intent as keeping them. Otherwise the next pass
+would reverse Undo. The scan already sees the tags
 needed to propose a removal, so discovery and review can stay independent
 of a provider search. The Library, Inbox and album editor share the same
 test for a duplicate.

@@ -6,6 +6,7 @@ versions follow [semantic versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **Lyrics cleanup** has its own Apply, Inbox and Log settings, with automatic duplicate removal off by default (#1367).
 - **Lyrics cleanup** flags duplicate embedded lyrics in the Library and lists the affected tracks for review across albums in the Inbox (#1359).
 - **Find lyrics** lets you remove individual embedded copies and suggests removing an `XXX` copy when it duplicates the English lyrics (#1358).
 - **Lyrics** stays folded and skips the search offer when MusicBrainz marks every track “No lyrics” and the files agree (#1360).

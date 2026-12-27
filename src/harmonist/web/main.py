@@ -1152,6 +1152,7 @@ def create_app(
     templates.env.globals["update_lead_rows"] = gardener.LEAD_ROWS
     templates.env.globals["held_reason"] = auto_apply.held_reason
     templates.env.globals["artwork_held_reason"] = auto_apply.artwork_held_reason
+    templates.env.globals["lyrics_held_reason"] = auto_apply.lyrics_held_reason
     templates.env.globals["artwork_queued"] = auto_apply.artwork_queued
     templates.env.globals["lyrics_queued"] = auto_apply.lyrics_queued
     templates.env.globals["update_queued"] = auto_apply.queued
@@ -5911,7 +5912,7 @@ def _auto_apply_if_idle(
     to apply to before it. The next tick, ten minutes on, is soon enough.
     """
     routing = app.state.cfg.gardener
-    if routing.apply_up_to == "none" and routing.artwork_apply_up_to == "none":
+    if routing.apply_up_to == routing.artwork_apply_up_to == routing.lyrics_apply_up_to == "none":
         return "nothing is set to apply automatically"
     if sync_runner.is_running or reconcile_runner.is_running:
         log.debug("Skipping auto-apply: sync or reconcile in progress")
@@ -7505,8 +7506,21 @@ def _artwork_cards(
     ]
 
 
-def _lyrics_cards(albums: list[Album]) -> list[tuple[Album, lyric_coverage.LyricsPlan]]:
-    return [(a, plan) for a in albums if (plan := lyric_coverage.cleanup(a))]
+def _lyrics_cards(
+    request: Request, albums: list[Album]
+) -> list[tuple[Album, lyric_coverage.LyricsPlan]]:
+    routing: config_mod.GardenerConfig = request.app.state.cfg.gardener
+    if routing.lyrics_apply_up_to == routing.lyrics_review_from == "none":
+        return []
+    cards = []
+    for album in albums:
+        if plan := lyric_coverage.cleanup(album):
+            outcome = gardener.lyrics_outcome(plan.significance, routing)
+            if outcome == "review" or (
+                outcome == "apply" and auto_apply.lyrics_held_reason(album, plan)
+            ):
+                cards.append((album, plan))
+    return cards
 
 
 def _bandcamp_configured(cfg: config_mod.Config) -> bool:
@@ -8107,7 +8121,7 @@ def _register_routes(app: FastAPI) -> None:
             damaged=routing.damaged,
             updates=_review_updates(request, albums, ignored),
             artwork_cards=_artwork_cards(request, albums),
-            lyrics_cards=_lyrics_cards(albums),
+            lyrics_cards=_lyrics_cards(request, albums),
             **_artist_update_ctx(artist_listing),
             **_nfo_create_ctx(nfo_cards),
             total_albums=len(albums),
@@ -9480,7 +9494,7 @@ def _register_routes(app: FastAPI) -> None:
             damaged=routing.damaged,
             updates=_review_updates(request, albums, ignored),
             artwork_cards=_artwork_cards(request, albums),
-            lyrics_cards=_lyrics_cards(albums),
+            lyrics_cards=_lyrics_cards(request, albums),
             artist_cards=_artist_cards(request, albums),
             **_artist_update_ctx(artist_listing),
             **_nfo_create_ctx(nfo_cards),
@@ -9759,6 +9773,7 @@ def _register_routes(app: FastAPI) -> None:
         the one you didn't, which is exactly what adding the artwork figure did.
         """
         subject = cfg.auth.pam_owner_subject
+        albums = _albums(request)
         return _ctx(
             request,
             auth_mode=cfg.auth.mode or ("basic" if cfg.auth.enabled else "none"),
@@ -9772,18 +9787,29 @@ def _register_routes(app: FastAPI) -> None:
             download_formats=get_args(config_mod.DownloadFormat),
             # Per-album preference when the backup store exceeds its cap.
             keep_per_album=cfg.artwork_store.keep_per_album,
-            waiting_by_level=gardener.waiting_by_level(_albums(request), ignored),
+            waiting_by_level=gardener.waiting_by_level(albums, ignored),
             update_outcome={level: gardener.outcome(level, cfg.gardener) for level in owned.ORDER},
             update_logged={
                 level: gardener.records(level, cfg.gardener.activity_from) for level in owned.ORDER
             },
-            artwork_waiting=artwork_updates.waiting_by_operation(_albums(request)),
+            artwork_waiting=artwork_updates.waiting_by_operation(albums),
             artwork_outcome={
                 op: artwork_updates.outcome(op, cfg.gardener) for op in artwork_updates.ORDER
             },
             artwork_logged={
                 op: artwork_updates.records(op, cfg.gardener.artwork_activity_from)
                 for op in artwork_updates.ORDER
+            },
+            lyrics_waiting=Counter(
+                plan.significance for a in albums if (plan := lyric_coverage.cleanup(a))
+            ),
+            lyrics_outcome={
+                level: gardener.lyrics_outcome(level, cfg.gardener)
+                for level in lyric_coverage.Significance
+            },
+            lyrics_logged={
+                level: level == cfg.gardener.lyrics_activity_from
+                for level in lyric_coverage.Significance
             },
             **_update_check_ctx(request, update_times),
             **extra,
@@ -9857,6 +9883,10 @@ def _register_routes(app: FastAPI) -> None:
         gardener_artwork_review: list[str] = Form(default=[]),
         gardener_artwork_apply: list[str] = Form(default=[]),
         gardener_artwork_log: list[str] = Form(default=[]),
+        gardener_lyrics_routing: str | None = Form(None),
+        gardener_lyrics_review: list[str] = Form(default=[]),
+        gardener_lyrics_apply: list[str] = Form(default=[]),
+        gardener_lyrics_log: list[str] = Form(default=[]),
         folder_cover: str = Form(...),
         # Empty dropdown values and an omitted field both clear the list.
         transforms: list[str] = Form(default=[]),
@@ -9900,6 +9930,9 @@ def _register_routes(app: FastAPI) -> None:
                 "artwork_review_from": cfg.gardener.artwork_review_from,
                 "artwork_apply_up_to": cfg.gardener.artwork_apply_up_to,
                 "artwork_activity_from": cfg.gardener.artwork_activity_from,
+                "lyrics_review_from": cfg.gardener.lyrics_review_from,
+                "lyrics_apply_up_to": cfg.gardener.lyrics_apply_up_to,
+                "lyrics_activity_from": cfg.gardener.lyrics_activity_from,
             }
             if gardener_routing is not None:
                 routing |= {
@@ -9912,6 +9945,17 @@ def _register_routes(app: FastAPI) -> None:
                 routing["artwork_review_from"] = _artwork_review_from(gardener_artwork_review)
                 routing["artwork_apply_up_to"] = _artwork_apply_up_to(gardener_artwork_apply)
                 routing["artwork_activity_from"] = _artwork_review_from(gardener_artwork_log)
+            if gardener_lyrics_routing is not None:
+                # Just one possible tick per column. Reject any unknown or extra
+                # value rather than granting broader permission to write.
+                for key, ticks in (
+                    ("lyrics_review_from", gardener_lyrics_review),
+                    ("lyrics_apply_up_to", gardener_lyrics_apply),
+                    ("lyrics_activity_from", gardener_lyrics_log),
+                ):
+                    if len(ticks) > 1:
+                        raise ValueError("Only Cleanup is available for lyrics updates.")
+                    routing[key] = lyric_coverage.Significance(ticks[0]) if ticks else "none"
             new_gardener = config_mod.GardenerConfig.model_validate(
                 {"level": gardener_level.strip(), **routing}
             )
@@ -10011,6 +10055,9 @@ def _register_routes(app: FastAPI) -> None:
                     "gardener.artwork_review_from": str(new_gardener.artwork_review_from),
                     "gardener.artwork_apply_up_to": str(new_gardener.artwork_apply_up_to),
                     "gardener.artwork_activity_from": str(new_gardener.artwork_activity_from),
+                    "gardener.lyrics_review_from": str(new_gardener.lyrics_review_from),
+                    "gardener.lyrics_apply_up_to": str(new_gardener.lyrics_apply_up_to),
+                    "gardener.lyrics_activity_from": str(new_gardener.lyrics_activity_from),
                     # `.value` so the file holds the plain string the loader
                     # parses, rather than relying on StrEnum's str-ness surviving
                     # tomlkit and every reader of the file after it.
@@ -10149,7 +10196,7 @@ def _register_routes(app: FastAPI) -> None:
         # And the artwork updates routed to it (#852), each its own card: an
         # album with both a tag and an artwork update has two things to look at.
         counts["inbox"] += len(_review_artwork(request, albums))
-        counts["inbox"] += len(_lyrics_cards(albums))
+        counts["inbox"] += len(_lyrics_cards(request, albums))
         # And identified artists' updates routed to it (#1078), a card per file.
         # None counted while the store can't be read; the Inbox says so.
         counts["inbox"] += len(artist_listing.cards or [])
@@ -10567,7 +10614,12 @@ def _register_routes(app: FastAPI) -> None:
             raise HTTPException(404, "No lyrics change to undo on that history entry.")
 
         def write() -> _AlbumOutcome:
-            count, skipped = lyric_writes.restore(album, plan)
+            count, skipped = lyric_writes.restore(
+                album,
+                plan,
+                keep_duplicates=request.app.state.cfg.gardener.lyrics_apply_up_to
+                == lyric_coverage.Significance.CLEANUP,
+            )
             details = f"{count} track{'s' if count != 1 else ''}"
             if skipped:
                 details += ". Changed or unmatched files left alone: " + ", ".join(skipped)

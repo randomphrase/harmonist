@@ -175,9 +175,10 @@
                form without the script still saves a sound set. The outcome
                column reads each row's own ticks; its spans sit with no
                whitespace between them, so the logged clause follows on. #}
+            {% macro routing_grid(legend, prefix, attribute, subject_format, levels, chip, waiting, outcomes, logged, never=none) %}
             <fieldset class="update-routing">
-                <legend class="block text-xs font-bold text-ink mb-1">When a tag update is found</legend>
-                <input type="hidden" name="gardener_routing" value="1">
+                <legend class="block text-xs font-bold text-ink mb-1">{{ legend }}</legend>
+                <input type="hidden" name="{{ prefix }}_routing" value="1">
                 {# Headings sit above the box, aligned to the tick columns. #}
                 <div class="update-routing__head text-2xs font-bold text-muted" aria-hidden="true">
                     <span></span>
@@ -187,129 +188,33 @@
                     <span class="update-routing__heading">Log</span>
                 </div>
                 <ul class="divide-y divide-line border border-line rounded">
-                    {% for level in update_levels %}
-                    {% set n = waiting_by_level[level] %}
-                    {% set goes = update_outcome[level] %}
-                    <li class="update-routing__row" data-level="{{ level.value }}" data-count="{{ n }}">
-                        <span class="update-routing__level">{{ severity_chip(level) }}</span>
+                    {% for level in levels %}
+                    {% set n = waiting[level] %}
+                    {% set goes = outcomes[level] %}
+                    {% set subject = subject_format | format(level.value) %}
+                    <li class="update-routing__row" data-{{ attribute }}="{{ level.value }}" data-count="{{ n }}">
+                        <span class="update-routing__level">{{ chip(level) }}</span>
                         <span class="update-routing__count text-xs text-muted">{{ n }} {{ 'album' if n == 1 else 'albums' }}</span>
-                        {% if level.value == 'structure' %}
+                        {% if level.value == never %}
                         <span class="update-routing__cell update-routing__cell--never text-xs text-muted">never</span>
                         {% else %}
                         <label class="update-routing__cell">
-                            <input type="checkbox" name="gardener_apply" value="{{ level.value }}" class="update-routing__apply sr-only"
-                                   aria-label="Apply {{ level.value }} updates automatically"
+                            <input type="checkbox" name="{{ prefix }}_apply" value="{{ level.value }}" class="update-routing__apply sr-only"
+                                   aria-label="Apply {{ subject }} automatically"
                                    {{ 'checked' if goes == 'apply' }}>
                             <span class="update-routing__tick" aria-hidden="true"></span>
                         </label>
                         {% endif %}
                         <label class="update-routing__cell">
-                            <input type="checkbox" name="gardener_review" value="{{ level.value }}" class="update-routing__review sr-only"
-                                   aria-label="Review {{ level.value }} updates in the Inbox"
+                            <input type="checkbox" name="{{ prefix }}_review" value="{{ level.value }}" class="update-routing__review sr-only"
+                                   aria-label="Review {{ subject }} in the Inbox"
                                    {{ 'checked' if goes == 'review' }}>
                             <span class="update-routing__tick" aria-hidden="true"></span>
                         </label>
                         <label class="update-routing__cell update-routing__cell--log">
-                            <input type="checkbox" name="gardener_log" value="{{ level.value }}" class="update-routing__log sr-only"
-                                   aria-label="Add {{ level.value }} updates to Activity Log"
-                                   {{ 'checked' if update_logged[level] }}>
-                            <span class="update-routing__tick" aria-hidden="true"></span>
-                        </label>
-                        <span class="update-routing__outcome text-xs text-muted"><span><span class="update-routing__applied">Applied automatically</span><span class="update-routing__inbox">Sent to the Inbox</span><span class="update-routing__library">Left in the Library</span><span class="update-routing__logged">, added to Activity Log</span></span></span>
-                    </li>
-                    {% endfor %}
-                </ul>
-                <script>
-                (function () {
-                    // Once per page load: a boosted save re-runs swapped-in scripts.
-                    if (window.harmonistRoutingGrid) return;
-                    window.harmonistRoutingGrid = true;
-                    // Clicking a cell extends its column's range to that level, or
-                    // shrinks it to just short of it. Apply runs up from the last
-                    // row, the Inbox down from the first, and extending one moves
-                    // the other back, so no row is ticked twice. Log runs down
-                    // from the first row and moves nothing else.
-                    document.addEventListener('change', function (e) {
-                        const box = e.target;
-                        const grid = box.closest && box.closest('.update-routing');
-                        if (!grid) return;
-                        const rows = Array.from(grid.querySelectorAll('.update-routing__row'));
-                        const at = rows.indexOf(box.closest('.update-routing__row'));
-                        const apply = (row) => row.querySelector('.update-routing__apply');
-                        const review = (row) => row.querySelector('.update-routing__review');
-                        const logged = (row) => row.querySelector('.update-routing__log');
-                        if (box.classList.contains('update-routing__log')) {
-                            rows.forEach(function (row, i) {
-                                if (box.checked && i <= at) logged(row).checked = true;
-                                else if (!box.checked && i >= at) logged(row).checked = false;
-                            });
-                        } else if (box.classList.contains('update-routing__apply')) {
-                            rows.forEach(function (row, i) {
-                                const a = apply(row);
-                                if (box.checked && i >= at) {
-                                    if (a) a.checked = true;
-                                    review(row).checked = false;
-                                } else if (!box.checked && i <= at && a) {
-                                    a.checked = false;
-                                }
-                            });
-                        } else if (box.classList.contains('update-routing__review')) {
-                            rows.forEach(function (row, i) {
-                                const a = apply(row);
-                                if (box.checked && i <= at) {
-                                    review(row).checked = true;
-                                    if (a) a.checked = false;
-                                } else if (!box.checked && i >= at) {
-                                    review(row).checked = false;
-                                }
-                            });
-                        }
-                    });
-                })();
-                </script>
-            </fieldset>
-            {# The same grid for artwork updates (#852), on the scale an artwork
-               plan is judged by: what it does to the album's images. Both
-               columns are driven by the script above, which works on any
-               `.update-routing`. Additions can be applied automatically (#853);
-               a replacement never is, as Structure never is for tags. #}
-            <fieldset class="update-routing">
-                <legend class="block text-xs font-bold text-ink mb-1">When an artwork update is found</legend>
-                <input type="hidden" name="gardener_artwork_routing" value="1">
-                <div class="update-routing__head text-2xs font-bold text-muted" aria-hidden="true">
-                    <span></span>
-                    <span></span>
-                    <span class="update-routing__heading">Apply</span>
-                    <span class="update-routing__heading">Inbox</span>
-                    <span class="update-routing__heading">Log</span>
-                </div>
-                <ul class="divide-y divide-line border border-line rounded">
-                    {% for op in artwork_operations %}
-                    {% set n = artwork_waiting[op] %}
-                    {% set goes = artwork_outcome[op] %}
-                    <li class="update-routing__row" data-operation="{{ op.value }}" data-count="{{ n }}">
-                        <span class="update-routing__level">{{ artwork_chip(op) }}</span>
-                        <span class="update-routing__count text-xs text-muted">{{ n }} {{ 'album' if n == 1 else 'albums' }}</span>
-                        {% if op.value == 'replacement' %}
-                        <span class="update-routing__cell update-routing__cell--never text-xs text-muted">never</span>
-                        {% else %}
-                        <label class="update-routing__cell">
-                            <input type="checkbox" name="gardener_artwork_apply" value="{{ op.value }}" class="update-routing__apply sr-only"
-                                   aria-label="Apply artwork {{ op.value }}s automatically"
-                                   {{ 'checked' if goes == 'apply' }}>
-                            <span class="update-routing__tick" aria-hidden="true"></span>
-                        </label>
-                        {% endif %}
-                        <label class="update-routing__cell">
-                            <input type="checkbox" name="gardener_artwork_review" value="{{ op.value }}" class="update-routing__review sr-only"
-                                   aria-label="Review artwork {{ op.value }}s in the Inbox"
-                                   {{ 'checked' if goes == 'review' }}>
-                            <span class="update-routing__tick" aria-hidden="true"></span>
-                        </label>
-                        <label class="update-routing__cell update-routing__cell--log">
-                            <input type="checkbox" name="gardener_artwork_log" value="{{ op.value }}" class="update-routing__log sr-only"
-                                   aria-label="Add artwork {{ op.value }}s to Activity Log"
-                                   {{ 'checked' if artwork_logged[op] }}>
+                            <input type="checkbox" name="{{ prefix }}_log" value="{{ level.value }}" class="update-routing__log sr-only"
+                                   aria-label="Add {{ subject }} to Activity Log"
+                                   {{ 'checked' if logged[level] }}>
                             <span class="update-routing__tick" aria-hidden="true"></span>
                         </label>
                         <span class="update-routing__outcome text-xs text-muted"><span><span class="update-routing__applied">Applied automatically</span><span class="update-routing__inbox">Sent to the Inbox</span><span class="update-routing__library">Left in the Library</span><span class="update-routing__logged">, added to Activity Log</span></span></span>
@@ -317,6 +222,61 @@
                     {% endfor %}
                 </ul>
             </fieldset>
+            {% endmacro %}
+            {{ routing_grid('When a tag update is found', 'gardener', 'level', '%s updates', update_levels,
+                            severity_chip, waiting_by_level, update_outcome, update_logged, 'structure') }}
+            {{ routing_grid('When an artwork update is found', 'gardener_artwork', 'operation', 'artwork %ss', artwork_operations,
+                            artwork_chip, artwork_waiting, artwork_outcome, artwork_logged, 'replacement') }}
+            {{ routing_grid('When a lyrics update is found', 'gardener_lyrics', 'lyrics-level', 'lyrics %s', lyrics_levels,
+                            severity_chip, lyrics_waiting, lyrics_outcome, lyrics_logged) }}
+            <script>
+            (function () {
+                // Once per page load: a boosted save re-runs swapped-in scripts.
+                if (window.harmonistRoutingGrid) return;
+                window.harmonistRoutingGrid = true;
+                // Clicking a cell extends its column's range to that level, or
+                // shrinks it to just short of it. Apply runs up from the last
+                // row, the Inbox down from the first, and extending one moves
+                // the other back, so no row is ticked twice. Log runs down
+                // from the first row and moves nothing else.
+                document.addEventListener('change', function (e) {
+                    const box = e.target;
+                    const grid = box.closest && box.closest('.update-routing');
+                    if (!grid) return;
+                    const rows = Array.from(grid.querySelectorAll('.update-routing__row'));
+                    const at = rows.indexOf(box.closest('.update-routing__row'));
+                    const apply = (row) => row.querySelector('.update-routing__apply');
+                    const review = (row) => row.querySelector('.update-routing__review');
+                    const logged = (row) => row.querySelector('.update-routing__log');
+                    if (box.classList.contains('update-routing__log')) {
+                        rows.forEach(function (row, i) {
+                            if (box.checked && i <= at) logged(row).checked = true;
+                            else if (!box.checked && i >= at) logged(row).checked = false;
+                        });
+                    } else if (box.classList.contains('update-routing__apply')) {
+                        rows.forEach(function (row, i) {
+                            const a = apply(row);
+                            if (box.checked && i >= at) {
+                                if (a) a.checked = true;
+                                review(row).checked = false;
+                            } else if (!box.checked && i <= at && a) {
+                                a.checked = false;
+                            }
+                        });
+                    } else if (box.classList.contains('update-routing__review')) {
+                        rows.forEach(function (row, i) {
+                            const a = apply(row);
+                            if (box.checked && i <= at) {
+                                review(row).checked = true;
+                                if (a) a.checked = false;
+                            } else if (!box.checked && i >= at) {
+                                review(row).checked = false;
+                            }
+                        });
+                    }
+                });
+            })();
+            </script>
             {% if request.app.state.acoustid %}
             <div class="border-t border-line pt-3 space-y-2">
                 <label class="block">

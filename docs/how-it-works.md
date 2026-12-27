@@ -122,14 +122,23 @@ The copies can use different text encodings.
 The **Cleanup** badge identifies these suggestions from the local scan.
 The affected tracks can be reviewed on one album or across several albums
 in the Inbox without contacting LRCLIB.
-Nothing is removed automatically. Apply checks each album against the
-reviewed copies and skips an album if its suggestions have changed.
-Each album has its own **Undo** in History.
+By default **Inbox** and **Log** are on and **Apply** is off. Log adds
+new findings after the first scan to Activity Log, even when Inbox is
+off. The Library filter always shows pending suggestions.
+
+Enabling **Apply** in [Settings](configuration.md#gardener) starts cleanup
+on albums already waiting. Later scans can find more duplicates for the
+next automatic pass, which runs every ten minutes. Both manual and
+automatic cleanup recheck the copies before writing. If automatic cleanup
+fails, the suggestion waits in the Inbox with the reason. Each write is
+logged and each album has its own **Undo** in History.
 
 **Keep both** leaves the files alone and remembers the decision in
 `.harmonist.json` for each affected track. A change to the copies, even
 just their timing, makes them eligible for review again. **Suggest cleanup
-again** on the album reopens the decision for one track.
+again** on the album reopens the decision for one track. With automatic
+cleanup on, Undo also marks restored duplicates **Keep both** so they
+survive the next pass.
 
 **Apply lyrics** writes every change in **Next**, including suggested removals.
 An empty **Next** leaves the track’s lyrics alone. Before making any changes,

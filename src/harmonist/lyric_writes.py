@@ -227,7 +227,9 @@ def _apply_batch(
     return _write(album, edits, undo=False, batch=batch)
 
 
-def restore(album: Album, plan: Sequence[Restore]) -> tuple[int, list[str]]:
+def restore(
+    album: Album, plan: Sequence[Restore], *, keep_duplicates: bool = False
+) -> tuple[int, list[str]]:
     """A rename is fine. A different release, ambiguous track or later edit is not."""
     rows = {
         t.release_track_id: t
@@ -253,7 +255,7 @@ def restore(album: Album, plan: Sequence[Restore]) -> tuple[int, list[str]]:
             previous = item.change.previous_digest or digest(target.text or "")
             source = LyricSource(item.change.previous_record, previous, item.change.release)
         edits.append(Edit(row, row.lyric_field, target, source))
-    count, _ = _write(album, edits, undo=True)
+    count, _ = _write(album, edits, undo=True, keep_duplicates=keep_duplicates)
     return count, skipped
 
 
@@ -262,11 +264,25 @@ def _write(
     edits: Sequence[Edit],
     *,
     undo: bool,
+    keep_duplicates: bool = False,
     batch: Sequence[tuple[lyrics.Track, lyric_choices.Prepared]] = (),
 ) -> tuple[int, bool]:
-    # Keep the source of every completed write, even if a later file fails.
-    # Preference changes still wait for the whole batch to succeed.
+    # Keep the source and Undo decisions of every completed write, even if a
+    # later file fails. LRCLIB rejections wait for the whole batch to succeed.
     pending: dict[Path, tuple[lyrics.Track, TrackLyrics]] = {}
+
+    def save_completed() -> bool:
+        if keep_duplicates:
+            # An explicit Undo must survive the next unattended pass, even if
+            # another track failed. Protect only the exact copies restored.
+            restored = [
+                edit.track._replace(lyric_field=edit.after)
+                for edit in edits
+                if edit.track.path in pending and edit.after.cleanup
+            ]
+            _save_kept(album, restored, keep=True)
+        return lyric_choices.save(album, pending.values())
+
     try:
         for edit in _write_tags(album, edits, undo=undo):
             row = edit.track
@@ -274,8 +290,13 @@ def _write(
     finally:
         if pending and len(pending) < len(edits):
             try:
-                lyric_choices.save(album, pending.values())
-            except OSError, sidecar.InvalidSidecarError, sidecar.UnsupportedSchemaVersionError:
+                save_completed()
+            except (
+                Stale,
+                OSError,
+                sidecar.InvalidSidecarError,
+                sidecar.UnsupportedSchemaVersionError,
+            ):
                 # The file failure still needs to reach the caller.
                 log.exception("Couldn’t save sources after a partial lyrics write for %s", album.id)
 
@@ -285,8 +306,13 @@ def _write(
             _, choices = pending.get(row.path, (row, row.lrclib))
             pending[row.path] = (row, replace(choices, rejected=decision.rejected))
     try:
-        saved = lyric_choices.save(album, pending.values())
-    except (OSError, sidecar.InvalidSidecarError, sidecar.UnsupportedSchemaVersionError) as error:
+        saved = save_completed()
+    except (
+        Stale,
+        OSError,
+        sidecar.InvalidSidecarError,
+        sidecar.UnsupportedSchemaVersionError,
+    ) as error:
         if not count:
             raise
         outcome = "Restored lyrics" if undo else "Embedded lyrics"

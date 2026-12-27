@@ -22,6 +22,10 @@
         {% set selection = album.id ~ ':' ~ proposal.fingerprint %}
         {% call album_card(album, 'task-lyrics-' ~ album.id, lyrics_queued(album), busy,
                            selection, 'lyrics:' ~ selection, '#album-lyrics') %}
+            {% set why = lyrics_held_reason(album, proposal) %}
+            {% if why %}
+            <p class="text-xs text-warning">Not applied automatically: {{ why }}</p>
+            {% endif %}
             {% set rows = proposal.rows(album) %}
             {% set lead = rows if rows|length <= update_lead_rows + 1 else rows[:update_lead_rows] %}
             {% call(tracks, compact) change_list('lyrics-changes-' ~ album.id, rows, lead, 'tracks') %}
