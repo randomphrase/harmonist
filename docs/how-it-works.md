@@ -192,8 +192,8 @@ Harmonist embeds word-synced lyrics as enhanced LRC, with timestamps
 beside the words. When word timings are missing or unusable, it falls back
 to line-synced LRC or plain text. The loaded preview shows which timing
 will be written.
-Harmonist leaves neighbouring files alone. Ordinary tagging and background
-updates never change lyrics.
+Harmonist leaves neighbouring files alone. Ordinary tagging never changes
+lyrics. In the background, only automatic cleanup does, once it is turned on.
 
 ## Albums, folders and releases
 

@@ -6,31 +6,42 @@ versions follow [semantic versioning](https://semver.org).
 
 ## [Unreleased]
 
-- **Find lyrics** offers Artificial (Other) and Multiple languages in Next and recognises both on MusicBrainz works (#1378).
-- **Dark mode** follows your system preference and switches automatically while Harmonist is open (#1377).
-- **Find lyrics** can upgrade individual embedded copies and remove duplicates in one Apply, preserving other translations and their sources (#1375).
-- **FLAC, Ogg Vorbis and Opus** now recognise both spellings of track and disc totals used by Picard, Whipper and cyanrip (#1363).
-- **Find lyrics** lets you choose one or more languages in Next, using the existing lyric’s languages or those of a single matching MusicBrainz work as defaults (#1371).
-- **Lyrics cleanup** suggests removing an `XXX` copy only when it matches exactly one language-specific copy, in any language (#1369).
-- **Lyrics cleanup** has its own Apply, Inbox and Log settings, with automatic duplicate removal off by default (#1367).
-- **Lyrics cleanup** flags duplicate embedded lyrics in the Library and lists the affected tracks for review across albums in the Inbox (#1359).
-- **Find lyrics** lets you remove individual embedded copies while keeping the others (#1358).
-- **Lyrics** stays folded and skips the search offer when MusicBrainz marks every track “No lyrics” and the files agree (#1360).
-- **Light theme** makes small text, buttons, badges and highlighted changes easier to read (#1355).
-- **Find lyrics** now suggests word-synced replacements for tracks with a single embedded copy of line-synced lyrics (#1354).
-- **Keyboard navigation** has a clearer focus outline across search fields, buttons, links and menus (#1349).
-- **Activity** no longer reports applying or undoing lyrics as an external re-tag (#1351).
-- **LRCLIB links** open the source record for proposed lyrics. Newly embedded lyrics keep their source in `.harmonist.json`. Existing lyrics lose any links recorded only in History (#1333, #1348).
-- **Release searches** highlight artist names that differ from your tags, and warnings and errors use consistent colours throughout Harmonist (#1345).
-- **No lyrics** is available for every editable track, even when it already has words, a placeholder or a language tag (#1343).
-- **Library** refreshes in batches while startup checks tags and artwork (#1341).
-- **Startup** shows the Library sooner by checking embedded M4A and FLAC covers in the background (#1046).
-- **Startup** skips a second library scan when reconciliation successfully refreshes the affected albums (#1337).
-- **Background AcoustID checks** skip tracks with confirmed decoding gaps
-  until the file changes (#1329).
-- **Word-synced lyrics** from LRCLIB keep their word timings when embedded (#1331).
-- **Lyrics changes in History** use the same compact track list as tag updates (#1332).
-- **Find lyrics** suggests the first eligible version in picker order when matches tie (#1334).
+## [1.39.0] - 2026-12-27
+
+### Added
+
+- **Dark mode**, following your system's setting (#1377).
+- **Choose the languages of a track's lyrics as you embed them**, suggested from
+  the lyrics already there or from MusicBrainz (#1371, #1378).
+- **Replace or remove one of a track's embedded lyrics** and keep the others,
+  such as translations (#1358, #1375).
+- **Duplicate embedded lyrics in MP3s are listed in the Inbox** for removal, or
+  removed automatically if you turn that on under **Background Updates** in
+  Settings (#1359, #1367, #1369).
+- **Lyrics from LRCLIB link to their page there**, both while you choose and
+  once embedded (#1333, #1348).
+
+### Changed
+
+- **Find lyrics suggests a version for more tracks**, including word-synced ones
+  to replace line-synced lyrics (#1334, #1354).
+- **Mark a track as having no words even if it has lyrics**, such as a
+  placeholder “Instrumental”, with **No lyrics** (#1343).
+- **The light theme is easier to read**, with stronger contrast and a clearer
+  keyboard focus outline (#1345, #1349, #1355).
+- **The Library appears sooner at startup**, and redraws less while tags and
+  artwork are checked (#1046, #1337, #1341).
+- **Background AcoustID checks skip tracks already known not to decode**, until
+  the file changes (#1329).
+
+### Fixed
+
+- **Word-synced lyrics keep their word timing when embedded**; for any that
+  1.38.0 embedded as line-synced, **Find lyrics** suggests the upgrade (#1331).
+- **Track and disc totals are read under either spelling** in FLAC, Ogg Vorbis
+  and Opus, such as the `TRACKTOTAL` that Whipper writes (#1363).
+- **Applying or undoing lyrics is no longer reported as an external re-tag**
+  (#1351).
 
 ## [1.38.0] - 2026-12-23
 
