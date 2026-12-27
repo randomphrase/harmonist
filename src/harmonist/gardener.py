@@ -89,7 +89,9 @@ from . import (
     tagger,
     upstream,
 )
-from .config import GardenerConfig, ReviewFrom
+from .artist_nfo import Inventory
+from .artists import without_nfo
+from .config import ArtistsConfig, GardenerConfig, ReviewFrom
 from .formats import owned
 from .models import Album, AlbumState, Release
 from .transforms import TaggingChoices
@@ -111,9 +113,11 @@ _LONGEST_WAIT = timedelta(seconds=10)
 
 SettingsReader = Callable[[], TaggingChoices]
 RoutingReader = Callable[[], GardenerConfig]
+ArtistsReader = Callable[[], ArtistsConfig]
 
 _settings: SettingsReader | None = None
 _routing: RoutingReader | None = None
+_artists: ArtistsReader | None = None
 _owner: AssessmentOwner | None = None
 
 
@@ -145,12 +149,14 @@ def configure(settings: SettingsReader | None, *, owner: AssessmentOwner | None 
     _owner = owner
 
 
-def configure_routing(routing: RoutingReader | None) -> None:
+def configure_routing(routing: RoutingReader | None, artists: ArtistsReader | None = None) -> None:
     """Hand the check a reader of where updates go (#273): which are applied
-    and which wait in the Inbox. Live for the reason `configure`'s reader is.
-    `None` means the shipped levels."""
-    global _routing
+    and which wait in the Inbox. `artists` is the same for an artist's NFO
+    (#1381). Live for the reason `configure`'s reader is. `None` means the
+    shipped levels."""
+    global _routing, _artists
     _routing = routing
+    _artists = artists
 
 
 def _choices() -> TaggingChoices:
@@ -159,6 +165,10 @@ def _choices() -> TaggingChoices:
 
 def _routing_now() -> GardenerConfig:
     return _routing() if _routing is not None else GardenerConfig()
+
+
+def _artists_now() -> ArtistsConfig:
+    return _artists() if _artists is not None else ArtistsConfig()
 
 
 def plan_for(
@@ -1787,6 +1797,59 @@ def record_lyrics_changes(
             return
         for album in found:
             activity.info("Lyrics cleanup available", album_id=album.id, album_label=album.label)
+
+
+@dataclass(frozen=True)
+class Scanned:
+    """One published scan: the albums, and the NFOs beside them."""
+
+    albums: Sequence[Album]
+    nfos: Inventory
+
+    def credits(self) -> list[object]:
+        """All that decides which artists could have an NFO created, of what
+        can differ between two scans with the same NFOs."""
+        return [
+            (a.folders, a.artist_credits, a.state)
+            for a in self.albums
+            if a.state in _LIBRARY_STATES
+        ]
+
+
+def record_without_nfo(before: Scanned, after: Scanned, root: Path) -> None:
+    """Announce the artists a scan is the first to find without an NFO (#1381),
+    by what the Inbox would offer: the previous scan is the baseline. Creating
+    one has its own Activity entry, so where that's automatic there's nothing
+    to add.
+
+    Nothing can be offered while an NFO can't be read, since it may be anyone's.
+    A baseline like that has no artists in it, and comparing with it would
+    announce every one of them once the file could be read again."""
+    routing = _artists_now()
+    if not routing.log_without_nfo or routing.create_nfos or not before.nfos.identities_complete:
+        return
+    # Most publishes are one album's write, which changes neither.
+    if before.nfos == after.nfos and before.credits() == after.credits():
+        return
+    known = {c.artist.key for c in without_nfo(before.albums, before.nfos, root, ())}
+    found = [
+        card.artist
+        for card in without_nfo(after.albums, after.nfos, root, ())
+        if card.artist.key not in known
+    ]
+    if not found:
+        return
+    try:
+        left = activity_store.left_without_nfo()
+    except activity_store.StoreUnavailableError:
+        return  # logged by the store
+    found = [artist for artist in found if artist.key not in left]
+    with activity_store.outside_action():
+        if len(found) > NAMED_UPDATES_MAX:
+            activity.info(f"{len(found)} artists found without an NFO")
+            return
+        for artist in found:
+            activity.record("Found without an NFO", artist_id=artist.key, artist_label=artist.name)
 
 
 def outcome(significance: owned.Significance, routing: GardenerConfig) -> str:

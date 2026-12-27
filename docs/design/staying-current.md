@@ -226,21 +226,21 @@ An NFO Harmonist created can hold no more than a name and an ID. The background
 pass then reads its artist and writes what MusicBrainz and Wikipedia add
 (#1186).
 
-**Creating the file agreed to this.** Otherwise each one would come straight
-back as an update to approve. So it's written whatever the apply threshold, and
-isn't listed or announced as an update meanwhile. The agreement covers the file
-exactly as Harmonist created it and nothing else. One that anything has touched,
-by as little as a newline, goes by the thresholds, as does one created with more
-in it, and one already filled in. Ignoring the update once the file exists takes
-the agreement back, for good: when MusicBrainz changes, the update is offered
-rather than written.
+**Creating the file agreed to this**, or the setting that creates them did.
+Otherwise each one would come straight back as an update to approve. So it's
+written whatever the apply threshold, and isn't listed or announced as an update
+meanwhile. The agreement covers the file exactly as Harmonist created it and
+nothing else. One that anything has touched, by as little as a newline, goes by
+the thresholds, as does one created with more in it, and one already filled in.
+Ignoring the update once the file exists takes the agreement back, for good:
+when MusicBrainz changes, the update is offered rather than written.
 
 **First, and whether or not the check is on.** The check is off by default to
 spare MusicBrainz load nobody asked for, and spreads its queue over a day for
-the same reason. These requests are asked for, and bounded by the files the user
-created rather than by the library, so they're made ahead of the queue and don't
-come out of its share. What fits in one pass is the only limit. With the check
-off, nothing else is asked about.
+the same reason. These requests are asked for, and each artist's is made once,
+for the file just created, so they're made ahead of the queue and don't come out
+of its share. What fits in one pass is the only limit. With the check off,
+nothing else is asked about.
 
 **What's waiting is worked out, never stored.** History keeps the digest of a
 file Harmonist created, so the file and History together say it still is one,
@@ -339,6 +339,43 @@ Harmonist restarts.
 
 **One action per album.** Each write opens its own action scope, so its History
 entry carries its own tag changes and its own Undo.
+
+### Creating artist NFOs without asking
+
+An artist with a folder of their own and no NFO goes by the same three columns
+as an update (#1381). There is one kind of thing to do for them, so the grid has
+one row, and each threshold is a switch.
+
+**All off by default.** An NFO is optional, and an upgrade that filled the Inbox
+with every such artist, or wrote a file into each of their folders, would be a
+surprise.
+
+**Applying overwrites nothing**, so there is no level to refuse and nothing to
+back up. What it could do wrong is overrule somebody:
+
+- **An artist left without an NFO is skipped.** That is a decision about them,
+  and the setting is one about everyone else.
+- **One Harmonist has already created an NFO for waits in the Inbox.** The file
+  is gone because someone undid the creation or deleted it, and creating it
+  again would take that back every ten minutes. History says it was created, so
+  there is nothing new to store. Creating it from the Inbox, or leaving the
+  artist without one, settles it.
+- **Nothing is created while either can't be read**, or while a stand-in is
+  serving for a History that couldn't be opened, since that starts out empty
+  and would say nobody had decided anything.
+
+One that can't be written waits in the Inbox too, held against its folder as a
+failed update is held against its MusicBrainz version. So the Inbox lists these
+artists even where its own column isn't ticked: it's the way out for whatever
+Apply won't do.
+
+**The Log column is about finding them.** It records an artist who could have an
+NFO created and couldn't when the library was last read: one new to the Library,
+or one whose NFO was deleted by hand. The first scan is the baseline, since an
+established library would otherwise announce everyone at once, and so is the
+first after an NFO couldn't be read, which may have been anybody's. Creating an
+NFO records itself, as undoing it does, so with Apply on there is nothing for
+this to add.
 
 ### Applying from the album page
 

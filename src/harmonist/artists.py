@@ -16,6 +16,7 @@ from collections import Counter
 from collections.abc import Callable, Container, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode
@@ -419,14 +420,23 @@ def nfo_places(index: Sequence[Artist], inventory: Inventory, root: Path) -> dic
     return {a.key: place(a) for a in index if a.albums and not inventory.by_key.get(a.key)}
 
 
+class NfoUpdate(StrEnum):
+    """What Settings routes for an artist's NFO (#1381), as it does each level
+    of a tag update."""
+
+    NEW = "new"
+
+
 @dataclass(frozen=True)
 class NfoToCreate:
-    """An artist waiting in the Inbox to have an NFO created (#1186): who, the
-    folder it would go in, and their Library albums beneath it."""
+    """An artist who could have an NFO created (#1186): who, the folder it
+    would go in, and their Library albums beneath it."""
 
     artist: Artist
     folder: Path
     albums: tuple[Album, ...]
+    #: Why Harmonist, which may create it without asking, hasn't (#1381).
+    held: str | None = None
 
     @property
     def token(self) -> str:
@@ -462,6 +472,20 @@ def to_create(
         )
         found.append(NfoToCreate(artist, folder, beneath))
     return sorted(found, key=lambda c: (alphabetical(c.artist.name), str(c.folder)))
+
+
+def without_nfo(
+    albums: Sequence[Album], inventory: Inventory, root: Path, left: Container[str]
+) -> list[NfoToCreate]:
+    """`to_create` over the Library's albums, which are the ones an artist page
+    lists. What the Inbox offers, what's created without asking and what's
+    logged as newly found (#1381) are all these artists.
+
+    Not told apart by disambiguation, which would read stored releases on
+    every status poll: a card shows its folder, which tells two artists of one
+    name apart anyway."""
+    eligible = [a for a in albums if a.state in {AlbumState.COMPLETE, AlbumState.INCOMPLETE}]
+    return to_create(build_index(eligible, inventory), inventory, root, left)
 
 
 def _below(folder: Path, root: Path) -> tuple[str, ...]:

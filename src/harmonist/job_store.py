@@ -543,6 +543,26 @@ class JobStore:
                 "could not read the artists left without an NFO"
             ) from exc
 
+    async def nfos_created(self) -> frozenset[str]:
+        """The artists Harmonist has ever created an NFO for, by the page each
+        was created from (#1381): their MBID. Raises `StoreUnavailableError`
+        rather than answering that there are none, since one that's gone again
+        would then be created again."""
+
+        async def read(conn: aiosqlite.Connection) -> frozenset[str]:
+            async with conn.execute(
+                "SELECT DISTINCT key_before FROM nfo_changes WHERE created IS NOT NULL"
+            ) as cursor:
+                return frozenset([str(key) async for (key,) in cursor if key])
+
+        try:
+            return await self._db.run(read, write=False)
+        except sqlite3.Error as exc:
+            log.exception("job_store nfos_created() failed", extra=_LOG_ONLY)
+            raise activity_store.StoreUnavailableError(
+                "could not read which NFOs Harmonist has created"
+            ) from exc
+
     async def leave_artist(self, mbid: str) -> bool:
         """Leave the artist `mbid` without an NFO (#1186): they're no longer
         offered in the Inbox. Leaving them again keeps the first date. True

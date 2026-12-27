@@ -672,7 +672,8 @@ class ScanRunner:
         if not self.is_engaged():
             return
         if self._completed_once and not self._nfos.walk_errors:
-            self._refresh_nfos({path})
+            # An Undo here has just said that it removed the file.
+            self._refresh_nfos({path}, announce=False)
         else:
             self.request_scan()
 
@@ -720,7 +721,9 @@ class ScanRunner:
             return None
         return paths
 
-    def _refresh_nfos(self, paths: set[Path], *, images: set[Path] | None = None) -> None:
+    def _refresh_nfos(
+        self, paths: set[Path], *, images: set[Path] | None = None, announce: bool = True
+    ) -> None:
         with self._snapshot_lock:
             baseline = self._nfos
             entries = self._scanned
@@ -750,7 +753,14 @@ class ScanRunner:
                 self._nfos = inventory
                 self._advance_seq_locked()
             failures = self._nfo_diagnostics.changes(inventory)
+            albums = self._albums
         artist_nfo.report_failures(failures)
+        if announce:
+            gardener.record_without_nfo(
+                gardener.Scanned(albums, baseline),
+                gardener.Scanned(albums, inventory),
+                self._music_dir,
+            )
 
     def _report_rebuilt(self, albums: list[Album]) -> None:
         # Before the first completion every album is new, and the warm-up covers it.
@@ -882,6 +892,16 @@ class ScanRunner:
                 return previous[index] if index is not None else None
 
             gardener.record_lyrics_changes(rebuilt, before)
+        if self._completed_once:
+            # Losing an album can make room for an NFO too, so whether any was
+            # rebuilt has no say here.
+            gardener.record_without_nfo(
+                gardener.Scanned(previous, baseline.inventory),
+                gardener.Scanned(
+                    results, inventory if inventory is not None else baseline.inventory
+                ),
+                self._music_dir,
+            )
         return _Publication(results, rebuilt, changed, artist_count, failures)
 
     @staticmethod

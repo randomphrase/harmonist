@@ -132,6 +132,15 @@
 {% endif %}
 {%- endmacro %}
 
+{# An artist who could have an artist.nfo (#1381). It adds a file and changes
+   none, so it's drawn as an Enrichment is, with the same plus. #}
+{% macro nfo_chip(update) -%}
+<span class="sev sev--enrichment" title="An artist with a folder of their own and no artist.nfo in it.">
+    {{ severity_icon('enrichment') }}
+    {{ {'new': 'New NFO'}[update.value] }}
+</span>
+{%- endmacro %}
+
 {# What an inbox action swaps when it is rendered on the ALBUM page (#150).
 
    The same action blocks serve two hosts. In the inbox a card mutates an album

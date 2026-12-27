@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
@@ -79,12 +80,16 @@ class Library:
         self.asked.append(mbid)
         return dict(self.answers[mbid])
 
-    def offering(self, on: bool = True) -> None:
-        """Settings, asking for the group or not."""
+    def settings(self, **artists: bool) -> None:
+        """Settings for artists, changed as a save changes them."""
         state = self.client.app.state
         state.cfg = state.cfg.model_copy(
-            update={"artists": state.cfg.artists.model_copy(update={"inbox_without_nfo": on})}
+            update={"artists": state.cfg.artists.model_copy(update=artists)}
         )
+
+    def offering(self, on: bool = True) -> None:
+        """Settings, asking for the group or not."""
+        self.settings(inbox_without_nfo=on)
 
     def inbox(self, **params: str) -> BeautifulSoup:
         return BeautifulSoup(self.client.get("/tasks", params=params).text, "html.parser")
@@ -101,14 +106,14 @@ class Library:
     def badge(self) -> int:
         return self.client.get("/status").json()["counts"]["inbox"]
 
-    def create(self, *picks: str) -> httpx.Response:
-        """Post a selection of cards, and wait for the pass it starts and the
-        filling in that follows, with the artist runtime on this test's loop,
-        as the app's lifespan would own it."""
+    def running[T](self, act: Callable[[httpx.AsyncClient], Awaitable[T]]) -> T:
+        """Do `act`, and wait for the passes it starts and what follows them,
+        with the artist runtime on this test's loop, as the app's lifespan
+        would own it."""
         client = self.client
         client.app.state.scan_runner.refresh_now()
 
-        async def run() -> httpx.Response:
+        async def run() -> T:
             work = artist_work.ArtistWork()
             client.app.state.artist_work = work
             client.app.state.scan_runner.jobs.attach_loop()
@@ -118,14 +123,18 @@ class Library:
                     base_url="http://127.0.0.1",
                     headers={"HX-Request": "true"},
                 ) as browser:
-                    response = await browser.post("/artist-nfos/create", data={"artist": picks})
+                    done = await act(browser)
                 await client.app.state.scan_runner.jobs.wait_idle()
-                return response
+                return done
             finally:
                 del client.app.state.artist_work
                 await work.close()
 
         return asyncio.run(run())
+
+    def create(self, *picks: str) -> httpx.Response:
+        """Post a selection of cards."""
+        return self.running(lambda b: b.post("/artist-nfos/create", data={"artist": picks}))
 
     def leave(self, key=CAROL, *, on: bool = True) -> httpx.Response:
         return self.client.post(f"/artist/{key}/leave-nfo", data={"leave": "true"} if on else {})
@@ -509,31 +518,23 @@ def settings_form(**more):
     }
 
 
-def test_settings_turns_the_group_on_and_off(library):
-    client = library.client
-    cfg_dir = client.app.state.cfg.paths.config_dir
-    client.post("/settings", data=settings_form(artists_inbox="1", inbox_without_nfo="true"))
-    assert client.app.state.cfg.artists.inbox_without_nfo
-    assert "inbox_without_nfo = true" in (cfg_dir / "harmonist.toml").read_text()
-    page = BeautifulSoup(client.get("/settings").text, "html.parser")
-    assert page.select_one('input[name="inbox_without_nfo"]').has_attr("checked")
-    # A form without the section keeps it.
-    client.post("/settings", data=settings_form())
-    assert client.app.state.cfg.artists.inbox_without_nfo
-    client.post("/settings", data=settings_form(artists_inbox="1"))
-    assert not client.app.state.cfg.artists.inbox_without_nfo
+ROUTES = ["inbox_without_nfo", "create_nfos", "log_without_nfo"]
 
 
+@pytest.mark.parametrize("field", ROUTES)
 @pytest.mark.parametrize(("value", "on"), [("true", True), ("1", True), ("false", False)])
-def test_the_environment_sets_it(monkeypatch, value, on):
-    monkeypatch.setenv("HARMONIST_ARTISTS_INBOX_WITHOUT_NFO", value)
-    data = config._apply_env_overrides({})
-    assert ArtistsConfig.model_validate(data["artists"]).inbox_without_nfo is on
+def test_the_environment_sets_each(monkeypatch, field, value, on):
+    monkeypatch.setenv(f"HARMONIST_ARTISTS_{field.upper()}", value)
+    chosen = ArtistsConfig.model_validate(config._apply_env_overrides({})["artists"])
+    assert {name: getattr(chosen, name) for name in ROUTES} == {
+        name: on and name == field for name in ROUTES
+    }
 
 
-def test_the_environment_refuses_a_typo(monkeypatch):
+@pytest.mark.parametrize("field", ROUTES)
+def test_the_environment_refuses_a_typo(monkeypatch, field):
     """Rather than read as off, as a mistyped `true` would."""
-    monkeypatch.setenv("HARMONIST_ARTISTS_INBOX_WITHOUT_NFO", "yes please")
+    monkeypatch.setenv(f"HARMONIST_ARTISTS_{field.upper()}", "yes please")
     data = config._apply_env_overrides({})
     with pytest.raises(ValueError):
         ArtistsConfig.model_validate(data["artists"])

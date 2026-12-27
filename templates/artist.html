@@ -94,13 +94,15 @@
                         <span class="sr-only">Reading this artist from MusicBrainz…</span>
                     </span>
                     {% endif %}
-                    {# Whether the Inbox offers to create it (#1186): shown where
-                       it would, or where the artist has been left out of it,
-                       since this is where that's taken back. Not where whether
-                       they've been left can't be read (`nfo_left` None). #}
-                    {% if artist.mbid and nfo_left is not none and (nfo_left or (cfg.artists.inbox_without_nfo and nfo_place.folder)) %}
+                    {# Whether the Inbox offers to create it (#1186), or Harmonist
+                       does without asking (#1381): shown where it would, or
+                       where the artist has been left out of it, since this is
+                       where that's taken back. Not where whether they've been
+                       left can't be read (`nfo_left` None). #}
+                    {% set creates = cfg.artists.create_nfos %}
+                    {% if artist.mbid and nfo_left is not none and (nfo_left or ((cfg.artists.inbox_without_nfo or creates) and nfo_place.folder)) %}
                     <label class="album-update__ignore"
-                           title="{% if nfo_left %}Untick to have the Inbox offer to create this artist's NFO again.{% else %}Stop offering to create this artist's NFO in the Inbox. Create NFO here still works.{% endif %}">
+                           title="{% if nfo_left and creates %}Untick to let Harmonist create this artist's NFO by itself again.{% elif nfo_left %}Untick to have the Inbox offer to create this artist's NFO again.{% elif creates %}Stop Harmonist from creating this artist's NFO by itself. Create NFO here still works.{% else %}Stop offering to create this artist's NFO in the Inbox. Create NFO here still works.{% endif %}">
                         <input type="checkbox" name="leave" value="true" class="cursor-pointer"
                                {% if nfo_left %}checked{% endif %}
                                hx-post="/artist/{{ artist.key }}/leave-nfo"

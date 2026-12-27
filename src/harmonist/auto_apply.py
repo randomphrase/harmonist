@@ -28,16 +28,21 @@ image comes from the local cache, as on the album page: no request.
 **Lyrics cleanup** (#1367) removes only exact duplicates. It uses the same
 local checks, backups and History as a selection from the Inbox.
 
+**An artist's NFO is created once** (#1381). Creating one overwrites nothing,
+so what needs a person is an artist who had one from Harmonist and has it no
+longer: creating it again would undo their Undo.
+
 **Held updates live in memory**. Tag updates are keyed to their MusicBrainz
-version, artwork and lyrics to the fingerprint of their plan. A failed
-update waits for review until that changes or the application restarts.
+version, artwork and lyrics to the fingerprint of their plan, and an NFO to the
+folder it would go in. A failed update waits for review until that changes or
+the application restarts.
 """
 
 from __future__ import annotations
 
 import logging
 import threading
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Container, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
 
@@ -66,6 +71,7 @@ from . import config as config_mod
 from . import sidecar as sidecar_mod
 from . import tagger as tagger_mod
 from .artist_nfo import Profile
+from .artists import NfoToCreate
 from .formats import owned
 from .models import Album, AlbumState, Release
 
@@ -93,6 +99,9 @@ _held: dict[str, _Held] = {}
 #: MusicBrainz version, which an artwork update does not have.
 _artwork_held: dict[str, _Held] = {}
 _lyrics_held: dict[str, _Held] = {}
+#: Artists' NFOs the pass could not create (#1381), by page key, each against
+#: the token of the folder it would go in.
+_nfo_held: dict[str, _Held] = {}
 _held_lock = threading.Lock()
 # One pass at a time: the tick, a Settings save and the Settings re-check can
 # all start one, and two over the same albums would write each one twice.
@@ -133,12 +142,31 @@ def lyrics_held_reason(album: Album, plan: lyric_coverage.LyricsPlan) -> str | N
     return entry.reason if entry and entry.version == plan.fingerprint else None
 
 
+def nfo_held_reason(card: NfoToCreate, created: Container[str]) -> str | None:
+    """Why this artist's NFO isn't created without asking (#1381). `created`
+    is every artist Harmonist has created one for: theirs is gone, by an Undo
+    or by hand, so making another is for a person to say."""
+    if card.artist.key in created:
+        return "the one Harmonist created was removed"
+    with _held_lock:
+        entry = _nfo_held.get(card.artist.key)
+    return entry.reason if entry is not None and entry.version == card.token else None
+
+
+def hold_nfo(chosen: ChosenNfo, reason: str) -> None:
+    """An NFO that couldn't be written waits in the Inbox (#1381), rather than
+    fail again every ten minutes."""
+    with _held_lock:
+        _nfo_held[chosen.key] = _Held(chosen.token, reason)
+
+
 def reset() -> None:
     """Forget all refusals when replacing the entire library."""
     with _held_lock:
         _held.clear()
         _artwork_held.clear()
         _lyrics_held.clear()
+        _nfo_held.clear()
 
 
 def _hold(album: Album, reason: str) -> None:
@@ -1112,9 +1140,10 @@ async def _write_artist_queue[T](
 
 @dataclass(frozen=True)
 class ChosenNfo:
-    """An artist the user selected in the Inbox to have an NFO created
-    (#1186): by page key, with the token of the folder its card showed
-    (`artists.NfoToCreate.token`), since that's where they agreed to."""
+    """An artist to have an NFO created: one the user selected in the Inbox
+    (#1186), or one the pass creates without asking (#1381). By page key, with
+    the token of the folder its card showed (`artists.NfoToCreate.token`),
+    since that's where they agreed to."""
 
     key: str
     label: str

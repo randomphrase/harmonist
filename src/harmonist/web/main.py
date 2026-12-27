@@ -1151,6 +1151,7 @@ def create_app(
     # Widest first, as the tag levels are listed (#852).
     templates.env.globals["artwork_operations"] = tuple(reversed(artwork_updates.ORDER))
     templates.env.globals["lyrics_levels"] = tuple(lyric_coverage.Significance)
+    templates.env.globals["nfo_updates"] = tuple(artists.NfoUpdate)
     templates.env.globals["update_lead_rows"] = gardener.LEAD_ROWS
     templates.env.globals["held_reason"] = auto_apply.held_reason
     templates.env.globals["artwork_held_reason"] = auto_apply.artwork_held_reason
@@ -1444,7 +1445,9 @@ def create_app(
         gardener.configure(
             lambda: library_titles.choices(app.state.cfg.tagging.choices()), owner=scan_runner
         )
-        gardener.configure_routing(lambda: app.state.cfg.gardener)
+        gardener.configure_routing(
+            lambda: app.state.cfg.gardener, artists=lambda: app.state.cfg.artists
+        )
         artwork_updates.configure(
             lambda: app.state.cfg.tagging.folder_cover,
             lambda: app.state.cfg.gardener,
@@ -4162,30 +4165,46 @@ async def _nfos_to_create(
     """The Inbox's artists without an NFO (#1186), where the setting asks for
     them: none when it doesn't, and None when which have been left can't be
     read, since listing them all would bring back what the user cleared, and
-    listing none would say there are none. Shared by the Inbox and its count."""
-    if not request.app.state.cfg.artists.inbox_without_nfo:
+    listing none would say there are none. Shared by the Inbox and its count.
+
+    Where Harmonist creates them itself (#1381), only those it's held back
+    from, each with why: the rest are about to have one."""
+    settings: config_mod.ArtistsConfig = request.app.state.cfg.artists
+    if not (settings.inbox_without_nfo or settings.create_nfos):
         return []
     jobs: background.Jobs = request.app.state.scan_runner.jobs
+    root = request.app.state.cfg.paths.music_dir
     try:
         left = await jobs.store.artists_left()
+        cards = await jobs.io.run(
+            lambda: artists.without_nfo(_albums(request), listing.inventory, root, left)
+        )
+        if not settings.create_nfos or not cards:
+            return cards
+        created = await jobs.store.nfos_created()
     except activity_store.StoreUnavailableError:
         return None  # logged by the store
-    root = request.app.state.cfg.paths.music_dir
-    return await jobs.io.run(lambda: _nfo_offers(_albums(request), listing.inventory, root, left))
-
-
-def _nfo_offers(
-    albums: Sequence[Album], inventory: artist_nfo.Inventory, root: Path, left: Container[str]
-) -> list[artists.NfoToCreate]:
-    """`artists.to_create` over the Library's albums, which are the ones an
-    artist page lists. Not told apart by disambiguation, which would read
-    stored releases on every status poll: a card shows its folder, which
-    tells two artists of one name apart anyway."""
-    eligible = [a for a in albums if a.state in _TERMINAL_STATES]
-    return artists.to_create(artists.build_index(eligible, inventory), inventory, root, left)
+    return [
+        replace(card, held=why)
+        for card in cards
+        if (why := auto_apply.nfo_held_reason(card, created)) is not None
+    ]
 
 
 NfosToCreate = Annotated[list[artists.NfoToCreate] | None, Depends(_nfos_to_create)]
+
+
+async def _artists_left(request: Request) -> Container[str] | None:
+    """The artists left without an NFO, for the count beside the setting
+    (#1381), or None where they can't be read."""
+    jobs: background.Jobs = request.app.state.scan_runner.jobs
+    try:
+        return await jobs.store.artists_left()
+    except activity_store.StoreUnavailableError:
+        return None  # logged by the store
+
+
+ArtistsLeft = Annotated[Container[str] | None, Depends(_artists_left)]
 
 
 def _nfo_create_ctx(cards: list[artists.NfoToCreate] | None) -> dict[str, Any]:
@@ -5899,10 +5918,10 @@ def _auto_apply_if_idle(
     reconcile_runner: ReconcileRunner,
     scan_runner: ScanRunner,
 ) -> str | None:
-    """Write the waiting updates the user trusts Harmonist with, tags (#273) and
-    artwork additions (#853), unless something with a better claim is running.
-    `None` when a pass was started, otherwise the reason it wasn't, as for
-    `_update_check_if_idle`.
+    """Write the waiting updates the user trusts Harmonist with, tags (#273),
+    artwork additions (#853) and artists' NFOs (#1381), unless something with a
+    better claim is running. `None` when a pass was started, otherwise the
+    reason it wasn't, as for `_update_check_if_idle`.
 
     Independent of the update check's level: that switch guards the MusicBrainz
     budget, and applying writes from stored releases and cached images, spending
@@ -5914,7 +5933,10 @@ def _auto_apply_if_idle(
     to apply to before it. The next tick, ten minutes on, is soon enough.
     """
     routing = app.state.cfg.gardener
-    if routing.apply_up_to == routing.artwork_apply_up_to == routing.lyrics_apply_up_to == "none":
+    updates = not (
+        routing.apply_up_to == routing.artwork_apply_up_to == routing.lyrics_apply_up_to == "none"
+    )
+    if not updates and not app.state.cfg.artists.create_nfos:
         return "nothing is set to apply automatically"
     if sync_runner.is_running or reconcile_runner.is_running:
         log.debug("Skipping auto-apply: sync or reconcile in progress")
@@ -5924,17 +5946,19 @@ def _auto_apply_if_idle(
         return "the library hasn't finished scanning yet"
 
     async def _run() -> None:
-        ignored = await _apply_ignored_updates(scan_runner.jobs)
-        if ignored is None:
-            return
-        await auto_apply.apply_due(
-            scan_runner.albums(),
-            app.state.cfg,
-            app.state.tagger,
-            ignored,
-            io=scan_runner.jobs.io,
-            write_io=scan_runner.jobs.write_io,
-        )
+        # An album's Ignore says nothing about an artist's NFO, so not being
+        # able to read those stops only the updates.
+        if updates and (ignored := await _apply_ignored_updates(scan_runner.jobs)) is not None:
+            await auto_apply.apply_due(
+                scan_runner.albums(),
+                app.state.cfg,
+                app.state.tagger,
+                ignored,
+                io=scan_runner.jobs.io,
+                write_io=scan_runner.jobs.write_io,
+            )
+        if app.state.cfg.artists.create_nfos and not background.stopping():
+            await _create_due_nfos(app)
 
     if not scan_runner.jobs.start_async("auto-apply", _run):
         return "an apply pass is running or the application is stopping"
@@ -6103,35 +6127,112 @@ def _start_bulk_nfo_create(app: FastAPI, chosen: Sequence[auto_apply.ChosenNfo])
             return "Updates are already being applied"
 
     async def _run() -> None:
-        result = await auto_apply.create_claimed_nfos(
-            chosen, partial(_create_chosen_nfo, work, app)
-        )
-        if result.applied and not background.stopping():
-            # The tick's own guards decide; a refusal leaves them to the next
-            # tick, and its log line says why.
-            _start_filling_in(
-                app, state.sync_runner, state.reconcile_runner, scan_runner, check=False
-            )
+        await _create_claimed_nfos(app, chosen, partial(_create_chosen_nfo, work, app))
 
     return _submit_async_apply_pass(
         scan_runner.jobs, "bulk-nfo-create", _run, auto_apply.release_artist_claim
     )
 
 
+async def _create_claimed_nfos(
+    app: FastAPI,
+    chosen: Sequence[auto_apply.ChosenNfo],
+    create: Callable[[auto_apply.ChosenNfo], Awaitable[bool | str | None]],
+) -> None:
+    """Create the NFOs a pass has claimed, and start filling them in at once
+    rather than at the next tick."""
+    state = app.state
+    result = await auto_apply.create_claimed_nfos(chosen, create)
+    if result.applied and not background.stopping():
+        # The tick's own guards decide; a refusal leaves them to the next
+        # tick, and its log line says why.
+        _start_filling_in(
+            app, state.sync_runner, state.reconcile_runner, state.scan_runner, check=False
+        )
+
+
+async def _create_due_nfos(app: FastAPI) -> None:
+    """Create the NFOs Harmonist may without asking (#1381): for the artists
+    the Inbox would offer, except those it's held back from.
+
+    Nothing is created while who has been left without one, or has had one
+    before, can't be read: each is a decision this would overrule. That's
+    reported only when there's someone to create one for."""
+    scan_runner: ScanRunner = app.state.scan_runner
+    jobs = scan_runner.jobs
+    work: artist_work.ArtistWork | None = getattr(app.state, "artist_work", None)
+    if work is None:
+        return
+    root: Path = app.state.cfg.paths.music_dir
+    inventory = await scan_runner.nfo_inventory_async(work.io)
+    cards = await work.io.run(
+        lambda: artists.without_nfo(_library_albums(app), inventory, root, frozenset())
+    )
+    if not cards:
+        return
+
+    async def kept_from() -> tuple[Container[str], Container[str]]:
+        if not app.state.cfg.demo_mode and not activity_store.persistent():
+            # Its stand-in starts empty, so it would say nobody has been left.
+            raise activity_store.StoreUnavailableError("history is unavailable")
+        return await jobs.store.artists_left(), await jobs.store.nfos_created()
+
+    async def create(chosen: auto_apply.ChosenNfo) -> bool | str | None:
+        # Hundreds can be waiting, so the user can leave this one, or turn
+        # the setting off, while the ones before it are written.
+        if not app.state.cfg.artists.create_nfos:
+            return None
+        left, created = await kept_from()
+        if chosen.key in left or chosen.key in created:
+            return None
+        return await _create_chosen_nfo(work, app, chosen, asked=False)
+
+    try:
+        left, created = await kept_from()
+        due = [
+            auto_apply.ChosenNfo(card.artist.key, card.artist.name, card.token)
+            for card in cards
+            if card.artist.key not in left and auto_apply.nfo_held_reason(card, created) is None
+        ]
+        if not due:
+            return
+        with album_writes.using(jobs.writes):
+            if not auto_apply.claim_artists(c.queue_key for c in due):
+                return
+        await _create_claimed_nfos(app, due, create)
+    except activity_store.StoreUnavailableError as error:
+        await activity.log_async(
+            jobs.store.events,
+            partial(
+                log.error,
+                "Artist NFOs not created: could not read which artists to leave without one",
+                exc_info=error,
+            ),
+        )
+
+
 async def _create_chosen_nfo(
-    work: artist_work.ArtistWork, app: FastAPI, chosen: auto_apply.ChosenNfo
-) -> bool | str:
-    """Create one selected artist's NFO (#1186), holding their name and MBID
-    as the Library albums' tags credit them, and nothing asked of anyone.
+    work: artist_work.ArtistWork,
+    app: FastAPI,
+    chosen: auto_apply.ChosenNfo,
+    *,
+    asked: bool = True,
+) -> bool | str | None:
+    """Create one artist's NFO (#1186), holding their name and MBID as the
+    Library albums' tags credit them, and nothing asked of anyone.
 
     Its place is worked out again first, from the scan as it is now. Where it
     isn't the folder the card showed, or there's no place any more, nothing is
     written, and Activity says why: True when created, otherwise the reason.
-    Creating it takes back leaving the artist without one."""
+    Creating it takes back leaving the artist without one.
+
+    Where nobody asked for this one (#1381, `asked` False), there's no card to
+    answer to: a place that has changed is None, for the next pass to judge
+    afresh. One that can't be written is held, so it isn't tried again."""
     runner: ScanRunner = app.state.scan_runner
     root: Path = app.state.cfg.paths.music_dir
 
-    async def refused(reason: str, level: Level = Level.WARNING) -> str:
+    async def failed(reason: str, level: Level = Level.WARNING) -> str:
         await activity.record_async(
             work.store.events,
             f"NFO not created — {reason}",
@@ -6140,6 +6241,9 @@ async def _create_chosen_nfo(
             artist_label=chosen.label,
         )
         return reason
+
+    async def refused(reason: str) -> str | None:
+        return await failed(reason) if asked else None
 
     if work.stopping:
         # Its pools close with it; the pass ends here, as a write refused
@@ -6187,14 +6291,16 @@ async def _create_chosen_nfo(
             # without one hides nothing while it's there.
             pass
 
-    async def complete() -> bool | str:
+    async def complete() -> bool | str | None:
         try:
             written = await work.write_io.run(lambda: _serialized_artist(path, create))
         except nfo_writer.NfoExistsError:
             await work.write_io.run(partial(runner.refresh_nfo, path))
             return await refused(f"{_relative_path(path, root)} is there already")
         except nfo_writer.NfoWriteError as exc:
-            return await refused(str(exc), Level.ERROR)
+            if not asked:
+                auto_apply.hold_nfo(chosen, str(exc))
+            return await failed(str(exc), Level.ERROR)
         await work.write_io.run(partial(recorded, written))
         return True
 
@@ -9765,6 +9871,7 @@ def _register_routes(app: FastAPI) -> None:
         *,
         ignored: Mapping[str, activity_store.IgnoredUpdate],
         update_times: Mapping[str, datetime] | None,
+        left: Container[str] | None,
         **extra: Any,
     ) -> dict[str, Any]:
         """The settings page's context, in one place.
@@ -9813,6 +9920,23 @@ def _register_routes(app: FastAPI) -> None:
                 level: level == cfg.gardener.lyrics_activity_from
                 for level in lyric_coverage.Significance
             },
+            # One update, so its thresholds are switches (#1381). Creating
+            # wins, as an applied level does.
+            nfo_waiting={
+                artists.NfoUpdate.NEW: None
+                if left is None
+                else len(
+                    artists.without_nfo(albums, _nfo_inventory(request), cfg.paths.music_dir, left)
+                )
+            },
+            nfo_outcome={
+                artists.NfoUpdate.NEW: "apply"
+                if cfg.artists.create_nfos
+                else "review"
+                if cfg.artists.inbox_without_nfo
+                else "library"
+            },
+            nfo_logged={artists.NfoUpdate.NEW: cfg.artists.log_without_nfo},
             **_update_check_ctx(request, update_times),
             **extra,
         )
@@ -9822,6 +9946,7 @@ def _register_routes(app: FastAPI) -> None:
     def settings_page(
         request: Request,
         ignored: AlbumBookmarks,
+        left: ArtistsLeft,
         update_times: Annotated[dict[str, datetime] | None, Depends(_update_check_times)],
         audio_status: acoustid_gardener.Plan | None = Depends(_audio_status),
     ) -> Response:
@@ -9830,7 +9955,12 @@ def _register_routes(app: FastAPI) -> None:
             request,
             "settings.html",
             _settings_ctx(
-                request, cfg, ignored=ignored, update_times=update_times, audio_status=audio_status
+                request,
+                cfg,
+                ignored=ignored,
+                update_times=update_times,
+                left=left,
+                audio_status=audio_status,
             ),
         )
 
@@ -9866,6 +9996,7 @@ def _register_routes(app: FastAPI) -> None:
     async def settings_save(
         request: Request,
         ignored: AlbumBookmarks,
+        left: ArtistsLeft,
         update_times: Annotated[dict[str, datetime] | None, Depends(_update_check_times)],
         download_format: str = Form(...),
         max_downloads_per_sync: int = Form(...),
@@ -9889,6 +10020,11 @@ def _register_routes(app: FastAPI) -> None:
         gardener_lyrics_review: list[str] = Form(default=[]),
         gardener_lyrics_apply: list[str] = Form(default=[]),
         gardener_lyrics_log: list[str] = Form(default=[]),
+        # Artists without an NFO (#1381): one row, posting the same way.
+        artist_nfo_routing: str | None = Form(None),
+        artist_nfo_review: list[str] = Form(default=[]),
+        artist_nfo_apply: list[str] = Form(default=[]),
+        artist_nfo_log: list[str] = Form(default=[]),
         folder_cover: str = Form(...),
         # Empty dropdown values and an omitted field both clear the list.
         transforms: list[str] = Form(default=[]),
@@ -9904,10 +10040,6 @@ def _register_routes(app: FastAPI) -> None:
         acoustid_user_key: str = Form(""),
         acoustid_key_shown: bool = Form(False),
         acoustid_background: bool | None = Form(None),
-        # Whether artists without an NFO wait in the Inbox (#1186): a checkbox
-        # behind a marker, for the reason the fanart.tv key has one.
-        artists_inbox: str | None = Form(None),
-        inbox_without_nfo: bool = Form(default=False),
     ) -> Response:
         jobs: background.Jobs = request.app.state.scan_runner.jobs
         cfg: config_mod.Config = request.app.state.cfg
@@ -9993,6 +10125,18 @@ def _register_routes(app: FastAPI) -> None:
                 audio_changes["acoustid.user_key"] = new_audio.user_key
             if new_audio.background != cfg.acoustid.background:
                 audio_changes["acoustid.background"] = new_audio.background
+            nfo_routing: dict[str, bool] = {}
+            if artist_nfo_routing is not None:
+                for key, ticks in (
+                    ("inbox_without_nfo", artist_nfo_review),
+                    ("create_nfos", artist_nfo_apply),
+                    ("log_without_nfo", artist_nfo_log),
+                ):
+                    # As for lyrics: anything but the one row's own value is
+                    # refused, not taken for leave to write.
+                    if len(ticks) > 1:
+                        raise ValueError("Only New NFO is available for artists without one.")
+                    nfo_routing[key] = bool([artists.NfoUpdate(tick) for tick in ticks])
             new_artists = config_mod.ArtistsConfig.model_validate(
                 {
                     **cfg.artists.model_dump(),
@@ -10001,11 +10145,7 @@ def _register_routes(app: FastAPI) -> None:
                         if fanart_tv is not None
                         else {}
                     ),
-                    **(
-                        {"inbox_without_nfo": inbox_without_nfo}
-                        if artists_inbox is not None
-                        else {}
-                    ),
+                    **nfo_routing,
                 }
             )
             new_cfg = cfg.model_copy(
@@ -10035,6 +10175,7 @@ def _register_routes(app: FastAPI) -> None:
                         cfg,
                         ignored=ignored,
                         update_times=update_times,
+                        left=left,
                         error=error,
                         audio_status=audio_status,
                     ),
@@ -10081,6 +10222,8 @@ def _register_routes(app: FastAPI) -> None:
                     **audio_changes,
                     # Always written, so unticking rewrites the key.
                     "artists.inbox_without_nfo": new_artists.inbox_without_nfo,
+                    "artists.create_nfos": new_artists.create_nfos,
+                    "artists.log_without_nfo": new_artists.log_without_nfo,
                     "log_level": new_cfg.log_level,
                 },
             )
@@ -10126,6 +10269,7 @@ def _register_routes(app: FastAPI) -> None:
                     new_cfg,
                     ignored=ignored,
                     update_times=update_times,
+                    left=left,
                     saved=True,
                     audio_status=audio_status,
                 ),

@@ -287,20 +287,23 @@ artists with one. An empty `artist.nfo` placed by hand in any other folder can
 be identified instead, as above. Undoing a creation removes the file, unless
 something has changed it since.
 
-With [**List artists without an NFO in the Inbox**](configuration.md#artists)
-on, the Inbox lists those same artists, a page at a time, to tick and create
-together. These start with the name and MusicBrainz ID alone, and are filled in
-from MusicBrainz in the background shortly after, whether or not the background
-check is on. Their images follow more slowly, two artists every ten minutes,
-because fanart.tv's terms exclude bulk downloads. Most arrive within a day, and
-the Artists page shows **Image queued** until then. With the background check
-on, an artist neither source has an image for is looked up again each week, and
-so are NFOs that Harmonist didn't create. An image that was undone or deleted
-isn't fetched again except by the ↻.
+[**When an artist has no NFO**](configuration.md#artists), under **Background
+Updates** in Settings, decides what else happens to those same artists.
+**Inbox** lists them there, a page at a time, to tick and create together.
+**Apply** creates them without asking. Either way they start with the name and
+MusicBrainz ID alone, and are filled in from MusicBrainz in the background
+shortly after, whether or not the background check is on. Their images follow
+more slowly, two artists every ten minutes, because fanart.tv's terms exclude
+bulk downloads. Most arrive within a day, and the Artists page shows **Image
+queued** until then. With the background check on, an artist neither source has
+an image for is looked up again each week, and so are NFOs that Harmonist didn't
+create. An image that was undone or deleted isn't fetched again except by the ↻.
 
 A card whose folder has moved since it was drawn creates nothing, and Activity
-says why. **Leave without an NFO**, on an artist's page, takes them out of the
-list until it is unticked; creating their NFO ends it too.
+says why. **Leave without an NFO**, on an artist's page, keeps them out of the
+list, and keeps **Apply** from creating theirs, until it is unticked; creating
+their NFO ends it too. An NFO that Harmonist created and that was then undone or
+deleted isn't created again without asking: its artist waits in the Inbox.
 
 The ↻ beside **MB checked** reads the artist from MusicBrainz again and fills in
 a biography or picture that is missing, so one linked on MusicBrainz since

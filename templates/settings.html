@@ -1,5 +1,5 @@
 {% extends 'base.html' %}
-{% from 'macros.html' import severity_chip, artwork_chip %}
+{% from 'macros.html' import severity_chip, artwork_chip, nfo_chip %}
 
 {% macro storage_meter(label, path, used, cap) %}
 <div class="flex flex-wrap items-center justify-between gap-2">
@@ -174,8 +174,12 @@
                and the server reads each threshold off whatever is ticked, so a
                form without the script still saves a sound set. The outcome
                column reads each row's own ticks; its spans sit with no
-               whitespace between them, so the logged clause follows on. #}
-            {% macro routing_grid(legend, prefix, attribute, subject_format, levels, chip, waiting, outcomes, logged, never=none) %}
+               whitespace between them, so the logged clause follows on.
+
+               A count that can't be read (none) is left blank, since 0 would
+               say nothing is waiting. #}
+            {% macro routing_grid(legend, prefix, attribute, subject_format, levels, chip, waiting, outcomes, logged, never=none,
+                                  noun='album', applied='Applied automatically', left='Left in the Library') %}
             <fieldset class="update-routing">
                 <legend class="block text-xs font-bold text-ink mb-1">{{ legend }}</legend>
                 <input type="hidden" name="{{ prefix }}_routing" value="1">
@@ -192,9 +196,9 @@
                     {% set n = waiting[level] %}
                     {% set goes = outcomes[level] %}
                     {% set subject = subject_format | format(level.value) %}
-                    <li class="update-routing__row" data-{{ attribute }}="{{ level.value }}" data-count="{{ n }}">
+                    <li class="update-routing__row" data-{{ attribute }}="{{ level.value }}" data-count="{{ n if n is not none }}">
                         <span class="update-routing__level">{{ chip(level) }}</span>
-                        <span class="update-routing__count text-xs text-muted">{{ n }} {{ 'album' if n == 1 else 'albums' }}</span>
+                        <span class="update-routing__count text-xs text-muted">{% if n is not none %}{{ n }} {{ noun if n == 1 else noun ~ 's' }}{% endif %}</span>
                         {% if level.value == never %}
                         <span class="update-routing__cell update-routing__cell--never text-xs text-muted">never</span>
                         {% else %}
@@ -217,7 +221,7 @@
                                    {{ 'checked' if logged[level] }}>
                             <span class="update-routing__tick" aria-hidden="true"></span>
                         </label>
-                        <span class="update-routing__outcome text-xs text-muted"><span><span class="update-routing__applied">Applied automatically</span><span class="update-routing__inbox">Sent to the Inbox</span><span class="update-routing__library">Left in the Library</span><span class="update-routing__logged">, added to Activity Log</span></span></span>
+                        <span class="update-routing__outcome text-xs text-muted"><span><span class="update-routing__applied">{{ applied }}</span><span class="update-routing__inbox">Sent to the Inbox</span><span class="update-routing__library">{{ left }}</span><span class="update-routing__logged">, added to Activity Log</span></span></span>
                     </li>
                     {% endfor %}
                 </ul>
@@ -229,6 +233,9 @@
                             artwork_chip, artwork_waiting, artwork_outcome, artwork_logged, 'replacement') }}
             {{ routing_grid('When a lyrics update is found', 'gardener_lyrics', 'lyrics-level', 'lyrics %s', lyrics_levels,
                             severity_chip, lyrics_waiting, lyrics_outcome, lyrics_logged) }}
+            {{ routing_grid('When an artist has no NFO', 'artist_nfo', 'nfo', '%s artist NFOs', nfo_updates,
+                            nfo_chip, nfo_waiting, nfo_outcome, nfo_logged,
+                            noun='artist', applied='Created automatically', left='Left on the Artists page') }}
             <script>
             (function () {
                 // Once per page load: a boosted save re-runs swapped-in scripts.
@@ -338,21 +345,6 @@
                     Enables manual album checks. Automatic checks are optional under Background Updates.
                 {% endcall %}
                 {% endif %}
-            </div>
-        </section>
-
-        {# Whether artists without an NFO wait in the Inbox (#1186), off by
-           default. An unticked box posts nothing a route can tell from a form
-           without it, so the section says it was there, as fanart.tv's does. #}
-        <section aria-labelledby="artists-heading" class="border border-line rounded-lg">
-            <h2 id="artists-heading" class="rounded-t-lg px-4 py-2.5 bg-line/50 border-b border-line text-sm font-bold text-ink uppercase tracking-widest">Artists</h2>
-            <div class="p-4">
-            <input type="hidden" name="artists_inbox" value="1">
-            <label class="flex items-center gap-2 cursor-pointer w-fit">
-                <input type="checkbox" name="inbox_without_nfo" value="true" class="cursor-pointer"
-                       {{ 'checked' if cfg.artists.inbox_without_nfo }}>
-                <span class="text-sm text-ink">List artists without an NFO in the Inbox</span>
-            </label>
             </div>
         </section>
 

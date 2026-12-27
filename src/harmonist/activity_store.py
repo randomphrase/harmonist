@@ -2563,6 +2563,19 @@ def take_back_left(mbid: str) -> bool:
         raise StoreUnavailableError("could not change Leave without an NFO") from exc
 
 
+def left_without_nfo() -> frozenset[str]:
+    """The artists left without an NFO, by MBID, for the scan that would say one
+    was newly found (#1381). `job_store.artists_left` is the async reader, and
+    says when; this raises StoreUnavailableError on failure, as it does."""
+    try:
+        with _LOCK:
+            rows = _ensure().execute("SELECT mbid FROM artists_left").fetchall()
+    except sqlite3.Error as exc:
+        log.exception("activity_store left_without_nfo() failed", extra=_QUIET_MIRROR)
+        raise StoreUnavailableError("could not read the artists left without an NFO") from exc
+    return frozenset(str(mbid) for (mbid,) in rows)
+
+
 IGNORED_ARTIST_UPDATES_SELECT = "SELECT mbid, answer_version, ignored_at FROM artist_ignores"
 
 

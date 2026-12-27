@@ -190,6 +190,46 @@ def test_lyrics_cleanup_routing_is_independent_and_saves(browser_factory, demo_s
     page.context.close()
 
 
+def test_the_artist_nfo_grid_ticks_say_what_happens_and_save(
+    browser_factory, demo_server: str
+) -> None:
+    """#1381. The same grid, for artists: its own words for what happens, a tick
+    in Apply taking the one in Inbox, and none of the albums' rows touched."""
+    page = browser_factory("chromium").new_page()
+    page.set_default_timeout(5000)
+    page.goto(f"{demo_server}/settings")
+    row = page.locator('[data-nfo="new"]')
+    outcome = row.locator(".update-routing__outcome")
+    other = page.locator(".update-routing__row:not([data-nfo]) input:checked")
+    ticks = other.evaluate_all("boxes => boxes.map(b => b.name + ':' + b.value)")
+
+    def toggle(column):
+        row.locator(f"label:has(.update-routing__{column})").click()
+
+    def save():
+        with page.expect_response(
+            lambda r: r.url.endswith("/settings") and r.request.method == "POST"
+        ) as saved:
+            page.get_by_role("button", name="Save settings", exact=True).click()
+        assert saved.value.ok
+        page.reload()
+
+    assert outcome.inner_text() == "Left on the Artists page"
+    toggle("review")
+    assert outcome.inner_text() == "Sent to the Inbox"
+    toggle("log")
+    save()
+    assert outcome.inner_text() == "Sent to the Inbox, added to Activity Log"
+    toggle("apply")
+    assert not row.locator(".update-routing__review").is_checked()
+    save()
+    assert row.locator(".update-routing__apply").is_checked()
+    assert not row.locator(".update-routing__review").is_checked()
+    assert outcome.inner_text() == "Created automatically, added to Activity Log"
+    assert other.evaluate_all("boxes => boxes.map(b => b.name + ':' + b.value)") == ticks
+    page.context.close()
+
+
 def test_the_tag_update_grid_keeps_both_columns_contiguous_and_saves(
     browser_factory, demo_server: str
 ) -> None:

@@ -258,11 +258,11 @@ lines at exit. Neither overflow nor shutdown discards Activity or audit rows.
   watcher. Artists' are kept beside them, by MBID and against the stored answer
   (#1078), in a table of their own, since the albums' is keyed by album.
 - **Artists left without an NFO**: which the Inbox no longer offers to create
-  one for, by MBID, with when (#1186). Not in the file it's about, since there
-  is no file, and not as an empty one either: an empty `artist.nfo` is how a
-  user asks for one to be filled in. Creating an NFO for the artist, from the
-  Inbox or their page, ends it, so an Undo that removes the file brings the
-  card back.
+  one for, and Apply never does, by MBID, with when (#1186, #1381). Not in the
+  file it's about, since there is no file, and not as an empty one either: an
+  empty `artist.nfo` is how a user asks for one to be filled in. Creating an NFO
+  for the artist, from the Inbox or their page, ends it, so an Undo that removes
+  the file brings the card back.
 - **Downloads waiting for a sync**: the purchases the user chose to Download,
   each with the listing its card showed, until a sync takes it up (#1243).
   Download is the one decision about a purchase with no other home: Match goes

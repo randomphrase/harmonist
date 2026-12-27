@@ -288,6 +288,8 @@
 .nfo-card__name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-sm); }
 .nfo-card__count { flex: none; font-size: .6875rem; color: var(--color-muted); font-variant-numeric: tabular-nums; }
 .nfo-card .update-card__place { margin-left: 0; flex: none; }
+/* Under the name, clear of the checkbox (#1381). */
+.nfo-card__held { padding: 0 .5rem .3125rem 1.875rem; }
 .nfo-card:has(.update-pick:checked:enabled) .nfo-card__line,
 .nfo-card--applying .nfo-card__line { background: color-mix(in srgb, var(--color-mb-purple) 8%, var(--color-panel)); }
 .nfo-card--queued .nfo-card__line > :not(.update-pick) { opacity: .5; }
