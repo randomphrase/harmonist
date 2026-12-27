@@ -449,7 +449,12 @@ LIBRARY: list[dict[str, Any]] = [
         # the album page draws the works in a column (#1035) and the people
         # credited on each on lines under its track (#948).
         "works": [
-            {"title": "Pavlov's Bell", "composer": ["Devon MacLeish"], "lyricist": ["Oz Osbourne"]},
+            {
+                "title": "Pavlov's Bell",
+                "composer": ["Devon MacLeish"],
+                "lyricist": ["Oz Osbourne"],
+                "language": "eng",
+            },
             {
                 "title": "Hellmouth Lullaby",
                 "composer": ["Oz Osbourne", "Devon MacLeish"],

@@ -141,6 +141,52 @@ def test_record_links_follow_the_excerpt_and_keep_the_draft(
     context.close()
 
 
+@pytest.mark.parametrize("engine,width", [("chromium", 1240), ("webkit", 390)])
+def test_next_language_survives_previews_and_only_applies_to_one_track(
+    browser_factory, lyrics_server, engine, width
+):
+    base, _ = lyrics_server
+    page = browser_factory(engine).new_page(viewport={"width": width, "height": 820})
+    page.goto(f"{base}/album/demo-rel-dingoes")
+    section = page.locator("#album-lyrics")
+    pending = []
+    page.route("**/lyrics/1", lambda route: pending.append(route), times=1)
+    with page.expect_request("**/lyrics/1"):
+        section.get_by_role("button", name="Find lyrics").click()
+    rows = section.locator("[data-lyric-row]")
+    language = rows.first.locator("[data-lyric-language]")
+    pw.expect(language).to_have_text("English")
+    pw.expect(rows.nth(1).locator("[data-lyric-language]")).to_have_text("Undetermined")
+    pw.expect(rows.last.locator("[data-lyric-language]")).to_be_hidden()
+    language.press("Enter")
+    dialog = section.get_by_role("dialog", name="Lyrics language")
+    search = dialog.get_by_role("searchbox")
+    pw.expect(search).to_be_focused()
+    search.fill("French")
+    french = dialog.get_by_role("button", name="French fra", exact=True)
+    pw.expect(french).to_be_visible()
+    assert dialog.evaluate("el => el.scrollWidth <= el.clientWidth")
+    french.press("Enter")
+    pw.expect(language).to_have_text("French")
+    pending.pop().continue_()
+    pw.expect(rows.first.locator("[data-next] [data-read]")).to_be_visible()
+    pw.expect(language).to_have_text("French")
+    language.click()
+    search.fill("jpn")
+    pw.expect(dialog.get_by_role("button", name="Japanese jpn", exact=True)).to_be_visible()
+    dialog.get_by_role("button", name="Close").click()
+    pw.expect(language).to_have_text("French")
+    section.get_by_role("button", name="Apply lyrics").click()
+    current = section.locator("#lyrics-local [data-current]")
+    pw.expect(current.first).to_contain_text("French")
+    pw.expect(current.nth(1)).not_to_contain_text("French")
+    section.get_by_role("button", name="Find lyrics").click()
+    pw.expect(rows.first.get_by_role("radio")).to_be_checked()
+    section.locator("[data-lyric-panel]:visible [data-choose]").click()
+    pw.expect(language).to_have_text("French")
+    page.context.close()
+
+
 def test_word_upgrade_skips_a_line_fallback_only_for_the_timed_track(
     browser_factory, record_links_server
 ):
@@ -394,8 +440,8 @@ def test_review_duplicate_removals_independently_of_the_lyrics_picker(
     before = credit.inner_text()
     second.get_by_role("button", name="Next local lyrics").click()
     assert {before, credit.inner_text()} == {
-        "Plain text · Embedded · USLT · eng",
-        "Plain text · Embedded · USLT · XXX",
+        "Plain text · Embedded · USLT English",
+        "Plain text · Embedded · USLT XXX",
     }
     pw.expect(current.first.locator("[data-position]")).to_have_text("1 of 2")
     search = finder.get_by_role("button", name="Find lyrics")

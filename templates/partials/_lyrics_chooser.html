@@ -1,5 +1,5 @@
 {% import 'partials/_picker_controls.html' as controls %}
-{% from 'partials/_lyric_words.html' import current, declined_versions, loading_preview, no_lyrics_language, record_link, summary_grid, track_heading, version_nav %}
+{% from 'partials/_lyric_words.html' import current, declined_versions, language_pill, loading_preview, record_link, summary_grid, track_heading, version_nav %}
 {% set active = results.values() | selectattr('has_choices') | first %}
 {% set editable = cleanup_only or active or results.values() | selectattr('track.can_remove') | first %}
 <div data-lyrics-chooser {% if results.values()|selectattr('interrupted')|first %}data-interrupted{% endif %}>
@@ -41,12 +41,25 @@
                             <button type="button" data-next-preview class="art-row__art font-semibold text-accent">Preview</button>
                             {{ loading_preview() }}
                         </div>
-                        <div data-next-facts></div>
+                        <div class="flex flex-wrap items-start gap-x-2 gap-y-1">
+                            <div data-next-facts class="min-w-0 flex-1 basis-36"></div>
+                            {% if track.can_replace and result.candidates %}
+                            {% set code = track.next_language %}
+                            <span class="sr-only" id="language-for-{{ number }}">Lyrics language for {{ title }}</span>
+                            <button type="button" data-lyric-language value="{{ code }}" aria-haspopup="dialog"
+                                    data-default="{{ code }}" data-name="{{ lyric_language_name(code) }}"
+                                    aria-labelledby="language-for-{{ number }} language-{{ number }}"
+                                    class="filter-chip relative z-1 inline-flex cursor-pointer items-center gap-1 text-[.7rem] font-medium text-ink/75">
+                                <span id="language-{{ number }}">{{ lyric_language_name(code) }}</span>
+                                <svg class="shrink-0" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
+                            </button>
+                            {% endif %}
+                        </div>
                     </div>
                     {% if track.can_replace %}
                     <template data-mark-facts>
                         <div class="art-row__facts">
-                            {{ no_lyrics_language() }}
+                            {{ language_pill("No linguistic content") }}
                             {% if track.has_adjacent_lyrics %}
                             <span class="art-row__meta-plain">Leaves neighbouring lyrics files unchanged.</span>
                             {% endif %}
@@ -113,6 +126,24 @@
                 {% endfor %}
             </div>
         </form>
+        {% if results.values() | selectattr('track.can_replace') | selectattr('candidates') | first %}
+        <dialog data-language-picker aria-labelledby="lyrics-language-title"
+                class="mx-auto mt-[15dvh] w-[min(22rem,92vw)] max-h-[80dvh] rounded-lg border border-line bg-panel p-4 text-sm text-ink shadow-xl">
+            <div class="mb-3 flex items-center justify-between gap-2">
+                <h3 id="lyrics-language-title" class="font-bold">Lyrics language</h3>
+                <form method="dialog"><button class="btn btn-compact">Close</button></form>
+            </div>
+            <input type="search" name="q" autofocus autocomplete="off" aria-label="Search languages"
+                   placeholder="Language name or code" class="field w-full"
+                   hx-get="/lyrics/languages" hx-trigger="input" hx-sync="this:replace"
+                   hx-target="#lyrics-language-results">
+            <div class="mt-2 max-h-[40dvh] overflow-y-auto" id="lyrics-language-results"></div>
+            <div class="mt-3 flex flex-wrap gap-2">
+                <button type="button" class="filter-chip cursor-pointer" data-language-option data-default-option><span></span></button>
+                <button type="button" class="filter-chip cursor-pointer" data-language-option value="und"><span>Undetermined</span></button>
+            </div>
+        </dialog>
+        {% endif %}
         {% endif %}
         <div class="art-apply flex flex-wrap items-center gap-2">
             {% if editable %}

@@ -9,7 +9,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt, TypeAdapter
 
-from . import background, lrclib, lyrics, sidecar
+from . import background, lrclib, lyric_languages, lyrics, sidecar
 from .models import Album, LyricVersion, Sidecar, TrackLyrics
 
 
@@ -23,6 +23,7 @@ class Change(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
     track: str = Field(pattern="^[0-9a-f]{64}$")
     pick: PositiveInt | Literal["no-lyrics"] | None = None
+    language: str | None = None
     remove: list[PositiveInt] = Field(default_factory=list, max_length=100)
     word_upgrade: bool = False
     reject: list[PositiveInt] = Field(default_factory=list, max_length=100)
@@ -39,6 +40,7 @@ class Prepared:
     rejected: tuple[LyricVersion, ...]
     pick: lrclib.Preview | Literal["no-lyrics"] | None = None
     remove: frozenset[int] = frozenset()
+    language: str | None = None
 
 
 async def prepare(
@@ -58,6 +60,11 @@ async def prepare(
     ):
         raise Stale("Tracks, lyrics or preferences changed. Reload the album and try again.")
     for edit in edits:
+        if edit.language is not None and (
+            not isinstance(edit.pick, int)
+            or (edit.language != "und" and not lyric_languages.specific(edit.language))
+        ):
+            raise Stale("Invalid lyrics language. Review the selection and try again.")
         if not edit.remove:
             continue
         field = rows[edit.track].lyric_field
@@ -102,7 +109,9 @@ async def prepare(
             and pick.source.timing != "Word-synced"
         ):
             raise Stale("The suggested lyrics lack word timing. Review Next and try again.")
-        decisions[edit.track] = Prepared(tuple(rejected), pick, frozenset(edit.remove))
+        decisions[edit.track] = Prepared(
+            tuple(rejected), pick, frozenset(edit.remove), edit.language
+        )
     return decisions
 
 

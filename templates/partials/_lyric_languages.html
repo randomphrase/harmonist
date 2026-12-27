@@ -1,0 +1,8 @@
+{% for code, name in options %}
+<button type="button" data-language-option value="{{ code }}"
+        class="flex w-full cursor-pointer items-center justify-between gap-2 rounded px-3 py-2 text-left hover:bg-surface focus-visible:bg-surface">
+    <span>{{ name }}</span> <span class="text-muted">{{ code }}</span>
+</button>
+{% else %}
+{% if query %}<p class="px-3 py-2 text-muted" role="status">No matching language</p>{% endif %}
+{% endfor %}

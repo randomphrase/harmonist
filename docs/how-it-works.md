@@ -114,6 +114,15 @@ proposed upgrade from line to word timing turns out to lack word cues,
 Harmonist tries the next eligible version. Recordings of similar length
 can have different intros that put every line out of time.
 
+The language of a lyric can differ from the recording’s language, for
+example when the embedded text is a translation. **Next** keeps the
+existing lyric’s language when known. Otherwise a single language on
+one matching MusicBrainz work supplies the default. Ambiguous or missing
+information leaves it **Undetermined**. You can search by language name
+or code before applying. MP3 files store the choice with the embedded
+lyrics. For other formats, Harmonist keeps it in `.harmonist.json`
+alongside the LRCLIB source.
+
 When a track has several embedded copies, Harmonist can remove individual
 copies as long as one remains. On MP3s it suggests removing an `XXX` copy
 when exactly one copy tagged with a specific language has the same words,

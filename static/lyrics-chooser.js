@@ -34,7 +34,7 @@
         clearTimeout(pending);
         pending = setTimeout(() => {
             if (!chooser.getClientRects().length || chooser.hasAttribute('data-interrupted') ||
-                chooser.querySelector('.htmx-request')) return;
+                chooser.querySelector('button.htmx-request')) return;
             const waiting = '.lyrics-preview:not(:has([role="alert"])) button[hx-post]:enabled';
             const active = '.art-row:has(:checked) + [data-lyric-panel] [data-version]:not([inert])';
             const button = chooser.querySelector(`${active} ${waiting}`) ||
@@ -67,6 +67,11 @@
         panel.querySelector('[data-step="1"]').disabled = index === rows.length - 1;
     }
 
+    function setLanguage(button, code, name) {
+        button.value = code;
+        button.querySelector('span').textContent = name;
+    }
+
     function renderNext(panel) {
         const chooser = panel.closest('[data-lyrics-chooser]');
         const track = chooser.querySelector(`[data-lyric-row="${panel.dataset.lyricPanel}"]`);
@@ -76,6 +81,12 @@
         track.querySelector('[data-next]').hidden = !selected;
         const marked = !!selected?.hasAttribute('data-mark');
         track.toggleAttribute('data-marked', marked);
+        const language = track.querySelector('[data-lyric-language]');
+        if (language) {
+            language.hidden = marked;
+            // Preview responses can replace the facts while the listener edits.
+            if (!selected || marked) setLanguage(language, language.dataset.default, language.dataset.name);
+        }
         const words = track.querySelector('[data-next-words]');
         words.hidden = marked;
         words.querySelector('[data-read]')?.remove();
@@ -109,7 +120,11 @@
         for (const panel of chooser.querySelectorAll('[data-lyric-panel]')) {
             const picked = panel.querySelector('[data-picked]');
             const edit = {track: panel.dataset.track, reject: [], allow: [], seen: {}};
-            if (picked) edit.pick = picked.hasAttribute('data-mark') ? 'no-lyrics' : Number(picked.dataset.version);
+            if (picked?.hasAttribute('data-mark')) edit.pick = 'no-lyrics';
+            else if (picked) {
+                edit.pick = Number(picked.dataset.version);
+                edit.language = panel.previousElementSibling.querySelector('[data-lyric-language]').value;
+            }
             if (picked?.matches('[data-suggested][data-word-upgrade]')) edit.word_upgrade = true;
             for (const row of versions(panel)) {
                 const box = row.querySelector('[data-dont-suggest]');
@@ -272,6 +287,27 @@
         }
         const chooser = button.closest('[data-lyrics-chooser]');
         if (!chooser) return;
+        if (button.matches('[data-lyric-language]')) {
+            const dialog = chooser.querySelector('[data-language-picker]');
+            dialog.dataset.row = button.closest('[data-lyric-row]').dataset.lyricRow;
+            const initial = dialog.querySelector('[data-default-option]');
+            initial.hidden = button.dataset.default === 'und';
+            setLanguage(initial, button.dataset.default, button.dataset.name);
+            const input = dialog.querySelector('input');
+            htmx.trigger(input, 'htmx:abort');
+            input.value = '';
+            dialog.querySelector('#lyrics-language-results').replaceChildren();
+            dialog.showModal();
+            return;
+        }
+        if (button.matches('[data-language-option]')) {
+            const dialog = button.closest('dialog');
+            const track = chooser.querySelector(`[data-lyric-row="${dialog.dataset.row}"]`);
+            setLanguage(track.querySelector('[data-lyric-language]'), button.value, button.querySelector('span').textContent);
+            dialog.close();
+            collect(chooser);
+            return;
+        }
         if (button.matches('[data-remove-copy]')) {
             const group = button.closest('[data-removals]');
             const twin = group.querySelector(`[data-suggested][data-keeper="${button.dataset.removeCopy}"]`);

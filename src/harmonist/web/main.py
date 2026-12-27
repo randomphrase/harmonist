@@ -100,6 +100,7 @@ from harmonist import (
     lrclib,
     lyric_choices,
     lyric_coverage,
+    lyric_languages,
     lyric_writes,
     lyrics,
     match,
@@ -1144,6 +1145,7 @@ def create_app(
     templates.env.globals["AlbumState"] = AlbumState
     templates.env.globals["album_artist_parts"] = artists.credit_parts
     templates.env.globals["all_no_lyrics"] = lyrics.all_no_lyrics
+    templates.env.globals["lyric_language_name"] = lyric_languages.name
     # Widest-reaching first, as the Library's update menu lists them (#273).
     templates.env.globals["update_levels"] = tuple(reversed(owned.ORDER))
     # Widest first, as the tag levels are listed (#852).
@@ -10451,6 +10453,16 @@ def _register_routes(app: FastAPI) -> None:
             partial(
                 log.exception, message, extra={"album_id": album.id, "album_label": album.label}
             ),
+        )
+
+    @app.get("/lyrics/languages", response_class=HTMLResponse)
+    async def lyric_language_options(request: Request, q: str = "") -> Response:
+        """Keep the full ISO catalogue out of every album response."""
+        request.state.skip_rescan = True
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+        options = await jobs.io.run(partial(lyric_languages.search, q))
+        return _templates(request).TemplateResponse(
+            request, "partials/_lyric_languages.html", {"options": options, "query": q.strip()}
         )
 
     @app.get("/album/{album_id}/lyrics", response_class=HTMLResponse)

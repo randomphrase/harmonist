@@ -619,6 +619,95 @@ def _mp3_copies(config, *, second=TIMED, description="", language="XXX"):
     return path, url
 
 
+def test_language_only_change_preserves_mp3_description_and_track_language(client, cfg):  # noqa: F811
+    path, url = _mp3_copies(cfg, description="Translation", language="fra")
+    audio = File(path)
+    del audio.tags["USLT::eng"]
+    audio.save()
+    before = formats.read_tags(path).lyric_field
+    _provider(
+        client,
+        lambda _: httpx.Response(
+            200, json={"id": 7, "instrumental": False, "syncedLyrics": TIMED, "plainLyrics": None}
+        ),
+    )
+    key = _keys(client, url)[-1]
+    result = _apply(client, url, key, pick=7, language="jpn")
+    assert "album-write-accepted" in result.headers["HX-Trigger"]
+    audio = File(path)
+    [frame] = audio.tags.getall("USLT")
+    assert (frame.lang, frame.desc, frame.text) == ("jpn", "Translation", TIMED)
+    assert audio.tags["TLAN"].text == ["eng", "fra"]
+    assert (
+        "language"
+        not in json.loads(sidecar.sidecar_path(path.parent).read_text())["lrclib"]["rt-5"]["source"]
+    )
+    assert "Japanese" in _html(client.get(url)).select("[data-current]")[-1].text
+    _post(client, *_undo(_html(client.get(url.removesuffix("/lyrics")))))
+    assert formats.read_tags(path).lyric_field == before
+
+
+def test_lyric_language_follows_only_the_matching_source_and_undo(client, cfg):  # noqa: F811
+    folder, url, _, _, _ = _choices(client, cfg)
+    first = folder / "01 Track.m4a"
+    album = url.removesuffix("/lyrics")
+
+    def choose(code):
+        _apply(client, url, _keys(client, url)[0], pick=7, language=code)
+        assert sidecar.read(folder).lrclib["rt-1"].source.language == code
+        assert LANGUAGE not in MP4(first)
+
+    choose("fra")
+    assert "French" in _html(client.get(url)).select_one("[data-current]").text
+    undo_first = _undo(_html(client.get(album)))
+    before = first.read_bytes()
+    choose("jpn")
+    assert first.read_bytes() == before
+    undo_second = _undo(_html(client.get(album)))
+    _post(client, *undo_first)
+    assert "Japanese" in _html(client.get(url)).select_one("[data-current]").text
+    _post(client, *undo_second)
+    assert sidecar.read(folder).lrclib["rt-1"].source.language == "fra"
+    audio = MP4(first)
+    audio["©lyr"] = ["Changed outside Harmonist"]
+    audio.save()
+    assert "French" not in _html(client.get(url)).select_one("[data-current]").text
+
+
+def test_undo_from_before_language_support_protects_a_later_choice(
+    client,  # noqa: F811
+    cfg,  # noqa: F811
+    monkeypatch,
+):
+    folder, url, _, _, _ = _choices(client, cfg)
+    record = activity_store.record_tag_changes
+
+    def old_format(event, **kwargs):
+        detail = kwargs["changes"]
+        detail.pop("lyric_language", None)
+        detail.get("lyrics", {}).pop("source_language", None)
+        return record(event, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(activity_store, "record_tag_changes", old_format)
+        _apply(client, url, _keys(client, url)[0], pick=7)
+    undo = _undo(_html(client.get(url.removesuffix("/lyrics"))))
+    _apply(client, url, _keys(client, url)[0], pick=7, language="fra")
+    _post(client, *undo)
+    assert MP4(folder / "01 Track.m4a")["©lyr"] == [TIMED]
+    assert sidecar.read(folder).lrclib["rt-1"].source.language == "fra"
+
+
+@pytest.mark.parametrize(
+    "pick,language", [(7, "zxx"), (7, "XXX"), (7, "zzz"), ("no-lyrics", "fra"), (None, "fra")]
+)
+def test_invalid_lyric_language_refused_before_lookup(client, cfg, pick, language):  # noqa: F811
+    _, url, _, calls, _ = _choices(client, cfg)
+    response = _apply(client, url, _keys(client, url)[0], pick=pick, language=language)
+    assert response.status_code == 422 or response.headers["HX-Retarget"] == "#lyrics-apply-error"
+    assert not calls
+
+
 def test_identical_xxx_is_suggested_even_without_lrclib_results(client, cfg):  # noqa: F811
     path, url = _mp3_copies(cfg)
     before = formats.read_tags(path).lyric_field

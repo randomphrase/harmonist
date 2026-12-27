@@ -10,10 +10,11 @@ from collections.abc import Iterable, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import astuple, dataclass, field, replace
 from enum import IntFlag, auto
-from functools import cache
 from typing import Any, Literal
 
 from mutagen.mp4 import MP4FreeForm
+
+from .. import lyric_languages
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,24 +164,6 @@ class Cleanup:
     pairs: tuple[tuple[int, int], ...]
 
 
-@cache
-def _language_codes() -> frozenset[str]:
-    """Load the offline ISO table only when a track has an XXX copy to check.
-
-    Accept active individual and macrolanguage codes, including both forms
-    of ISO 639-2. Special codes like und, mul and zxx identify no one language.
-    """
-    from iso639 import ALL_LANGUAGES
-
-    return frozenset(
-        code
-        for language in ALL_LANGUAGES
-        if language.status == "A" and language.scope in {"I", "M"}
-        for code in (language.part2b, language.part2t, language.part3)
-        if code and code != "xxx"
-    )
-
-
 @dataclass(frozen=True, slots=True)
 class Field(Copy):
     """The complete reversible snapshot. Keep the first value in the original
@@ -226,7 +209,7 @@ class Field(Copy):
         # independent, but two languages matching the same words need review.
         keepers: dict[tuple[str | None, str], list[int]] = defaultdict(list)
         for i, c in enumerate(copies, 1):
-            if c.tag == "USLT" and c.language.isascii() and c.language.lower() in _language_codes():
+            if c.tag == "USLT" and lyric_languages.specific(c.language):
                 keepers[c.text, c.description].append(i)
         pairs = tuple(
             (i, matches[0])
@@ -256,7 +239,7 @@ class Field(Copy):
             return Field("USLT", language="und", track_language="zxx")
         return Field("©lyr" if self.tag == "©lyr" else "LYRICS", track_language="zxx")
 
-    def with_text(self, text: str) -> Field:
+    def with_text(self, text: str, *, language: str = "") -> Field:
         if self.additional:
             raise ValueError("Cannot replace multiple lyrics")
         # A timed replacement belongs in LYRICS even if the old words were
@@ -264,6 +247,7 @@ class Field(Copy):
         return replace(
             self,
             tag="LYRICS" if self.tag == "UNSYNCEDLYRICS" else self.tag,
+            language=language if language and self.tag == "USLT" else self.language,
             text=text,
             encoding=3,
             track_language="" if self.track_language == "zxx" else self.track_language,

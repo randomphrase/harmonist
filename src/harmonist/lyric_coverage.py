@@ -6,7 +6,7 @@ from collections import Counter
 from dataclasses import dataclass
 from enum import StrEnum
 
-from . import album_files, credits, mb_tracks
+from . import album_files, credits, lyric_languages, mb_tracks
 from .formats.lyrics import Cleanup, Local
 from .formats.types import ScanFields
 from .models import Album, AlbumState, Release, Track
@@ -96,10 +96,11 @@ class WorkEvidence:
     # Release track and recording, plus the work ID for the album's source link.
     expected: frozenset[tuple[str, str]] = frozenset()
     no_lyrics: frozenset[tuple[str, str, str]] = frozenset()
+    languages: frozenset[tuple[str, str, str]] = frozenset()
 
 
-def _words(recording: Track) -> tuple[bool, str | None]:
-    """Do we expect words? Is there a single work explicitly marked No lyrics?
+def _words(recording: Track) -> tuple[bool, str | None, str | None]:
+    """Return evidence of words, a No lyrics work ID or a clear lyric language.
 
     An instrumental performance can be of a song with words, and one
     wordless work in a medley says nothing about the rest.
@@ -108,6 +109,7 @@ def _words(recording: Track) -> tuple[bool, str | None]:
         rel for rel in recording.get("work-relation-list") or [] if rel.get("type") == "performance"
     ]
     positive = False
+    default = None
     for rel in performances:
         work = rel.get("work") or {}
         if not work.get("id"):
@@ -120,12 +122,16 @@ def _words(recording: Track) -> tuple[bool, str | None]:
             for credit in work.get("artist-relation-list") or []
         )
         if len(performances) == 1 and languages == {"zxx"} and not credited:
-            return False, work["id"]
+            return False, work["id"], None
         if "zxx" in languages or "instrumental" in (rel.get("attribute-list") or []):
-            return False, None
+            return False, None, None
+        if len(performances) == 1 and len(languages) == 1:
+            code = next(iter(languages))
+            if isinstance(code, str) and lyric_languages.specific(code):
+                default = code
         if languages - {"und", "", None} or credited:
             positive = True
-    return positive, None
+    return positive, None, default
 
 
 def work_evidence(release: Release) -> WorkEvidence:
@@ -140,17 +146,20 @@ def work_evidence(release: Release) -> WorkEvidence:
     counts = Counter(track.get("id") for track in tracks)
     expected = set()
     no_lyrics = set()
+    languages = set()
     for track in tracks:
         track_id = track.get("id")
         recording = track.get("recording") or {}
         if not track_id or counts[track_id] != 1 or not recording.get("id"):
             continue
-        words, work_id = _words(recording)
+        words, work_id, language = _words(recording)
+        if language:
+            languages.add((track_id, recording["id"], language))
         if words:
             expected.add((track_id, recording["id"]))
         elif work_id:
             no_lyrics.add((track_id, recording["id"], work_id))
-    return WorkEvidence(frozenset(expected), frozenset(no_lyrics))
+    return WorkEvidence(frozenset(expected), frozenset(no_lyrics), frozenset(languages))
 
 
 def for_album(album: Album) -> WorkEvidence:

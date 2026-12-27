@@ -494,7 +494,10 @@ def _to_dict(s: Sidecar) -> dict[str, Any]:
         for track, entry in s.lrclib.items():
             item: dict[str, object] = {}
             if entry.source:
-                item["source"] = asdict(entry.source)
+                source = asdict(entry.source)
+                if not entry.source.language:
+                    del source["language"]
+                item["source"] = source
             if entry.rejected:
                 item["rejected"] = [asdict(v) for v in entry.rejected]
             if item:
@@ -581,7 +584,12 @@ def _lrclib_from(raw: object) -> dict[str, TrackLyrics]:
             release = value["source"].get("release")
             if not isinstance(release, str) or not release.strip():
                 raise InvalidSidecarError("invalid LRCLIB source release")
-            source = LyricSource(version.record_id, version.digest, release)
+            language = value["source"].get("language", "")
+            if not isinstance(language, str) or (
+                language and not re.fullmatch("[a-zA-Z]{3}", language)
+            ):
+                raise InvalidSidecarError("invalid LRCLIB source language")
+            source = LyricSource(version.record_id, version.digest, release, language)
         if rejected or source:
             decisions[track] = TrackLyrics(
                 tuple(dict.fromkeys(map(_lyric_version, rejected))), source

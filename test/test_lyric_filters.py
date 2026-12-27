@@ -96,6 +96,59 @@ def test_work_evidence_distinguishes_a_likely_gap_from_no_lyrics(
     assert lyrics.read_album(observed)[0].no_lyrics_work == no_lyrics
 
 
+@pytest.mark.parametrize(
+    "relations,language",
+    [
+        ([_performance("eng")], "eng"),
+        ([{"type": "performance", "work": {"id": "w", "languages": ["jpn"]}}], "jpn"),
+        ([{"type": "performance", "work": {"id": "w", "languages": ["fra", "eng"]}}], "und"),
+        ([_performance("eng"), _performance("fra")], "und"),
+        ([_performance("eng", instrumental=True)], "und"),
+        ([_performance(credit="lyricist")], "und"),
+        ([_performance("zxx")], "und"),
+        ([_performance("mul")], "und"),
+    ],
+)
+def test_next_language_needs_one_unambiguous_work(tmp_path, relations, language):
+    _album(tmp_path)
+    album = scanner.scan(tmp_path)[0]
+    release = _release()
+    recording = release["medium-list"][0]["track-list"][0]["recording"]
+    recording["work-relation-list"] = relations
+
+    def default():
+        return lyrics.read_album(contributions.observe(album, release, None))[0].next_language
+
+    assert default() == language
+    recording["id"] = "other"
+    assert default() == "und"
+
+
+@pytest.mark.parametrize("tag,expected", [("fra", "fra"), ("XXX", "eng"), ("und", "eng")])
+def test_next_language_prefers_embedded_words_to_cached_work(
+    client,  # noqa: F811
+    cfg,  # noqa: F811
+    monkeypatch,
+    tag,
+    expected,
+):
+    path = _album(cfg.paths.music_dir, fixture="sine.mp3")
+    audio = File(path)
+    audio.tags.add(USLT(encoding=3, lang=tag, desc="Translation", text="Local text"))
+    audio.save()
+    release = _release()
+    recording = release["medium-list"][0]["track-list"][0]["recording"]
+    recording["work-relation-list"] = [_performance("eng")]
+    activity_store.store_release(release["id"], mb_cache._key(mb_lookup.RELEASE_INCLUDES), release)
+    monkeypatch.setattr(mb_lookup, "fetch_release", lambda _: pytest.fail("unexpected MB lookup"))
+    _provider(client, lambda _: httpx.Response(200, json=[_record(9, timed=True)]))
+    url = "/album/rel-aaa/lyrics"
+    key = _html(client.get(url)).select_one('input[name="track"]')["value"]
+    page = _html(client.post(url, data={"track": key}))
+    assert page.select_one("[data-next] [data-lyric-language]")["value"] == expected
+    assert not page.select("[data-lyric-panel] [data-lyric-language]")
+
+
 def test_cached_gap_needs_the_same_unique_release_track_and_recording(tmp_path):
     path = _album(tmp_path)
     album = scanner.scan(tmp_path)[0]
