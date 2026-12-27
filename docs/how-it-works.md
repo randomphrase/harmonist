@@ -324,15 +324,26 @@ Harmonist wrote from the old one. Only Harmonist's own biography, as it wrote
 it, is ever replaced. The Artists page's **Updates** filter lists the artists with one, as of
 when each was last read. With **Check MusicBrainz for updates** in the
 background, identified artists are checked along with the albums, reading
-MusicBrainz, and Wikipedia where a biography is wanted, and a newly found
-update is added to Activity Log as an album's is. An update at a level ticked
-for the Inbox under **When a tag update is found** waits there too, under
-**Artist updates**, a card for each NFO, and cards can be ticked and applied
-together, as an album's tag updates can. One whose only change is a merge waits
-there whatever is ticked. Each card's update is written as it was shown, or not
-at all. **Ignore until MusicBrainz changes** under an artist page's update takes
-it out of the Inbox and the **Updates** filter until MusicBrainz next changes
-the artist. An identified NFO has the same finder
+MusicBrainz, and Wikipedia where a biography is wanted.
+
+[**When an artist update is found**](configuration.md#gardener), under
+**Background Updates** in Settings, decides what happens to each level, as **When
+a tag update is found** does for albums. Until it is saved, the Inbox and
+Activity Log follow the choices made for tags, and nothing is applied. In the
+Inbox, updates wait under **Artist updates**, a card for each NFO, and cards can
+be ticked and applied together, as an album's tag updates can. Each card's
+update is written as it was shown, or not at all.
+
+An artist MusicBrainz has merged into another has their ID updated whatever is
+ticked, since the merge has already happened. Some updates wait in the Inbox
+whatever is applied, each saying why: a biography that would replace the one
+Harmonist wrote, a merge into an artist who already has an NFO, and an update
+that couldn't be written. **Ignore until MusicBrainz changes** under an artist
+page's update takes it out of the Inbox and the **Updates** filter, and keeps it
+from being applied, until MusicBrainz next changes the artist. Undoing an update
+ticks it too.
+
+An identified NFO has the same finder
 behind the edit button beside its MusicBrainz artist, with its own ID already
 filled in: for an artist that turns out to be the wrong one, or to fill in what
 the file lacks. Where an artist has two NFOs, each is identified on its own.
@@ -768,7 +779,8 @@ A later edit, even to a single timestamp, stays in place. Undo leaves
 Writes into an artist NFO are recorded the same way, in the artist's
 **History**. **Undo NFO changes** puts the fields back, again leaving alone any
 that have changed since; undoing an identification leaves the file Not
-identified.
+identified. Undoing an update from MusicBrainz also ignores it until MusicBrainz
+changes the artist, so it isn't applied again.
 
 The **Activity** tab lists everything Harmonist has done, newest first, across
 the whole library.

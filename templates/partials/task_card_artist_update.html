@@ -37,6 +37,9 @@
             <span class="update-card__place" role="status">{{ 'Applying…' if place == 'applying' else 'Queued' }}</span>
             {% endif %}
         </h3>
+        {% if card.why %}
+        <p class="mt-1 text-xs text-warning">Not applied automatically: {{ card.why }}</p>
+        {% endif %}
         <div class="update-card__lead mt-1.5">
             {% with write = {'changes': update.lead, 'picture': none, 'file': ''}, several_files = false %}{% include 'partials/_nfo_changes.html' %}{% endwith %}
         </div>

@@ -330,6 +330,14 @@ class GardenerConfig(BaseModel):
     MusicBrainz by default, since only a transition is recorded and those are
     rare. Settings is the user's to add: an update at that level brings an
     album into line with a setting they chose.
+
+    `artist_review_from`, `artist_apply_up_to` and `artist_activity_from` are
+    the tag thresholds for an identified artist's NFO (#1382), on the same scale
+    less the two levels no artist update reaches. Unset, the Inbox and Activity
+    follow the tag thresholds, as they did before artists had their own
+    (`review_artists_from`, `record_artists_from`). Applying follows nothing:
+    trusting Harmonist with a level of tags is no leave to write another kind of
+    file.
     """
 
     level: GardenerLevel = "off"
@@ -343,6 +351,29 @@ class GardenerConfig(BaseModel):
     lyrics_review_from: LyricsReviewFrom = LyricsSignificance.CLEANUP
     lyrics_apply_up_to: LyricsReviewFrom = "none"
     lyrics_activity_from: LyricsReviewFrom = LyricsSignificance.CLEANUP
+    artist_review_from: ReviewFrom | None = None
+    artist_apply_up_to: ReviewFrom = "none"
+    artist_activity_from: ReviewFrom | None = None
+
+    @property
+    def review_artists_from(self) -> ReviewFrom:
+        """Where an artist's update starts waiting in the Inbox."""
+        return self.review_from if self.artist_review_from is None else self.artist_review_from
+
+    @property
+    def record_artists_from(self) -> ReviewFrom:
+        """Where a newly found artist update starts being recorded."""
+        chosen = self.artist_activity_from
+        return self.activity_from if chosen is None else chosen
+
+    @field_validator("artist_review_from", "artist_apply_up_to", "artist_activity_from")
+    @classmethod
+    def _an_artist_s_level(cls, value: ReviewFrom | None) -> ReviewFrom | None:
+        if value in (Significance.SETTINGS, Significance.STRUCTURE):
+            raise ValueError(
+                f"no artist update is a {value} one; choose cosmetic, enrichment, identity or none"
+            )
+        return value
 
     @field_validator("apply_up_to")
     @classmethod
@@ -585,6 +616,12 @@ def _apply_env_overrides(data: dict[str, Any]) -> dict[str, Any]:
         gardener["lyrics_apply_up_to"] = v.strip()
     if v := env.get("HARMONIST_GARDENER_LYRICS_ACTIVITY_FROM"):
         gardener["lyrics_activity_from"] = v.strip()
+    if v := env.get("HARMONIST_GARDENER_ARTIST_REVIEW_FROM"):
+        gardener["artist_review_from"] = v.strip()
+    if v := env.get("HARMONIST_GARDENER_ARTIST_APPLY_UP_TO"):
+        gardener["artist_apply_up_to"] = v.strip()
+    if v := env.get("HARMONIST_GARDENER_ARTIST_ACTIVITY_FROM"):
+        gardener["artist_activity_from"] = v.strip()
     if v := env.get("HARMONIST_TAGGING_FOLDER_COVER"):
         # Unvalidated, for the reason the gardener level is (above): a typo
         # should stop the container with the permitted values in the message,

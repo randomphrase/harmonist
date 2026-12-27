@@ -272,11 +272,12 @@
 {% endif %}
 
 {# Identified artists' updates the Inbox takes (#1078), one group per level,
-   widest first, as the tag groups are, by the same threshold; each card can
-   be ticked and the group applied. Then a merge with nothing else, which has
-   no level for a threshold to place and waits here until merges are written
-   without asking. The artist page applies or ignores one too. A section that
-   can't be listed keeps its heading, with why as what it holds. #}
+   widest first, as the tag groups are, by choices of their own (#1382); each
+   card can be ticked and the group applied. Then a merge with nothing else,
+   which has no level for a threshold to place: Harmonist writes those itself,
+   so here are only ones it was kept from writing. The artist page applies or
+   ignores one too. A section that can't be listed keeps its heading, with why
+   as what it holds. #}
 {% if artist_updates_unavailable|default(false) and not reconciling %}
 <section class="mt-6">
     {% call inbox_fold('group-ARTIST-UPDATES', 'inbox-artist-updates-head', 'Artist updates') %}

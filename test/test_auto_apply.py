@@ -9,10 +9,21 @@ from __future__ import annotations
 
 import copy
 import logging
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
-from harmonist import activity, activity_store, auto_apply, formats, gardener, mb_lookup, progress
+from harmonist import (
+    activity,
+    activity_store,
+    auto_apply,
+    background,
+    formats,
+    gardener,
+    mb_lookup,
+    progress,
+)
 from harmonist import retag as retag_mod
 from harmonist.config import BandcampConfig, Config, GardenerConfig, PathsConfig, ServerConfig
 from harmonist.config import TestConfig as _TestConfig
@@ -20,6 +31,7 @@ from harmonist.formats import owned
 from harmonist.models import AlbumState
 from harmonist.tagger import PicardCompatibleTagger
 from test.async_background import run
+from test.helpers import finished_message
 from test.test_gardener import _release, _tagged
 
 S = owned.Significance
@@ -404,6 +416,57 @@ def test_a_held_update_shows_its_reason_in_the_inbox(tmp_path, monkeypatch):
 
     assert 'id="inbox-updates-enrichment"' in page
     assert "Track assignments need review" in page
+
+
+# ---- artists, beside the albums (#1382) -----------------------------------
+
+
+def test_artists_share_the_albums_pass_and_its_line(tmp_path, monkeypatch):
+    album = _flagged(tmp_path, _catalogued())
+    _no_musicbrainz(monkeypatch)
+    write = AsyncMock(side_effect=[True, "couldn't be", None])
+    due = [SimpleNamespace(label=name) for name in ("Carol", "Dave", "Erin")]
+
+    result = _apply_due(
+        [album],
+        _cfg(tmp_path, apply_up_to=S.ENRICHMENT),
+        PicardCompatibleTagger(),
+        {},
+        artists=due,
+        write_artist=write,
+    )
+
+    assert _catalogue_number(album) == "WARPCD-999"
+    assert (result.applied, result.artists, result.held) == (1, 1, 1)
+    assert [call.args for call in write.await_args_list] == [(one,) for one in due]
+    assert finished_message() == (
+        "Applying updates — 1 album updated, 1 artist updated, 1 held for review"
+    )
+
+
+def test_a_stopped_pass_leaves_the_artists_it_had_not_reached(tmp_path):
+    write = AsyncMock(side_effect=[True, background.Stopped])
+    due = [SimpleNamespace(label=name) for name in ("Carol", "Dave", "Erin")]
+
+    result = _apply_due(
+        [], _cfg(tmp_path), PicardCompatibleTagger(), {}, artists=due, write_artist=write
+    )
+
+    assert (result.artists, result.held) == (1, 0)
+    assert write.await_count == 2
+
+
+@pytest.mark.parametrize(
+    ("artists", "held", "added", "line"),
+    [
+        (2, 0, 0, "2 artists updated"),
+        (0, 1, 0, "0 artists updated, 1 held for review"),
+        (None, 1, 0, "0 albums updated, 1 held for review"),
+        (1, 1, 1, "Artwork added to 1 album, 1 artist updated, 1 held for review"),
+    ],
+)
+def test_the_status_bar_counts_the_artists(artists, held, added, line):
+    assert auto_apply._summary(0, held, added, artists=artists) == line
 
 
 def test_the_digest_leaves_out_updates_that_will_apply_themselves(tmp_path):

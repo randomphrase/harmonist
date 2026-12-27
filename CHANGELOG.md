@@ -10,6 +10,15 @@ versions follow [semantic versioning](https://semver.org).
 
 - **Create artists' NFOs automatically**, or log artists found without one, with
   new choices in Settings beside the one to list them in the Inbox (#1381).
+- **Choose separately what happens to artist updates**, including applying them
+  automatically, under **Background Updates** in Settings (#1382).
+
+### Changed
+
+- **Artists merged on MusicBrainz have their ID updated automatically**, instead
+  of waiting in the Inbox (#1382).
+- **Undoing an artist update also ignores it** until MusicBrainz changes the
+  artist, so it isn't listed or applied again (#1382).
 
 ### Fixed
 

@@ -32,10 +32,16 @@ local checks, backups and History as a selection from the Inbox.
 so what needs a person is an artist who had one from Harmonist and has it no
 longer: creating it again would undo their Undo.
 
+**An identified artist's update** (#1382) is written by thresholds of its own,
+through the artist runtime rather than an album's reservation, so the caller
+finds what's due and supplies the write. A merge is written whatever they say,
+alone where the rest of its update is for a person, as a replacement biography
+always is. An update a person has undone is ignored, so it never gets here.
+
 **Held updates live in memory**. Tag updates are keyed to their MusicBrainz
-version, artwork and lyrics to the fingerprint of their plan, and an NFO to the
-folder it would go in. A failed update waits for review until that changes or
-the application restarts.
+version, artwork and lyrics to the fingerprint of their plan, an artist's to
+what it would write, and an NFO to create to the folder it would go in. A failed
+update waits for review until that changes or the application restarts.
 """
 
 from __future__ import annotations
@@ -45,12 +51,14 @@ import threading
 from collections.abc import Awaitable, Callable, Container, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
+from pathlib import Path
 
 from . import (
     activity,
     activity_store,
     album_artwork,
     album_writes,
+    artist_updates,
     artwork,
     artwork_updates,
     async_workers,
@@ -91,6 +99,8 @@ class PassResult:
     #: Albums whose artwork the pass added (#853).
     artwork: int = 0
     lyrics: int = 0
+    #: Artists whose NFO the pass updated (#1382).
+    artists: int = 0
 
 
 _held: dict[str, _Held] = {}
@@ -102,6 +112,9 @@ _lyrics_held: dict[str, _Held] = {}
 #: Artists' NFOs the pass could not create (#1381), by page key, each against
 #: the token of the folder it would go in.
 _nfo_held: dict[str, _Held] = {}
+#: NFOs the pass could not update (#1382), each against what it would have
+#: written (`artist_updates.Update.token`).
+_artist_held: dict[Path, _Held] = {}
 _held_lock = threading.Lock()
 # One pass at a time: the tick, a Settings save and the Settings re-check can
 # all start one, and two over the same albums would write each one twice.
@@ -160,6 +173,45 @@ def hold_nfo(chosen: ChosenNfo, reason: str) -> None:
         _nfo_held[chosen.key] = _Held(chosen.token, reason)
 
 
+def route_artist(
+    card: artist_updates.Waiting,
+    routing: config_mod.GardenerConfig,
+    *,
+    carried: Container[str],
+) -> artist_updates.Waiting:
+    """`card` with what of its update is about to be written without asking,
+    and why, where something keeps any it could write for a person (#1382).
+
+    The whole update or none of it, by its furthest-reaching change, as an
+    album's is. A merge is the exception: it's always written, so where the
+    rest isn't, the ID goes alone. `carried` is the artists with an NFO."""
+    update = card.update
+    with _held_lock:
+        entry = _artist_held.get(card.profile.path)
+    kept = entry.reason if entry is not None and entry.version == update.token else None
+    if kept is None and update.merged_to is not None and update.merged_to in carried:
+        # Two files would claim one artist, and neither would be used.
+        kept = f"{update.name or update.merged_to} already has an NFO"
+
+    level, why = update.significance, None
+    if level is None or gardener.applies(level, routing.artist_apply_up_to):
+        why = "it would replace the biography Harmonist wrote" if update.replaces else kept
+        if why is None:
+            return replace(card, due=update)
+    if (merge := update.merge) is not None:
+        return replace(card, due=None if kept else merge, why=why or kept)
+    return replace(card, why=why)
+
+
+def hold_artist(path: Path, update: artist_updates.Update, reason: str) -> None:
+    """An update that couldn't be written waits in the Inbox (#1382) until
+    there's something else to write. `update` is the whole of it, whichever
+    part was tried: it's the file that can't be written, so a merge in it isn't
+    tried on its own next."""
+    with _held_lock:
+        _artist_held[path] = _Held(update.token, reason)
+
+
 def reset() -> None:
     """Forget all refusals when replacing the entire library."""
     with _held_lock:
@@ -167,6 +219,7 @@ def reset() -> None:
         _artwork_held.clear()
         _lyrics_held.clear()
         _nfo_held.clear()
+        _artist_held.clear()
 
 
 def _hold(album: Album, reason: str) -> None:
@@ -203,6 +256,8 @@ async def apply_due(
     io: async_workers.Workers,
     write_io: async_workers.Workers,
     on_processed: Callable[[Album], None] | None = None,
+    artists: Sequence[artist_updates.Waiting] = (),
+    write_artist: Callable[[artist_updates.Waiting], Awaitable[bool | str | None]] | None = None,
 ) -> PassResult:
     """Write every due update, shown in the status bar while it runs (#757).
 
@@ -214,6 +269,11 @@ async def apply_due(
     Path resolution uses `io` before occupying active write capacity.
     `on_processed` refreshes the snapshot after each attempt, even a failed one
     that may have written some of the files.
+
+    `artists` are those with an update to write (#1382), after the albums', each
+    through `write_artist`: True when written, why when it's held instead, None
+    when there turned out to be nothing to write. It raises
+    `background.Stopped` as a selection's does (`write_claimed_artists`).
     """
     owner = album_writes.current()
     if not owner.pass_lock.acquire(blocking=False):
@@ -256,10 +316,11 @@ async def apply_due(
             if cfg.gardener.lyrics_apply_up_to != "none"
             else []
         )
-        total = len(todo) + len(art_todo) + len(lyrics_todo)
+        artists_todo = artists if write_artist is not None else ()
+        total = len(todo) + len(art_todo) + len(lyrics_todo) + len(artists_todo)
         if not total:
             return PassResult(applied=0, held=0)
-        applied = held = added = cleaned = 0
+        applied = held = added = cleaned = updated = 0
         with progress.job("Applying updates", total=total) as job:
             # Named, so the bar says which album its tracks belong to (#815).
             for album in background.items(job.items(todo, lambda a: a.label)):
@@ -305,15 +366,31 @@ async def apply_due(
                     cleaned += 1
                 elif lyrics_held_reason(album, proposal):
                     held += 1
-            job.closing = _summary(applied, held, added, cleaned)
+            for card in background.items(job.items(artists_todo, lambda a: a.label)):
+                assert write_artist is not None
+                try:
+                    outcome = await write_artist(card)
+                except background.Stopped:
+                    break
+                if outcome is True:
+                    updated += 1
+                elif outcome is not None:
+                    held += 1
+            job.closing = _summary(
+                applied, held, added, cleaned, artists=updated if artists_todo else None
+            )
         log.info(
-            "auto-apply: %d album(s) updated, artwork added to %d, lyrics cleaned on %d, %d held for review",
+            "auto-apply: %d album(s) updated, artwork added to %d, lyrics cleaned on %d, "
+            "%d artist(s) updated, %d held for review",
             applied,
             added,
             cleaned,
+            updated,
             held,
         )
-        return PassResult(applied=applied, held=held, artwork=added, lyrics=cleaned)
+        return PassResult(
+            applied=applied, held=held, artwork=added, lyrics=cleaned, artists=updated
+        )
     finally:
         owner.pass_lock.release()
 
@@ -371,9 +448,12 @@ async def _write_album[T](
         return await reservation.run_complete_async(complete, write_io)
 
 
-def _summary(applied: int, held: int, added: int = 0, cleaned: int = 0) -> str:
+def _summary(
+    applied: int, held: int, added: int = 0, cleaned: int = 0, *, artists: int | None = None
+) -> str:
+    """What the pass did. `artists` is None where it had none to update."""
     parts = []
-    if applied or not (added or cleaned):
+    if applied or not (added or cleaned or artists is not None):
         parts.append(f"{applied} album updated" if applied == 1 else f"{applied} albums updated")
     if added:
         art = f"{added} album" if added == 1 else f"{added} albums"
@@ -381,6 +461,8 @@ def _summary(applied: int, held: int, added: int = 0, cleaned: int = 0) -> str:
     if cleaned:
         count = f"{cleaned} album" if cleaned == 1 else f"{cleaned} albums"
         parts.append(f"lyrics cleaned on {count}" if parts else f"Lyrics cleaned on {count}")
+    if artists or (artists is not None and not parts):
+        parts.append(f"{artists} artist updated" if artists == 1 else f"{artists} artists updated")
     if held:
         parts.append(f"{held} held for review")
     return ", ".join(parts)

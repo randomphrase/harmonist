@@ -233,6 +233,9 @@
                             artwork_chip, artwork_waiting, artwork_outcome, artwork_logged, 'replacement') }}
             {{ routing_grid('When a lyrics update is found', 'gardener_lyrics', 'lyrics-level', 'lyrics %s', lyrics_levels,
                             severity_chip, lyrics_waiting, lyrics_outcome, lyrics_logged) }}
+            {{ routing_grid('When an artist update is found', 'gardener_artist', 'artist-level', '%s artist updates', artist_levels,
+                            severity_chip, artist_waiting, artist_outcome, artist_logged,
+                            noun='artist', left='Left on the Artists page') }}
             {{ routing_grid('When an artist has no NFO', 'artist_nfo', 'nfo', '%s artist NFOs', nfo_updates,
                             nfo_chip, nfo_waiting, nfo_outcome, nfo_logged,
                             noun='artist', applied='Created automatically', left='Left on the Artists page') }}

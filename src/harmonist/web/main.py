@@ -1151,6 +1151,7 @@ def create_app(
     # Widest first, as the tag levels are listed (#852).
     templates.env.globals["artwork_operations"] = tuple(reversed(artwork_updates.ORDER))
     templates.env.globals["lyrics_levels"] = tuple(lyric_coverage.Significance)
+    templates.env.globals["artist_levels"] = artist_updates.SCALE
     templates.env.globals["nfo_updates"] = tuple(artists.NfoUpdate)
     templates.env.globals["update_lead_rows"] = gardener.LEAD_ROWS
     templates.env.globals["held_reason"] = auto_apply.held_reason
@@ -4137,6 +4138,9 @@ class ArtistListing:
     inventory: artist_nfo.Inventory
     levels: dict[str, owned.Significance | None] | None
     ignored: frozenset[str]
+    #: Each update the user hasn't ignored, with what of it is about to be
+    #: written and why any isn't (#1382), and those of them the Inbox lists.
+    waiting: list[artist_updates.Waiting] | None
     cards: list[artist_updates.Waiting] | None
     #: The stored answers, and the artists being filled in (`_filling`), or None
     #: where they couldn't be read.
@@ -4219,13 +4223,10 @@ def _artist_ignore(
     ignored: Mapping[str, activity_store.IgnoredArtistUpdate],
 ) -> bool | None:
     """Whether the artist page's Ignore is ticked (#1078), or None where it
-    isn't offered: an identified page with an update that has a level. A
-    merge with nothing else has none, and nothing to wait for."""
-    levels = [u.significance for u in updates if u.significance is not None]
-    if profile is None or profile.mbid is None or stored is None or not levels:
+    isn't offered: on an identified page with an update."""
+    if profile is None or profile.mbid is None or stored is None or not any(updates):
         return None
-    bookmark = ignored.get(profile.mbid)
-    return artist_updates.held_by(bookmark, stored, levels[0])
+    return artist_updates.held_by(ignored.get(profile.mbid), stored)
 
 
 def _artist_ignore_oob(request: Request, key: str, mbid: str, ignore: bool | None) -> str:
@@ -4556,36 +4557,64 @@ def _update_inputs(
 
 
 async def _judged_now(
-    work: artist_work.ArtistWork, profile: artist_nfo.Profile, data: bytes, *, io: Workers
+    work: artist_work.ArtistWork, mbid: str | None, data: bytes, *, io: Workers
 ) -> artist_updates.Update | None:
-    """The update for the file holding `data`, from the stored answer and the
-    biography its last lookup kept, and from History for whose the file's
-    biography is (#1074). Raises `StoreUnavailableError` when either can't be
-    read: Apply then writes nothing."""
-    if profile.mbid is None:
+    """The update for the file holding `data`, identified as `mbid`, from the
+    stored answer and the biography its last lookup kept, and from History for
+    whose the file's biography is (#1074). Raises `StoreUnavailableError` when
+    either can't be read: Apply then writes nothing."""
+    if mbid is None:
         return None
     held = await io.run(lambda: nfo_writer.values(data, dict.fromkeys(nfo_writer.ELEMENTS)))
     while True:
         generation = activity_store.generation()
-        stored = await work.store.cached_artist(profile.mbid)
+        stored = await work.store.cached_artist(mbid)
         # Let the judge ask for provenance only when replacement could follow,
         # as page preparation does. A missing attribution is not a failed read.
         needed: set[str] = set()
         update = await io.run(
-            partial(artist_updates.judge, profile.mbid, held, stored, credited=needed.add)
+            partial(artist_updates.judge, mbid, held, stored, credited=needed.add)
         )
         if needed:
-            credits = {
-                value: await work.store.biography_credit(profile.key, value) for value in needed
-            }
+            credits = {value: await work.store.biography_credit(mbid, value) for value in needed}
             update = await io.run(
-                partial(artist_updates.judge, profile.mbid, held, stored, credited=credits.get)
+                partial(artist_updates.judge, mbid, held, stored, credited=credits.get)
             )
         # Provenance and comparison may have waited behind other work. Check
         # the stored answer again before handing this proposal to the writer.
-        current = await work.store.cached_artist(profile.mbid)
+        current = await work.store.cached_artist(mbid)
         if current == stored and generation == activity_store.generation():
             return update
+
+
+async def _ignore_undone(
+    work: artist_work.ArtistWork, jobs: background.Jobs, written: nfo_history.Written, data: bytes
+) -> bool:
+    """Ignore the update an Undo has just taken back out of a file, which now
+    holds `data`, as its page's box does (#1382): whoever undid it has seen it
+    and said no, so until MusicBrainz changes the artist it's neither written
+    again nor listed. Whether there was one to ignore.
+
+    With no update left, as when an Undo is itself undone, an earlier Ignore
+    ends instead, as it does when an update is applied. Raises
+    `StoreUnavailableError`."""
+    mbid = artists.mbid(written.key)
+    if mbid is None or not written.changes:
+        return False
+    # Read before judging: should MusicBrainz's answer change in between, the
+    # bookmark is against the older one, and the new update is still listed.
+    stored = await work.store.cached_artist(mbid)
+    update = await _judged_now(work, mbid, data, io=work.write_io)
+    if update is None:
+        await work.write_io.run(
+            partial(bookmark_writes.artist_written, mbid, written.key, written.label)
+        )
+        return False
+    version = artist_updates.answer_version(stored) if stored is not None else None
+    if version is None or not update.overwrites(written.changes):
+        return False
+    await jobs.store.ignore_artist_update(mbid, answer_version=version)
+    return True
 
 
 class _UpdateMoved(Exception):
@@ -4612,7 +4641,7 @@ async def _validated_artist_update(
 ) -> artist_updates.Update:
     """Recheck current evidence after write admission, before file mutation."""
     try:
-        latest = await _judged_now(work, profile, data, io=work.write_io)
+        latest = await _judged_now(work, profile.mbid, data, io=work.write_io)
     except activity_store.StoreUnavailableError as exc:
         raise _UpdateRefused(
             "Not updated", "the stored answer can't be read right now", Level.WARNING
@@ -4677,6 +4706,43 @@ def _updated_details(
     return "; ".join(details), Level.WARNING if written.history_error else Level.INFO
 
 
+def _publish_artist_update(
+    runner: ScanRunner,
+    root: Path,
+    profile: artist_nfo.Profile,
+    data: bytes,
+    update: artist_updates.Update,
+    verb: str,
+    *,
+    filling: bool = False,
+) -> bool:
+    """A pass's write of one artist's update, recorded in Activity as `verb`:
+    whether it changed anything. Raises as `_write_artist_update` does."""
+    written = _write_artist_update(root, profile, data, update, filling=filling)
+    if written is None:
+        return False
+    details, level = _updated_details(root, profile.path, update, written)
+    _record_artist_written(runner, written, profile.path, verb, details, level)
+    return True
+
+
+def _scanned_bytes(runner: ScanRunner, profile: artist_nfo.Profile) -> bytes | None:
+    """The file `profile` was read from, if it still holds what was scanned.
+    None once it doesn't, and it's then scanned again."""
+    try:
+        data = profile.path.read_bytes()
+    except FileNotFoundError:
+        data = None
+    except OSError as exc:
+        raise _UpdateRefused(
+            "Not updated", f"couldn't read the file: {exc.strerror}", Level.ERROR
+        ) from exc
+    if data is None or images.digest(data) != profile.digest:
+        runner.refresh_nfo(profile.path)
+        return None
+    return data
+
+
 async def _chosen_artist_complete(
     work: artist_work.ArtistWork, root: Path, runner: ScanRunner, chosen: auto_apply.ChosenArtist
 ) -> bool | str | None:
@@ -4704,12 +4770,7 @@ async def _chosen_artist_complete(
         return data if nfo_history.page_key(profile.path, data) == profile.key else None
 
     def write(data: bytes, update: artist_updates.Update) -> bool | None:
-        written = _write_artist_update(root, profile, data, update)
-        if written is None:
-            return None
-        details, level = _updated_details(root, profile.path, update, written)
-        _record_artist_written(runner, written, profile.path, "Updated", details, level)
-        return True
+        return _publish_artist_update(runner, root, profile, data, update, "Updated") or None
 
     try:
         data = await work.write_io.run(read)
@@ -5014,28 +5075,10 @@ async def _fill_new_nfo(
     has gone. A file that can't be written is said once (`unfillable`)."""
     path, root = new.path, runner.music_dir
 
-    def read(digest: str) -> bytes | None:
-        """The file, if it's still the one the inventory judged."""
-        try:
-            data = path.read_bytes()
-        except FileNotFoundError:
-            data = None
-        except OSError as exc:
-            raise _UpdateRefused(
-                "Not filled in", f"couldn't read the file: {exc.strerror}", Level.ERROR
-            ) from exc
-        if data is None or images.digest(data) != digest:
-            runner.refresh_nfo(path)
-            return None
-        return data
-
     def write(profile: artist_nfo.Profile, data: bytes, update: artist_updates.Update) -> bool:
-        written = _write_artist_update(root, profile, data, update, filling=True)
-        if written is None:
-            return False
-        details, level = _updated_details(root, path, update, written)
-        _record_artist_written(runner, written, path, "Filled in", details, level)
-        return True
+        return _publish_artist_update(
+            runner, root, profile, data, update, "Filled in", filling=True
+        )
 
     async def fill() -> bool:
         inventory = await runner.nfo_inventory_async(work.write_io)
@@ -5044,10 +5087,10 @@ async def _fill_new_nfo(
         if not any(current.path == path and current.ready for current in waiting):
             return False
         (profile,) = inventory.by_key[new.mbid]
-        data = await work.write_io.run(partial(read, profile.digest))
+        data = await work.write_io.run(partial(_scanned_bytes, runner, profile))
         if data is None:
             return False
-        update = await _judged_now(work, profile, data, io=work.write_io)
+        update = await _judged_now(work, profile.mbid, data, io=work.write_io)
         if update is None:
             return False
         return await work.write_io.run(
@@ -5547,6 +5590,8 @@ async def _artist_credits(
     work: artist_work.ArtistWork,
     profiles: Sequence[artist_nfo.Profile],
     stored: Mapping[str, activity_store.CachedArtist],
+    *,
+    io: Workers,
 ) -> dict[tuple[str, bytes], nfo_history.CreditedBiography | None]:
     """Read provenance only where judging an update needs it, once per page key."""
     needed: dict[str, set[bytes]] = {}
@@ -5556,7 +5601,7 @@ async def _artist_credits(
 
     # The same judge decides which biographies need attribution. This avoids
     # maintaining a second version of its eligibility rules in the storage path.
-    await work.io.run(partial(artist_updates.by_artist, profiles, stored, credited=remember))
+    await io.run(partial(artist_updates.by_artist, profiles, stored, credited=remember))
     credits: dict[tuple[str, bytes], nfo_history.CreditedBiography | None] = {}
     for key, digests in needed.items():
         _events, detail = await work.store.history(key)
@@ -5571,44 +5616,67 @@ async def _artist_listing(request: Request, ignored: ArtistBookmarks) -> ArtistL
         runner: ScanRunner = request.app.state.scan_runner
         inventory = await runner.nfo_inventory_async(work.io)
         try:
-            held = {
-                key: digest
-                for key, group in inventory.by_key.items()
-                if len(group) == 1 and (digest := group[0].biography_digest) is not None
-            }
-            stored = await work.store.cached_artists(
-                (p.mbid for p in inventory.profiles if p.mbid), held=held
-            )
-            credits = await _artist_credits(work, inventory.profiles, stored)
-            new = await _new_nfos(work, inventory, runner.music_dir, ignored, io=work.io)
+            return await _list_artists(work, inventory, request.app.state.cfg, ignored, io=work.io)
         except activity_store.StoreUnavailableError:
             # The store logged the failure. No updates would be an unchecked claim.
-            return ArtistListing(inventory, None, frozenset(), None, None, frozenset())
+            return ArtistListing(inventory, None, frozenset(), None, None, None, frozenset())
 
-        def judge() -> ArtistListing:
-            def credited(key: str, digest: bytes) -> nfo_history.CreditedBiography | None:
-                return credits.get((key, digest))
 
-            # A new NFO's is about to be written without asking (#1186), so
-            # there's nothing to review in it.
-            filling = {waiting.path for waiting in new}
-            reviewed = [p for p in inventory.profiles if p.path not in filling]
-            levels = artist_updates.by_artist(reviewed, stored, credited=credited)
-            cards = [
-                card
-                for card in artist_updates.waiting(inventory, stored, ignored, credited=credited)
-                if card.profile.path not in filling
-            ]
-            return ArtistListing(
-                inventory,
-                levels,
-                artist_updates.muted(levels, stored, ignored),
-                gardener.artists_for_review(cards, request.app.state.cfg.gardener),
-                stored,
-                _filling(new),
-            )
+async def _list_artists(
+    work: artist_work.ArtistWork,
+    inventory: artist_nfo.Inventory,
+    cfg: config_mod.Config,
+    ignored: Mapping[str, activity_store.IgnoredArtistUpdate],
+    *,
+    io: Workers,
+    mbid: str | None = None,
+) -> ArtistListing:
+    """Every identified artist's update, or `mbid`'s alone, and where each goes
+    by the settings in `cfg`: for the pages that list them, and for the pass
+    that writes some without asking (#1382), so none can disagree.
 
-        return await work.io.run(judge)
+    Raises `StoreUnavailableError` when what they're judged by can't be read."""
+    listed = (
+        inventory
+        if mbid is None
+        else replace(inventory, profiles=tuple(inventory.by_key.get(mbid, ())))
+    )
+    held = {
+        key: digest
+        for key, group in listed.by_key.items()
+        if len(group) == 1 and (digest := group[0].biography_digest) is not None
+    }
+    stored = await work.store.cached_artists((p.mbid for p in listed.profiles if p.mbid), held=held)
+    credits = await _artist_credits(work, listed.profiles, stored, io=io)
+    new = await _new_nfos(work, listed, cfg.paths.music_dir, ignored, io=io)
+
+    def judge() -> tuple[dict[str, owned.Significance | None], list[artist_updates.Waiting]]:
+        def credited(key: str, digest: bytes) -> nfo_history.CreditedBiography | None:
+            return credits.get((key, digest))
+
+        # A new NFO's is about to be written without asking (#1186), so
+        # there's nothing to review in it.
+        filling = {waiting.path for waiting in new}
+        reviewed = [p for p in listed.profiles if p.path not in filling]
+        return artist_updates.by_artist(reviewed, stored, credited=credited), [
+            card
+            for card in artist_updates.waiting(listed, stored, ignored, credited=credited)
+            if card.profile.path not in filling
+        ]
+
+    levels, waiting = await io.run(judge)
+    routed = [
+        auto_apply.route_artist(card, cfg.gardener, carried=inventory.by_key) for card in waiting
+    ]
+    return ArtistListing(
+        inventory,
+        levels,
+        artist_updates.muted(levels, stored, ignored),
+        routed,
+        gardener.artists_for_review(routed, cfg.gardener),
+        stored,
+        _filling(new),
+    )
 
 
 ArtistListingRead = Annotated[ArtistListing, Depends(_artist_listing)]
@@ -5919,9 +5987,9 @@ def _auto_apply_if_idle(
     scan_runner: ScanRunner,
 ) -> str | None:
     """Write the waiting updates the user trusts Harmonist with, tags (#273),
-    artwork additions (#853) and artists' NFOs (#1381), unless something with a
-    better claim is running. `None` when a pass was started, otherwise the
-    reason it wasn't, as for `_update_check_if_idle`.
+    artwork additions (#853) and artists' NFOs (#1381, #1382), unless something
+    with a better claim is running. `None` when a pass was started, otherwise
+    the reason it wasn't, as for `_update_check_if_idle`.
 
     Independent of the update check's level: that switch guards the MusicBrainz
     budget, and applying writes from stored releases and cached images, spending
@@ -5936,7 +6004,10 @@ def _auto_apply_if_idle(
     updates = not (
         routing.apply_up_to == routing.artwork_apply_up_to == routing.lyrics_apply_up_to == "none"
     )
-    if not updates and not app.state.cfg.artists.create_nfos:
+    work: artist_work.ArtistWork | None = getattr(app.state, "artist_work", None)
+    # An artist MusicBrainz has merged is written whatever is set (#1382), so
+    # the artists are always looked at.
+    if not updates and not app.state.cfg.artists.create_nfos and work is None:
         return "nothing is set to apply automatically"
     if sync_runner.is_running or reconcile_runner.is_running:
         log.debug("Skipping auto-apply: sync or reconcile in progress")
@@ -5947,15 +6018,19 @@ def _auto_apply_if_idle(
 
     async def _run() -> None:
         # An album's Ignore says nothing about an artist's NFO, so not being
-        # able to read those stops only the updates.
-        if updates and (ignored := await _apply_ignored_updates(scan_runner.jobs)) is not None:
+        # able to read those stops only the albums' updates.
+        ignored = await _apply_ignored_updates(scan_runner.jobs) if updates else None
+        due = await _due_artists(work, app) if work is not None else []
+        if ignored is not None or due:
             await auto_apply.apply_due(
-                scan_runner.albums(),
+                scan_runner.albums() if ignored is not None else [],
                 app.state.cfg,
                 app.state.tagger,
-                ignored,
+                ignored or {},
                 io=scan_runner.jobs.io,
                 write_io=scan_runner.jobs.write_io,
+                artists=due,
+                write_artist=partial(_write_due_artist, work, app) if work is not None else None,
             )
         if app.state.cfg.artists.create_nfos and not background.stopping():
             await _create_due_nfos(app)
@@ -5963,6 +6038,113 @@ def _auto_apply_if_idle(
     if not scan_runner.jobs.start_async("auto-apply", _run):
         return "an apply pass is running or the application is stopping"
     return None
+
+
+def _history_kept(app: FastAPI) -> bool:
+    """Whether History is the user's own. The stand-in for one that couldn't be
+    opened starts empty, so it would say nobody had decided anything, and
+    keeps nothing to undo with. Demo mode's is meant to be thrown away."""
+    return app.state.cfg.demo_mode or activity_store.persistent()
+
+
+async def _due_artists(work: artist_work.ArtistWork, app: FastAPI) -> list[artist_updates.Waiting]:
+    """The artists' updates Harmonist may write without asking (#1382).
+
+    None while what the user has ignored can't be read, since writing one would
+    overrule them. Without a History of the user's own that's reported only
+    where there's something to write."""
+    scan_runner: ScanRunner = app.state.scan_runner
+    if work.stopping:
+        return []
+    try:
+        listing = await _list_artists(
+            work,
+            await scan_runner.nfo_inventory_async(work.io),
+            app.state.cfg,
+            await scan_runner.jobs.store.ignored_artist_updates(),
+            io=work.io,
+        )
+        due = [card for card in listing.waiting or () if card.due is not None]
+        if due and not _history_kept(app):
+            raise activity_store.StoreUnavailableError("history is unavailable")
+        return due
+    except activity_store.StoreUnavailableError as error:
+        await activity.log_async(
+            scan_runner.jobs.store.events,
+            partial(
+                log.error,
+                "Artist updates not applied: could not read which are ignored",
+                exc_info=error,
+            ),
+        )
+        return []
+
+
+async def _write_due_artist(
+    work: artist_work.ArtistWork, app: FastAPI, card: artist_updates.Waiting
+) -> bool | str | None:
+    """Write what `card` found due of one artist's update (#1382): True when
+    written, why it's held when it can't be, None when there's nothing to write.
+
+    Hundreds can be waiting, so where it goes is worked out again once the
+    write is admitted: the file, MusicBrainz's answer, the settings, and what
+    the user has ignored may each have changed. What's due then is written, and
+    anything else is left for the next pass to judge afresh."""
+    runner: ScanRunner = app.state.scan_runner
+    profile = card.profile
+    path, root = profile.path, runner.music_dir
+    update = card.update
+
+    async def apply() -> bool | None:
+        nonlocal update
+        listing = await _list_artists(
+            work,
+            await runner.nfo_inventory_async(work.write_io),
+            app.state.cfg,
+            await runner.jobs.store.ignored_artist_updates(),
+            io=work.write_io,
+            mbid=profile.mbid,
+        )
+        current = next((c for c in listing.waiting or () if c.profile.path == path), None)
+        if current is None or current.due is None:
+            return None
+        now, update = current.profile, current.update
+        data = await work.write_io.run(partial(_scanned_bytes, runner, now))
+        if data is None:
+            return None
+        await _validated_artist_update(work, now, data, update.token)
+        write = partial(
+            _publish_artist_update, runner, root, now, data, current.due, "Updated automatically"
+        )
+        return await work.write_io.run(lambda: _serialized_artist(path, write)) or None
+
+    async def complete() -> bool | str | None:
+        try:
+            return await apply()
+        except activity_store.StoreUnavailableError, _UpdateMoved:
+            return None  # the store logs its own, and the next pass looks again
+        except _UpdateRefused as refused:
+            if isinstance(
+                refused.__cause__, nfo_writer.NfoChangedError | activity_store.StoreUnavailableError
+            ):
+                return None
+            reason, level = refused.details, refused.level
+        except Exception:
+            # The runtime reports it, and the job it ends. Left to be tried
+            # again, it would end every pass at the same file.
+            auto_apply.hold_artist(path, update, "it couldn't be written")
+            raise
+        auto_apply.hold_artist(path, update, reason)
+        await activity.record_async(
+            work.store.events,
+            f"Artist update not applied: {reason}",
+            level,
+            artist_id=profile.key,
+            artist_label=card.label,
+        )
+        return reason
+
+    return await _pass_write(work, path, complete)
 
 
 def _start_bulk_apply(app: FastAPI, chosen: Mapping[str, str | None]) -> str | None:
@@ -6172,8 +6354,7 @@ async def _create_due_nfos(app: FastAPI) -> None:
         return
 
     async def kept_from() -> tuple[Container[str], Container[str]]:
-        if not app.state.cfg.demo_mode and not activity_store.persistent():
-            # Its stand-in starts empty, so it would say nobody has been left.
+        if not _history_kept(app):
             raise activity_store.StoreUnavailableError("history is unavailable")
         return await jobs.store.artists_left(), await jobs.store.nfos_created()
 
@@ -9099,7 +9280,9 @@ def _register_routes(app: FastAPI) -> None:
                 profile, data = await work.lookup(
                     lambda: work.io.run(lambda: _update_inputs(request, artist_key, file))
                 )
-                update = await work.lookup(lambda: _judged_now(work, profile, data, io=work.io))
+                update = await work.lookup(
+                    lambda: _judged_now(work, profile.mbid, data, io=work.io)
+                )
                 if update is None or update.token != token:
                     return await work.io.run(
                         lambda: _close_finder(
@@ -9227,7 +9410,7 @@ def _register_routes(app: FastAPI) -> None:
                 stored = await work.store.cached_artist(mbid)
                 profiles = inventory.by_key.get(profile.key, ())
                 credits = await _artist_credits(
-                    work, profiles, {mbid: stored} if stored is not None else {}
+                    work, profiles, {mbid: stored} if stored is not None else {}, io=work.io
                 )
 
                 def credited(key: str, digest: bytes) -> nfo_history.CreditedBiography | None:
@@ -9463,8 +9646,8 @@ def _register_routes(app: FastAPI) -> None:
                         status.HTTP_404_NOT_FOUND, "no NFO change on that history entry"
                     )
                 path = request.app.state.cfg.paths.music_dir / record.file
-                return await work.write(
-                    path, lambda: _serialized_artist(path, lambda: _undo_complete(request, record))
+                return await work.write_async(
+                    path, lambda: _undo_complete(request, work, record, path)
                 )
             except artist_work.Stopping:
                 return _flash_response(
@@ -9484,9 +9667,43 @@ def _register_routes(app: FastAPI) -> None:
                     )
                 )
 
-    def _undo_complete(request: Request, record: activity_store.NfoChanges) -> Response:
+    async def _undo_complete(
+        request: Request,
+        work: artist_work.ArtistWork,
+        record: activity_store.NfoChanges,
+        path: Path,
+    ) -> Response:
+        """Undo one write, then ignore the update it took back (#1382), all
+        under the admission of one write, so that no pass can come between and
+        write it again."""
+        done = await work.write_io.run(
+            lambda: _serialized_artist(path, lambda: _undo_write(request, record))
+        )
+        if isinstance(done, Response):
+            return done
+        plan, written = done
+        ignored, problem = False, None
+        # A creation's Undo removes the file, so there's no update to ignore.
+        if plan.created_from is None:
+            jobs: background.Jobs = request.app.state.scan_runner.jobs
+            try:
+                data = await work.write_io.run(plan.path.read_bytes)
+                ignored = await _ignore_undone(work, jobs, written, data)
+            except OSError, activity_store.StoreUnavailableError:
+                # The file is put back either way, and the store logs its own.
+                problem = "couldn't ignore the update, so it may be written again"
+        return await work.write_io.run(
+            lambda: _serialized_artist(
+                path, lambda: _undo_written(request, plan, written, ignored, problem)
+            )
+        )
+
+    def _undo_write(
+        request: Request, record: activity_store.NfoChanges
+    ) -> Response | tuple[nfo_history.UndoPlan, nfo_history.Written]:
         """Put back the NFO fields one write changed (#981), and remove a
-        picture it put beside the file (#1020).
+        picture it put beside the file (#1020). The answer where there was
+        nothing to put back, or it couldn't be.
 
         `event_id` names a write in this page's own History, and the change is
         worked out again from the stored record and the file as it is now, as
@@ -9528,16 +9745,28 @@ def _register_routes(app: FastAPI) -> None:
                 tasks_changed=False,
                 record_activity=False,
             )
+        return plan, written
+
+    def _undo_written(
+        request: Request,
+        plan: nfo_history.UndoPlan,
+        written: nfo_history.Written,
+        ignored: bool,
+        problem: str | None,
+    ) -> Response:
+        """Record an Undo and answer it: what it put back or left alone, whether
+        the update is now ignored, and anything that went wrong beside it."""
+        root = request.app.state.cfg.paths.music_dir
         kept = ", ".join(nfo_writer.LABELS.get(f, f) for f in plan.kept)
         details = [
             f"left alone, changed since: {kept}" if kept else _relative_path(plan.path, root)
         ]
         if written.picture and written.changes:
             details.append(f"removed {written.picture}")
-        if written.picture_error:
-            details.append(written.picture_error)
-        if written.history_error:
-            details.append(written.history_error)
+        if ignored:
+            details.append("ignored until MusicBrainz changes")
+        problems = [p for p in (written.picture_error, problem, written.history_error) if p]
+        details += problems
         if plan.created_from is not None:
             verb = "Removed NFO"
         else:
@@ -9548,7 +9777,7 @@ def _register_routes(app: FastAPI) -> None:
             plan.path,
             verb,
             "; ".join(details),
-            level=Level.WARNING if written.picture_error or written.history_error else Level.INFO,
+            level=Level.WARNING if problems else Level.INFO,
         )
 
     @app.get("/tasks", response_class=HTMLResponse)
@@ -9897,6 +10126,7 @@ def _register_routes(app: FastAPI) -> None:
         ignored: Mapping[str, activity_store.IgnoredUpdate],
         update_times: Mapping[str, datetime] | None,
         left: Container[str] | None,
+        listing: ArtistListing,
         **extra: Any,
     ) -> dict[str, Any]:
         """The settings page's context, in one place.
@@ -9945,6 +10175,17 @@ def _register_routes(app: FastAPI) -> None:
                 level: level == cfg.gardener.lyrics_activity_from
                 for level in lyric_coverage.Significance
             },
+            artist_waiting=dict.fromkeys(artist_updates.SCALE)
+            if listing.waiting is None
+            else gardener.artists_by_level(listing.waiting),
+            artist_outcome={
+                level: gardener.artist_outcome(level, cfg.gardener)
+                for level in artist_updates.SCALE
+            },
+            artist_logged={
+                level: gardener.records(level, cfg.gardener.record_artists_from)
+                for level in artist_updates.SCALE
+            },
             # One update, so its thresholds are switches (#1381). Creating
             # wins, as an applied level does.
             nfo_waiting={
@@ -9972,6 +10213,7 @@ def _register_routes(app: FastAPI) -> None:
         request: Request,
         ignored: AlbumBookmarks,
         left: ArtistsLeft,
+        artist_listing: ArtistListingRead,
         update_times: Annotated[dict[str, datetime] | None, Depends(_update_check_times)],
         audio_status: acoustid_gardener.Plan | None = Depends(_audio_status),
     ) -> Response:
@@ -9985,6 +10227,7 @@ def _register_routes(app: FastAPI) -> None:
                 ignored=ignored,
                 update_times=update_times,
                 left=left,
+                listing=artist_listing,
                 audio_status=audio_status,
             ),
         )
@@ -10022,6 +10265,7 @@ def _register_routes(app: FastAPI) -> None:
         request: Request,
         ignored: AlbumBookmarks,
         left: ArtistsLeft,
+        artist_listing: ArtistListingRead,
         update_times: Annotated[dict[str, datetime] | None, Depends(_update_check_times)],
         download_format: str = Form(...),
         max_downloads_per_sync: int = Form(...),
@@ -10045,6 +10289,12 @@ def _register_routes(app: FastAPI) -> None:
         gardener_lyrics_review: list[str] = Form(default=[]),
         gardener_lyrics_apply: list[str] = Form(default=[]),
         gardener_lyrics_log: list[str] = Form(default=[]),
+        # Identified artists' updates (#1382). Without the marker they go on
+        # following the tag choices, where they still do.
+        gardener_artist_routing: str | None = Form(None),
+        gardener_artist_review: list[str] = Form(default=[]),
+        gardener_artist_apply: list[str] = Form(default=[]),
+        gardener_artist_log: list[str] = Form(default=[]),
         # Artists without an NFO (#1381): one row, posting the same way.
         artist_nfo_routing: str | None = Form(None),
         artist_nfo_review: list[str] = Form(default=[]),
@@ -10092,6 +10342,9 @@ def _register_routes(app: FastAPI) -> None:
                 "lyrics_review_from": cfg.gardener.lyrics_review_from,
                 "lyrics_apply_up_to": cfg.gardener.lyrics_apply_up_to,
                 "lyrics_activity_from": cfg.gardener.lyrics_activity_from,
+                "artist_review_from": cfg.gardener.artist_review_from,
+                "artist_apply_up_to": cfg.gardener.artist_apply_up_to,
+                "artist_activity_from": cfg.gardener.artist_activity_from,
             }
             if gardener_routing is not None:
                 routing |= {
@@ -10115,6 +10368,12 @@ def _register_routes(app: FastAPI) -> None:
                     if len(ticks) > 1:
                         raise ValueError("Only Cleanup is available for lyrics updates.")
                     routing[key] = lyric_coverage.Significance(ticks[0]) if ticks else "none"
+            if gardener_artist_routing is not None:
+                routing |= {
+                    "artist_review_from": _narrowest(gardener_artist_review),
+                    "artist_apply_up_to": _widest_level(gardener_artist_apply),
+                    "artist_activity_from": _narrowest(gardener_artist_log),
+                }
             new_gardener = config_mod.GardenerConfig.model_validate(
                 {"level": gardener_level.strip(), **routing}
             )
@@ -10201,6 +10460,7 @@ def _register_routes(app: FastAPI) -> None:
                         ignored=ignored,
                         update_times=update_times,
                         left=left,
+                        listing=artist_listing,
                         error=error,
                         audio_status=audio_status,
                     ),
@@ -10226,6 +10486,14 @@ def _register_routes(app: FastAPI) -> None:
                     "gardener.lyrics_review_from": str(new_gardener.lyrics_review_from),
                     "gardener.lyrics_apply_up_to": str(new_gardener.lyrics_apply_up_to),
                     "gardener.lyrics_activity_from": str(new_gardener.lyrics_activity_from),
+                    "gardener.artist_apply_up_to": str(new_gardener.artist_apply_up_to),
+                    # Only once chosen: until then they follow the tag choices,
+                    # which a value written here would end (#1382).
+                    **{
+                        f"gardener.{name}": str(value)
+                        for name in ("artist_review_from", "artist_activity_from")
+                        if (value := getattr(new_gardener, name)) is not None
+                    },
                     # `.value` so the file holds the plain string the loader
                     # parses, rather than relying on StrEnum's str-ness surviving
                     # tomlkit and every reader of the file after it.
@@ -10295,6 +10563,7 @@ def _register_routes(app: FastAPI) -> None:
                     ignored=ignored,
                     update_times=update_times,
                     left=left,
+                    listing=artist_listing,
                     saved=True,
                     audio_status=audio_status,
                 ),

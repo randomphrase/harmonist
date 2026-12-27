@@ -220,12 +220,24 @@ def test_an_unreadable_store_says_so_rather_than_listing_nothing(carol, monkeypa
     assert fold.summary.h2.get_text(strip=True) == "Artist updates"
 
 
-def test_a_merge_only_update_waits_whatever_the_threshold(carol):
-    """It has no level for a threshold to place, and nothing else would bring
-    it to anyone until merges are written without asking."""
-    client, _path, file_key, _lookup = carol
+def merged_beside_dave(path) -> None:
+    """Carol merged into Dave, who has an NFO: written, the two would claim
+    one artist, so it isn't written without asking (#1382)."""
     activity_store.store_artist(CAROL, MERGED)
+    dave = path.parent.parent / "Dave" / "artist.nfo"
+    dave.parent.mkdir()
+    dave.write_text(AGREES.replace(CAROL, DAVE))
+
+
+def test_a_merge_only_update_waits_whatever_the_threshold(carol):
+    """One kept from being written, that is. It has no level for a threshold
+    to place, and nothing else would bring it to anyone."""
+    client, path, file_key, _lookup = carol
     route(client, "none")
+    activity_store.store_artist(CAROL, MERGED)
+    assert cards(client) == []  # about to be written
+
+    merged_beside_dave(path)
     assert cards(client) == [("artist-update-group-merged", f"artist-update-{file_key}")]
 
 
@@ -458,23 +470,22 @@ def test_applying_an_update_ends_its_ignore(carol):
     assert cards(client) == [("artist-update-group-identity", f"artist-update-{file_key}")]
 
 
-def test_a_merge_only_update_can_t_be_ignored(carol):
-    """The merge has already happened, so there's nothing to wait for, and an
-    earlier bookmark never hides one: the page would offer no box to take it
-    back."""
-    client, _path, file_key, _lookup = carol
-    activity_store.store_artist(CAROL, MERGED)
+def test_a_merge_only_update_can_be_ignored_and_taken_back(carol):
+    """It has no level, but it's written without asking, so someone who
+    doesn't want it needs a way to say so (#1382)."""
+    client, path, file_key, _lookup = carol
+    merged_beside_dave(path)
     route(client, "none")
+    waiting = [("artist-update-group-merged", f"artist-update-{file_key}")]
+    assert cards(client) == waiting
 
-    assert ignore_box(client) is None
-    assert status(ignore(client))["verb"] == "Nothing to ignore"
-    # One made while the update reached further, before another program wrote
-    # the rest of it, is the same answer's bookmark.
-    stored = activity_store.cached_artist(CAROL)
-    version = artist_updates.answer_version(stored) if stored is not None else None
-    assert version is not None
-    activity_store.ignore_artist_update(CAROL, answer_version=version)
-    assert cards(client) == [("artist-update-group-merged", f"artist-update-{file_key}")]
+    assert status(ignore(client))["verb"] == "Ignored"
+
+    assert cards(client) == []
+    box = ignore_box(client)
+    assert box is not None and box.has_attr("checked")
+    ignore(client, on=False)
+    assert cards(client) == waiting
 
 
 def test_an_ignore_is_bookmarked_against_musicbrainz_s_answer_alone():

@@ -340,6 +340,46 @@ Harmonist restarts.
 **One action per album.** Each write opens its own action scope, so its History
 entry carries its own tag changes and its own Undo.
 
+### Applying artists' updates without asking
+
+**The albums' scale, and choices of their own** (#1382). At first artists went
+by the albums' thresholds, as one setting less to keep in step. But a level only
+says how far a change reaches, and how far it's trusted depends on what it's
+written to: someone happy for a genre to reach their music files may want to
+read what goes into an NFO they wrote themselves, or the other way round. Lyrics
+have their own for the same reason. Settings and Structure aren't offered, since
+no artist update reaches them.
+
+**An upgrade changes only merges.** The Inbox and Activity follow the tag
+choices until the artists' own are saved, so what waited still waits. Applying
+follows nothing and starts off: being trusted with tags is no leave to write
+another kind of file.
+
+**A merge is written whatever is chosen** ([tagging](tagging.md#artist-nfos)),
+alone where the rest of the update isn't trusted. That is the one time an
+update is split. Otherwise its furthest-reaching change decides for all of it,
+as an album's does.
+
+**What a person has decided stays decided.** A biography that would replace
+Harmonist's own waits, since the old one may be the one they want (#1074). An
+ignored update isn't written, nor is the merge in it. And undoing one ignores it
+([below](#ignoring-an-update)), or Undo would last ten minutes.
+
+**A merge into an artist who has an NFO waits.** Written, two files would carry
+one ID, and neither would be used until someone settled which
+([the model](model.md#artist-identity-belongs-to-the-credits)). It was one
+usable file before.
+
+**What can't be written waits in the Inbox, with the reason**, held in memory
+as an album's is, against what it would have written. It's the file that can't
+be written, so a merge isn't then tried by itself.
+
+**The albums' pass and its line in the status bar, the artist runtime's
+writes.** Hundreds can be waiting, so once each is admitted it's worked out
+afresh from the file, the stored answer and the settings, and what's due then
+is what's written. Without a History that can be kept, nothing is: there would
+be nothing to undo with, and no knowing what was ignored.
+
 ### Creating artist NFOs without asking
 
 An artist with a folder of their own and no NFO goes by the same three columns
@@ -476,14 +516,11 @@ for. Everything else is a fact the Library already shows on demand.
 state, which is the next thing to do about it, and listing it twice would
 suggest two separate jobs.
 
-**Identified artists' updates wait by the same threshold** (#1078), in a group
-of their own: one scale with one meaning, and a second threshold for artists
-would be a setting to keep in step with the first. Until artists' updates are
-applied without asking, the apply range isn't taken out of it, since none is
-about to be written; Activity makes the same exception. A merge with nothing
-else waits there too, whatever the threshold. It has no level to be placed by,
-and until merges are written without asking nothing else brings it to anyone,
-since an update with no level is never announced.
+**Identified artists' updates wait by a threshold of their own** (#1078, #1382),
+in a group of their own, less what's about to be written
+([above](#applying-artists-updates-without-asking)). A merge with nothing else
+has no level to be placed by, and is only there when something keeps it from
+being written.
 
 **The setting applies immediately, so the timer always runs.** It checks the
 current setting on each tick. A timer created only when the check was enabled at
@@ -616,9 +653,18 @@ asks Wikipedia again and keeps the article's newest revision, which isn't
 MusicBrainz moving, and Wikipedia's edits aren't followed
 ([tagging](tagging.md#artist-nfos)). A new Wikidata link is in the answer, so it
 does lapse an ignore. Applying the update ends it, as re-tagging ends an
-album's. A merge with nothing else can't be ignored: it has happened, so there's
-nothing to wait for, and as with a Settings change, a bookmark is never allowed
-to hide one the page offers no box for.
+album's. A merge with nothing else can be ignored too, as it would otherwise be
+written whatever its owner thought of it.
+
+**Undoing an artist's update ignores it** (#1382), whether Harmonist or a person
+applied it. Whoever undid it has seen it and said no, so listing it again would
+only ask them twice, and writing it again would overrule them. Ignore already
+says that, shows on the artist's page and can be unticked there. The alternative
+was to keep it in the Inbox by reading from History that it had been written and
+taken back, which told nobody what would end it. Undoing an identification
+ignores nothing: the file goes back to another artist, whose update nobody has
+said no to. Undoing the Undo ends the ignore, as applying does. If the ignore
+can't be saved the Undo still stands, and says so.
 
 **A bookmark is a hash of what was stored**, for albums and artists alike, so a
 stored answer whose shape changes without MusicBrainz changing, such as a

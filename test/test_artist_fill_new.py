@@ -391,8 +391,9 @@ def test_a_file_already_filled_in_is_an_ordinary_update(library, little):
     assert listed_updates(library.client) == (["Carol"], ["Carol"])
 
 
-def test_undoing_an_apply_leaves_the_update_to_the_user(library):
-    """The bytes are as Harmonist created them, but the user has said."""
+def test_undoing_an_apply_is_not_filled_in_again(library):
+    """The bytes are as Harmonist created them, but the user has said no, so
+    the update is ignored rather than listed (#1382)."""
     path = library.create()
     before = path.read_bytes()
     activity_store.store_artist(CAROL, library.answers[CAROL])
@@ -407,7 +408,7 @@ def test_undoing_an_apply_leaves_the_update_to_the_user(library):
 
     assert library.asked == []
     assert path.read_bytes() == before
-    assert listed_updates(library.client) == (["Carol"], ["Carol"])
+    assert listed_updates(library.client) == ([], [])
 
 
 def test_an_update_ignored_since_is_left_alone(library):

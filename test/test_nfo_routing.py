@@ -194,7 +194,7 @@ def test_the_timer_creates_one_for_an_artist_who_arrives_later(creating, monkeyp
 
 def test_without_apply_the_timer_creates_none(library):
     library.offering()
-    assert tick(library) == "nothing is set to apply automatically"
+    tick(library)
     assert said("Created NFO") == []
     library.settings(create_nfos=True)  # and with it, does
     tick(library)

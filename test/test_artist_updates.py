@@ -609,7 +609,7 @@ def test_a_replacement_a_read_finds_is_news(tmp_path):
     credits = {profile.path: CreditedBiography(artist_nfo.biography_html(OTHER_INTRO), credit)}
     before, after = stored(linked(Q1), kept(Q1, OTHER_INTRO)), stored(linked(Q2), kept(Q2))
     news = read(artist_updates.Judgements(), [profile], before, after, credits)
-    assert news == artist_updates.News(CAROL, "Carol", Significance.ENRICHMENT)
+    assert news == artist_updates.News(CAROL, "Carol", Significance.ENRICHMENT, replaces=True)
     assert read(artist_updates.Judgements(), [profile], before, after) is None  # not Harmonist's
 
 

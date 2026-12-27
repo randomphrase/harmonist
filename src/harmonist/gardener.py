@@ -1596,10 +1596,14 @@ def _record_updates(
         if a.update_significance is not None
         and _recorded(owned.Significance(a.update_significance), routing)
     ]
-    # The Activity level alone: no apply threshold reaches an artist's update
-    # yet (#1034's fourth piece), so none is about to be written and recorded
-    # by its write. What fills in a new NFO never gets here (#1186).
-    artists = [n for n in artist_news if records(n.significance, routing.activity_from)]
+    # As `_recorded` has it for albums. A replacement biography is never about
+    # to be written (#1382), and what fills in a new NFO never gets here (#1186).
+    artists = [
+        n
+        for n in artist_news
+        if records(n.significance, routing.record_artists_from)
+        and (n.replaces or not applies(n.significance, routing.artist_apply_up_to))
+    ]
     if len(albums) + len(artists) > NAMED_UPDATES_MAX:
         # No pointer to where they wait: some may be in the Inbox and some in
         # the Library.
@@ -1856,11 +1860,18 @@ def outcome(significance: owned.Significance, routing: GardenerConfig) -> str:
     """Where an update reaching `significance` goes: "apply", "review" or
     "library". What the Settings grid ticks for each level, from the same rules
     the pass and the Inbox follow, so the two cannot describe different things."""
-    if applies(significance, routing.apply_up_to):
+    return _outcome(significance, routing.apply_up_to, routing.review_from)
+
+
+def artist_outcome(significance: owned.Significance, routing: GardenerConfig) -> str:
+    """`outcome`, for an artist's update (#1382)."""
+    return _outcome(significance, routing.artist_apply_up_to, routing.review_artists_from)
+
+
+def _outcome(significance: owned.Significance, apply_up_to: ReviewFrom, review: ReviewFrom) -> str:
+    if applies(significance, apply_up_to):
         return "apply"
-    if reviews(significance, routing.review_from):
-        return "review"
-    return "library"
+    return "review" if reviews(significance, review) else "library"
 
 
 def _recorded(significance: owned.Significance, routing: GardenerConfig) -> bool:
@@ -1919,18 +1930,37 @@ def for_review(
 def artists_for_review(
     waiting: Sequence[artist_updates.Waiting], routing: GardenerConfig
 ) -> list[artist_updates.Waiting]:
-    """The artist updates that wait in the Inbox (#1078): those whose level the
-    review threshold takes, and a merge with nothing else, which has no level
-    for a threshold to place.
+    """The artist updates that wait in the Inbox (#1078), of those `waiting`
+    that have been routed (`auto_apply.route_artist`): what the review
+    threshold takes, less what's about to be written whole, and any that could
+    have been written and is kept for a person, as `for_review` has it for
+    albums. What fills in a new NFO isn't among `waiting` (#1186).
 
-    The review threshold alone, without the apply range taken out as
-    `for_review` takes it out: no apply threshold reaches an artist's update
-    yet (#1034's fourth piece), so none is about to be applied. What fills in
-    a new NFO isn't among `waiting` (#1186). Activity's gate
-    makes the same exception (`_record_updates`). Until then a merge waits
-    here too, since nothing else would bring it to anyone: it's never
-    announced, having no level."""
-    return [w for w in waiting if w.level is None or reviews(w.level, routing.review_from)]
+    A merge with nothing else has no level for the threshold to place, so it's
+    here only when something keeps it from being written (#1382)."""
+    return [
+        w
+        for w in waiting
+        if w.why is not None
+        or (
+            w.due != w.update
+            and w.level is not None
+            and reviews(w.level, routing.review_artists_from)
+        )
+    ]
+
+
+def artists_by_level(
+    waiting: Sequence[artist_updates.Waiting],
+) -> dict[owned.Significance, int]:
+    """How many artists' updates wait at each level an artist's can reach,
+    every one present: what Settings counts beside each (#1382), as
+    `waiting_by_level` does for albums."""
+    counts = dict.fromkeys(artist_updates.SCALE, 0)
+    for card in waiting:
+        if card.level is not None:
+            counts[card.level] += 1
+    return counts
 
 
 def waiting_by_level(

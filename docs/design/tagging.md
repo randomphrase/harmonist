@@ -656,7 +656,9 @@ compares the file with MusicBrainz, never one answer with another, and is
 judged from the stored answer, which the page reads again behind itself once
 it's past the TTL, as an album page reads its release
 ([external services](external-services.md#the-cache)). Each change is
-ranked on the albums' scale, so one pair of thresholds means the same for both:
+ranked on the albums' scale, so a level means the same for both, though what to
+do at each is chosen apart
+([staying current](staying-current.md#applying-artists-updates-without-asking)):
 the name and the type are Identity, the type because it is what the artist is,
 as a release type is, and because it decides which dates apply. A name or sort
 name spelled differently is Cosmetic, and the rest is Enrichment. There's no
@@ -672,7 +674,8 @@ does an album's, and a new one is recorded in Activity by the albums' rules
 [external services](external-services.md#merges-and-deletions)): it has already
 happened on MusicBrainz, and nothing is left for the user to decide. So the ID
 moving gives an update no level of its own; the fields that change with it keep
-theirs.
+theirs. Where those are for the user to agree to, the ID is written alone, and
+they wait under the artist it became.
 
 **Dates follow the type, as Kodi's own MusicBrainz scraper places them.** A
 person's or character's life span goes in `born` and `died`, a group's,

@@ -9,10 +9,11 @@ upstream leaves nothing, and a file that never took the last edit still has it.
 It's judged from the stored answer, so drawing a page asks nobody, and nothing
 about it is stored.
 
-Each change is ranked on the albums' scale (`owned.Significance`), so one pair
-of thresholds means the same for an artist as for an album. Only three levels
-apply: no spelling setting reaches an NFO, so there's no Settings level, and an
-artist has no tracklist, so there's no Structure.
+Each change is ranked on the albums' scale (`owned.Significance`), so a level
+means the same for an artist as for an album, though what to do at each is
+chosen apart (#1382). Only three levels apply (`SCALE`): no spelling setting
+reaches an NFO, so there's no Settings level, and an artist has no tracklist,
+so there's no Structure.
 
 The ID is the exception. The stored answer for a file's ID can only name
 another artist when MusicBrainz has merged the file's artist into it, and a
@@ -35,8 +36,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Collection, Iterable, Mapping
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 
@@ -50,6 +51,13 @@ from .nfo_history import Credit, CreditedBiography
 
 #: The element a merge moves.
 ID = "musicbrainzartistid"
+
+#: The levels an update can reach, widest first, as Settings lists them (#1382).
+SCALE: tuple[Significance, ...] = (
+    Significance.IDENTITY,
+    Significance.ENRICHMENT,
+    Significance.COSMETIC,
+)
 
 #: How far a change to each element a write may change reaches, at its highest.
 LEVELS: dict[str, Significance] = {
@@ -128,6 +136,26 @@ class Update:
         the only change is a merge's ID."""
         levels = [change.level for change in self.changes if change.level is not None]
         return max(levels, key=ranked) if levels else None
+
+    @property
+    def replaces(self) -> bool:
+        """Whether it would replace a biography, so waits for a person."""
+        return any(change.replacement for change in self.changes)
+
+    @property
+    def merge(self) -> Update | None:
+        """The ID a merge moves and nothing else, or None where there's none."""
+        if self.merged_to is None:
+            return None
+        return replace(self, changes=tuple(c for c in self.changes if c.field == ID))
+
+    def overwrites(self, restored: Collection[str]) -> bool:
+        """Whether it would write over the elements an Undo has just put back
+        (#1382). Where the ID is one of them, only if it would move that again:
+        undoing an identification goes back to another artist, whose update
+        nobody has said no to."""
+        fields = {change.field for change in self.changes}
+        return ID in fields if ID in restored else not fields.isdisjoint(restored)
 
     @property
     def wanted(self) -> dict[str, str | None]:
@@ -356,37 +384,28 @@ def answer_version(stored: CachedArtist) -> str | None:
     return hashlib.sha256(blob.encode()).hexdigest()[:16]
 
 
-def held_by(
-    bookmark: IgnoredArtistUpdate | None, stored: CachedArtist | None, level: Significance | None
-) -> bool:
-    """Whether the user's Ignore still holds over an update reaching `level`,
-    judged from `stored`: exactly while MusicBrainz's answer is the one it was
-    ignored at, as an album's does (`gardener.is_ignored`).
-
-    Never over a merge with nothing else, whose level is None. The merge has
-    happened, so there's nothing to wait for, and the artist page offers no
-    box for one: a bookmark left from when the update reached further would
-    hide it with no way back."""
+def held_by(bookmark: IgnoredArtistUpdate | None, stored: CachedArtist | None) -> bool:
+    """Whether the user's Ignore still holds over an update judged from
+    `stored`: exactly while MusicBrainz's answer is the one it was ignored at,
+    as an album's does (`gardener.is_ignored`). Over a merge with nothing else
+    too, since one is written without asking (#1382)."""
     return (
         bookmark is not None
         and stored is not None
-        and level is not None
         and bookmark.answer_version == answer_version(stored)
     )
 
 
 def muted(
-    levels: Mapping[str, Significance | None],
+    updated: Iterable[str],
     stored: Mapping[str, CachedArtist],
     ignores: Mapping[str, IgnoredArtistUpdate],
 ) -> frozenset[str]:
-    """The artists among `levels` (`by_artist`) whose update the user has
+    """The artists among `updated` (`by_artist`'s) whose update the user has
     ignored, which the Artists page's filter leaves out as the Library's does,
     while each keeps its badge. An identified artist's page is keyed by its
     MBID, as its ignore is."""
-    return frozenset(
-        key for key, level in levels.items() if held_by(ignores.get(key), stored.get(key), level)
-    )
+    return frozenset(key for key in updated if held_by(ignores.get(key), stored.get(key)))
 
 
 @dataclass(frozen=True)
@@ -401,6 +420,11 @@ class Waiting:
     file_key: str
     #: Whether the artist page has a picture to show.
     pictured: bool
+    #: What of it is about to be written without asking (#1382): all of it, or
+    #: the ID alone of a merge whose other changes are for a person.
+    due: Update | None = None
+    #: Why what could have been written without asking isn't.
+    why: str | None = None
 
     @property
     def level(self) -> Significance | None:
@@ -435,7 +459,7 @@ def waiting(
             continue
         answer = stored.get(mbid)
         update = for_profile(profile, answer, credited=partial(credited, profile.key))
-        if update is None or held_by(ignores.get(mbid), answer, update.significance):
+        if update is None or held_by(ignores.get(mbid), answer):
             continue
         found.append(
             Waiting(
@@ -456,6 +480,9 @@ class News:
     key: str
     label: str
     significance: Significance
+    #: Whether it would replace a biography, so waits for a person whatever is
+    #: applied (#1382).
+    replaces: bool = False
 
 
 def version(stored: CachedArtist) -> str | None:
@@ -516,9 +543,11 @@ class Judgements:
         if kept is None:
             return None
         found: list[tuple[Profile, Significance]] = []
+        replaces = False
         for profile in profiles:
             credit = credits.get(profile.path)
-            now = _level(profile, after, credit)
+            update = _update_of(profile, after, credit)
+            now = update.significance if update is not None else None
             # Reidentifying a file must not carry the old artist's verdict
             # into the new artist's transitions (#1083).
             key = (profile.path, profile.mbid)
@@ -531,9 +560,11 @@ class Judgements:
             elif before is None or baseline == kept:
                 continue  # no baseline, or nothing moved
             else:
-                earlier = _level(profile, before, credit)
-            if now is not None and earlier is None:
+                past = _update_of(profile, before, credit)
+                earlier = past.significance if past is not None else None
+            if update is not None and now is not None and earlier is None:
                 found.append((profile, now))
+                replaces = replaces or update.replaces
         if not found:
             return None
         first = found[0][0]
@@ -541,14 +572,14 @@ class Judgements:
             first.key,
             first.name or first.path.parent.name,
             max((level for _, level in found), key=ranked),
+            replaces,
         )
 
 
-def _level(
+def _update_of(
     profile: Profile, stored: CachedArtist, credit: CreditedBiography | None
-) -> Significance | None:
-    update = for_profile(profile, stored, credited=lambda _value: credit)
-    return update.significance if update is not None else None
+) -> Update | None:
+    return for_profile(profile, stored, credited=lambda _value: credit)
 
 
 def level_of(

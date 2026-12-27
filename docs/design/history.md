@@ -297,6 +297,8 @@ removes the MBID, and the file is Not identified again. An undo is itself a
 write, recorded the same way, so it can be undone; one with nothing left to put
 back records nothing. Undo isn't offered once the file has gone, or when it
 can't be written safely, since a button that would only fail is worse than none.
+Undoing a MusicBrainz update also ignores it, so that it isn't written again
+([staying current](staying-current.md#ignoring-an-update)).
 
 **A picture the write added is removed while it is still that file**, by digest,
 as an album's artwork addition is: an addition needs no backup, since removing it
