@@ -8,7 +8,6 @@ import os
 import stat
 from collections import Counter, defaultdict
 from collections.abc import Sequence
-from dataclasses import replace
 from pathlib import Path
 from typing import NamedTuple
 
@@ -27,6 +26,7 @@ class CopyRow(NamedTuple):
     # One-based position of the single language-specific match for XXX.
     keeper: int | None
     record: int | None
+    languages: tuple[str, ...] = ()
 
 
 class Track(NamedTuple):
@@ -48,22 +48,25 @@ class Track(NamedTuple):
     embedded_source: LyricSource | None = None
     has_adjacent_lyrics: bool = False
     kept_copies: str | None = None
-    work_language: str | None = None
+    work_languages: tuple[str, ...] = ()
 
     @property
-    def current_language(self) -> str:
+    def current_languages(self) -> tuple[str, ...]:
         """Only a single embedded copy can be the target of a new transcription."""
         field = self.lyric_field
         if not field or field.additional or not field.text:
-            return ""
-        if field.tag == "USLT":
-            return field.language
-        return self.embedded_source.language if self.embedded_source else ""
+            return ()
+        stored = self.embedded_source.languages if self.embedded_source else ()
+        return lyric_languages.for_copy(field.tag, field.language, stored)
 
     @property
-    def next_language(self) -> str:
-        current = self.current_language
-        return current if lyric_languages.specific(current) else self.work_language or "und"
+    def next_languages(self) -> tuple[str, ...]:
+        current = self.current_languages
+        if named := lyric_languages.canonical(current):
+            return named
+        if current == ("mul",) and len(self.work_languages) < 2:
+            return current
+        return self.work_languages or ("und",)
 
     @property
     def rejected(self) -> tuple[LyricVersion, ...]:
@@ -130,9 +133,12 @@ class Track(NamedTuple):
             source: Source, duplicate: bool, keeper: int | None, *, matches: bool
         ) -> CopyRow:
             credit = self.embedded_source if matches else None
-            if credit and credit.language and source.tag != "USLT":
-                source = replace(source, language=credit.language)
-            return CopyRow(source, duplicate, keeper, credit.record_id if credit else None)
+            languages = lyric_languages.for_copy(
+                source.tag, source.language, credit.languages if credit else ()
+            )
+            return CopyRow(
+                source, duplicate, keeper, credit.record_id if credit else None, languages
+            )
 
         if not self.lyric_field or not self.lyric_field.additional:
             return [
@@ -275,7 +281,7 @@ def tracks(
     matched = album.sidecar
     evidence = lyric_coverage.for_album(album)
     no_lyrics = {track: (recording, work) for track, recording, work in evidence.no_lyrics}
-    languages = {track: (recording, code) for track, recording, code in evidence.languages}
+    languages = {track: (recording, codes) for track, recording, codes in evidence.languages}
     adjacent: dict[Path, list[Path]] = defaultdict(list)
     unavailable = set()
     # Neighbouring lyrics inform the display and automatic suggestions.
@@ -317,12 +323,12 @@ def tracks(
         ):
             track_id = None
         no_lyrics_work = None
-        work_language = None
+        work_languages: tuple[str, ...] = ()
         carried = tags.owned.get(Owned.MB_TRACK_ID)
         if track_id and track_id in languages:
-            recording, code = languages[track_id]
+            recording, codes = languages[track_id]
             if not carried or carried == recording:
-                work_language = code
+                work_languages = codes
         if track_id and not errors and track_id in no_lyrics:
             recording, work = no_lyrics[track_id]
             if not carried or carried == recording:
@@ -359,7 +365,7 @@ def tracks(
                 embedded_source,
                 has_adjacent_lyrics=bool(files),
                 kept_copies=owner.kept_lyric_copies.get(track_id) if owner and track_id else None,
-                work_language=work_language,
+                work_languages=work_languages,
             )
         )
     return rows

@@ -67,9 +67,46 @@
         panel.querySelector('[data-step="1"]').disabled = index === rows.length - 1;
     }
 
-    function setLanguage(button, code, name) {
-        button.value = code;
-        button.querySelector('span').textContent = name;
+    // The dialog is shared. Edit a draft until Done, so Escape cancels.
+    const languageDefaults = new WeakMap();
+
+    function clearSearch(dialog) {
+        const input = dialog.querySelector('input');
+        htmx.trigger(input, 'htmx:abort');
+        input.value = '';
+        dialog.querySelector('#lyrics-language-results').replaceChildren();
+        input.focus();
+    }
+
+    function addLanguage(dialog, code, name) {
+        const list = dialog.querySelector('[data-selected-languages]');
+        if (list.querySelector(`[data-code="${code}"]`)) return;
+        // An unknown set or a generic "mul" becomes specific with the first choice.
+        list.querySelector('[data-code="und"], [data-code="mul"]')?.remove();
+        if (code === 'und') {
+            list.append(dialog.querySelector('[data-undetermined]').content.cloneNode(true));
+            return;
+        }
+        const chip = dialog.querySelector('[data-removable-language]').content.firstElementChild.cloneNode(true);
+        chip.dataset.code = code;
+        chip.querySelector('span').textContent = name;
+        chip.setAttribute('aria-label', 'Remove ' + name);
+        list.append(chip);
+    }
+
+    function finishLanguages(chooser, dialog) {
+        const group = chooser.querySelector(`[data-lyric-row="${dialog.dataset.row}"] [data-languages]`);
+        if (!languageDefaults.has(group)) languageDefaults.set(group, group.cloneNode(true));
+        const template = dialog.querySelector('[data-undetermined]').content.firstElementChild;
+        group.replaceChildren();
+        for (const chip of dialog.querySelectorAll('[data-selected-languages] [data-code]')) {
+            const pill = template.cloneNode(true);
+            pill.title = pill.dataset.code = chip.dataset.code;
+            pill.textContent = chip.querySelector('span')?.textContent || chip.textContent;
+            group.append(pill);
+        }
+        dialog.close();
+        collect(chooser);
     }
 
     function renderNext(panel) {
@@ -85,7 +122,11 @@
         if (language) {
             language.hidden = marked;
             // Preview responses can replace the facts while the listener edits.
-            if (!selected || marked) setLanguage(language, language.dataset.default, language.dataset.name);
+            const group = language.querySelector('[data-languages]');
+            if ((!selected || marked) && languageDefaults.has(group)) {
+                group.replaceWith(languageDefaults.get(group));
+                languageDefaults.delete(group);
+            }
         }
         const words = track.querySelector('[data-next-words]');
         words.hidden = marked;
@@ -123,7 +164,8 @@
             if (picked?.hasAttribute('data-mark')) edit.pick = 'no-lyrics';
             else if (picked) {
                 edit.pick = Number(picked.dataset.version);
-                edit.language = panel.previousElementSibling.querySelector('[data-lyric-language]').value;
+                const pills = panel.previousElementSibling.querySelectorAll('[data-languages] [data-code]');
+                edit.languages = Array.from(pills, pill => pill.dataset.code);
             }
             if (picked?.matches('[data-suggested][data-word-upgrade]')) edit.word_upgrade = true;
             for (const row of versions(panel)) {
@@ -290,22 +332,29 @@
         if (button.matches('[data-lyric-language]')) {
             const dialog = chooser.querySelector('[data-language-picker]');
             dialog.dataset.row = button.closest('[data-lyric-row]').dataset.lyricRow;
-            const initial = dialog.querySelector('[data-default-option]');
-            initial.hidden = button.dataset.default === 'und';
-            setLanguage(initial, button.dataset.default, button.dataset.name);
-            const input = dialog.querySelector('input');
-            htmx.trigger(input, 'htmx:abort');
-            input.value = '';
-            dialog.querySelector('#lyrics-language-results').replaceChildren();
+            dialog.querySelector('[data-selected-languages]').replaceChildren();
+            for (const pill of button.querySelectorAll('[data-code]')) {
+                addLanguage(dialog, pill.dataset.code, pill.textContent);
+            }
+            clearSearch(dialog);
             dialog.showModal();
             return;
         }
         if (button.matches('[data-language-option]')) {
             const dialog = button.closest('dialog');
-            const track = chooser.querySelector(`[data-lyric-row="${dialog.dataset.row}"]`);
-            setLanguage(track.querySelector('[data-lyric-language]'), button.value, button.querySelector('span').textContent);
-            dialog.close();
-            collect(chooser);
+            addLanguage(dialog, button.value, button.querySelector('span').textContent);
+            clearSearch(dialog);
+            return;
+        }
+        if (button.matches('[data-remove-language]')) {
+            const dialog = button.closest('dialog');
+            button.remove();
+            if (!dialog.querySelector('[data-selected-languages] [data-code]')) addLanguage(dialog, 'und');
+            dialog.querySelector('input').focus();
+            return;
+        }
+        if (button.matches('[data-language-done]')) {
+            finishLanguages(chooser, button.closest('dialog'));
             return;
         }
         if (button.matches('[data-remove-copy]')) {

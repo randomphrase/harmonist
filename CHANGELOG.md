@@ -6,7 +6,7 @@ versions follow [semantic versioning](https://semver.org).
 
 ## [Unreleased]
 
-- **Find lyrics** lets you choose the language in Next, defaulting to the existing lyric’s language or a single clear MusicBrainz work language (#1371).
+- **Find lyrics** lets you choose one or more languages in Next, using the existing lyric’s languages or those of a single matching MusicBrainz work as defaults (#1371).
 - **Lyrics cleanup** suggests removing an `XXX` copy only when it matches exactly one language-specific copy, in any language (#1369).
 - **Lyrics cleanup** has its own Apply, Inbox and Log settings, with automatic duplicate removal off by default (#1367).
 - **Lyrics cleanup** flags duplicate embedded lyrics in the Library and lists the affected tracks for review across albums in the Inbox (#1359).

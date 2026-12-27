@@ -9,7 +9,7 @@
 {%- endmacro %}
 
 {% macro language_pill(label, code=none) -%}
-    <span class="inline-block w-fit rounded-full border border-line bg-surface px-2 text-[.7rem] font-medium leading-[1.125rem] text-ink/75"{% if code %} title="{{ code }}"{% endif %}>{{ label }}</span>
+    <span class="inline-block w-fit rounded-full border border-line bg-surface px-2 text-[.7rem] font-medium leading-[1.125rem] text-ink/75"{% if code %} data-code="{{ code }}" title="{{ code }}"{% endif %}>{{ label }}</span>
 {%- endmacro %}
 
 {% macro record_link(id) -%}
@@ -73,7 +73,7 @@
     {% if copy.source.text %}{{ excerpt(copy.source, credit, title) }}{% endif %}
     <span class="art-row__meta-plain" data-lyric-credit>
         {{ credit }}{% if copy.record %} · {{ record_link(copy.record) }}{% endif %}
-        {% if copy.source.language %}{{ language_pill(lyric_language_name(copy.source.language), copy.source.language) }}{% endif %}
+        {% for code in copy.languages %}{{ language_pill(code|lyric_language_name, code) }} {% endfor %}
         {% if grouped and copy.duplicate %} · <strong>Duplicate</strong>{% endif %}
     </span>
 {% endmacro %}
@@ -99,7 +99,7 @@
         {{ local_copy(copy, title, true) }}
         {% if not copy.source.tag.startswith('.') %}
         {% set label = "copy " ~ loop.index ~ " of " ~ title ~ " · " ~ local_credit(copy.source) %}
-        {% if copy.source.language %}{% set label = label ~ " · " ~ lyric_language_name(copy.source.language) %}{% endif %}
+        {% if copy.languages %}{% set label = label ~ " · " ~ (copy.languages|map('lyric_language_name')|join(", ")) %}{% endif %}
         <button type="button" data-remove-copy="{{ loop.index }}" data-label="{{ label }}"
                 {% if copy.keeper %}data-keeper="{{ copy.keeper }}" data-suggested data-staged{% endif %}
                 aria-label="{{ 'Keep' if copy.keeper else 'Remove' }} {{ label }}"

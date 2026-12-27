@@ -325,8 +325,8 @@ class LyricSource(LyricVersion):
     """The release in force when Harmonist embedded this version."""
 
     release: str
-    # Only for formats without a language on the embedded lyric itself.
-    language: str = ""
+    # An MP3 lyric frame can hold a single code, including the generic "mul".
+    languages: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

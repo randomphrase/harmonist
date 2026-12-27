@@ -1,5 +1,6 @@
 """Offline names and three-letter codes shared by the editor and ID3 cleanup."""
 
+from collections.abc import Iterable
 from functools import cache
 
 
@@ -21,8 +22,29 @@ def specific(code: str) -> bool:
     return bool(code) and code.isascii() and code.lower() in _catalog()
 
 
+def canonical(codes: Iterable[str]) -> tuple[str, ...]:
+    """Language sets have no primary member. Reject incomplete or unknown sets."""
+    found = set()
+    for code in codes:
+        if not specific(code):
+            return ()
+        found.add(_catalog()[code.lower()][0])
+    return tuple(sorted(found))
+
+
+def for_copy(tag: str, language: str, stored: tuple[str, ...]) -> tuple[str, ...]:
+    """Only a multilingual USLT needs help from the matching source."""
+    if tag != "USLT":
+        return stored
+    if language.lower() == "mul" and len(stored) > 1:
+        return stored
+    return (language,) if language else ()
+
+
 def name(code: str) -> str:
-    if code == "und":
+    if code.lower() == "mul":
+        return "Multiple languages"
+    if code.lower() == "und":
         return "Undetermined"
     return _catalog()[code.lower()][1] if specific(code) else code
 

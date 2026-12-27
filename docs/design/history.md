@@ -184,12 +184,13 @@ frames even if a save reorders them. Repeated values in other formats
 depend on their position, so their order matters.
 
 When a sidecar credit matches a copy, the backup keeps the LRCLIB record
-ID, digest and any language stored with the source. The credited copy
+ID, digest and any languages stored with the source. The credited copy
 might be the one removed.
 Undo can then restore the credit alongside the words without guessing
-which record supplied them. A change of language alone can leave both
-the audio file and the lyrics digest untouched. Undo checks the language
-as well so it cannot silently discard a later choice.
+which record supplied them. Changing the languages of a multilingual
+lyric can leave the audio file and lyrics digest untouched, even on an
+MP3 whose frame still says `mul`. Undo also checks the saved languages
+so it cannot silently discard a later choice.
 The same rule applies when Undo removes or replaces lyrics. A failed backup
 stops the batch. Only completed writes appear as changes, so a partial run can
 still be undone. The History window includes the whole action when its oldest

@@ -56,8 +56,9 @@ class Change(BaseModel):
     timing: str
     previous_record: PositiveInt | None = None
     previous_digest: str | None = None
-    previous_language: str = ""
-    source_language: str | None = None
+    previous_languages: tuple[str, ...] = ()
+    source_languages: tuple[str, ...] | None = None
+    frame_language: str = ""
 
 
 @dataclass(frozen=True)
@@ -79,13 +80,15 @@ def history_rows(history: AlbumHistory) -> dict[int, list[Restore]]:
                 continue
             try:
                 backup = backups[record.track_ref]
+                # Older backups stored only the record and digest, at the top level.
+                source = dict(backup.get("lyric_source", {}))
                 change = Change.model_validate(
                     dict(
                         record.changes["lyrics"],
                         before=backup["lyric_backup"],
-                        previous_record=backup.get("lyric_record"),
-                        previous_digest=backup.get("lyric_digest"),
-                        previous_language=backup.get("lyric_language", ""),
+                        previous_record=source.get("record_id", backup.get("lyric_record")),
+                        previous_digest=source.get("digest", backup.get("lyric_digest")),
+                        previous_languages=source.get("languages", ()),
                     )
                 )
             except KeyError, TypeError, ValueError:
@@ -110,12 +113,16 @@ def history_summary(history: AlbumHistory) -> dict[int, tuple[tag_history.FieldC
         for row in rows:
             change = row.change
             before, after = change.before.timing, change.timing
-            if before == after and change.source_language is not None:
-                old = change.before.language or change.previous_language or "und"
-                new = change.source_language or "und"
+            if before == after and change.source_languages is not None:
+                old = lyric_languages.for_copy(
+                    change.before.tag, change.before.language, change.previous_languages
+                ) or ("und",)
+                new = lyric_languages.for_copy(
+                    change.before.tag, change.frame_language, change.source_languages
+                ) or ("und",)
                 if old != new:
-                    before = lyric_languages.name(old)
-                    after = lyric_languages.name(new)
+                    before = ", ".join(map(lyric_languages.name, old))
+                    after = ", ".join(map(lyric_languages.name, new))
             entries.append((row.file, row.position, before, after))
         result[anchor] = (tag_history.field_change("Lyrics", entries, total=None),)
     return result
@@ -227,20 +234,25 @@ def _apply_batch(
             if before != marked:
                 edits.append(Edit(row, before, marked))
             continue
-        language = decision.language or row.current_language or "und"
+        current = row.current_languages or ("und",)
+        languages = decision.languages or current
+        # Accepting the same language should preserve an original ID3 alias.
+        if languages == lyric_languages.canonical(current):
+            languages = current
+        language = languages[0] if len(languages) == 1 else "mul"
         same_words = (
             not row.marked_no_lyrics
             and before.text is not None
             and digest(before.text) == preview.version.digest
         )
-        if same_words and language == (row.current_language or "und"):
+        if same_words and languages == current:
             continue
         assert album.sidecar and album.sidecar.mb_release_id
         source = LyricSource(
             preview.version.record_id,
             preview.version.digest,
             album.sidecar.mb_release_id,
-            language if before.tag != "USLT" and language != "und" else "",
+            languages if len(languages) > 1 or (before.tag != "USLT" and language != "und") else (),
         )
         # A language-only change keeps the exact text, encoding and line endings.
         if same_words:
@@ -269,12 +281,11 @@ def restore(
             and album.sidecar
             and item.change.release == album.sidecar.mb_release_id
             and row.lyric_field
-            # The field fingerprint already covers USLT. For other formats,
-            # a later language edit can leave the entire audio file unchanged.
+            # Changing the named languages behind a "mul" frame or any lyric
+            # without a language field can leave the entire audio file untouched.
             and (
-                row.lyric_field.tag == "USLT"
-                or not row.embedded_source
-                or row.embedded_source.language == (item.change.source_language or "")
+                not row.embedded_source
+                or row.embedded_source.languages == (item.change.source_languages or ())
             )
             and (target := row.lyric_field.restore(item.change.before, item.change.after))
         ):
@@ -288,7 +299,7 @@ def restore(
                 item.change.previous_record,
                 previous,
                 item.change.release,
-                item.change.previous_language,
+                item.change.previous_languages,
             )
         edits.append(Edit(row, row.lyric_field, target, source))
     count, _ = _write(album, edits, undo=True, keep_duplicates=keep_duplicates)
@@ -398,9 +409,8 @@ def _write_tags(album: Album, edits: Sequence[Edit], *, undo: bool) -> Iterator[
             track_ref=row.release_track_id,
             changes={
                 "lyric_backup": asdict(edit.before),
-                "lyric_record": row.embedded_source.record_id if row.embedded_source else None,
-                "lyric_digest": row.embedded_source.digest if row.embedded_source else None,
-                "lyric_language": row.embedded_source.language if row.embedded_source else "",
+                # A top-level pair of languages would look like an owned tag change.
+                "lyric_source": asdict(row.embedded_source) if row.embedded_source else {},
             },
         ):
             raise OSError("Couldn’t keep the lyrics for Undo. No files changed.")
@@ -456,8 +466,8 @@ def _write_tags(album: Album, edits: Sequence[Edit], *, undo: bool) -> Iterator[
                     "release": album.sidecar.mb_release_id,
                     "after": after,
                     "timing": edit.after.timing,
-                    "source_language": edit.after.language
-                    or (edit.source.language if edit.source else ""),
+                    "frame_language": edit.after.language,
+                    "source_languages": edit.source.languages if edit.source else (),
                 }
             },
         ):

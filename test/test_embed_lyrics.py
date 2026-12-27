@@ -632,14 +632,14 @@ def test_language_only_change_preserves_mp3_description_and_track_language(clien
         ),
     )
     key = _keys(client, url)[-1]
-    result = _apply(client, url, key, pick=7, language="jpn")
+    result = _apply(client, url, key, pick=7, languages=["jpn"])
     assert "album-write-accepted" in result.headers["HX-Trigger"]
     audio = File(path)
     [frame] = audio.tags.getall("USLT")
     assert (frame.lang, frame.desc, frame.text) == ("jpn", "Translation", TIMED)
     assert audio.tags["TLAN"].text == ["eng", "fra"]
     assert (
-        "language"
+        "languages"
         not in json.loads(sidecar.sidecar_path(path.parent).read_text())["lrclib"]["rt-5"]["source"]
     )
     assert "Japanese" in _html(client.get(url)).select("[data-current]")[-1].text
@@ -647,17 +647,71 @@ def test_language_only_change_preserves_mp3_description_and_track_language(clien
     assert formats.read_tags(path).lyric_field == before
 
 
+def test_multilingual_mp3_preserves_the_frame_and_protects_later_edits(client, cfg):  # noqa: F811
+    path, url = _mp3_copies(cfg, description="Original", language="fre")
+    audio = File(path)
+    del audio.tags["USLT::eng"]
+    audio.save()
+    original = formats.read_tags(path).lyric_field
+    _provider(
+        client,
+        lambda _: httpx.Response(
+            200, json={"id": 7, "instrumental": False, "syncedLyrics": TIMED, "plainLyrics": None}
+        ),
+    )
+
+    def choose(*codes):
+        _apply(client, url, _keys(client, url)[-1], pick=7, languages=codes)
+
+    def stored():
+        return sidecar.read(path.parent).lrclib["rt-5"].source.languages
+
+    def history():
+        return _html(client.get(url.removesuffix("/lyrics")))
+
+    # The picker offers French as fra. Accepting the same language should
+    # leave the original ID3 code alone.
+    choose("fra")
+    assert formats.read_tags(path).lyric_field == original
+    choose("fra", "eng")
+    [frame] = File(path).tags.getall("USLT")
+    assert (frame.lang, frame.desc, frame.text) == ("mul", "Original", TIMED)
+    assert File(path).tags["TLAN"].text == ["eng", "fra"]
+    assert stored() == ("eng", "fra")
+    current = _html(client.get(url)).select("[data-current]")[-1].text
+    assert "English" in current and "French" in current
+    first = _undo(history())
+    stamp = path.stat().st_mtime_ns
+    source_stamp = sidecar.sidecar_path(path.parent).stat().st_mtime_ns
+    choose("eng", "fra")
+    assert sidecar.sidecar_path(path.parent).stat().st_mtime_ns == source_stamp
+    assert _undo(history()) == first
+    choose("eng", "jpn")
+    assert path.stat().st_mtime_ns == stamp
+    assert stored() == ("eng", "jpn")
+    second = _undo(history())
+    assert first != second
+    assert "Japanese" in history().select_one(".album-history").text
+    _post(client, *first)
+    assert stored() == ("eng", "jpn")
+    _post(client, *second)
+    assert stored() == ("eng", "fra")
+    _post(client, *first)
+    assert formats.read_tags(path).lyric_field == original
+    assert "rt-5" not in sidecar.read(path.parent).lrclib
+
+
 def test_lyric_language_follows_only_the_matching_source_and_undo(client, cfg):  # noqa: F811
     folder, url, _, _, _ = _choices(client, cfg)
     first = folder / "01 Track.m4a"
     album = url.removesuffix("/lyrics")
 
-    def choose(code):
-        _apply(client, url, _keys(client, url)[0], pick=7, language=code)
-        assert sidecar.read(folder).lrclib["rt-1"].source.language == code
+    def choose(*codes):
+        _apply(client, url, _keys(client, url)[0], pick=7, languages=codes)
+        assert sidecar.read(folder).lrclib["rt-1"].source.languages == codes
         assert LANGUAGE not in MP4(first)
 
-    choose("fra")
+    choose("eng", "fra")
     assert "French" in _html(client.get(url)).select_one("[data-current]").text
     undo_first = _undo(_html(client.get(album)))
     before = first.read_bytes()
@@ -667,11 +721,21 @@ def test_lyric_language_follows_only_the_matching_source_and_undo(client, cfg): 
     _post(client, *undo_first)
     assert "Japanese" in _html(client.get(url)).select_one("[data-current]").text
     _post(client, *undo_second)
-    assert sidecar.read(folder).lrclib["rt-1"].source.language == "fra"
+    assert sidecar.read(folder).lrclib["rt-1"].source.languages == ("eng", "fra")
     audio = MP4(first)
     audio["©lyr"] = ["Changed outside Harmonist"]
     audio.save()
     assert "French" not in _html(client.get(url)).select_one("[data-current]").text
+
+
+def test_undo_respects_clearing_the_lyric_languages(client, cfg):  # noqa: F811
+    folder, url, _, _, _ = _choices(client, cfg)
+    _apply(client, url, _keys(client, url)[0], pick=7, languages=["fra"])
+    undo = _undo(_html(client.get(url.removesuffix("/lyrics"))))
+    _apply(client, url, _keys(client, url)[0], pick=7, languages=["und"])
+    _post(client, *undo)
+    assert MP4(folder / "01 Track.m4a")["©lyr"] == [TIMED]
+    assert not sidecar.read(folder).lrclib["rt-1"].source.languages
 
 
 def test_undo_from_before_language_support_protects_a_later_choice(
@@ -684,26 +748,42 @@ def test_undo_from_before_language_support_protects_a_later_choice(
 
     def old_format(event, **kwargs):
         detail = kwargs["changes"]
-        detail.pop("lyric_language", None)
-        detail.get("lyrics", {}).pop("source_language", None)
+        source = detail.pop("lyric_source", {})
+        detail["lyric_record"] = source.get("record_id")
+        detail["lyric_digest"] = source.get("digest")
+        detail.get("lyrics", {}).pop("source_languages", None)
+        detail.get("lyrics", {}).pop("frame_language", None)
         return record(event, **kwargs)
 
     with monkeypatch.context() as patch:
         patch.setattr(activity_store, "record_tag_changes", old_format)
         _apply(client, url, _keys(client, url)[0], pick=7)
     undo = _undo(_html(client.get(url.removesuffix("/lyrics"))))
-    _apply(client, url, _keys(client, url)[0], pick=7, language="fra")
+    _apply(client, url, _keys(client, url)[0], pick=7, languages=["eng", "fra"])
     _post(client, *undo)
     assert MP4(folder / "01 Track.m4a")["©lyr"] == [TIMED]
-    assert sidecar.read(folder).lrclib["rt-1"].source.language == "fra"
+    assert sidecar.read(folder).lrclib["rt-1"].source.languages == ("eng", "fra")
 
 
 @pytest.mark.parametrize(
-    "pick,language", [(7, "zxx"), (7, "XXX"), (7, "zzz"), ("no-lyrics", "fra"), (None, "fra")]
+    "pick,languages",
+    [
+        (7, ["zxx"]),
+        (7, ["XXX"]),
+        (7, ["zzz"]),
+        (7, []),
+        (7, ["mul"]),
+        (7, ["eng", "und"]),
+        (7, ["eng", "mul"]),
+        (7, ["fra", "fre"]),
+        (7, ["eng", "eng"]),
+        ("no-lyrics", ["fra"]),
+        (None, ["fra"]),
+    ],
 )
-def test_invalid_lyric_language_refused_before_lookup(client, cfg, pick, language):  # noqa: F811
+def test_invalid_lyric_language_refused_before_lookup(client, cfg, pick, languages):  # noqa: F811
     _, url, _, calls, _ = _choices(client, cfg)
-    response = _apply(client, url, _keys(client, url)[0], pick=pick, language=language)
+    response = _apply(client, url, _keys(client, url)[0], pick=pick, languages=languages)
     assert response.status_code == 422 or response.headers["HX-Retarget"] == "#lyrics-apply-error"
     assert not calls
 

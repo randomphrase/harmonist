@@ -710,17 +710,20 @@ def test_sources_and_rejected_versions_round_trip_independently(tmp_path):
     sidecar.write(tmp_path, saved)
     assert sidecar.read(tmp_path) == saved
     assert json.loads(path.read_text())["lrclib"] == raw["lrclib"]
-    source["language"] = "jpn"
+    source["languages"] = ["eng", "jpn"]
     path.write_text(json.dumps(raw))
     saved = sidecar.read(tmp_path)
     assert saved is not None
-    assert saved.lrclib["rt"].source.language == "jpn"
+    assert saved.lrclib["rt"].source.languages == ("eng", "jpn")
     sidecar.write(tmp_path, saved)
     assert sidecar.read(tmp_path) == saved
     for bad_source in [
         None,
         {},
-        source | {"language": ["fr"]},
+        source | {"languages": ["fr"]},
+        source | {"languages": "eng"},
+        source | {"languages": ["eng", "eng"]},
+        source | {"languages": ["eng", 2]},
         source | {"release": ""},
         source | {"record_id": True},
         source | {"digest": "invalid"},

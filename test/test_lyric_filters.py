@@ -97,19 +97,26 @@ def test_work_evidence_distinguishes_a_likely_gap_from_no_lyrics(
 
 
 @pytest.mark.parametrize(
-    "relations,language",
+    "relations,expected",
     [
-        ([_performance("eng")], "eng"),
-        ([{"type": "performance", "work": {"id": "w", "languages": ["jpn"]}}], "jpn"),
-        ([{"type": "performance", "work": {"id": "w", "languages": ["fra", "eng"]}}], "und"),
-        ([_performance("eng"), _performance("fra")], "und"),
-        ([_performance("eng", instrumental=True)], "und"),
-        ([_performance(credit="lyricist")], "und"),
-        ([_performance("zxx")], "und"),
-        ([_performance("mul")], "und"),
+        ([_performance("eng")], ("eng",)),
+        ([{"type": "performance", "work": {"id": "w", "languages": ["jpn"]}}], ("jpn",)),
+        (
+            [{"type": "performance", "work": {"id": "w", "language": "fra", "languages": ["eng"]}}],
+            ("und",),
+        ),
+        (
+            [{"type": "performance", "work": {"id": "w", "languages": ["fra", "eng"]}}],
+            ("eng", "fra"),
+        ),
+        ([_performance("eng"), _performance("fra")], ("und",)),
+        ([_performance("eng", instrumental=True)], ("und",)),
+        ([_performance(credit="lyricist")], ("und",)),
+        ([_performance("zxx")], ("und",)),
+        ([_performance("mul")], ("und",)),
     ],
 )
-def test_next_language_needs_one_unambiguous_work(tmp_path, relations, language):
+def test_next_languages_need_one_unambiguous_work(tmp_path, relations, expected):
     _album(tmp_path)
     album = scanner.scan(tmp_path)[0]
     release = _release()
@@ -117,19 +124,31 @@ def test_next_language_needs_one_unambiguous_work(tmp_path, relations, language)
     recording["work-relation-list"] = relations
 
     def default():
-        return lyrics.read_album(contributions.observe(album, release, None))[0].next_language
+        return lyrics.read_album(contributions.observe(album, release, None))[0].next_languages
 
-    assert default() == language
+    assert default() == expected
     recording["id"] = "other"
-    assert default() == "und"
+    assert default() == ("und",)
 
 
-@pytest.mark.parametrize("tag,expected", [("fra", "fra"), ("XXX", "eng"), ("und", "eng")])
+@pytest.mark.parametrize(
+    "tag,work,expected",
+    [
+        ("fra", ["eng", "jpn"], ["fra"]),
+        ("FRE", ["eng", "jpn"], ["fra"]),
+        ("XXX", ["fra", "eng"], ["eng", "fra"]),
+        ("und", ["eng", "zxx"], ["und"]),
+        ("und", ["eng", "qaa"], ["und"]),
+        ("mul", ["mul"], ["mul"]),
+        ("mul", ["fra", "eng"], ["eng", "fra"]),
+    ],
+)
 def test_next_language_prefers_embedded_words_to_cached_work(
     client,  # noqa: F811
     cfg,  # noqa: F811
     monkeypatch,
     tag,
+    work,
     expected,
 ):
     path = _album(cfg.paths.music_dir, fixture="sine.mp3")
@@ -138,14 +157,16 @@ def test_next_language_prefers_embedded_words_to_cached_work(
     audio.save()
     release = _release()
     recording = release["medium-list"][0]["track-list"][0]["recording"]
-    recording["work-relation-list"] = [_performance("eng")]
+    recording["work-relation-list"] = [_performance("mul")]
+    recording["work-relation-list"][0]["work"]["languages"] = work
     activity_store.store_release(release["id"], mb_cache._key(mb_lookup.RELEASE_INCLUDES), release)
     monkeypatch.setattr(mb_lookup, "fetch_release", lambda _: pytest.fail("unexpected MB lookup"))
     _provider(client, lambda _: httpx.Response(200, json=[_record(9, timed=True)]))
     url = "/album/rel-aaa/lyrics"
     key = _html(client.get(url)).select_one('input[name="track"]')["value"]
     page = _html(client.post(url, data={"track": key}))
-    assert page.select_one("[data-next] [data-lyric-language]")["value"] == expected
+    pills = page.select("[data-next] [data-lyric-language] [data-code]")
+    assert [pill["data-code"] for pill in pills] == expected
     assert not page.select("[data-lyric-panel] [data-lyric-language]")
 
 

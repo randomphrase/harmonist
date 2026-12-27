@@ -96,11 +96,11 @@ class WorkEvidence:
     # Release track and recording, plus the work ID for the album's source link.
     expected: frozenset[tuple[str, str]] = frozenset()
     no_lyrics: frozenset[tuple[str, str, str]] = frozenset()
-    languages: frozenset[tuple[str, str, str]] = frozenset()
+    languages: frozenset[tuple[str, str, tuple[str, ...]]] = frozenset()
 
 
-def _words(recording: Track) -> tuple[bool, str | None, str | None]:
-    """Return evidence of words, a No lyrics work ID or a clear lyric language.
+def _words(recording: Track) -> tuple[bool, str | None, tuple[str, ...]]:
+    """Return evidence of words, a No lyrics work ID or a clear set of languages.
 
     An instrumental performance can be of a song with words, and one
     wordless work in a medley says nothing about the rest.
@@ -109,26 +109,31 @@ def _words(recording: Track) -> tuple[bool, str | None, str | None]:
         rel for rel in recording.get("work-relation-list") or [] if rel.get("type") == "performance"
     ]
     positive = False
-    default = None
+    default: tuple[str, ...] = ()
     for rel in performances:
         work = rel.get("work") or {}
         if not work.get("id"):
             continue
-        languages = set(work.get("languages") or [])
-        if language := work.get("language"):
-            languages.add(language)
+        listed = set(work.get("languages") or [])
+        language = work.get("language")
+        languages = listed | {language} if language else listed
         credited = any(
             credit.get("type") in {"lyricist", "librettist"}
             for credit in work.get("artist-relation-list") or []
         )
         if len(performances) == 1 and languages == {"zxx"} and not credited:
-            return False, work["id"], None
+            return False, work["id"], ()
         if "zxx" in languages or "instrumental" in (rel.get("attribute-list") or []):
-            return False, None, None
-        if len(performances) == 1 and len(languages) == 1:
-            code = next(iter(languages))
-            if isinstance(code, str) and lyric_languages.specific(code):
-                default = code
+            return False, None, ()
+        if (
+            len(performances) == 1
+            and (not listed or not language or language == "mul" or language in listed)
+            and all(isinstance(c, str) for c in languages)
+        ):
+            # MusicBrainz can return language=mul alongside the named languages.
+            named = lyric_languages.canonical(languages - {"mul"})
+            if "mul" not in languages or len(named) > 1:
+                default = named
         if languages - {"und", "", None} or credited:
             positive = True
     return positive, None, default
@@ -152,9 +157,9 @@ def work_evidence(release: Release) -> WorkEvidence:
         recording = track.get("recording") or {}
         if not track_id or counts[track_id] != 1 or not recording.get("id"):
             continue
-        words, work_id, language = _words(recording)
-        if language:
-            languages.add((track_id, recording["id"], language))
+        words, work_id, codes = _words(recording)
+        if codes:
+            languages.add((track_id, recording["id"], codes))
         if words:
             expected.add((track_id, recording["id"]))
         elif work_id:
