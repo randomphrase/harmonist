@@ -116,8 +116,11 @@ can have different intros that put every line out of time.
 
 When a track has several embedded copies, Harmonist can remove individual
 copies as long as one remains. On MP3s it suggests removing an `XXX` copy
-when an `eng` copy has exactly the same words, timestamps and description.
-The copies can use different text encodings.
+when exactly one copy tagged with a specific language has the same words,
+timestamps and description. The copies can use different text encodings.
+For example, if both `fra` and `eng` match the same `XXX` copy, all three
+stay for review. A translation with different words leaves the match
+unambiguous.
 
 The **Cleanup** badge identifies these suggestions from the local scan.
 The affected tracks can be reviewed on one album or across several albums

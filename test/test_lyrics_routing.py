@@ -3,7 +3,7 @@
 import tomllib
 
 import pytest
-from mutagen.id3 import ID3
+from mutagen.id3 import ID3, USLT
 
 from harmonist import activity_store, config, formats
 from test import test_web
@@ -104,6 +104,28 @@ def test_automatic_cleanup_keeps_undo_and_respects_keep_both(client, cfg):
     assert len(ID3(path).getall("USLT")) == 2
     assert _html(client.get("/album/rel-One/lyrics")).select_one("[data-resume-cleanup]")
     assert sum(line.startswith("lyrics.remove ") for line in _events()) == 1
+
+
+def test_automatic_cleanup_preserves_ambiguous_lyrics_and_undo_restores_non_english(client, cfg):
+    path = _copies(cfg.paths.music_dir)
+    ambiguous = _copies(cfg.paths.music_dir, "Two")
+    for target in (path, ambiguous):
+        tags = ID3(target)
+        tags.add(USLT(encoding=1, lang="fra", desc="", text=tags["USLT::eng"].text))
+        if target == path:
+            del tags["USLT::eng"]
+        tags.save()
+    original = formats.read_tags(path).lyric_field
+    untouched = ambiguous.read_bytes()
+    [choice] = _select(client)
+    assert choice.startswith("rel-One:")
+    _save(client, "apply")
+    assert [frame.lang for frame in ID3(path).getall("USLT")] == ["fra"]
+    assert ambiguous.read_bytes() == untouched
+    _post(client, *_undo(_html(client.get("/album/rel-One"))))
+    _save(client, "apply")
+    assert formats.read_tags(path).lyric_field == original
+    assert ambiguous.read_bytes() == untouched
 
 
 def test_automatic_cleanup_refuses_stale_selection_and_unavailable_history(

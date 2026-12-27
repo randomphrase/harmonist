@@ -6,9 +6,10 @@ versions follow [semantic versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **Lyrics cleanup** suggests removing an `XXX` copy only when it matches exactly one language-specific copy, in any language (#1369).
 - **Lyrics cleanup** has its own Apply, Inbox and Log settings, with automatic duplicate removal off by default (#1367).
 - **Lyrics cleanup** flags duplicate embedded lyrics in the Library and lists the affected tracks for review across albums in the Inbox (#1359).
-- **Find lyrics** lets you remove individual embedded copies and suggests removing an `XXX` copy when it duplicates the English lyrics (#1358).
+- **Find lyrics** lets you remove individual embedded copies while keeping the others (#1358).
 - **Lyrics** stays folded and skips the search offer when MusicBrainz marks every track “No lyrics” and the files agree (#1360).
 - **Light theme** makes small text, buttons, badges and highlighted changes easier to read (#1355).
 - **Find lyrics** now suggests word-synced replacements for tracks with a single embedded copy of line-synced lyrics (#1354).

@@ -328,7 +328,7 @@ def test_inbox_lyrics_cleanup_without_search(browser_factory, lyrics_server, htm
     base, root = lyrics_server
     path = next((root / "Stillwater" / "Fever Dog").glob("*.mp3"))
     tags = ID3(path)
-    for lang in ("eng", "XXX"):
+    for lang in ("jpn", "XXX"):
         tags.add(USLT(encoding=3, lang=lang, desc="", text="Two identical copies"))
     tags.save()
     page = browser_factory().new_page()
@@ -348,6 +348,7 @@ def test_inbox_lyrics_cleanup_without_search(browser_factory, lyrics_server, htm
     page.goto(inbox)
     group = page.locator("#inbox-lyrics")
     pw.expect(group).to_contain_text("1 duplicate")
+    pw.expect(group).to_contain_text("exactly one language-specific copy")
     group.get_by_role("link", name="Fever Dog").click()
     section = page.locator("#album-lyrics")
     htmx_ready(section.get_by_role("button", name="Review duplicate lyrics")).click()
@@ -367,7 +368,7 @@ def test_inbox_lyrics_cleanup_without_search(browser_factory, lyrics_server, htm
     group.locator(".update-pick").check()
     htmx_ready(group.locator('[hx-post="/lyrics-updates/apply"]')).click()
     pw.expect(group).to_have_count(0)
-    assert [frame.lang for frame in ID3(path).getall("USLT")] == ["eng"]
+    assert [frame.lang for frame in ID3(path).getall("USLT")] == ["jpn"]
     assert not searches
     page.context.close()
 

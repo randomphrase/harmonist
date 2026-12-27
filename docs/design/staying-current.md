@@ -361,8 +361,11 @@ or log it.
 
 Two copies can be deliberately kept for player compatibility. That makes
 review the default. Automatic removal needs a separate opt-in and only
-covers exact duplicates. Restoring those copies while automatic removal
-is on carries the same intent as keeping them. Otherwise the next pass
+covers exact duplicates. A single matching language tag identifies which
+copy to keep. When two languages match, the words alone cannot tell us
+which language is right, so the decision stays with the listener.
+Restoring duplicates while automatic removal is on carries the same
+intent as keeping them. Otherwise the next pass
 would reverse Undo. The scan already sees the tags
 needed to propose a removal, so discovery and review can stay independent
 of a provider search. The Library, Inbox and album editor share the same

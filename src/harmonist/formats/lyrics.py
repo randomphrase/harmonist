@@ -5,10 +5,12 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import astuple, dataclass, field, replace
 from enum import IntFlag, auto
+from functools import cache
 from typing import Any, Literal
 
 from mutagen.mp4 import MP4FreeForm
@@ -161,6 +163,24 @@ class Cleanup:
     pairs: tuple[tuple[int, int], ...]
 
 
+@cache
+def _language_codes() -> frozenset[str]:
+    """Load the offline ISO table only when a track has an XXX copy to check.
+
+    Accept active individual and macrolanguage codes, including both forms
+    of ISO 639-2. Special codes like und, mul and zxx identify no one language.
+    """
+    from iso639 import ALL_LANGUAGES
+
+    return frozenset(
+        code
+        for language in ALL_LANGUAGES
+        if language.status == "A" and language.scope in {"I", "M"}
+        for code in (language.part2b, language.part2t, language.part3)
+        if code and code != "xxx"
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class Field(Copy):
     """The complete reversible snapshot. Keep the first value in the original
@@ -200,17 +220,21 @@ class Field(Copy):
         if self.tag != "USLT" or not self.additional:
             return None
         copies = self.copies
-        english = {
-            (c.text, c.description): i
-            for i, c in enumerate(copies, 1)
-            if c.tag == "USLT" and c.language == "eng"
-        }
+        if not any(c.language == "XXX" for c in copies):
+            return None
+        # Count matches per copy. A translation with different words is
+        # independent, but two languages matching the same words need review.
+        keepers: dict[tuple[str | None, str], list[int]] = defaultdict(list)
+        for i, c in enumerate(copies, 1):
+            if c.tag == "USLT" and c.language.isascii() and c.language.lower() in _language_codes():
+                keepers[c.text, c.description].append(i)
         pairs = tuple(
-            (i, keeper)
+            (i, matches[0])
             for i, c in enumerate(copies, 1)
             if c.tag == "USLT"
             and c.language == "XXX"
-            and (keeper := english.get((c.text, c.description)))
+            and (matches := keepers.get((c.text, c.description)))
+            and len(matches) == 1
             and c.source.text
         )
         return Cleanup(self.review_fingerprint, pairs) if pairs else None

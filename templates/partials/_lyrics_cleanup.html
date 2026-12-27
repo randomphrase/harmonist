@@ -13,7 +13,7 @@
     {% endfor %}
     {% endset %}
     {% set title %}Lyrics updates {{ severity_chip(level) }}{% endset %}
-    {% set line %}Apply keeps the English (eng) lyrics and removes identical XXX copies. Keep both hides these suggestions until the lyrics change.{% endset %}
+    {% set line %}Apply removes an XXX copy only when it matches exactly one language-specific copy. Keep both hides these suggestions until the lyrics change.{% endset %}
     {% call inbox_fold('group-LYRICS-CLEANUP', 'inbox-lyrics-head', title, page.total,
                        line=line, page=page, label='lyrics cleanup', buttons=buttons,
                        busy=busy, applying=any_queued(lyrics_queued, group | map(attribute='0'))) %}

@@ -23,7 +23,7 @@ EXTENSIONS = {".lrc", ".elrc"}
 class CopyRow(NamedTuple):
     source: Source
     duplicate: bool
-    # One-based position of the English copy that makes XXX redundant.
+    # One-based position of the single language-specific match for XXX.
     keeper: int | None
     record: int | None
 

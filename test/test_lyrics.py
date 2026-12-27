@@ -22,7 +22,7 @@ def test_cleanup_proposes_only_exact_pairs_and_binds_the_whole_snapshot():
 
     copies = [
         Copy("USLT", LRC, "eng", encoding=1),
-        Copy("USLT", ELRC, "eng", "live"),
+        Copy("USLT", ELRC, "jpn", "live"),
         Copy("USLT", LRC, "fra"),
         Copy("USLT", LRC, "XXX"),
         Copy("USLT", ELRC, "XXX", "live"),
@@ -31,13 +31,38 @@ def test_cleanup_proposes_only_exact_pairs_and_binds_the_whole_snapshot():
     field = Field.from_copies(copies, "")
     proposal = field.cleanup
     assert proposal is not None
-    assert proposal.pairs == ((4, 1), (5, 2))
+    # Both eng and fra match the first XXX. Only the live copy has one match.
+    assert proposal.pairs == ((5, 2),)
     assert proposal.fingerprint == field.review_fingerprint
     assert "Private" not in repr(proposal)
-    assert field.without({4, 5}).cleanup is None
+    assert field.without({5}).cleanup is None
     assert Field.from_copies(copies[:-1], "").cleanup != proposal
     blank = [Copy("USLT", "[00:01.00]", lang) for lang in ("eng", "XXX")]
     assert Field.from_copies(blank, "").cleanup is None
+
+
+@pytest.mark.parametrize("language", ["eng", "fra", "fre", "deu", "SPA", "zho", "yue"])
+def test_cleanup_keeps_the_single_matching_language_even_with_other_versions(language):
+    from harmonist.formats.lyrics import Copy, Field
+
+    copies = [
+        Copy("USLT", ELRC, "XXX"),
+        Copy("USLT", ELRC.replace("01.65", "01.66"), "ita"),
+        Copy("USLT", ELRC, language, encoding=1),
+        Copy("USLT", ELRC, "kor", "translation"),
+    ]
+    proposal = Field.from_copies(copies, "").cleanup
+    assert proposal and proposal.pairs == ((1, 3),)
+
+
+@pytest.mark.parametrize(
+    "language", ["", "xxx", "und", "mul", "mis", "zxx", "qaa", "zzz", "12?", "fr"]
+)
+def test_cleanup_requires_a_specific_language_on_the_frame(language):
+    from harmonist.formats.lyrics import Copy, Field
+
+    copies = [Copy("USLT", LRC, "XXX"), Copy("USLT", LRC, language)]
+    assert Field.from_copies(copies, "").cleanup is None
 
 
 def test_empty_end_cues_do_not_imply_word_sync():

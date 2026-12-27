@@ -21,6 +21,7 @@ dependencies = [
     "musicbrainzpy @ git+https://github.com/zas/musicbrainzpy.git@8f20832012e3c9c47254fcd639a16c85b5d1259e",
     "pillow",
     "pydantic",
+    "python-iso639",
     "python-multipart",
     "pyyaml>=6.0.3",
     "tomlkit",
