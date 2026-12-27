@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 import stat
 from collections.abc import Iterator, Sequence
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, PositiveInt
@@ -29,7 +29,7 @@ from . import (
     tag_history,
     tagger,
 )
-from .formats.lyrics import Field, digest
+from .formats.lyrics import Copy, Field, digest
 from .job_store import AlbumHistory
 from .lyric_choices import Stale
 from .models import Album, LyricSource, Sidecar, TrackLyrics
@@ -44,6 +44,12 @@ class Edit:
     after: Field
     source: LyricSource | None = None
     removed: frozenset[int] = frozenset()
+    copy_sources: dict[str, LyricSource] = field(default_factory=dict)
+    replaced: bool = False
+
+    @property
+    def choices(self) -> TrackLyrics:
+        return replace(self.track.lrclib, source=self.source, copy_sources=self.copy_sources)
 
 
 class Change(BaseModel):
@@ -59,6 +65,9 @@ class Change(BaseModel):
     previous_languages: tuple[str, ...] = ()
     source_languages: tuple[str, ...] | None = None
     frame_language: str = ""
+    previous_copies: dict[str, LyricSource] = {}
+    copy_sources: dict[str, LyricSource] = {}
+    copy_details: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -89,6 +98,7 @@ def history_rows(history: AlbumHistory) -> dict[int, list[Restore]]:
                         previous_record=source.get("record_id", backup.get("lyric_record")),
                         previous_digest=source.get("digest", backup.get("lyric_digest")),
                         previous_languages=source.get("languages", ()),
+                        previous_copies=source.get("copies", {}),
                     )
                 )
             except KeyError, TypeError, ValueError:
@@ -105,6 +115,28 @@ def history_rows(history: AlbumHistory) -> dict[int, list[Restore]]:
     return result
 
 
+def _copy_details(
+    target: Field, credits: dict[str, LyricSource]
+) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    return tuple(
+        (
+            copy.source.timing,
+            lyric_languages.for_copy(
+                copy.tag, copy.language, credits[key].languages if key in credits else ()
+            ),
+        )
+        for copy, key in zip(target.copies, target.source_keys, strict=True)
+    )
+
+
+def _summary(details: tuple[tuple[str, tuple[str, ...]], ...]) -> str:
+    labels = [
+        " · ".join(filter(None, (timing, ", ".join(map(lyric_languages.name, codes)))))
+        for timing, codes in details
+    ]
+    return f"{len(labels)} copies · " + " / ".join(labels)
+
+
 def history_summary(history: AlbumHistory) -> dict[int, tuple[tag_history.FieldChange]]:
     """Show timings or copy counts for completed writes. Keep backups private to Undo."""
     result = {}
@@ -113,7 +145,11 @@ def history_summary(history: AlbumHistory) -> dict[int, tuple[tag_history.FieldC
         for row in rows:
             change = row.change
             before, after = change.before.timing, change.timing
-            if before == after and change.source_languages is not None:
+            if change.copy_details:
+                after = _summary(change.copy_details)
+                if change.before.additional:
+                    before = _summary(_copy_details(change.before, change.previous_copies))
+            elif before == after and change.source_languages is not None:
                 old = lyric_languages.for_copy(
                     change.before.tag, change.before.language, change.previous_languages
                 ) or ("und",)
@@ -209,19 +245,75 @@ def _save_kept(album: Album, rows: Sequence[lyrics.Track], *, keep: bool) -> Non
         sidecar.write(path, updated)
 
 
+def _replacement(
+    before: Field, selection: lyric_choices.Selection, release: str
+) -> tuple[Field, LyricSource]:
+    preview = selection.preview
+    languages = selection.languages
+    language = languages[0] if len(languages) == 1 else "mul"
+    source = LyricSource(
+        preview.version.record_id,
+        preview.version.digest,
+        release,
+        languages if len(languages) > 1 or (before.tag != "USLT" and language != "und") else (),
+    )
+    # Preserve the exact text, encoding and line endings for a language-only change.
+    if (
+        before.track_language != "zxx"
+        and before.text is not None
+        and digest(before.text) == source.digest
+    ):
+        after = replace(before, language=language) if before.tag == "USLT" else before
+    else:
+        after = before.with_text(preview.content, language=language)
+    return after, source
+
+
+def _copy_edit(row: lyrics.Track, decision: lyric_choices.Prepared, release: str) -> Edit | None:
+    before = row.lyric_field
+    assert before and before.additional
+    kept: list[tuple[Copy, LyricSource | None]] = []
+    for i, (copy, credit) in enumerate(zip(before.copies, row.embedded_sources, strict=True), 1):
+        if i in decision.remove:
+            continue
+        if selection := decision.replacements.get(i):
+            updated, source = _replacement(Field.from_copies([copy], ""), selection, release)
+            copy = updated.copies[0]
+            credit = source
+        kept.append((copy, credit))
+    if decision.replacements:
+        # Carry credits with their own values through ID3 reordering and Vorbis tag moves.
+        kept.sort(key=lambda pair: pair[0].order)
+        language = "" if before.track_language == "zxx" else before.track_language
+        after = Field.from_copies([c for c, _ in kept], language)
+    else:
+        after = before.without(decision.remove)
+    if after == before and tuple(s for _, s in kept) == row.embedded_sources:
+        return None
+    if not after.additional:
+        return Edit(
+            row, before, after, kept[0][1], decision.remove, replaced=bool(decision.replacements)
+        )
+    sources = {key: s for key, (_, s) in zip(after.source_keys, kept, strict=True) if s}
+    return Edit(
+        row,
+        before,
+        after,
+        removed=decision.remove,
+        copy_sources=sources,
+        replaced=bool(decision.replacements),
+    )
+
+
 def _apply_batch(
     album: Album, batch: Sequence[tuple[lyrics.Track, lyric_choices.Prepared]]
 ) -> tuple[int, bool]:
     edits = []
     for row, decision in batch:
-        if decision.remove:
-            before = row.lyric_field
-            assert before is not None  # The reviewed key binds every value and its position.
-            after = before.without(decision.remove)
-            source = row.embedded_source
-            if source and not any(c.text and digest(c.text) == source.digest for c in after.copies):
-                source = None
-            edits.append(Edit(row, before, after, source, decision.remove))
+        if decision.remove or decision.replacements:
+            assert album.sidecar and album.sidecar.mb_release_id
+            if edit := _copy_edit(row, decision, album.sidecar.mb_release_id):
+                edits.append(edit)
             continue
         if not (preview := decision.pick):
             continue
@@ -236,29 +328,12 @@ def _apply_batch(
             continue
         current = row.current_languages or ("und",)
         languages = decision.languages or current
-        # Accepting the same language should preserve an original ID3 alias.
-        if languages == lyric_languages.canonical(current):
-            languages = current
-        language = languages[0] if len(languages) == 1 else "mul"
-        same_words = (
-            not row.marked_no_lyrics
-            and before.text is not None
-            and digest(before.text) == preview.version.digest
-        )
-        if same_words and languages == current:
-            continue
         assert album.sidecar and album.sidecar.mb_release_id
-        source = LyricSource(
-            preview.version.record_id,
-            preview.version.digest,
-            album.sidecar.mb_release_id,
-            languages if len(languages) > 1 or (before.tag != "USLT" and language != "und") else (),
+        after, source = _replacement(
+            before, lyric_choices.Selection(preview, languages), album.sidecar.mb_release_id
         )
-        # A language-only change keeps the exact text, encoding and line endings.
-        if same_words:
-            after = replace(before, language=language) if before.tag == "USLT" else before
-        else:
-            after = before.with_text(preview.content, language=language)
+        if after == before and languages == current:
+            continue
         edits.append(Edit(row, before, after, source))
     return _write(album, edits, undo=False, batch=batch)
 
@@ -287,6 +362,12 @@ def restore(
                 not row.embedded_source
                 or row.embedded_source.languages == (item.change.source_languages or ())
             )
+            # A file write can succeed before its sidecar fails. Missing
+            # credits are safe to restore over, later language choices aren't.
+            and all(
+                item.change.copy_sources.get(key) == credit
+                for key, credit in row.copy_sources.items()
+            )
             and (target := row.lyric_field.restore(item.change.before, item.change.after))
         ):
             skipped.append(item.file)
@@ -301,7 +382,9 @@ def restore(
                 item.change.release,
                 item.change.previous_languages,
             )
-        edits.append(Edit(row, row.lyric_field, target, source))
+        edits.append(
+            Edit(row, row.lyric_field, target, source, copy_sources=item.change.previous_copies)
+        )
     count, _ = _write(album, edits, undo=True, keep_duplicates=keep_duplicates)
     return count, skipped
 
@@ -333,7 +416,7 @@ def _write(
     try:
         for edit in _write_tags(album, edits, undo=undo):
             row = edit.track
-            choices = replace(row.lrclib, source=edit.source)
+            choices = edit.choices
             if edit.before == edit.after:
                 # A sidecar-only edit has already committed before its completion event.
                 row = row._replace(lrclib=choices)
@@ -367,7 +450,7 @@ def _write(
         if not count:
             raise
         outcome = "Restored lyrics" if undo else "Embedded lyrics"
-        if not undo and any(d.pick == "no-lyrics" or d.remove for _, d in batch):
+        if not undo and any(d.pick == "no-lyrics" or d.remove or d.replacements for _, d in batch):
             outcome = "Updated lyrics tags"
         raise OSError(
             f"{outcome} in {count} track{'s' if count != 1 else ''}. "
@@ -389,7 +472,7 @@ def _write_tags(album: Album, edits: Sequence[Edit], *, undo: bool) -> Iterator[
                 f"Cannot change lyrics on {edit.track.filename}. A regular audio file is required."
             )
         signatures[edit.track.path] = album_files.signature(current)
-    if replacements := sum(not edit.removed for edit in edits):
+    if replacements := sum(not edit.removed or edit.replaced for edit in edits):
         audit.record(
             "lyrics.restore" if undo else "lyrics.embed", album_id=album.id, tracks=replacements
         )
@@ -410,7 +493,9 @@ def _write_tags(album: Album, edits: Sequence[Edit], *, undo: bool) -> Iterator[
             changes={
                 "lyric_backup": asdict(edit.before),
                 # A top-level pair of languages would look like an owned tag change.
-                "lyric_source": asdict(row.embedded_source) if row.embedded_source else {},
+                "lyric_source": asdict(row.embedded_source)
+                if row.embedded_source
+                else {"copies": {k: asdict(s) for k, s in row.copy_sources.items()}},
             },
         ):
             raise OSError("Couldn’t keep the lyrics for Undo. No files changed.")
@@ -432,7 +517,7 @@ def _write_tags(album: Album, edits: Sequence[Edit], *, undo: bool) -> Iterator[
         if edit.before == edit.after:
             # Only the source's language changed. Require a successful save
             # before claiming the change in History and leave the audio alone.
-            lyric_choices.save(album, [(row, replace(row.lrclib, source=edit.source))])
+            lyric_choices.save(album, [(row, edit.choices)])
         else:
             with tagger.metadata_write(row.path):
                 formats.write_lyrics(row.path, edit.before, edit.after)
@@ -448,7 +533,9 @@ def _write_tags(album: Album, edits: Sequence[Edit], *, undo: bool) -> Iterator[
             album_id=album.id,
             file=row.filename,
             track=row.release_track_id,
-            lrclib=edit.source.record_id if edit.source else None,
+            lrclib=edit.source.record_id
+            if edit.source
+            else ",".join(str(s.record_id) for s in edit.copy_sources.values()) or None,
             before=edit.before.timing,
             after=edit.after.timing,
             digest=after,
@@ -468,6 +555,10 @@ def _write_tags(album: Album, edits: Sequence[Edit], *, undo: bool) -> Iterator[
                     "timing": edit.after.timing,
                     "frame_language": edit.after.language,
                     "source_languages": edit.source.languages if edit.source else (),
+                    "copy_sources": {k: asdict(s) for k, s in edit.copy_sources.items()},
+                    "copy_details": _copy_details(edit.after, edit.copy_sources)
+                    if edit.after.additional
+                    else (),
                 }
             },
         ):

@@ -1,7 +1,7 @@
 {% import 'partials/_picker_controls.html' as controls %}
-{% from 'partials/_lyric_words.html' import current, declined_versions, language_pill, loading_preview, record_link, summary_grid, track_heading, version_nav %}
+{% from 'partials/_lyric_words.html' import current, declined_versions, language_pill, next_choice, record_link, summary_grid, track_heading, version_nav %}
 {% set active = results.values() | selectattr('has_choices') | first %}
-{% set editable = cleanup_only or active or results.values() | selectattr('track.can_remove') | first %}
+{% set editable = cleanup_only or active or results.values() | selectattr('track.can_edit_copies') | first %}
 <div data-lyrics-chooser {% if results.values()|selectattr('interrupted')|first %}data-interrupted{% endif %}>
     {% if not cleanup_only %}
     <h3 class="absolute right-0 -top-5.5 -translate-y-1/2 font-bold text-ink"><a class="mbid" href="https://lrclib.net/" target="_blank" rel="noopener noreferrer">LRCLIB ↗</a>{% if demo_mode %} · Demo{% endif %}</h3>
@@ -21,43 +21,8 @@
                 <div class="art-row wrap-anywhere" data-lyric-row="{{ number }}" data-title="{{ title }}"
                      {% if not track.sources and (track.no_lyrics_work or track.marked_no_lyrics or (found and not result.candidates)) %}data-compact{% endif %}>
                     {{ current(track, results, number if found else none, result is sameas active, cleanup_only) }}
-                    {% if found and not track.can_remove %}
-                    <div data-empty>
-                        {% if not result.candidates and track.rejected %}
-                        {{ declined_versions(track) }}
-                        {% endif %}
-                        {% if track.lyric_field %}
-                        <span class="art-row__slot" aria-hidden="true"><span>Next</span></span>
-                        {% else %}
-                        <span class="text-warning">Can’t replace this lyrics tag safely.</span>
-                        {% endif %}
-                    </div>
-                    <div data-next hidden class="min-w-0 space-y-2">
-                        <div class="relative pr-7">
-                            <div data-next-heading></div>
-                            {{ controls.drop("Remove choice for " ~ title, "Keep the current lyrics for " ~ title) }}
-                        </div>
-                        <div data-next-words>
-                            <button type="button" data-next-preview class="art-row__art font-semibold text-accent">Preview</button>
-                            {{ loading_preview() }}
-                        </div>
-                        <div class="flex flex-wrap items-start gap-x-2 gap-y-1">
-                            <div data-next-facts class="min-w-0 flex-1 basis-36"></div>
-                            {% if track.can_replace and result.candidates %}
-                            <span class="sr-only" id="language-for-{{ number }}">Lyric languages for {{ title }}</span>
-                            <button type="button" data-lyric-language aria-haspopup="dialog"
-                                    aria-labelledby="language-for-{{ number }} language-{{ number }}"
-                                    class="relative z-1 inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1 rounded text-muted hover:text-accent">
-                                <span id="language-{{ number }}" data-languages class="flex min-w-0 flex-wrap gap-1">
-                                    {% for code in track.next_languages %}
-                                    {{ language_pill(code|lyric_language_name, code) }}
-                                    {% endfor %}
-                                </span>
-                                <svg class="shrink-0" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
-                            </button>
-                            {% endif %}
-                        </div>
-                    </div>
+                    {% if found and not track.can_edit_copies %}
+                    {{ next_choice(title,number,track.next_languages,track.can_replace and result.candidates, track if not result.candidates else none, track.lyric_field) }}
                     {% if track.can_replace %}
                     <template data-mark-facts>
                         <div class="art-row__facts">
@@ -75,11 +40,11 @@
                 {% if found %}
                 {% set show_marker = track.suggest_no_lyrics or not result.candidates %}
                 <div class="art-pick__picker" data-lyric-panel="{{ number }}" data-track="{{ track.key }}" data-title="{{ title }}"
-                     {% if not track.can_replace %}data-locked{% endif %} style="--art-pick-row: {{ number + 1 }}">
+                     {% if not (track.can_replace or track.can_edit_copies) %}data-locked{% endif %} style="--art-pick-row: {{ number + 1 }}">
                     {% call controls.row_controls() %}
                         {{ controls.use_for(number, title, "Put this version in Next for " ~ title,
                                             "Already in Next for " ~ title, submit=false,
-                                            disabled=not track.can_replace or (not show_marker and not result.candidates[0].previewable)) }}
+                                            disabled=not (track.can_replace or track.can_edit_copies) or (not show_marker and not result.candidates[0].previewable)) }}
                     {% endcall %}
                     {% set track_key = track.key %}
                     {% set suggestions = result.suggestions %}
@@ -128,7 +93,7 @@
                 {% endfor %}
             </div>
         </form>
-        {% if results.values() | selectattr('track.can_replace') | selectattr('candidates') | first %}
+        {% if results.values() | selectattr('candidates') | first %}
         <dialog data-language-picker aria-labelledby="lyrics-language-title"
                 class="mx-auto mt-[15dvh] w-[min(22rem,92vw)] max-h-[80dvh] rounded-lg border border-line bg-panel p-4 text-sm text-ink shadow-xl">
             <div class="mb-3 flex items-center justify-between gap-2">

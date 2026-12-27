@@ -788,6 +788,184 @@ def test_invalid_lyric_language_refused_before_lookup(client, cfg, pick, languag
     assert not calls
 
 
+def test_replace_one_copy_keep_translation_and_remove_duplicate(client, cfg):  # noqa: F811
+    path, url = _mp3_copies(cfg)
+    audio = File(path)
+    audio.tags.add(USLT(encoding=1, lang="fra", desc="Translation", text=PLAIN))
+    audio.save()
+    original = formats.read_tags(path).lyric_field
+    calls = []
+
+    def respond(request):
+        calls.append(request.url.path)
+        return httpx.Response(
+            200,
+            json={"id": 7, "instrumental": False, "syncedLyrics": ENHANCED, "plainLyrics": None},
+        )
+
+    _provider(client, respond)
+    key = _keys(client, url)[-1]
+    replacement = [{"copy": 1, "pick": 7, "languages": ["jpn"]}]
+    result = _apply(client, url, key, replacements=replacement, remove=[3], reject=[7])
+    assert "album-write-accepted" in result.headers.get("HX-Trigger", "")
+    assert len(calls) == 1
+    after = formats.read_tags(path).lyric_field
+    assert after.copies[0] == original.copies[1]
+    assert (after.copies[1].language, after.copies[1].text) == ("jpn", ENHANCED)
+    assert original.track_language == after.track_language
+    assert sidecar.read(path.parent).lrclib["rt-5"].rejected[0].record_id == 7
+    copies = _html(client.get(url)).select("[data-current]")[-1].select("[data-copy]")
+    assert not copies[0].select("a")
+    assert copies[1].select_one("a")["href"].endswith("/7")
+    assert "Japanese" in copies[1].text
+    history = _html(client.get(url.removesuffix("/lyrics")))
+    assert "Japanese" in history.select_one(".album-history").text
+    _post(client, *_undo(history))
+    assert formats.read_tags(path).lyric_field == original
+    assert not _html(client.get(url)).select("[data-current] a")
+    _post(client, *_undo(_html(client.get(url.removesuffix("/lyrics")))))
+    assert formats.read_tags(path).lyric_field == after
+    assert (
+        _html(client.get(url)).select("[data-current]")[-1].select_one("a")["href"].endswith("/7")
+    )
+
+
+def test_per_copy_languages_credits_and_undo_follow_positions(client, cfg):  # noqa: F811
+    folder, url, _, _, _ = _choices(client, cfg, texts=(TIMED, TIMED))
+    path = folder / "02 Track.m4a"
+    audio = MP4(path)
+    audio["©lyr"] = ["One", "Two", "Other"]
+    audio.save()
+
+    def apply(**changes):
+        return _apply(client, url, _keys(client, url)[1], **changes)
+
+    def credits():
+        copies = _html(client.get(url)).select("[data-current]")[1].select("[data-copy]")
+        return [
+            (
+                a["href"].split("/")[-1] if (a := copy.select_one("a")) else None,
+                [p["data-code"] for p in copy.select("[data-code]")],
+            )
+            for copy in copies
+        ]
+
+    choices = [
+        {"copy": 1, "pick": 7, "languages": ["fra"]},
+        {"copy": 2, "pick": 8, "languages": ["eng", "jpn"]},
+    ]
+    apply(replacements=choices)
+    assert MP4(path)["©lyr"] == [TIMED, TIMED, "Other"]
+    expected = [("7", ["fra"]), ("8", ["eng", "jpn"]), (None, [])]
+    assert credits() == expected
+    stamp = path.stat().st_mtime_ns
+    saved = sidecar.sidecar_path(folder).stat().st_mtime_ns
+    apply(replacements=choices)
+    assert (path.stat().st_mtime_ns, sidecar.sidecar_path(folder).stat().st_mtime_ns) == (
+        stamp,
+        saved,
+    )
+    undo = _undo(_html(client.get(url.removesuffix("/lyrics"))))
+    apply(replacements=[{"copy": 2, "pick": 8, "languages": ["spa"]}])
+    assert path.stat().st_mtime_ns == stamp
+    _post(client, *undo)
+    assert credits() == [expected[0], ("8", ["spa"]), expected[2]]
+    _post(client, *_undo(_html(client.get(url.removesuffix("/lyrics")))))
+    assert credits() == expected
+    apply(remove=[1])
+    assert credits() == expected[1:]
+    _post(client, *_undo(_html(client.get(url.removesuffix("/lyrics")))))
+    assert credits() == expected
+    _post(client, *undo)
+    assert MP4(path)["©lyr"] == ["One", "Two", "Other"]
+    assert "rt-2" not in sidecar.read(folder).lrclib
+
+
+def test_copy_replacement_requires_the_reviewed_set_and_version(client, cfg):  # noqa: F811
+    folder, url, _, calls, _ = _choices(client, cfg)
+    path = folder / "02 Track.m4a"
+    audio = MP4(path)
+    audio["©lyr"] = ["One", "Two"]
+    audio.save()
+    key = _keys(client, url)[1]
+    choices = [{"copy": 1, "pick": 7}]
+    stale = _apply(client, url, key, replacements=choices, seen={"7": "0" * 64})
+    assert "changed since the preview" in stale.text
+    assert MP4(path)["©lyr"] == ["One", "Two"]
+    audio["©lyr"] = ["One", "Two changed"]
+    audio.save()
+    stale = _apply(client, url, key, replacements=choices)
+    assert stale.headers.get("HX-Retarget") == "#lyrics-apply-error"
+    assert MP4(path)["©lyr"] == ["One", "Two changed"]
+    assert calls == [7]
+    assert not sidecar.read(folder).lrclib
+
+
+def test_copy_replacement_can_be_undone_after_sidecar_failure(client, cfg, monkeypatch):  # noqa: F811
+    folder, url, _, _, _ = _choices(client, cfg)
+    path = folder / "02 Track.m4a"
+    audio = MP4(path)
+    audio["©lyr"] = ["One", "Two"]
+    audio.save()
+    key = _keys(client, url)[1]
+
+    def fail_save(*args):
+        raise OSError("Sidecar unavailable")
+
+    with monkeypatch.context() as m:
+        m.setattr(sidecar, "write", fail_save)
+        _apply(client, url, key, replacements=[{"copy": 1, "pick": 7}])
+    assert MP4(path)["©lyr"] == [TIMED, "Two"]
+    assert not sidecar.read(folder).lrclib
+    _post(client, *_undo(_html(client.get(url.removesuffix("/lyrics")))))
+    assert MP4(path)["©lyr"] == ["One", "Two"]
+
+
+def test_copy_replacement_rejects_conflicts_before_lookup(client, cfg):  # noqa: F811
+    path, url = _mp3_copies(cfg, language="fra")
+    before = path.read_bytes()
+    _provider(client, lambda _: pytest.fail("Conflicting copies need no provider request"))
+    key = _keys(client, url)[-1]
+    choice = {"copy": 1, "pick": 7, "languages": ["eng"]}
+    invalid: list[dict[str, object]] = [
+        {"replacements": [choice, choice]},
+        {"replacements": [choice], "remove": [1]},
+        {"replacements": [choice], "pick": 7},
+        {"replacements": [choice | {"copy": 3}]},
+        {"replacements": [choice | {"languages": ["und", "fra"]}]},
+        {"replacements": [choice | {"languages": ["fra"]}]},
+    ]
+    for edit in invalid:
+        result = _apply(client, url, key, **edit)
+        assert result.headers.get("HX-Retarget") == "#lyrics-apply-error"
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("fixture", ["sine.flac", "sine.opus"])
+def test_upgrade_one_unsynced_copy_preserves_vorbis_order_and_undo(client, cfg, fixture):  # noqa: F811
+    folder, url, _, _, _ = _choices(client, cfg)
+    path = folder / fixture
+    shutil.copyfile(FIXTURES_DIR / fixture, path)
+    formats.write_tags(
+        path, _tagset(mb_album_id="rel-lyrics", mb_release_track_id="rt-5", track_num=5), None
+    )
+    audio = File(path)
+    audio["LYRICS"] = ["Other"]
+    audio["UNSYNCEDLYRICS"] = ["Keep me", "Upgrade me"]
+    audio.save()
+    original = formats.read_tags(path).lyric_field
+    _apply(
+        client,
+        url,
+        _keys(client, url)[-1],
+        replacements=[{"copy": 3, "pick": 7, "languages": ["ita"]}],
+    )
+    assert File(path)["LYRICS"] == ["Other", TIMED]
+    assert File(path)["UNSYNCEDLYRICS"] == ["Keep me"]
+    _post(client, *_undo(_html(client.get(url.removesuffix("/lyrics")))))
+    assert formats.read_tags(path).lyric_field == original
+
+
 def test_identical_xxx_is_suggested_even_without_lrclib_results(client, cfg):  # noqa: F811
     path, url = _mp3_copies(cfg)
     before = formats.read_tags(path).lyric_field

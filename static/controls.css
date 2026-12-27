@@ -6,12 +6,12 @@
   :where(a[href], button, input, select, textarea, summary, [tabindex]):focus-visible,
   .track-display-choice:has(input:focus-visible) > span,
   .update-routing__cell:has(input:focus-visible),
-  .art-compare--pick .art-row:has(.art-row__radio:focus-visible) {
+  .art-compare--pick :is(.art-row, [data-target]):has(.art-row__radio:focus-visible) {
     outline: 2px solid var(--color-focus);
     outline-offset: 2px;
   }
   .update-routing__cell:has(input:focus-visible),
-  .art-compare--pick .art-row:has(.art-row__radio:focus-visible) {
+  .art-compare--pick :is(.art-row, [data-target]):has(.art-row__radio:focus-visible) {
     outline-offset: -2px;
   }
 }

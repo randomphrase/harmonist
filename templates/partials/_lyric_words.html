@@ -82,20 +82,70 @@
 {{ ((disc ~ '.' if disc is not none else '') ~ number) if number is not none else '' }}
 {%- endmacro %}
 
+{% macro next_choice(title, number, languages, editable, track=none, writable=true) %}
+    {% import 'partials/_picker_controls.html' as controls %}
+    <div data-empty>
+        {% if track and track.rejected %}
+        {{ declined_versions(track) }}
+        {% endif %}
+        {% if writable %}
+        <span class="art-row__slot" aria-hidden="true"><span>Next</span></span>
+        {% else %}
+        <span class="text-warning">Can’t replace this lyrics tag safely.</span>
+        {% endif %}
+    </div>
+    <div data-next hidden class="min-w-0 space-y-2">
+        <div class="relative pr-7">
+            <div data-next-heading></div>
+            {{ controls.drop("Remove choice for " ~ title, "Keep the current lyrics for " ~ title) }}
+        </div>
+        <div data-next-words>
+            <button type="button" data-next-preview class="art-row__art font-semibold text-accent">Preview</button>
+            {{ loading_preview() }}
+        </div>
+        <div class="flex flex-wrap items-start gap-x-2 gap-y-1">
+            <div data-next-facts class="min-w-0 flex-1 basis-36"></div>
+            {% if editable %}
+            <span class="sr-only" id="language-for-{{ number }}">Lyric languages for {{ title }}</span>
+            <button type="button" data-lyric-language aria-haspopup="dialog"
+                    aria-labelledby="language-for-{{ number }} language-{{ number }}"
+                    class="relative z-1 inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1 rounded text-muted hover:text-accent">
+                <span id="language-{{ number }}" data-languages class="flex min-w-0 flex-wrap gap-1">
+                    {% for code in languages %}
+                    {{ language_pill(code|lyric_language_name, code) }}
+                    {% endfor %}
+                </span>
+                <svg class="shrink-0" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
+            </button>
+            {% endif %}
+        </div>
+    </div>
+{% endmacro %}
+
 {# The track heading stays put as the excerpt and its source change together. #}
 {% macro current(track, results=none, number=none, checked=false, cleanup_only=false) %}
 {% set result = results.get(track.release_track_id) if results else none %}
 {% set title = track.title or track.filename %}
 {% set track_no = track_position(track.disc, track.number) %}
-{% set grouped = (result or cleanup_only) and track.can_remove %}
+{% set grouped = (result or cleanup_only) and track.can_edit_copies %}
 {% set copies = track.copy_rows %}
+{% set selectable = grouped and number and result.candidates %}
 <div data-current {% if grouped %}data-removals="{{ track.key }}"{% endif %}
      class="min-w-0 {{ 'lyric-copies' if grouped else 'lyric-current' }}">
     {{ track_heading(title, track.artist, track.duration_ms / 1000 if track.duration_ms is not none else none,
-                     number, checked, track_no) }}
+                     none if selectable else number, checked, track_no) }}
     {% for copy in copies %}
-    <div data-copy {% if not grouped and not loop.first %}inert{% endif %}>
+    {% set target = selectable and not copy.source.tag.startswith('.') %}
+    <div data-copy {% if target %}data-target="{{ loop.index }}"{% endif %} {% if not grouped and not loop.first %}inert{% endif %}>
         {% if grouped %}
+        {% if target %}
+        <label class="art-row__select lyric-heading">
+            <input type="radio" name="row" value="{{ number }}" class="art-row__radio"
+                   aria-label="Copy {{ loop.index }} of {{ title }}{% for code in copy.languages %} · {{ code|lyric_language_name }}{% endfor %}"
+                   {% if checked and loop.first %}checked{% endif %}>
+            Copy {{ loop.index }}
+        </label>
+        {% endif %}
         {{ local_copy(copy, title, true) }}
         {% if not copy.source.tag.startswith('.') %}
         {% set label = "copy " ~ loop.index ~ " of " ~ title ~ " · " ~ local_credit(copy.source) %}
@@ -108,6 +158,9 @@
             <span class="btn">Remove</span>
             <span class="font-semibold text-mb-purple">Remove on Apply <span class="art-row__drop" aria-hidden="true">×</span></span>
         </button>
+        {% if target %}
+        {{ next_choice(title ~ " · copy " ~ loop.index, number ~ "-" ~ loop.index, track.suggest_languages(copy.languages), true) }}
+        {% endif %}
         {% endif %}
         {% else %}
         {{ local_copy(copy, title, false) }}

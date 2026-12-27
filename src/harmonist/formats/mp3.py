@@ -291,9 +291,9 @@ def _lyric_field(tags: ID3 | None) -> lyrics.Field | None:
     # Mutagen can reorder frames on save. Their identity is language and description.
     copies = [
         lyrics.Copy("USLT", frame.text, frame.lang, frame.desc, int(frame.encoding))
-        for frame in sorted(frames, key=lambda f: (f.lang.casefold(), f.desc, f.lang))
+        for frame in frames
     ]
-    return lyrics.Field.from_copies(copies, language)
+    return lyrics.Field.from_copies(sorted(copies, key=lambda c: c.order), language)
 
 
 def write_lyrics(path: Path, before: lyrics.Field, after: lyrics.Field) -> None:

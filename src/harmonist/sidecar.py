@@ -494,10 +494,11 @@ def _to_dict(s: Sidecar) -> dict[str, Any]:
         for track, entry in s.lrclib.items():
             item: dict[str, object] = {}
             if entry.source:
-                source = asdict(entry.source)
-                if not entry.source.languages:
-                    del source["languages"]
-                item["source"] = source
+                item["source"] = _source_dict(entry.source)
+            if entry.copy_sources:
+                item["copy_sources"] = {
+                    key: _source_dict(source) for key, source in entry.copy_sources.items()
+                }
             if entry.rejected:
                 item["rejected"] = [asdict(v) for v in entry.rejected]
             if item:
@@ -566,6 +567,29 @@ def _kept_lyric_copies(raw: object) -> dict[str, str]:
     return raw
 
 
+def _source_dict(source: LyricSource) -> dict[str, Any]:
+    result = asdict(source)
+    if not source.languages:
+        del result["languages"]
+    return result
+
+
+def _lyric_source(raw: object) -> LyricSource:
+    version = _lyric_version(raw)
+    assert isinstance(raw, dict)
+    release = raw.get("release")
+    if not isinstance(release, str) or not release.strip():
+        raise InvalidSidecarError("invalid LRCLIB source release")
+    languages = raw.get("languages", [])
+    if (
+        not isinstance(languages, list)
+        or any(not isinstance(c, str) or not re.fullmatch("[a-zA-Z]{3}", c) for c in languages)
+        or len(set(languages)) != len(languages)
+    ):
+        raise InvalidSidecarError("invalid LRCLIB source languages")
+    return LyricSource(version.record_id, version.digest, release, tuple(languages))
+
+
 def _lrclib_from(raw: object) -> dict[str, TrackLyrics]:
     if raw is None:
         return {}
@@ -578,25 +602,19 @@ def _lrclib_from(raw: object) -> dict[str, TrackLyrics]:
         rejected = value.get("rejected", [])
         if not isinstance(rejected, list):
             raise InvalidSidecarError("invalid LRCLIB rejections")
-        source = None
-        if "source" in value:
-            version = _lyric_version(value["source"])
-            release = value["source"].get("release")
-            if not isinstance(release, str) or not release.strip():
-                raise InvalidSidecarError("invalid LRCLIB source release")
-            languages = value["source"].get("languages", [])
-            if (
-                not isinstance(languages, list)
-                or any(
-                    not isinstance(c, str) or not re.fullmatch("[a-zA-Z]{3}", c) for c in languages
-                )
-                or len(set(languages)) != len(languages)
-            ):
-                raise InvalidSidecarError("invalid LRCLIB source languages")
-            source = LyricSource(version.record_id, version.digest, release, tuple(languages))
-        if rejected or source:
+        source = _lyric_source(value["source"]) if "source" in value else None
+        copies = value.get("copy_sources", {})
+        if (
+            not isinstance(copies, dict)
+            or (source and copies)
+            or any(not isinstance(k, str) or not re.fullmatch("[0-9a-f]{64}", k) for k in copies)
+        ):
+            raise InvalidSidecarError("invalid LRCLIB copy sources")
+        if rejected or source or copies:
             decisions[track] = TrackLyrics(
-                tuple(dict.fromkeys(map(_lyric_version, rejected))), source
+                tuple(dict.fromkeys(map(_lyric_version, rejected))),
+                source,
+                {k: _lyric_source(v) for k, v in copies.items()},
             )
     return decisions
 

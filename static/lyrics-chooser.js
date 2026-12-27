@@ -5,6 +5,35 @@
     const visibleChoice = panel => panel.querySelector(':is([data-mark], [data-version]):not([inert])');
     const chosen = row => row.hasAttribute('data-picked');
 
+    const activeCopy = panel => panel.previousElementSibling.querySelector('[data-target]:has(:checked)');
+    const selectedVersion = (panel, copy) => copy.dataset.replacement
+        ? panel.querySelector(`[data-version="${copy.dataset.replacement}"]`) : null;
+    const languageCodes = target => Array.from(target.querySelectorAll('[data-languages] [data-code]'),
+        pill => pill.dataset.code);
+
+    // A group shares one results panel. Give the heading and each copy a grid
+    // line so the picker stays aligned when a neighbour's metadata wraps.
+    function numberRows(chooser) {
+        let line = 1; // Current / Next
+        for (const track of chooser.querySelectorAll('[data-lyric-row]')) {
+            const copies = track.querySelector('[data-removals]:has([data-target])');
+            for (const row of copies ? copies.children : [track]) {
+                const radio = row.querySelector('input[name="row"]');
+                line++;
+                if (radio) radio.dataset.line = line;
+            }
+        }
+        chooser.querySelector('.art-layout').style.setProperty('--art-layout-rows', line + 1);
+        const checked = chooser.querySelector('input[name="row"]:checked');
+        if (checked) positionPicker(checked);
+    }
+
+    function positionPicker(input) {
+        const panel = input.closest('[data-lyric-row]').nextElementSibling;
+        panel.style.setProperty('--art-pick-row', input.dataset.line);
+        show(panel);
+    }
+
     function clearPick(row) {
         row.removeAttribute('data-picked');
         row.removeAttribute('data-suggested');
@@ -47,7 +76,8 @@
         const marked = version.hasAttribute('data-mark');
         const action = panel.querySelector('.art-pick__for');
         if (action) {
-            action.toggleAttribute('data-done', chosen(version));
+            const copy = activeCopy(panel);
+            action.toggleAttribute('data-done', copy ? selectedVersion(panel, copy) === version : chosen(version));
             action.querySelector('[data-choose]').disabled = panel.hasAttribute('data-locked') ||
                 (!marked && !version.querySelector('.lyrics-preview'));
         }
@@ -95,7 +125,7 @@
     }
 
     function finishLanguages(chooser, dialog) {
-        const group = chooser.querySelector(`[data-lyric-row="${dialog.dataset.row}"] [data-languages]`);
+        const group = chooser.querySelector(`#${dialog.dataset.group}`);
         if (!languageDefaults.has(group)) languageDefaults.set(group, group.cloneNode(true));
         const template = dialog.querySelector('[data-undetermined]').content.firstElementChild;
         group.replaceChildren();
@@ -110,10 +140,19 @@
     }
 
     function renderNext(panel) {
-        const chooser = panel.closest('[data-lyrics-chooser]');
-        const track = chooser.querySelector(`[data-lyric-row="${panel.dataset.lyricPanel}"]`);
-        if (track.querySelector('[data-removals]')) return;
-        const selected = panel.querySelector('[data-picked]');
+        const track = panel.previousElementSibling;
+        if (track.querySelector('[data-removals]')) {
+            // A version can be chosen for more than one copy.
+            for (const version of versions(panel)) {
+                version.toggleAttribute('data-picked', !!track.querySelector(`[data-replacement="${version.dataset.version}"]`));
+            }
+            for (const copy of track.querySelectorAll('[data-target]')) {
+                renderChoice(copy, selectedVersion(panel, copy));
+            }
+        } else renderChoice(track, panel.querySelector('[data-picked]'));
+    }
+
+    function renderChoice(track, selected) {
         track.querySelector('[data-empty]').hidden = !!selected;
         track.querySelector('[data-next]').hidden = !selected;
         const marked = !!selected?.hasAttribute('data-mark');
@@ -158,14 +197,23 @@
 
     function collect(chooser) {
         const changes = [];
+        let choices = 0;
         for (const panel of chooser.querySelectorAll('[data-lyric-panel]')) {
             const picked = panel.querySelector('[data-picked]');
             const edit = {track: panel.dataset.track, reject: [], allow: [], seen: {}};
-            if (picked?.hasAttribute('data-mark')) edit.pick = 'no-lyrics';
+            const copies = panel.previousElementSibling.querySelectorAll('[data-replacement]');
+            if (copies.length) choices += copies.length;
+            else if (picked && !picked.hasAttribute('data-suggested')) choices++;
+            if (copies.length) {
+                edit.replacements = Array.from(copies, copy => ({
+                    copy: Number(copy.dataset.target),
+                    pick: Number(copy.dataset.replacement),
+                    languages: languageCodes(copy),
+                }));
+            } else if (picked?.hasAttribute('data-mark')) edit.pick = 'no-lyrics';
             else if (picked) {
                 edit.pick = Number(picked.dataset.version);
-                const pills = panel.previousElementSibling.querySelectorAll('[data-languages] [data-code]');
-                edit.languages = Array.from(pills, pill => pill.dataset.code);
+                edit.languages = languageCodes(panel.previousElementSibling);
             }
             if (picked?.matches('[data-suggested][data-word-upgrade]')) edit.word_upgrade = true;
             for (const row of versions(panel)) {
@@ -198,7 +246,6 @@
         }
         chooser.querySelector('#lyrics-changes').value = JSON.stringify(changes);
         chooser.querySelector('[data-apply]').hidden = !changes.length;
-        const choices = chooser.querySelectorAll('[data-picked]:not([data-suggested])').length;
         const suggestions = chooser.querySelectorAll('[data-picked][data-suggested]').length;
         const removals = chooser.querySelectorAll('[data-remove-copy][data-staged]').length;
         chooser.querySelector('[data-counts]').textContent = [
@@ -219,6 +266,7 @@
     // Only a fresh search can change the initial version. Leave the carousel
     // in its usual order, even if every version has been turned down.
     function restorePreferences(chooser) {
+        numberRows(chooser);
         for (const panel of chooser.querySelectorAll('[data-lyric-panel]')) {
             const first = panel.querySelector('[data-suggested]') ||
                 panel.querySelector('[data-version]:has([data-dont-suggest]:not(:checked))');
@@ -292,6 +340,7 @@
     document.addEventListener('change', event => {
         const input = event.target;
         if (input.matches('#lyrics-pick input[name="row"]')) {
+            positionPicker(input);
             previewNext(input.closest('[data-lyrics-chooser]'));
         } else if (input.matches('[data-dont-suggest]')) {
             const chooser = input.closest('[data-lyrics-chooser]');
@@ -331,7 +380,7 @@
         if (!chooser) return;
         if (button.matches('[data-lyric-language]')) {
             const dialog = chooser.querySelector('[data-language-picker]');
-            dialog.dataset.row = button.closest('[data-lyric-row]').dataset.lyricRow;
+            dialog.dataset.group = button.querySelector('[data-languages]').id;
             dialog.querySelector('[data-selected-languages]').replaceChildren();
             for (const pill of button.querySelectorAll('[data-code]')) {
                 addLanguage(dialog, pill.dataset.code, pill.textContent);
@@ -362,7 +411,11 @@
             const twin = group.querySelector(`[data-suggested][data-keeper="${button.dataset.removeCopy}"]`);
             if (twin) stageRemoval(twin, false);
             stageRemoval(button, !button.hasAttribute('data-staged'));
-            collect(chooser);
+            const copy = button.closest('[data-replacement]');
+            if (copy) {
+                delete copy.dataset.replacement;
+                update(chooser, copy.closest('[data-lyric-row]').nextElementSibling);
+            } else collect(chooser);
             return;
         }
         // The shared row step has selected the next radio. Its panel has its
@@ -377,23 +430,32 @@
         if (button.matches('[data-next-preview], [data-drop]')) {
             const track = button.closest('[data-lyric-row]');
             const panel = chooser.querySelector(`[data-lyric-panel="${track.dataset.lyricRow}"]`);
-            const selected = panel.querySelector('[data-picked]');
+            const copy = button.closest('[data-target]');
+            const selected = copy ? selectedVersion(panel, copy) : panel.querySelector('[data-picked]');
+            const radio = (copy || track).querySelector('input');
             if (button.matches('[data-next-preview]')) {
                 // Use the same request, including its retry and in-flight state.
-                track.querySelector('input').click();
+                radio.click();
                 show(panel, selected);
                 selected.querySelector('.lyrics-preview button').click();
                 return;
             }
-            clearPick(selected);
-            track.querySelector('input').focus();
+            if (copy) delete copy.dataset.replacement;
+            else clearPick(selected);
+            radio.focus();
             update(chooser, panel);
             return;
         }
         if (button.matches('[data-choose]')) {
             const panel = button.closest('[data-lyric-panel]');
-            panel.querySelectorAll('[data-picked]').forEach(clearPick);
-            visibleChoice(panel).setAttribute('data-picked', '');
+            const copy = activeCopy(panel);
+            if (copy) {
+                stageRemoval(copy.querySelector('[data-remove-copy]'), false);
+                copy.dataset.replacement = visibleChoice(panel).dataset.version;
+            } else {
+                panel.querySelectorAll('[data-picked]').forEach(clearPick);
+                visibleChoice(panel).setAttribute('data-picked', '');
+            }
             update(chooser, panel);
         }
     });

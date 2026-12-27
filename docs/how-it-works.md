@@ -92,9 +92,10 @@ MusicBrainz work has a language indicating words or credits a lyricist or
 librettist. Instrumental performances, works marked “No lyrics” and
 inconclusive matches stay out of that list.
 
-**Can upgrade lyrics** finds plain or line-synced text on tracks eligible
-for replacement. Only a search can tell whether a word-synced version is
-available. **Duplicate lyrics** finds albums with a suggested removal.
+**Can upgrade lyrics** finds plain or line-synced text on eligible tracks
+with at most one embedded copy. Tracks with several embedded copies can
+still be upgraded manually. Only a search can tell whether a word-synced
+version is available. **Duplicate lyrics** finds albums with a suggested removal.
 All four filters work offline.
 
 Opening the album stays local. **Find lyrics** sends the title and track
@@ -127,8 +128,15 @@ writes `mul` and keeps the list in `.harmonist.json` alongside the LRCLIB
 source. Other formats keep even a single lyric language in the sidecar.
 The list applies only while the embedded words and timing still match.
 
-When a track has several embedded copies, Harmonist can remove individual
-copies as long as one remains. On MP3s it suggests removing an `XXX` copy
+When a track has several embedded copies, each has its own **Next**.
+The copies share one set of search results. A match for the recording
+can be in a different language from a translation, so replacements are
+manual. For example, one Apply can upgrade the English original to word
+timing, keep a French translation and remove a duplicate. At least one
+copy must remain. Two MP3 lyrics need distinct combinations of language
+and description.
+
+On MP3s Harmonist suggests removing an `XXX` copy
 when exactly one copy tagged with a specific language has the same words,
 timestamps and description. The copies can use different text encodings.
 For example, if both `fra` and `eng` match the same `XXX` copy, all three
@@ -157,18 +165,17 @@ cleanup on, Undo also marks restored duplicates **Keep both** so they
 survive the next pass.
 
 **Apply lyrics** writes every change in **Next**, including suggested removals.
-An empty **Next** leaves the track’s lyrics alone. Before making any changes,
+An empty **Next** leaves that copy alone. Before making any changes,
 Harmonist checks each selected or newly declined version with LRCLIB.
 An unavailable version or a change since preview stops the batch.
-LRCLIB replacements are available once a track has at most one embedded
-copy. Native ID3 synchronised lyrics and neighbouring lyrics files stay
-read-only.
+Native ID3 synchronised lyrics and neighbouring lyrics files stay read-only.
 
 When Harmonist embeds lyrics, it saves the LRCLIB record ID and a
 fingerprint of the lyrics in the album’s `.harmonist.json` under the
-release track ID. The source link follows the album when copied with its
-sidecar. Changing the words or timing hides the link. Renaming the file
-or editing unrelated tags leaves it intact.
+release track ID. Each replaced copy has its own source link, even if two
+copies have identical words. The links follow the album when copied with
+its sidecar. Changing the words or timing hides the affected link. Renaming
+the file or editing unrelated tags leaves the links intact.
 
 The same action saves **Don’t suggest** preferences in the sidecar.
 **Cancel** discards both the selections and any unsaved preference changes.

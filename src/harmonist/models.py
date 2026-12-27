@@ -333,6 +333,7 @@ class LyricSource(LyricVersion):
 class TrackLyrics:
     rejected: tuple[LyricVersion, ...] = ()
     source: LyricSource | None = None
+    copy_sources: dict[str, LyricSource] = field(default_factory=dict)
 
 
 @dataclass

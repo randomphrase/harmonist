@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import astuple, dataclass, field, replace
@@ -147,6 +147,13 @@ class Copy:
     encoding: int = 3
 
     @property
+    def order(self) -> tuple[str, str, str]:
+        # Mutagen sorts USLT frames on save. Vorbis groups values by key.
+        if self.tag == "USLT":
+            return self.language.casefold(), self.description, self.language
+        return self.tag, "", ""
+
+    @property
     def source(self) -> Source:
         return parse(self.tag, self.text or "", self.language, self.description) or Source(
             self.tag, "Empty", "", self.language, self.description
@@ -192,6 +199,19 @@ class Field(Copy):
             return ()
         first = Copy(self.tag, self.text, self.language, self.description, self.encoding)
         return (first, *self.additional)
+
+    @property
+    def source_keys(self) -> tuple[str, ...]:
+        """Identify a frame by its ID3 key, or a repeated value by its slot in the tag.
+        The source's separate text digest still has to match.
+        """
+        counts: Counter[str] = Counter()
+        keys = []
+        for copy in self.copies:
+            counts[copy.tag] += 1
+            slot = (copy.language, copy.description) if copy.tag == "USLT" else counts[copy.tag]
+            keys.append(digest(json.dumps([copy.tag, slot])))
+        return tuple(keys)
 
     @property
     def cleanup(self) -> Cleanup | None:

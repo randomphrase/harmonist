@@ -397,6 +397,12 @@ summary can overstate the timing available in the full record. A fallback
 to line or plain text remains a manual choice even if the listener applies
 the draft before its preview loads.
 
+Several embedded copies can represent translations, alternate transcriptions
+or different kinds of timing. One search can serve all of them, but the
+recording match cannot tell which copy a result should replace. That
+decision belongs to the listener for each copy. Declining a provider
+version still applies to the release track as a whole.
+
 A single unambiguous work
 marked [No lyrics](https://musicbrainz.org/doc/Style/Work) takes priority
 over an LRCLIB match, which can belong to a different recording. That work
@@ -432,8 +438,10 @@ credit belongs with the album so it survives a move or a fresh activity
 database. The folder’s sidecar pairs the record ID with a SHA-256 digest
 of the embedded lyrics, calculated in the same way as for declined versions.
 The release, unique release track and digest must all match before the link
-appears. A change to one word’s timing invalidates the credit. Unrelated
-tag edits leave it intact. History supplies no fallback.
+appears. With multiple copies, the [copy identity](storage.md) also has to
+match. An older credit without that identity is safe only when exactly one
+copy matches its digest. A change to one word’s timing invalidates the
+credit. Unrelated tag edits leave it intact. History supplies no fallback.
 The link opens the provider’s current record, which may have changed
 since Apply.
 

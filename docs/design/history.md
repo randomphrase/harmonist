@@ -183,11 +183,11 @@ can hide differences in timing. Language and description identify ID3
 frames even if a save reorders them. Repeated values in other formats
 depend on their position, so their order matters.
 
-When a sidecar credit matches a copy, the backup keeps the LRCLIB record
-ID, digest and any languages stored with the source. The credited copy
-might be the one removed.
-Undo can then restore the credit alongside the words without guessing
-which record supplied them. Changing the languages of a multilingual
+For every credited copy the backup keeps the LRCLIB record ID, digest
+and any languages stored with the source. One write can replace a copy,
+remove another and leave a translation in a different position. Undo
+needs the original association between each copy and its credit, even
+when two copies have identical words. Changing the languages of a multilingual
 lyric can leave the audio file and lyrics digest untouched, even on an
 MP3 whose frame still says `mul`. Undo also checks the saved languages
 so it cannot silently discard a later choice.

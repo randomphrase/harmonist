@@ -429,6 +429,80 @@ def test_inbox_lyrics_cleanup_without_search(browser_factory, lyrics_server, htm
     page.context.close()
 
 
+@pytest.mark.parametrize("engine,width", [("chromium", 1280), ("webkit", 390)])
+def test_target_individual_copies_with_the_same_picker(
+    browser_factory, lyrics_server, engine, width
+):
+    base, root = lyrics_server
+    path = min((root / "Stillwater" / "Fever Dog").glob("*.mp3"))
+    tags = ID3(path)
+    for lang in ("eng", "fra", "XXX"):
+        tags.add(
+            USLT(
+                encoding=3, lang=lang, desc="", text="Original" if lang != "fra" else "Translation"
+            )
+        )
+    tags.save()
+    page = browser_factory(engine).new_page(viewport={"width": width, "height": 850})
+    page.goto(base + "/album/demo-rel-fever-std")
+    finder = page.locator("#lyrics-finder")
+    search = finder.get_by_role("button", name="Find lyrics")
+    search.click()
+    picker = finder.locator("[data-lyric-panel]:visible")
+    copies = finder.locator("[data-current]").first.locator("[data-copy]")
+    first, second, third = [copies.nth(i) for i in range(3)]
+    use = picker.locator("[data-choose]")
+    pw.expect(first.get_by_role("radio")).to_be_checked()
+    pw.expect(third.get_by_role("button", name="Keep copy 3")).to_be_visible()
+    pw.expect(picker.locator("[data-read]:visible")).to_be_visible()
+    use.click()
+    pw.expect(first.locator("[data-next] [data-lyric-language]")).to_have_text("English")
+    picker.get_by_role("button", name="Next row").click()
+    pw.expect(second.get_by_role("radio")).to_be_checked()
+    # The hidden radio's visible focus ring belongs to this copy.
+    second.get_by_role("radio").press("ArrowUp")
+    pw.expect(first.get_by_role("radio")).to_be_checked()
+    # WebKit only switches to keyboard focus styling on Tab after a pointer click.
+    page.keyboard.press("Tab")
+    page.keyboard.press("Shift+Tab")
+    pw.expect(first.get_by_role("radio")).to_be_focused()
+    pw.expect(first).to_have_css("outline-style", "solid")
+    page.keyboard.press("ArrowDown")
+    pw.expect(second.get_by_role("radio")).to_be_checked()
+    if width > 1000:
+        assert (
+            abs(
+                second.locator("[data-read]").first.bounding_box()["y"]
+                - picker.locator("[data-read]:visible").bounding_box()["y"]
+            )
+            < 4
+        )
+    picker.get_by_role("button", name="Next version").click()
+    pw.expect(picker.locator("[data-read]:visible")).to_be_visible()
+    use.click()
+    language = second.locator("[data-next] [data-lyric-language]")
+    pw.expect(language).to_have_text("French")
+    language.click()
+    dialog = finder.get_by_role("dialog", name="Lyric languages")
+    dialog.get_by_role("searchbox").fill("jpn")
+    dialog.get_by_role("button", name="Japanese jpn", exact=True).click()
+    dialog.get_by_role("button", name="Done").click()
+    pw.expect(language.locator("[data-code]")).to_have_text(["French", "Japanese"])
+    pw.expect(first.locator("[data-next] [data-lyric-language]")).to_have_text("English")
+    pw.expect(first.locator("[data-next]")).to_contain_text("LRCLIB #1")
+    assert finder.evaluate("el => el.scrollWidth <= el.clientWidth")
+    second.locator("[data-drop]").click()
+    pw.expect(second.locator("[data-next]")).to_be_hidden()
+    pw.expect(first.locator("[data-next]")).to_be_visible()
+    finder.get_by_role("button", name="Apply lyrics").click()
+    pw.expect(search).to_be_visible()
+    tags = ID3(path)
+    assert {f.lang for f in tags.getall("USLT")} == {"eng", "fra"}
+    assert tags["USLT::fra"].text == "Translation"
+    assert tags["USLT::eng"].text != "Original"
+    page.context.close()
+
+
 def test_review_duplicate_removals_independently_of_the_lyrics_picker(
     browser_factory, lyrics_server
 ):
@@ -458,10 +532,10 @@ def test_review_duplicate_removals_independently_of_the_lyrics_picker(
     search.click()
     picker = finder.locator("[data-lyric-panel]:visible")
     pw.expect(picker.locator("[data-read]:visible")).to_be_visible()
-    pw.expect(current.first.get_by_role("radio")).to_be_checked()
+    pw.expect(current.first.get_by_role("radio").first).to_be_checked()
     pw.expect(second.locator("[data-read]:visible")).to_have_count(2)
     pw.expect(picker.locator("[data-position]")).to_have_text("1 of 3")
-    pw.expect(picker.locator("[data-choose]")).to_be_disabled()
+    pw.expect(picker.locator("[data-choose]")).to_be_enabled()
     pw.expect(finder.locator("[data-counts]")).to_have_text("1 suggested · 2 removals")
     keep = second.get_by_role("button", name="Keep copy 2")
     keep.click()
@@ -469,7 +543,7 @@ def test_review_duplicate_removals_independently_of_the_lyrics_picker(
     second.get_by_role("button", name="Remove copy 1").press("Enter")
     pw.expect(second.get_by_role("button", name="Keep copy 1")).to_be_visible()
     pw.expect(second.get_by_role("button", name="Remove copy 2")).to_be_disabled()
-    pw.expect(current.first.get_by_role("radio")).to_be_checked()
+    pw.expect(current.first.get_by_role("radio").first).to_be_checked()
     picker.get_by_role("button", name="Next version").click()
     pw.expect(picker.locator("[data-position]")).to_have_text("2 of 3")
     pw.expect(current.first.get_by_role("button", name="Keep copy 2")).to_be_visible()

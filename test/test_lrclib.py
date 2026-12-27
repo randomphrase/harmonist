@@ -739,6 +739,32 @@ def test_sources_and_rejected_versions_round_trip_independently(tmp_path):
             sidecar.read(tmp_path)
 
 
+def test_copy_credits_round_trip_and_reject_ambiguous_or_invalid_sources(tmp_path):
+    path = sidecar.sidecar_path(tmp_path)
+    source = {"record_id": 4, "digest": "c" * 64, "release": "rel", "languages": ["fra"]}
+    copies = {"a" * 64: source, "b" * 64: source | {"record_id": 5}}
+    sidecar.write(tmp_path, Sidecar(mb_release_id="rel"))
+    raw = json.loads(path.read_text())
+    raw["lrclib"] = {"rt": {"copy_sources": copies}}
+    path.write_text(json.dumps(raw))
+    saved = sidecar.read(tmp_path)
+    assert saved is not None
+    assert saved.lrclib["rt"].copy_sources["a" * 64].languages == ("fra",)
+    sidecar.write(tmp_path, saved)
+    assert json.loads(path.read_text()) == raw
+    assert sidecar.read(tmp_path) == saved
+    for bad in [
+        {"copy_sources": copies, "source": source},
+        {"copy_sources": [source]},
+        {"copy_sources": {"invalid": source}},
+        {"copy_sources": {"a" * 64: source | {"digest": "invalid"}}},
+    ]:
+        raw["lrclib"] = {"rt": bad}
+        path.write_text(json.dumps(raw))
+        with pytest.raises(sidecar.InvalidSidecarError):
+            sidecar.read(tmp_path)
+
+
 def test_decisions_write_only_the_owning_folder_and_audit_changes(client, cfg):  # noqa: F811
     from harmonist import activity_store, scanner
 
@@ -825,7 +851,8 @@ def test_multiple_copies_allow_preferences_but_block_whole_track_replacement(cli
     _provider(client, respond)
     key = _keys(client, url)[1]
     result = _html(client.post(url, data={"track": key}))
-    assert result.select_one("[data-locked] [data-choose][disabled]")
+    assert result.select_one("[data-choose]:not([disabled])")
+    assert len(result.select("[data-copy] [data-lyric-language]")) == 2
     assert len(result.select("[data-remove-copy]")) == 2
     assert not result.select("[data-picked], [data-mark]")
     assert "HX-Retarget" in _apply(client, url, key, pick="no-lyrics").headers

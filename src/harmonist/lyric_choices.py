@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -17,6 +17,13 @@ class Stale(Exception):
     """The files, decisions or reviewed words have changed under the chooser."""
 
 
+class Replacement(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    position: PositiveInt = Field(alias="copy")
+    pick: PositiveInt
+    languages: list[str] | None = Field(default=None, min_length=1)
+
+
 class Change(BaseModel):
     """One track’s Next selection and changes to its suggestion preferences."""
 
@@ -24,6 +31,7 @@ class Change(BaseModel):
     track: str = Field(pattern="^[0-9a-f]{64}$")
     pick: PositiveInt | Literal["no-lyrics"] | None = None
     languages: list[str] | None = Field(default=None, min_length=1)
+    replacements: list[Replacement] = Field(default_factory=list, max_length=100)
     remove: list[PositiveInt] = Field(default_factory=list, max_length=100)
     word_upgrade: bool = False
     reject: list[PositiveInt] = Field(default_factory=list, max_length=100)
@@ -36,11 +44,67 @@ changes = TypeAdapter(Annotated[list[Change], Field(min_length=1, max_length=500
 
 
 @dataclass(frozen=True)
+class Selection:
+    preview: lrclib.Preview
+    languages: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class Prepared:
     rejected: tuple[LyricVersion, ...]
     pick: lrclib.Preview | Literal["no-lyrics"] | None = None
     remove: frozenset[int] = frozenset()
     languages: tuple[str, ...] = ()
+    replacements: dict[int, Selection] = field(default_factory=dict)
+
+
+def _languages(codes: list[str] | None, current: tuple[str, ...]) -> tuple[str, ...]:
+    if codes is None:
+        return current or ("und",)
+    chosen = tuple(codes)
+    if chosen == ("und",) or (chosen == ("mul",) and chosen == current):
+        return chosen
+    selected = lyric_languages.canonical(chosen)
+    if len(selected) != len(chosen):
+        raise Stale("Invalid lyric languages. Review the selection and try again.")
+    # Preserve an original ID3 alias when the listener accepts the default.
+    return current if selected == lyric_languages.canonical(current) else selected
+
+
+def _copy_languages(row: lyrics.Track, edit: Change) -> dict[int, tuple[str, ...]]:
+    """Validate the complete target set, including simultaneous ID3 language changes."""
+    if not edit.replacements and not edit.remove:
+        return {}
+    target = row.lyric_field
+    positions = [*edit.remove, *(r.position for r in edit.replacements)]
+    if (
+        not row.can_edit_copies
+        or not target
+        or edit.pick
+        or edit.clear
+        or edit.word_upgrade
+        or len(set(positions)) != len(positions)
+        or max(positions) > len(target.copies)
+        or len(edit.remove) >= len(target.copies)
+    ):
+        raise Stale("Choose one action per embedded lyric and keep at least one copy.")
+    choices = {
+        r.position: _languages(r.languages, row.languages_for(r.position))
+        for r in edit.replacements
+    }
+    if target.tag == "USLT":
+        keys = set()
+        for i, copy in enumerate(target.copies, 1):
+            if i in edit.remove:
+                continue
+            codes = choices.get(i, (copy.language,))
+            key = (codes[0] if len(codes) == 1 else "mul", copy.description)
+            if key in keys:
+                raise Stale(
+                    "Two MP3 lyrics would have the same language and description. Choose a different language or remove one copy."
+                )
+            keys.add(key)
+    return choices
 
 
 async def prepare(
@@ -60,28 +124,14 @@ async def prepare(
     ):
         raise Stale("Tracks, lyrics or preferences changed. Reload the album and try again.")
     selections = {}
+    copy_languages = {}
     for edit in edits:
+        row = rows[edit.track]
         if edit.languages is not None:
-            codes = tuple(edit.languages)
-            keep_marker = codes == ("mul",) and rows[edit.track].current_languages == codes
-            selected = (
-                codes if keep_marker or codes == ("und",) else lyric_languages.canonical(codes)
-            )
-            if not isinstance(edit.pick, int) or len(selected) != len(codes):
+            if not isinstance(edit.pick, int):
                 raise Stale("Invalid lyric languages. Review the selection and try again.")
-            selections[edit.track] = selected
-        if not edit.remove:
-            continue
-        field = rows[edit.track].lyric_field
-        if (
-            edit.pick
-            or edit.clear
-            or not field
-            or len(set(edit.remove)) != len(edit.remove)
-            or len(edit.remove) >= len(field.copies)
-            or max(edit.remove) > len(field.copies)
-        ):
-            raise Stale("Invalid lyric removal. Review the copies and keep at least one.")
+            selections[edit.track] = _languages(edit.languages, row.current_languages)
+        copy_languages[edit.track] = _copy_languages(row, edit)
 
     previews: dict[int, lrclib.Preview] = {}
     decisions = {}
@@ -91,7 +141,7 @@ async def prepare(
             continue
         # A choice can be made from the metadata alone. If a preview was
         # opened, never silently substitute a later revision for that one.
-        verify = edit.reject.copy()
+        verify = [*edit.reject, *(r.pick for r in edit.replacements)]
         if isinstance(edit.pick, int):
             verify.append(edit.pick)
         for record in verify:
@@ -115,7 +165,14 @@ async def prepare(
         ):
             raise Stale("The suggested lyrics lack word timing. Review Next and try again.")
         decisions[edit.track] = Prepared(
-            tuple(rejected), pick, frozenset(edit.remove), selections.get(edit.track, ())
+            tuple(rejected),
+            pick,
+            frozenset(edit.remove),
+            selections.get(edit.track, ()),
+            {
+                r.position: Selection(previews[r.pick], copy_languages[edit.track][r.position])
+                for r in edit.replacements
+            },
         )
     return decisions
 
@@ -139,7 +196,7 @@ def save(album: Album, changes: Iterable[tuple[lyrics.Track, TrackLyrics]]) -> b
         ):
             raise OSError("The album changed. Couldn’t save lyrics sources or preferences.")
         saved = owner.lrclib.copy()
-        if choices.source or choices.rejected:
+        if choices.source or choices.copy_sources or choices.rejected:
             saved[track_id] = choices
         else:
             saved.pop(track_id)
