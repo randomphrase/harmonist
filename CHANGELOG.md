@@ -6,6 +6,7 @@ versions follow [semantic versioning](https://semver.org).
 
 ## [Unreleased]
 
+- **FLAC, Ogg Vorbis and Opus** now recognise both spellings of track and disc totals used by Picard, Whipper and cyanrip (#1363).
 - **Find lyrics** lets you choose one or more languages in Next, using the existing lyric’s languages or those of a single matching MusicBrainz work as defaults (#1371).
 - **Lyrics cleanup** suggests removing an `XXX` copy only when it matches exactly one language-specific copy, in any language (#1369).
 - **Lyrics cleanup** has its own Apply, Inbox and Log settings, with automatic duplicate removal off by default (#1367).

@@ -368,7 +368,8 @@ def _write_prepared_tags(
     for file_path, (medium, track_pos_in_medium, track) in job.items(
         prep.pairs, lambda pair: naming.name_of(pair[0])
     ):
-        before = formats.read_owned(file_path)
+        snapshot = formats.read_owned(file_path, history=True)
+        before = {key: formats.history_value(value) for key, value in snapshot.items()}
         tagset = formats.settled(
             _build_tagset(release, medium, track_pos_in_medium, track, prep.media_total, tagging),
             before,
@@ -406,10 +407,16 @@ def _write_prepared_tags(
             title=_track_title(track),
         )
         if event_id is not None:
-            _record_changes(event_id, naming, file_path, tagset, changes)
+            _record_changes(
+                event_id,
+                naming,
+                file_path,
+                tagset,
+                formats.history_changes(changes, snapshot, tagset),
+            )
 
     for path in job.items(prep.unassigned, naming.name_of):
-        carried = formats.read_owned(path)
+        carried = formats.read_owned(path, history=True)
         target = _unassigned_target(release, prep, carried, tagging)
         if not owned.diff(carried, target):
             continue
@@ -1181,7 +1188,7 @@ def _record_changes(
     naming: album_files.Naming,
     file_path: Path,
     tagset: TagSet,
-    changes: dict[str, list[Any]],
+    changes: dict[str, Any],
 ) -> None:
     """Attach this file's per-field before/after to its `tag.track` audit line.
 
@@ -1638,9 +1645,9 @@ def _identity_revert(
 
 def _history_position(snapshot: dict[str, Any]) -> str | None:
     """The tagged position, in the same notation used by tagging history."""
-    track = snapshot.get(owned.Owned.TRACK_NUM)
-    disc = snapshot.get(owned.Owned.DISC_NUM) or 1
-    total = snapshot.get(owned.Owned.DISC_TOTAL) or 1
+    track = formats.history_value(snapshot.get(owned.Owned.TRACK_NUM))
+    disc = formats.history_value(snapshot.get(owned.Owned.DISC_NUM)) or 1
+    total = formats.history_value(snapshot.get(owned.Owned.DISC_TOTAL)) or 1
     if not isinstance(track, int) or track < 0:
         return None
     return f"{disc}-{track}" if total > 1 or disc > 1 else str(track)
@@ -1794,7 +1801,7 @@ def revert_tags(
     snapshots = {}
     for path in album_all:
         try:
-            snapshots[path] = formats.read_owned(path)
+            snapshots[path] = formats.read_owned(path, history=True)
         except Exception as e:
             # File-format boundary: surface the failed read to the user before
             # any writes; parser errors must never look like missing tags.
@@ -1827,10 +1834,16 @@ def revert_tags(
                 # and unversioned, so one written by a future build may name it;
                 # writing it back would put a tag under a key nothing reads.
                 continue
-            if owned.values_differ(current[field], after):
+            # Earlier records hold just the number, before the file's
+            # individual Vorbis comments were kept for Undo.
+            present = current[field]
+            if isinstance(present, dict) and not isinstance(after, dict):
+                before = formats.legacy_number(field, present, before)
+                after = formats.legacy_number(field, present, after)
+            if owned.values_differ(present, after):
                 stale.add(field)
                 continue
-            if not owned.values_differ(current[field], before):
+            if not owned.values_differ(present, before):
                 continue  # already back where it started
             target[field] = before
             restored.add(field)
@@ -1869,7 +1882,7 @@ def revert_tags(
                 activity_store.record_tag_changes(
                     event_id,
                     file=naming.name_of(path),
-                    changes=changes,
+                    changes=formats.history_changes(changes, before),
                     track_ref=target.get(owned.Owned.MB_RELEASE_TRACK_ID),
                     rec_ref=target.get(owned.Owned.MB_TRACK_ID),
                     position=_history_position(target),

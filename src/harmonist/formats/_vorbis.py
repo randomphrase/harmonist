@@ -51,8 +51,10 @@ KEY_ORIGINAL_YEAR = "ORIGINALYEAR"
 KEY_SCRIPT = "SCRIPT"
 KEY_TRACK_NUMBER = "TRACKNUMBER"
 KEY_TRACK_TOTAL = "TOTALTRACKS"
+KEY_TRACK_TOTAL_ALT = "TRACKTOTAL"
 KEY_DISC_NUMBER = "DISCNUMBER"
 KEY_DISC_TOTAL = "TOTALDISCS"
+KEY_DISC_TOTAL_ALT = "DISCTOTAL"
 KEY_LABEL = "LABEL"
 KEY_CATALOG = "CATALOGNUMBER"
 KEY_BARCODE = "BARCODE"
@@ -96,13 +98,13 @@ OWNED_KEYS: dict[Owned, tuple[str, ...]] = {
     Owned.CATALOG_NUMBER: (KEY_CATALOG,),
     Owned.BARCODE: (KEY_BARCODE,),
     Owned.ASIN: (KEY_ASIN,),
-    Owned.DISC_TOTAL: (KEY_DISC_TOTAL,),
+    Owned.DISC_TOTAL: (KEY_DISC_TOTAL, KEY_DISC_TOTAL_ALT),
     Owned.TITLE: (KEY_TITLE,),
     Owned.ARTIST: (KEY_ARTIST,),
     Owned.ARTIST_SORT: (KEY_ARTIST_SORT,),
     Owned.ARTISTS: (KEY_ARTISTS,),
     Owned.TRACK_NUM: (KEY_TRACK_NUMBER,),
-    Owned.TRACK_TOTAL: (KEY_TRACK_TOTAL,),
+    Owned.TRACK_TOTAL: (KEY_TRACK_TOTAL, KEY_TRACK_TOTAL_ALT),
     Owned.DISC_NUM: (KEY_DISC_NUMBER,),
     Owned.MEDIA: (KEY_MEDIA,),
     Owned.DISC_SUBTITLE: (KEY_DISC_SUBTITLE,),
@@ -125,8 +127,7 @@ OWNED_KEYS: dict[Owned, tuple[str, ...]] = {
 SUPERSEDED_KEYS: tuple[str, ...] = ()
 
 
-#: Owned fields carried by a single Vorbis comment each. Numbers are written as
-#: their decimal string, which is how `_read_owned` reads them back.
+#: Single text fields. Number comments are handled together below.
 _SINGLE_KEYS: dict[Owned, str] = {
     Owned.MB_ALBUM_ID: KEY_ALBUM_ID,
     Owned.ALBUM: KEY_ALBUM,
@@ -140,13 +141,9 @@ _SINGLE_KEYS: dict[Owned, str] = {
     Owned.SCRIPT: KEY_SCRIPT,
     Owned.BARCODE: KEY_BARCODE,
     Owned.ASIN: KEY_ASIN,
-    Owned.DISC_TOTAL: KEY_DISC_TOTAL,
     Owned.TITLE: KEY_TITLE,
     Owned.ARTIST: KEY_ARTIST,
     Owned.ARTIST_SORT: KEY_ARTIST_SORT,
-    Owned.TRACK_NUM: KEY_TRACK_NUMBER,
-    Owned.TRACK_TOTAL: KEY_TRACK_TOTAL,
-    Owned.DISC_NUM: KEY_DISC_NUMBER,
     Owned.MEDIA: KEY_MEDIA,
     Owned.DISC_SUBTITLE: KEY_DISC_SUBTITLE,
     Owned.MB_TRACK_ID: KEY_TRACK_ID,
@@ -183,6 +180,83 @@ def _total_int(value: str | None) -> int | None:
         return int(value.split("/", 1)[1])
     except ValueError:
         return None
+
+
+def _total(first: Callable[[str], str | None], field: Owned, number: str) -> int | None:
+    """Picard prefers TOTALTRACKS/TOTALDISCS. An embedded total comes last."""
+    for key in OWNED_KEYS[field]:
+        if total := _first_int(first(key)):
+            return total
+    return _total_int(first(number))
+
+
+# Keep the original number comments too. A total can live in TRACKNUMBER=3/11
+# or DISCNUMBER=1/2, and writing the bare number loses that spelling.
+_NUMBER_FIELDS = (Owned.TRACK_NUM, Owned.TRACK_TOTAL, Owned.DISC_NUM, Owned.DISC_TOTAL)
+
+
+def _comments(field: Owned, value: Any) -> list[list[str]]:
+    if isinstance(value, dict):
+        # Never let a malformed history entry write an unrelated comment.
+        if any(key.upper() not in OWNED_KEYS[field] for key, _ in value["vorbis"]):
+            raise ValueError(f"Unexpected Vorbis key for {field}")
+        return list(value["vorbis"])
+    if value in (None, ""):
+        return []
+    return [[key, str(value)] for key in OWNED_KEYS[field]]
+
+
+def _write_numbers(tags: Any, values: Mapping[str, Any]) -> None:
+    for field in _NUMBER_FIELDS:
+        tags.extend((key, value) for key, value in _comments(field, values.get(field)))
+
+
+def history_value(value: Any) -> Any:
+    """The logical value of a number stored with its original comments."""
+    return value["value"] if isinstance(value, dict) and "vorbis" in value else value
+
+
+def history_changes(
+    changes: Mapping[str, list[Any]],
+    snapshot: Mapping[str, Any],
+    tagset: TagSet | None = None,
+) -> dict[str, Any]:
+    """Keep one logical change per field and separate evidence for Undo.
+
+    Earlier readers skip non-pairs, so they still see plain numbers. A
+    spelling change can accompany a write but never trigger one by itself.
+    """
+    result: dict[str, Any] = dict(changes)
+    native = {}
+    for field in _NUMBER_FIELDS:
+        before = snapshot.get(field)
+        if not isinstance(before, dict):
+            continue
+        if tagset is not None:
+            value = getattr(tagset, field)
+            after = {"value": value, "vorbis": _comments(field, value)}
+        elif field in changes:
+            # Undo writes an exact snapshot. Store its own reversible diff.
+            after = changes[field][1]
+            if before["value"] == after["value"]:
+                del result[field]
+            else:
+                result[field] = [before["value"], after["value"]]
+        else:
+            continue
+        if before != after:
+            native[field] = [before, after]
+    if native:
+        result["vorbis_numbers"] = native
+    return result
+
+
+def legacy_number(field: str, current: dict[str, Any], value: Any) -> dict[str, Any]:
+    """Older taggings owned only the first key. Preserve any independent alias."""
+    key = OWNED_KEYS[Owned(field)][0]
+    rest = [pair for pair in current["vorbis"] if pair[0].upper() != key]
+    comments = [[key, str(value)], *rest] if value is not None else rest
+    return {"value": _first_int(comments[0][1]) if comments else None, "vorbis": comments}
 
 
 def _lyrics(tags: Any) -> tuple[lyrics.Source, ...]:
@@ -343,11 +417,9 @@ class VorbisTagger:
             album_artist_ids=tuple(str(v) for v in tags.get(KEY_ALBUM_ARTIST_ID, [])),
             album_artist_sort=first(KEY_ALBUM_ARTIST_SORT),
             disc_num=_first_int(first(KEY_DISC_NUMBER)),
-            # TOTALTRACKS/TOTALDISCS are the canonical keys Harmonist writes;
-            # fall back to the "n/total" form some taggers put in TRACKNUMBER.
             track_num=_first_int(first(KEY_TRACK_NUMBER)),
-            track_total=_first_int(first(KEY_TRACK_TOTAL)) or _total_int(first(KEY_TRACK_NUMBER)),
-            disc_total=_first_int(first(KEY_DISC_TOTAL)) or _total_int(first(KEY_DISC_NUMBER)),
+            track_total=_total(first, Owned.TRACK_TOTAL, KEY_TRACK_NUMBER),
+            disc_total=_total(first, Owned.DISC_TOTAL, KEY_DISC_NUMBER),
             release_track_id=first(KEY_RELEASE_TRACK_ID),
             recording_id=first(KEY_TRACK_ID),
             quality=stream,
@@ -439,7 +511,7 @@ class VorbisTagger:
 
     # ---- write ----
 
-    def _read_owned(self, tags: Any) -> dict[str, Any]:
+    def _read_owned(self, tags: Any, *, history: bool = False) -> dict[str, Any]:
         """The current value of every owned field, shaped exactly like the
         matching `TagSet` attribute (#86). See `m4a._read_owned` on why the
         shape rather than just the value has to line up."""
@@ -454,7 +526,7 @@ class VorbisTagger:
         def num(key: str) -> int | None:
             return _first_int(one(key))
 
-        return {
+        values: dict[str, Any] = {
             Owned.MB_ALBUM_ID: one(KEY_ALBUM_ID),
             Owned.ALBUM: one(KEY_ALBUM),
             Owned.ALBUM_ARTIST: one(KEY_ALBUM_ARTIST),
@@ -475,13 +547,13 @@ class VorbisTagger:
             Owned.CATALOG_NUMBER: many(KEY_CATALOG),
             Owned.BARCODE: one(KEY_BARCODE),
             Owned.ASIN: one(KEY_ASIN),
-            Owned.DISC_TOTAL: num(KEY_DISC_TOTAL),
+            Owned.DISC_TOTAL: _total(one, Owned.DISC_TOTAL, KEY_DISC_NUMBER),
             Owned.TITLE: one(KEY_TITLE),
             Owned.ARTIST: one(KEY_ARTIST),
             Owned.ARTIST_SORT: one(KEY_ARTIST_SORT),
             Owned.ARTISTS: many(KEY_ARTISTS),
             Owned.TRACK_NUM: num(KEY_TRACK_NUMBER),
-            Owned.TRACK_TOTAL: num(KEY_TRACK_TOTAL),
+            Owned.TRACK_TOTAL: _total(one, Owned.TRACK_TOTAL, KEY_TRACK_NUMBER),
             Owned.DISC_NUM: num(KEY_DISC_NUMBER),
             Owned.MEDIA: one(KEY_MEDIA),
             Owned.DISC_SUBTITLE: one(KEY_DISC_SUBTITLE),
@@ -497,6 +569,16 @@ class VorbisTagger:
             Owned.LYRICISTS: many(KEY_LYRICIST),
             Owned.WRITERS: many(KEY_WRITER),
         }
+        if history:
+            for field in _NUMBER_FIELDS:
+                comments = [
+                    [key, value]
+                    for name in OWNED_KEYS[field]
+                    for key, value in tags
+                    if key.upper() == name
+                ]
+                values[field] = {"value": values[field], "vorbis": comments}
+        return values
 
     def write_lyrics(self, path: Path, before: lyrics.Field, after: lyrics.Field) -> None:
         audio = self._open(path)
@@ -605,10 +687,7 @@ class VorbisTagger:
         if tagset.script:
             tags[KEY_SCRIPT] = [tagset.script]
 
-        tags[KEY_TRACK_NUMBER] = [str(tagset.track_num)]
-        tags[KEY_TRACK_TOTAL] = [str(tagset.track_total)]
-        tags[KEY_DISC_NUMBER] = [str(tagset.disc_num)]
-        tags[KEY_DISC_TOTAL] = [str(tagset.disc_total)]
+        _write_numbers(tags, {field: getattr(tagset, field) for field in _NUMBER_FIELDS})
 
         if tagset.label:
             tags[KEY_LABEL] = list(tagset.label)
@@ -643,7 +722,7 @@ class VorbisTagger:
         audio.save()
         return before
 
-    def read_owned(self, path: Path) -> dict[str, Any]:
+    def read_owned(self, path: Path, *, history: bool = False) -> dict[str, Any]:
         """Every owned field as it currently stands on disk (#157's undo).
 
         Raises rather than returning blanks when the file can't be opened — see
@@ -652,7 +731,7 @@ class VorbisTagger:
         audio = self._open(path)
         if audio is None:
             raise OSError(f"could not open {path} to read its tags")
-        return self._read_owned(audio.tags)
+        return self._read_owned(audio.tags or {}, history=history)
 
     def has_superseded_tags(self, path: Path) -> bool:
         """Whether `path` carries a key a write would remove and not write back.
@@ -670,10 +749,8 @@ class VorbisTagger:
         """Set every owned field to `values`, removing those absent (#157's undo).
 
         `values` is a complete owned snapshot shaped like `_read_owned`'s
-        result. Vorbis is the straightforward case of the three: every owned
-        field has a key to itself, so nothing has to be written in pairs the way
-        ID3's TRCK and MP4's `trkn` do. See `mp3.write_owned` for why this is
-        separate from `write_tags`.
+        result. A History snapshot carries the original number comments
+        alongside the logical counts so Undo can restore them individually.
         """
         audio = self._open(path)
         if audio is None:
@@ -681,7 +758,8 @@ class VorbisTagger:
         if audio.tags is None:
             audio.add_tags()
         tags = audio.tags
-        before = self._read_owned(tags)
+        # Return the same representation the caller is about to write.
+        before = self._read_owned(tags, history=isinstance(values.get(Owned.TRACK_NUM), dict))
 
         for keys in OWNED_KEYS.values():
             for key in keys:
@@ -700,6 +778,7 @@ class VorbisTagger:
         it; a test writes the same values through here and through `write_tags`
         and asserts both read back identically, so the two cannot drift.
         """
+        _write_numbers(tags, values)
         for fld, key in _SINGLE_KEYS.items():
             if (value := values.get(fld)) not in (None, ""):
                 tags[key] = [str(value)]

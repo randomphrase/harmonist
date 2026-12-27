@@ -61,6 +61,13 @@ Harmonist writes the tags Picard writes, under Picard's names, so a library can
 move between the two and players read it the same way. A few details matter more
 than they look:
 
+- **Track and disc totals have two spellings in Vorbis comments.** A ripper
+  may write only one, so either spelling counts as the same fact. When they
+  disagree, Picard's `TOTALTRACKS` and `TOTALDISCS` take precedence over
+  `TRACKTOTAL` and `DISCTOTAL`. A missing duplicate alone warrants no write.
+  A tagging writes both spellings together so readers agree. Undo needs the
+  original comments, including any total in a number like `3/11`, because a
+  single count cannot say which spellings were there or whether they agreed.
 - **Release type is multi-valued and lower-case**: the primary type then the
   release group's secondary types (`album`, `live`), as Picard builds it.
   Navidrome has no other source for "this is a live album".

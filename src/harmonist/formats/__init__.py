@@ -22,6 +22,7 @@ from types import ModuleType
 from typing import Any
 
 from . import flac, lyrics, m4a, mp3, ogg, opus, owned
+from ._vorbis import history_changes, history_value, legacy_number
 
 # `READ_ERRORS` and `WRITE_ERRORS` are re-exported (redundant aliases) rather
 # than used here: this package is where mutagen stops, so `formats.READ_ERRORS`
@@ -335,11 +336,13 @@ def remove_cover(path: Path) -> None:
         _forget(path)
 
 
-def read_owned(path: Path) -> dict[str, Any]:
+def read_owned(path: Path, *, history: bool = False) -> dict[str, Any]:
     """Every field Harmonist owns, as `path` currently carries it.
 
     Shaped like the matching `TagSet` attribute, so the result can be diffed
     against a stored record or handed straight back to `write_owned`.
+    With `history=True`, Vorbis numbers also keep their individual comments.
+    Use `history_value` for the logical value used in comparisons.
 
     The read-side counterpart to `write_owned`, and distinct from `read_tags`:
     that returns `TrackTags`, which is deliberately narrower — no MusicBrainz
@@ -349,7 +352,11 @@ def read_owned(path: Path) -> dict[str, Any]:
     mod = _module_for(path)
     if mod is None:
         raise UnsupportedFormatError(f"no audio module handles {path.suffix}")
-    values: dict[str, Any] = mod.read_owned(path)
+    # History also needs to distinguish two Vorbis spellings of one total.
+    if history and mod in (flac, ogg, opus):
+        values: dict[str, Any] = mod.read_owned(path, history=True)
+    else:
+        values = mod.read_owned(path)
     return values
 
 
@@ -457,7 +464,10 @@ __all__ = [
     "all_lossless",
     "describe",
     "has_superseded_tags",
+    "history_changes",
+    "history_value",
     "is_supported",
+    "legacy_number",
     "read_album_id",
     "read_album_title",
     "read_artist",

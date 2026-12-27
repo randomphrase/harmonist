@@ -3734,3 +3734,125 @@ def test_tag_mismatch_is_checked_before_unreadable_art(album_with_tracks, monkey
     with pytest.raises(TagMismatchError):
         tagger.tag_and_artwork(album, _release_2_tracks(), cover)
     assert (album / "01 Track 1.m4a").read_bytes() == before
+
+
+def _vorbis_album(tmp_path):
+    from mutagen.flac import FLAC
+
+    from harmonist import activity_store
+
+    activity_store.init(tmp_path / "audit.db")
+    album = tmp_path / "album"
+    album.mkdir()
+    files = [album / "01.flac", album / "02.flac"]
+    for path in files:
+        shutil.copy(FIXTURES_DIR / "sine.flac", path)
+    release = _release_2_tracks()
+    tagger.tag_album(album, release)
+    for path, missing in zip(
+        files, [("TOTALTRACKS", "TOTALDISCS"), ("TRACKTOTAL", "DISCTOTAL")], strict=True
+    ):
+        audio = FLAC(path)
+        for key in missing:
+            if key in audio:
+                del audio[key]
+        audio["COMMENT"] = ["keep"]
+        audio.save()
+    return album, files, release
+
+
+def test_either_vorbis_spelling_alone_needs_no_tagging(tmp_path):
+    album, files, release = _vorbis_album(tmp_path)
+    before = [path.stat().st_mtime_ns for path in files]
+    assert tagger.plan_album(album, release, artwork=False).changes == {}
+    tagger.tag_album(album, release)
+    assert [path.stat().st_mtime_ns for path in files] == before
+
+
+def test_undo_restores_vorbis_totals_even_when_only_the_spelling_changed(tmp_path):
+    from mutagen.flac import FLAC
+
+    from harmonist import tag_history
+
+    album, files, release = _vorbis_album(tmp_path)
+    audio = FLAC(files[1])
+    audio["TRACKTOTAL"] = ["7", "10"]
+    audio["DISCTOTAL"] = ["02"]
+    audio.save()
+    original = [dict(FLAC(path).tags) for path in files]
+
+    # Change an unrelated tag. Both logical counts were already right.
+    release["title"] = "New title"
+    tagger.tag_album(album, release)
+    tagged = [dict(FLAC(path).tags) for path in files]
+    for tags in tagged:
+        assert tags["totaltracks"] == tags["tracktotal"] == ["2"]
+        assert tags["totaldiscs"] == tags["disctotal"] == ["1"]
+    assert tagger.plan_album(album, release, artwork=False).changes == {}
+    assert [row.field for row in tag_history.summarise(_detail()[-2:])] == ["album"]
+    assert tagger.revert_tags(album, _plan(last=2)).files == 2
+    assert [dict(FLAC(path).tags) for path in files] == original
+    assert tagger.revert_tags(album, _plan(last=2)).files == 2
+    assert [dict(FLAC(path).tags) for path in files] == tagged
+
+
+def test_undo_preserves_a_later_edit_to_just_one_vorbis_alias(tmp_path):
+    from mutagen.flac import FLAC
+
+    album, files, release = _vorbis_album(tmp_path)
+    audio = FLAC(files[0])
+    audio["TRACKTOTAL"] = ["9"]
+    audio["DISCTOTAL"] = ["3"]
+    audio.save()
+    tagger.tag_and_artwork(
+        album, release, artwork_included=False, assignment={files[0]: 0, files[1]: 1}
+    )
+    audio = FLAC(files[0])
+    audio["TRACKTOTAL"] = ["42"]
+    audio.save()
+    outcome = tagger.revert_tags(album, _plan(last=1))
+    assert "track_total" in outcome.stale
+    restored = FLAC(files[0])
+    assert restored["TRACKTOTAL"] == ["42"]
+    assert restored["TOTALTRACKS"] == ["2"]
+    assert restored["DISCTOTAL"] == ["3"]
+    assert "TOTALDISCS" not in restored
+
+
+def test_vorbis_history_keeps_logical_pairs_and_restores_inline_totals(tmp_path):
+    from mutagen.flac import FLAC
+
+    album, files, release = _vorbis_album(tmp_path)
+    audio = FLAC(files[0])
+    del audio["TRACKTOTAL"]
+    audio["TrackNumber"] = ["01/12"]
+    audio.save()
+    tagger.tag_and_artwork(
+        album, release, artwork_included=False, assignment={files[0]: 0, files[1]: 1}
+    )
+    # Older readers still see plain integer pairs. Extra detail is for Undo.
+    assert _detail()[-1].changes["track_total"] == [12, 2]
+    assert tagger.revert_tags(album, _plan(last=1)).files == 1
+    restored = FLAC(files[0])
+    assert restored["TRACKNUMBER"] == ["01/12"]
+    assert "TOTALTRACKS" not in restored and "TRACKTOTAL" not in restored
+    assert _detail()[-1].changes["track_total"] == [2, 12]
+
+
+def test_undo_of_old_vorbis_history_only_reverts_the_key_it_owned(tmp_path):
+    from mutagen.flac import FLAC
+
+    from harmonist.tag_history import FileRevert
+
+    album, files, _ = _vorbis_album(tmp_path)
+    audio = FLAC(files[0])
+    audio["TOTALTRACKS"] = ["3"]
+    audio.save()
+    # A pre-#1363 write added TOTALTRACKS without touching TRACKTOTAL.
+    plan = [FileRevert(files[0].name, {"track_total": (None, 3)})]
+    assert tagger.revert_tags(album, plan).files == 1
+    restored = FLAC(files[0])
+    assert "TOTALTRACKS" not in restored
+    assert restored["TRACKTOTAL"] == ["2"]
+    assert tagger.revert_tags(album, _plan(last=1)).files == 1
+    assert FLAC(files[0])["TOTALTRACKS"] == ["3"]

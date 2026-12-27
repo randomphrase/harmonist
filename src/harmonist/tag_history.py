@@ -477,6 +477,13 @@ def revert_plan(records: Sequence[Any]) -> tuple[FileRevert, ...]:
             if pair is None:
                 continue
             fields[field] = (pair[0], pair[1])
+        # The ordinary pairs stay displayable by older builds. Use the
+        # exact comment pairs for Undo, including spelling-only changes.
+        numbers = record.changes.get("vorbis_numbers")
+        if isinstance(numbers, dict):
+            for field in (Owned.TRACK_NUM, Owned.TRACK_TOTAL, Owned.DISC_NUM, Owned.DISC_TOTAL):
+                if pair := _pair(numbers.get(field)):
+                    fields[field] = pair
         if fields:
             plan.append(
                 FileRevert(
