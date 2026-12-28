@@ -10,6 +10,7 @@ what to do. For the ideas behind the answers, see
   [download format](#startup-fails-with-bandcampdownload_format) ·
   [Docker address or port](#docker-cannot-listen-or-the-published-port-doesnt-work) ·
   [invalid host header](#the-browser-shows-invalid-host-header) ·
+  [page controls failed to load](#page-controls-failed-to-load) ·
   [502 Bad Gateway](#502-bad-gateway-during-startup) ·
   [Tailscale PAM](#tailscale-pam-refuses-access) ·
   [changes not showing](#changes-to-my-files-dont-show-up) ·
@@ -117,6 +118,20 @@ You've restricted `allowed_hosts` and are visiting Harmonist under a name
 that isn't in the list. Add the hostname you use (without the port) to
 `allowed_hosts`, or `HARMONIST_ALLOWED_HOSTS`, and restart. See
 [security](security.md#limiting-the-hostnames-it-answers-to).
+
+### Page controls failed to load
+
+Harmonist normally retries once when you open a page and HTMX fails to start.
+If the error persists, check the browser’s Network panel for
+`/static/vendor/htmx.min.js` and the Console for script errors.
+
+Look for `Browser reported HTMX failure` in the server log. `reason=script`
+means HTMX was unavailable and `reason=startup` means it was present but
+didn’t start. `action=reload` marks an automatic retry and `action=error`
+means the page showed the error. If the browser reports an exception in
+HTMX, the warning includes its message and any available JavaScript stack
+trace. A failed download may have neither, and a dropped connection can
+prevent the report from reaching the server.
 
 ### 502 Bad Gateway during startup
 

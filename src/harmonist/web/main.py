@@ -9831,6 +9831,31 @@ def _register_routes(app: FastAPI) -> None:
 
         return await jobs.io.run(render)
 
+    @app.post("/diagnostics/htmx")
+    async def htmx_failure(
+        request: Request,
+        reason: Literal["script", "startup"] = Form(...),
+        action: Literal["reload", "error"] = Form(...),
+        message: str = Form(""),
+        stack: str = Form(""),
+    ) -> Response:
+        """Keep HTMX startup failures and any browser exception in the server log."""
+        request.state.skip_rescan = True
+        # Bound untrusted browser text and escape line breaks and control characters.
+        details = ""
+        if message:
+            details += f" message={message[:512]!r}"
+        if stack:
+            details += f" stack={stack[:4096]!r}"
+        log.warning(
+            "Browser reported HTMX failure (htmx.min.js) reason=%s action=%s%s",
+            reason,
+            action,
+            details,
+            extra={"_diagnostic": True},
+        )
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+
     @app.get("/about", response_class=HTMLResponse)
     @_file_response
     def about_page(request: Request) -> Response:

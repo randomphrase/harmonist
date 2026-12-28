@@ -9,19 +9,61 @@
     <link rel="stylesheet" href="/static/vendor/inter/index.css?v={{ static_version('vendor/inter/index.css') }}">
     <link rel="stylesheet" href="/static/vendor/fira-code/index.css?v={{ static_version('vendor/fira-code/index.css') }}">
     <link rel="stylesheet" href="/static/harmonist.css?v={{ static_version('harmonist.css') }}">
-    <script src="/static/vendor/htmx.min.js?v={{ static_version('vendor/htmx.min.js') }}"></script>
     <script>
         // HTMX processes the page in its DOMContentLoaded listener on document.
         // By the time the event bubbles to window we can tell whether it started,
         // without waiting for a single request to come back (#1384).
         {
             let started = false;
+            let edited = false;
+            // Listen before the script runs. A missing HTMX can also make
+            // other scripts throw, so keep only HTMX's own first exception.
+            let failure;
+            const captureFailure = event => {
+                if (failure || !event.filename) return;
+                if (event.filename === document.getElementById('htmx-script')?.src) failure = event;
+            };
+            window.addEventListener('error', captureFailure);
             document.addEventListener('htmx:afterProcessNode', () => { started = true; }, { once: true });
+            document.addEventListener('input', () => { edited = true; }, { once: true });
+
+            // The same connection may have lost both requests. Let the report
+            // outlive the page without holding up recovery.
+            const reportFailure = async (reason, action) => {
+                const body = new URLSearchParams({ reason, action });
+                if (failure?.message) body.set('message', failure.message.slice(0, 512));
+                const stack = failure?.error?.stack;
+                if (typeof stack === 'string') {
+                    // WebKit drops the version query from stack frames. Keep
+                    // the filename and line/column in either format.
+                    const frames = stack.replaceAll(failure.filename, 'htmx.min.js')
+                        .replaceAll(failure.filename.split('?')[0], 'htmx.min.js');
+                    body.set('stack', frames.slice(0, 4096));
+                }
+                const response = await fetch('/diagnostics/htmx', {
+                    method: 'POST', keepalive: true, headers: { 'HX-Request': 'true' },
+                    body,
+                });
+                if (!response.ok) throw new Error('HTTP ' + response.status);
+            };
             window.addEventListener('DOMContentLoaded', () => {
-                if (!started) document.getElementById('htmx-error').hidden = false;
+                window.removeEventListener('error', captureFailure);
+                if (started) return;
+
+                // A reload reports "reload". Retry only a fresh GET, never a
+                // form submission or a page someone has already started editing.
+                const navigation = performance.getEntriesByType?.('navigation')[0];
+                const retry = {{ (request.method == 'GET') | tojson }} && !edited
+                    && navigation?.type === 'navigate';
+                reportFailure(window.htmx ? 'startup' : 'script', retry ? 'reload' : 'error')
+                    .catch(error => console.warn('Could not report HTMX failure', error));
+
+                if (retry) window.location.reload();
+                else document.getElementById('htmx-error').hidden = false;
             }, { once: true });
         }
     </script>
+    <script id="htmx-script" src="/static/vendor/htmx.min.js?v={{ static_version('vendor/htmx.min.js') }}"></script>
     {# Idiomorph: DOM-diffing swaps for the inbox (#task-list) so a rescan-driven
        re-render morphs changed nodes instead of replacing the whole list — no
        flicker, and an in-progress match search keeps focus/scroll. #}

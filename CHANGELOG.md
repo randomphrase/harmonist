@@ -13,7 +13,7 @@ versions follow [semantic versioning](https://semver.org).
 
 ### Fixed
 
-- **Reload** is now available when the page controls fail to load (#1384).
+- **Pages reload once** if their controls fail to start, then show an error if the retry fails (#1384).
 
 ## [1.39.0] - 2026-12-27
 

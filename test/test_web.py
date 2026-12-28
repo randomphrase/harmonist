@@ -210,6 +210,41 @@ def test_healthz(client, cfg):
     assert body["sync_state"] == "idle"
 
 
+@pytest.mark.parametrize(("reason", "action"), [("script", "reload"), ("startup", "error")])
+def test_htmx_failure_is_a_server_diagnostic_only(client, caplog, reason, action):
+    before = activity.recent(10)
+    with mock.patch.object(client.app.state.scan_runner, "request_scan") as scan:
+        response = client.post("/diagnostics/htmx", data={"reason": reason, "action": action})
+    assert response.status_code == 204
+    scan.assert_not_called()
+    (warning,) = [r for r in caplog.records if "htmx.min.js" in r.message]
+    assert warning.levelno == logging.WARNING
+    assert f"reason={reason} action={action}" in warning.message
+    assert activity.recent(10) == before
+
+
+def test_htmx_failure_logs_bounded_exception_details_on_one_line(client, caplog):
+    before = activity.recent(10)
+    response = client.post(
+        "/diagnostics/htmx",
+        data={
+            "reason": "startup",
+            "action": "reload",
+            "message": "TypeError: startup failed\r\n" + "x" * 512 + "message tail",
+            "stack": "init@htmx.min.js:1:42\nstart@htmx.min.js:1:70\x1b"
+            + "x" * 4096
+            + "stack tail",
+        },
+    )
+    assert response.status_code == 204
+    (warning,) = [r.message for r in caplog.records if "Browser reported HTMX failure" in r.message]
+    assert "TypeError: startup failed" in warning
+    assert "init@htmx.min.js:1:42" in warning and "start@htmx.min.js:1:70" in warning
+    assert warning.isprintable()
+    assert "message tail" not in warning and "stack tail" not in warning
+    assert activity.recent(10) == before
+
+
 def test_sync_status_idle(client):
     r = client.get("/sync/status")
     assert r.status_code == 200
