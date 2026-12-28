@@ -359,7 +359,7 @@ def fetch_release_group_editions(release_group_mbid: str) -> tuple[list[Release]
     Always fresh: the only readers are the album page, where opening it is how
     the user sees an edit they just made, the artwork picker stepping on to
     another release (#659), and the background check, whose job is to look
-    again. The stored page feeds the Library's Possible mismatch and MB
+    again. The stored page feeds the Library's Possible release mismatch and MB
     contributions filters without a request, and tells the picker which stored
     listings are the group's releases'.
 

@@ -314,7 +314,7 @@ confirm it. Your files keep their current tags until confirmation. **Cancel**
 returns to the choices; **Revert to Previous** puts back the match without
 rewriting the files.
 
-If the album is in the Library's **Possible mismatch** filter, its page
+If the album is in the Library's **Possible release mismatch** filter, its page
 explains why and lists the likely alternatives. See
 [when the match might be wrong](how-it-works.md#when-the-match-might-be-wrong).
 

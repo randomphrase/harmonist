@@ -2,7 +2,7 @@
      {% if oob | default(false) %}hx-swap-oob="true"{% endif %}>
 {% if contribution is defined and contribution.has_findings %}
     {# Every finding first checks the release match. Only the discovery response
-       chooses what to show (Possible mismatch, MB contributions, or both), so
+       chooses what to show (Possible release mismatch, MB contributions, or both), so
        the parent cannot leave a competing finding on screen.
        The comparison owns discovery: the initial page and a stale comparison
        must not browse before the final comparison replaces this section. #}

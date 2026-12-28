@@ -210,7 +210,7 @@ up the URLs *of a known release* is a different question and has its own
 by-ID cache entry. Only successful by-ID answers are stored.
 
 The one exception is the stored list of a release group's releases, used to
-place albums in the Possible mismatch and MB contributions filters without a
+place albums in the Possible release mismatch and MB contributions filters without a
 request per album. Because it records absences, it's never used to decide what
 to *offer*: the album page always fetches its own before suggesting a change (see
 [contributions](contributions.md)).

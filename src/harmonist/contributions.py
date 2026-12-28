@@ -307,7 +307,7 @@ def _library_panel(assessment: Assessment) -> Panel | None:
 
 
 def possible_mismatch(assessment: Assessment) -> bool:
-    """The Library's Possible mismatch filter: evidence the user hasn't silenced.
+    """The Library's Possible release mismatch filter: evidence the user hasn't silenced.
 
     Pure: sibling evidence comes from the stored browse on the observation.
     """
@@ -319,7 +319,7 @@ def contribution_due(assessment: Assessment) -> bool:
     """The Library's MB contributions filter: the album page's finding for the
     matched release — once it is accepted, or when nothing casts doubt on it.
 
-    Never an album in Possible mismatch.
+    Never an album in Possible release mismatch.
     """
     shown = _library_panel(assessment)
     return (

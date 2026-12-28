@@ -35,6 +35,13 @@
    else, so there was nothing left for a press to fetch. #}
 {% from 'macros.html' import library_query %}
 {% from 'partials/_library_filter_controls.html' import toggle %}
+{% macro chip(option) -%}
+    {% if option.count or option.active %}
+    {{ toggle(option, limit, q, chip_on if option.active else chip_off) }}
+    {% else %}
+    <span class="filter-chip" aria-disabled="true">{{ option.label }} <span class="font-normal tabular-nums">0</span></span>
+    {% endif %}
+{%- endmacro %}
 <div id="library-page" data-total-done="{{ total_done }}" data-page="{{ page }}"
      data-limit="{{ limit }}" data-total-shown="{{ total_shown }}">
 {# A separate leaf keeps the background request's abort strategy from being
@@ -166,11 +173,8 @@
     {% if decoding_errors_unavailable %}
     <span class="text-xs text-muted" role="status">Decoding errors unavailable</span>
     {% endif %}
-    {% elif f.count or f.active %}
-    {{ toggle(f, limit, q, chip_on if f.active else chip_off) }}
     {% else %}
-    <span class="filter-chip" aria-disabled="true">{{ f.label }}
-        <span class="font-normal tabular-nums">0</span></span>
+    {{ chip(f) }}
     {% endif %}
     {% endfor %}
 </nav>
@@ -183,6 +187,28 @@
                 class="btn w-full">
             Clear
         </button>
+    </form>
+</div>
+{% endif %}
+
+{% if coverage_controls %}
+<div id="library-coverage" class="mb-3 flex flex-wrap items-center gap-2 text-xs">
+    <span class="mr-auto font-semibold tabular-nums">
+        {{ coverage_controls.total }} file{{ '' if coverage_controls.total == 1 else 's' }}
+        on {{ total_shown }} album{{ '' if total_shown == 1 else 's' }}
+    </span>
+    {{ chip(coverage_controls.single) }}
+    <form method="get" action="/" hx-get="/library" hx-trigger="change, submit"
+          hx-target="#library-rows" hx-swap="innerHTML" hx-headers='{"X-Harmonist-Push-Url": "1"}'>
+        <input type="hidden" name="tab" value="library">
+        <input type="hidden" name="limit" value="{{ limit }}">
+        {% if q %}<input type="hidden" name="q" value="{{ q }}">{% endif %}
+        <select aria-label="Sort coverage gaps" name="filter" class="field field-compact px-1.5 py-0.5">
+            {% for label, value, active in coverage_controls.orders %}
+            <option value="{{ value }}"{% if active %} selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+        </select>
+        <noscript><button type="submit" class="text-xs font-bold text-accent">Sort</button></noscript>
     </form>
 </div>
 {% endif %}

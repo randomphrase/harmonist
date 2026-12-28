@@ -166,7 +166,7 @@ Choose **Undo NFO changes** in History and confirm. The file is again
 ### Review a different pressing (about 60 seconds)
 
 Reset and open **Dr. Teeth and the Electric Mayhem — Can You Picture That?**.
-Wait for the editions check. Return through **Library → Possible mismatch**.
+Wait for the editions check. Return through **Library → Possible release mismatch**.
 Show the detected **CD** origin, both disc-folder paths and the original UPC
 under **Additional tags**. Beside the UK pressing marked **Barcode matches**,
 choose **Review**. In the dialog, inspect the four track pairings and **Tag

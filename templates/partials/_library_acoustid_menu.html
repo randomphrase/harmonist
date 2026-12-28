@@ -1,13 +1,19 @@
 {% from 'partials/_library_filter_controls.html' import choice, unrestricted, chevron %}
 {% set selected = acoustid_filters | selectattr('active') | first %}
 <button type="button" id="library-acoustid-button" popovertarget="library-acoustid-menu"
-        class="library-update-button {{ chip_on if selected else chip_off }}">
-    <span>AcoustID{% if selected %}: {{ selected.label }}{% endif %}</span>
+        class="library-update-button max-w-full {{ chip_on if selected else chip_off }}">
+    <span class="whitespace-normal text-left">AcoustID{% if selected %}: {{ selected.label }}{% endif %}</span>
     {% if selected %}<span class="font-normal tabular-nums">{{ selected.count }}</span>{% endif %}
     {{ chevron() }}
 </button>
 <nav id="library-acoustid-menu" popover aria-label="AcoustID filters" class="library-update-menu">
     {{ unrestricted('Any AcoustID status', selected, clear_facets.acoustid, limit, q) }}
+    {% for option in acoustid_filters %}
+    {% set heading = {'acoustid-mismatch': 'Track review', 'acoustid-coverage': 'Coverage', 'acoustid-failed': 'Check progress'}.get(option.slug) %}
+    {% if heading %}
     <hr class="library-update-divider">
-    {% for option in acoustid_filters %}{{ choice(option, limit, q) }}{% endfor %}
+    <div class="px-2 pt-1 text-2xs font-bold uppercase tracking-widest text-muted">{{ heading }}</div>
+    {% endif %}
+    {{ choice(option, limit, q) }}
+    {% endfor %}
 </nav>

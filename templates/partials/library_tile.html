@@ -89,6 +89,10 @@
         {% endif %}
     </div>
     <div class="mt-1.5 text-sm font-bold text-ink leading-tight line-clamp-2">{{ album.title }}</div>
+    {% if affected_files and album.id in affected_files %}
+    {% set count = affected_files[album.id] %}
+    <span class="text-xs font-semibold tabular-nums text-muted">{{ count }} file{{ '' if count == 1 else 's' }} affected</span>
+    {% endif %}
 </a>
     <div class="text-xs text-muted truncate">{% for text, artist_id in album_artist_parts(album) %}{% if artist_id in album_artists %}<a href="/artist/{{ artist_id }}"{% if album_artists[artist_id] != text %} title="{{ album_artists[artist_id] }}"{% endif %} class="library-artist-link app-link">{{ text }}</a>{% else %}{{ text }}{% endif %}{% endfor %}</div>
 </div>

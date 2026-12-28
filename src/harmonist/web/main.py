@@ -394,6 +394,7 @@ _LIBRARY_CODECS = {
 
 _LIBRARY_ACOUSTID = {
     acoustid.Finding.MISMATCH: "Possible track mismatch",
+    acoustid.Finding.COVERAGE: "All coverage gaps",
     acoustid.Finding.UNLINKED: "No recording linked",
     acoustid.Finding.NO_MATCH: "No fingerprint match",
     acoustid.Finding.FAILED: "Check failed",
@@ -401,10 +402,22 @@ _LIBRARY_ACOUSTID = {
     acoustid.Finding.AGREEMENT: "All agree",
 }
 
+_COVERAGE_FILTERS = (
+    acoustid.Finding.COVERAGE,
+    acoustid.Finding.UNLINKED,
+    acoustid.Finding.NO_MATCH,
+)
+_COVERAGE_ORDER = {
+    "": "Most affected files",
+    "acoustid-fewest": "Fewest affected files",
+    "acoustid-artist": "Artist name",
+}
+_SINGLE_GAP = "acoustid-single"
+
 
 @dataclass(frozen=True)
 class _LibraryAudio:
-    acoustid_findings: dict[str, frozenset[acoustid.Finding]] | None = None
+    acoustid_findings: dict[str, Mapping[acoustid.Finding, int]] | None = None
     acoustid_unavailable: bool = False
     decoding_errors: frozenset[str] | None = frozenset()
 
@@ -542,7 +555,7 @@ def _library_filters(
         },
         # Release match first (#618): an album is in at most one of these two.
         "possible-mismatch": (
-            "Possible mismatch",
+            "Possible release mismatch",
             lambda a: contributions.possible_mismatch(contributions.assess(a)),
         ),
         "mb-contributions": (
@@ -2332,18 +2345,29 @@ def _remember_library_limit(response: Response, limit: int | None) -> None:
     )
 
 
-def _library_filter(value: str | None) -> str | None:
+def _encode_library_filter(slugs: set[str], single: bool, order: str) -> str | None:
+    """Keep coverage options with their filter across searches, paging and album links."""
+    parts = [slug for slug in _LIBRARY_FILTER_LABELS if slug in slugs]
+    if any(f in slugs for f in _COVERAGE_FILTERS):
+        if single:
+            parts.append(_SINGLE_GAP)
+        if order:
+            parts.append(order)
+    return ",".join(parts) or None
+
+
+def _library_filter(
+    value: str | None, *, available: Container[str] = _LIBRARY_FILTER_LABELS
+) -> str | None:
     """Canonical comma-separated selection; old single-slug links still work.
 
     Only known slugs may reach URLs or templates. Repeated single-choice facets
     use the last supplied choice; duplicates and unknown slugs are discarded.
     """
-    choices = {
-        _library_facet(slug): slug
-        for slug in (value or "").split(",")
-        if slug in _LIBRARY_FILTER_LABELS
-    }
-    return ",".join(slug for slug in _LIBRARY_FILTER_LABELS if slug in choices.values()) or None
+    tokens = (value or "").split(",")
+    choices = {_library_facet(slug): slug for slug in tokens if slug in available}
+    order = next((s for s in reversed(tokens) if s and s in _COVERAGE_ORDER), "")
+    return _encode_library_filter(set(choices.values()), _SINGLE_GAP in tokens, order)
 
 
 def _library_search(value: str | None) -> str | None:
@@ -2469,10 +2493,11 @@ def _library_page_vars(
     total_matched = len(done)
     library_filters = _library_filters(ignored, audio)
     # A bookmark may outlive the personal key. Drop only unavailable choices.
-    filter_ = _library_filter(
-        ",".join(s for s in (filter_ or "").split(",") if s in library_filters)
-    )
-    selected = set(filter_.split(",")) if filter_ else set()
+    filter_ = _library_filter(filter_, available=library_filters)
+    tokens = set(filter_.split(",")) if filter_ else set()
+    selected = tokens.intersection(library_filters)
+    single = _SINGLE_GAP in tokens
+    order = next((s for s in _COVERAGE_ORDER if s in tokens), "")
     # Evaluate each predicate once per album, then intersect sets for the counts.
     # In particular, contribution assessment must not repeat for every option.
     matches = {
@@ -2495,11 +2520,22 @@ def _library_page_vars(
         for i in matches[slug]
     }
 
-    def matching(slugs: set[str]) -> set[int]:
-        return set(range(len(done))).intersection(*(matches[slug] for slug in slugs))
+    findings = audio.acoustid_findings or {}
+    # One gap on the whole album, even when looking at just one kind.
+    one_gap = {
+        i
+        for i in matches.get(acoustid.Finding.COVERAGE, ())
+        if findings[done[i].id][acoustid.Finding.COVERAGE] == 1
+    }
+
+    def matching(slugs: set[str], *, only_one: bool = single) -> set[int]:
+        result = set(range(len(done))).intersection(*(matches[slug] for slug in slugs))
+        if only_one and any(f in slugs for f in _COVERAGE_FILTERS):
+            result.intersection_update(one_gap)
+        return result
 
     def encode(slugs: set[str]) -> str | None:
-        return ",".join(slug for slug in library_filters if slug in slugs) or None
+        return _encode_library_filter(slugs, single, order)
 
     def without(facet: str) -> set[str]:
         return {slug for slug in selected if _library_facet(slug) != facet}
@@ -2535,7 +2571,31 @@ def _library_page_vars(
         )
     }
     shown = matching(selected)
+    coverage = next((f for f in _COVERAGE_FILTERS if f in selected), None)
+    coverage_controls = None
+    affected = {}
+    if coverage:
+        affected = {done[i].id: findings[done[i].id][coverage] for i in shown}
+        coverage_controls = {
+            "total": sum(affected.values()),
+            "single": {
+                "slug": _SINGLE_GAP,
+                "label": "Just one gap",
+                "active": single,
+                "count": len(matching(selected, only_one=True)),
+                "next_filter": _encode_library_filter(selected, not single, order),
+            },
+            "orders": [
+                (label, _encode_library_filter(selected, single, slug), order == slug)
+                for slug, label in _COVERAGE_ORDER.items()
+            ],
+        }
     done = [album for i, album in enumerate(done) if i in shown]
+    if coverage:
+        if order == "acoustid-artist":
+            done.sort(key=lambda a: (_search_key(a.artist), _search_key(a.title)))
+        else:
+            done.sort(key=lambda a: affected[a.id], reverse=order != "acoustid-fewest")
     limit = max(1, min(limit, _LIBRARY_LIMIT_MAX))  # clamp; defensive
     total_pages = max(1, -(-len(done) // limit))  # ceil; always at least one page
     # `anchor` is the 1-based position of the first album on screen at the moment
@@ -2555,6 +2615,8 @@ def _library_page_vars(
     rows = done[start : start + limit]
     return {
         "rows": rows,
+        "coverage_controls": coverage_controls,
+        "affected_files": affected,
         "new_album_ids": new_album_ids,
         "lyrics_updates": lyrics_updates,
         "artwork_operations": artwork_operations,

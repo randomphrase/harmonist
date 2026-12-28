@@ -453,6 +453,52 @@ def test_only_explicit_checks_send_fingerprints(browser_factory, audio_server, h
     page.context.close()
 
 
+@pytest.mark.parametrize("audio_server", ["unlinked"], indirect=True)
+@pytest.mark.parametrize(("engine", "width"), [("chromium", 1280), ("webkit", 390)])
+def test_library_coverage_review_and_return(
+    browser_factory, audio_server, htmx_ready, engine, width
+):
+    page = browser_factory(engine).new_page(viewport={"width": width, "height": 850})
+    expect = playwright_sync.expect
+    _open_album(page, audio_server)
+    htmx_ready(page.get_by_role("button", name="Check audio", exact=True)).click()
+    page.locator("#album-acoustid tbody").first.wait_for()
+    page.goto(f"{audio_server}/?tab=library&q=Dingoes")
+    menu = page.locator("#library-acoustid-menu")
+    button = page.locator("#library-acoustid-button")
+    htmx_ready(button).click()
+    option = menu.get_by_role("link", name="All coverage gaps 1")
+    expect(option).to_be_in_viewport()
+    htmx_ready(option).click()
+    tile = page.locator("#lib-demo-rel-dingoes")
+    expect(tile).to_contain_text("1 file")
+    expect(page.get_by_label("Library filters", exact=True)).to_contain_text(
+        "Possible release mismatch"
+    )
+    order = page.get_by_role("combobox", name="Sort coverage gaps")
+    htmx_ready(order).select_option(label="Fewest affected files")
+    expect(page).to_have_url(re.compile("acoustid-fewest"))
+    single = page.get_by_role("button", name="Just one gap", exact=True)
+    htmx_ready(single).click()
+    expect(single).to_have_attribute("aria-pressed", "true")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    tile.click()
+    page.get_by_role("link", name="← Back to library", exact=True).click()
+    expect(single).to_have_attribute("aria-pressed", "true")
+    expect(order.locator("option:checked")).to_have_text("Fewest affected files")
+    expect(page.locator("#library-search")).to_have_value("Dingoes")
+    htmx_ready(button).click()
+    htmx_ready(menu.get_by_role("link", name="No recording linked 1")).click()
+    expect(button).to_contain_text("No recording linked")
+    expect(single).to_have_attribute("aria-pressed", "true")
+    htmx_ready(button).click()
+    htmx_ready(menu.get_by_role("link", name="Any AcoustID status")).click()
+    expect(page.locator("#library-coverage")).to_have_count(0)
+    expect(page).not_to_have_url(re.compile("acoustid-"))
+    expect(page.locator("#library-search")).to_have_value("Dingoes")
+    page.context.close()
+
+
 @pytest.mark.parametrize(("engine", "width"), [("chromium", 1280), ("webkit", 390)])
 def test_library_acoustid_menu_and_return(browser_factory, audio_server, htmx_ready, engine, width):
     page = browser_factory(engine).new_page(viewport={"width": width, "height": 900})

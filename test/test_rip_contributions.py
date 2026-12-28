@@ -163,6 +163,6 @@ def test_store_url_limitations_apply_only_to_downloads(
     monkeypatch.setattr(mb_client, "browse_releases", browse)
     response = client.get(f"/library/{MBID}/contributions/editions")
     assert response.status_code == 200
-    assert "Possible mismatch" in response.text
+    assert "Possible release mismatch" in response.text
     assert ("The store URL check is incomplete." in response.text) is (origin is Origin.AMAZON)
     assert browse.call_count == 1

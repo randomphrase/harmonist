@@ -293,7 +293,7 @@ def _audit_sidecar_change(album_dir: Path, old: Sidecar | None, new: Sidecar) ->
         the album as terminal despite having no purchase link, and no future sync
         re-surrenders it. Named in the review gate; it moved silently until #88.
       * `accepted_release_id` — the user's word that this is the release they
-        bought (#618). Moves the album between the Possible mismatch and MB
+        bought (#618). Moves the album between the Possible release mismatch and MB
         contributions filters, and nothing on disk could reconstruct it.
       * `mismatch_dismissal` — the candidate evidence the user set aside (#779).
         New evidence renews the warning; the earlier decision is not derivable.

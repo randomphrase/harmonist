@@ -23,7 +23,7 @@ def test_dont_warn_hides_the_review_and_reveals_the_contribution(
     )
     page.goto(f"{server}/album/{ALBUM}")
     panel = page.locator(f"#album-contributions-{ALBUM}")
-    mismatch = panel.locator("section").filter(has_text="Possible mismatch")
+    mismatch = panel.locator("section").filter(has_text="Possible release mismatch")
     reason = "Your download came from dingoes.bandcamp.com."
     box = htmx_ready(
         panel.get_by_role("checkbox", name="Don't warn unless a better match is found")

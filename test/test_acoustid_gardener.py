@@ -65,18 +65,24 @@ def test_pass_resumes_changed_and_partial_albums_and_reuses_saved_fingerprints(l
             assert decoded == sent == ["01", "02"]
             plan = await gardener.plan(jobs, inspector, albums)
             assert (plan.checked, plan.failed, plan.total) == (2, 0, 3)
-            assert await inspector.library(jobs, albums) == {album.id: {acoustid.Finding.UNCHECKED}}
+            assert await inspector.library(jobs, albums) == {
+                album.id: {acoustid.Finding.UNCHECKED: 1}
+            }
             await jobs.close()
             jobs = background.Jobs()
             inspector = acoustid.Inspector()
             await gardener.sweep(jobs, inspector, albums, KEYS)
             await gardener.sweep(jobs, inspector, albums, KEYS)
             assert decoded == sent == ["01", "02", "03"]
-            assert await inspector.library(jobs, albums) == {album.id: {acoustid.Finding.AGREEMENT}}
+            assert await inspector.library(jobs, albums) == {
+                album.id: {acoustid.Finding.AGREEMENT: 3}
+            }
             assert before == {p: p.read_bytes() for p in album.path.iterdir()}
             _release(OTHER, EXPECTED, EXPECTED)
             await gardener.sweep(jobs, inspector, albums, KEYS)
-            assert await inspector.library(jobs, albums) == {album.id: {acoustid.Finding.MISMATCH}}
+            assert await inspector.library(jobs, albums) == {
+                album.id: {acoustid.Finding.MISMATCH: 1}
+            }
             assert len(sent) == 3
             (album.path / "02 Track.m4a").touch()
             fresh = scanner.scan(cfg.paths.music_dir)

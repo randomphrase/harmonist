@@ -13,7 +13,8 @@ import logging
 import os
 import sqlite3
 import time
-from collections.abc import Callable, Iterable
+from collections import Counter
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -93,6 +94,7 @@ class Answer(BaseModel):
 
 class Finding(StrEnum):
     MISMATCH = "acoustid-mismatch"
+    COVERAGE = "acoustid-coverage"
     UNLINKED = "acoustid-unlinked"
     NO_MATCH = "acoustid-no-match"
     FAILED = "acoustid-failed"
@@ -323,22 +325,25 @@ class Report:
     warning: str | None = None
 
     @property
-    def findings(self) -> frozenset[Finding]:
+    def findings(self) -> Mapping[Finding, int]:
+        """Count affected files, regardless of the number of results for each."""
         if self.rows and self.agreements == len(self.rows):
-            return frozenset({Finding.AGREEMENT})
-        found = set()
+            return {Finding.AGREEMENT: len(self.rows)}
+        found: Counter[Finding] = Counter()
         for row in self.rows:
             if row.error:
-                found.add(Finding.FAILED)
+                found[Finding.FAILED] += 1
             elif row.answer is None:
-                found.add(Finding.UNCHECKED)
+                found[Finding.UNCHECKED] += 1
             elif not row.answer.results:
-                found.add(Finding.NO_MATCH)
+                found[Finding.NO_MATCH] += 1
             elif not any(m.recordings for m in row.answer.results):
-                found.add(Finding.UNLINKED)
+                found[Finding.UNLINKED] += 1
             elif row.lists_assigned is False:
-                found.add(Finding.MISMATCH)
-        return frozenset(found)
+                found[Finding.MISMATCH] += 1
+        if gaps := found[Finding.UNLINKED] + found[Finding.NO_MATCH]:
+            found[Finding.COVERAGE] = gaps
+        return found
 
     def agrees(self, row: Evidence) -> bool:
         # A failed refresh can leave an earlier answer on screen. Keep that
@@ -529,10 +534,10 @@ def _check_date(row: Evidence, cache: AudioCache, signature: str) -> Check:
 
 def _library_findings(
     album: Album, cache: AudioCache, release: Release | None
-) -> tuple[frozenset[Finding], tuple[Check, ...]]:
+) -> tuple[Mapping[Finding, int], tuple[Check, ...]]:
     files = album.scanned_audio
     if not any(str(p) in cache.saved or (str(p), sig) in cache.failures for p, sig, _ in files):
-        return frozenset({Finding.UNCHECKED}), (_UNCHECKED,) * len(files)
+        return {Finding.UNCHECKED: len(files)}, (_UNCHECKED,) * len(files)
     tags = [
         formats.TrackTags(
             owned={
@@ -565,7 +570,7 @@ class Assessment:
     # an answer. An agreement can become a mismatch after an MB refresh.
     release_id: str | None
     release_time: datetime | None
-    findings: frozenset[Finding]
+    findings: Mapping[Finding, int]
     checks: tuple[Check, ...]
 
 
@@ -596,7 +601,7 @@ class Inspector:
         self._next = 0.0
         self._backoff = 0
 
-    async def library(self, jobs: Jobs, albums: list[Album]) -> dict[str, frozenset[Finding]]:
+    async def library(self, jobs: Jobs, albums: list[Album]) -> dict[str, Mapping[Finding, int]]:
         assessed = await self.assess(jobs, albums)
         return {key: value.findings for key, value in assessed.items()}
 

@@ -19,7 +19,7 @@ from test.test_upc_contributions import download
 
 def assessed(folder, formats=("CD",)):
     """The album matched to a release of `formats`, with its group browsed —
-    so the Possible mismatch filter has everything it needs to list it."""
+    so the Possible release mismatch filter has everything it needs to list it."""
     album = scanner.scan(folder.parent)[0]
     matched = release(formats)
     album = contributions.observe(album, matched, None)

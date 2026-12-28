@@ -665,7 +665,7 @@ def _counts(client, query=""):
     menu = page.select_one("#library-acoustid-menu")
     assert menu is not None
     options = menu.select(".library-update-count")
-    assert len(options) == 6
+    assert len(options) == 7
     return {
         item.parent.select_one(".library-update-label").get_text(strip=True): int(item.text)
         for item in options
@@ -716,18 +716,89 @@ def test_library_counts_albums_once_per_finding(client, album, calls, recording_
     assert client.post(URL).status_code == 200
     assert _counts(client) == {
         "Possible track mismatch": 1,
+        "All coverage gaps": 1,
         "No recording linked": 1,
         "No fingerprint match": 1,
     }
     (album / "04 Track.m4a").touch()
     assert _counts(client) == {
         "Possible track mismatch": 1,
+        "All coverage gaps": 1,
         "No recording linked": 1,
         "Not checked": 1,
     }
     responses.extend([_result(EXPECTED)] * 4)
     assert client.post(URL).status_code == 200
     assert _counts(client) == {"All agree": 1}
+
+
+def test_library_coverage_counts_files_once_and_sorts_before_paging(client, album, cfg, calls):
+    from bs4 import BeautifulSoup
+
+    _enable(client)
+    decoded, requests, responses = calls
+    _release(EXPECTED, OTHER, AID)
+    for n in (2, 3):
+        path = album / f"0{n} Track.m4a"
+        shutil.copy(album / "01 Track.m4a", path)
+        audio = MP4(path)
+        audio["----:com.apple.iTunes:MusicBrainz Release Track Id"] = [f"rt-{n}".encode()]
+        audio.save()
+
+    # Two matching fingerprints without recording links still affect just one file.
+    unlinked = _result()
+    unlinked["results"].append({"id": OTHER, "score": 0.96, "recordings": []})
+    empty = {"status": "ok", "results": []}
+    responses[:] = [unlinked, empty, empty, unlinked]
+    assert client.post(URL).status_code == 200
+    _make_tagged_album(cfg, "Second", mbid="rel-second", tagged_at=datetime.now(UTC))
+    assert client.post("/album/rel-second/acoustid").status_code == 200
+    assert _counts(client) == {
+        "All coverage gaps": 2,
+        "No recording linked": 2,
+        "No fingerprint match": 1,
+    }
+
+    def page(filters, query=""):
+        return BeautifulSoup(
+            client.get(f"/library?limit=1&filter={filters}{query}").text, "html.parser"
+        )
+
+    first = page("acoustid-coverage")
+    assert "3 files" in first.select_one("#lib-rel-inspect").text
+    assert "4 files" in first.select_one("#library-coverage").text
+    assert "1 file" in page("acoustid-coverage", "&page=2").select_one("#lib-rel-second").text
+    unmatched = page("acoustid-no-match")
+    assert "2 files" in unmatched.select_one("#lib-rel-inspect").text
+    assert (
+        unmatched.select_one('#library-coverage [aria-disabled="true"]').get_text(" ", strip=True)
+        == "Just one gap 0"
+    )
+    fewest = page("acoustid-coverage,acoustid-fewest")
+    assert (
+        "from_filter=acoustid-coverage,acoustid-fewest"
+        in fewest.select_one("#lib-rel-second")["href"]
+    )
+    single = page("acoustid-unlinked,acoustid-single")
+    assert single.select_one("#library-page")["data-total-shown"] == "1"
+    assert single.select_one("#lib-rel-second")
+    narrowed = page("acoustid-unlinked,acoustid-single", "&q=Inspect")
+    assert not narrowed.select_one("#library-grid")
+    assert narrowed.select_one('#library-coverage button[aria-pressed="true"]')
+    assert page("acoustid-coverage,acoustid-artist").select_one("#lib-rel-inspect")
+    assert page("acoustid-coverage,acoustid-fewest", "&q=Inspect").select_one("#lib-rel-inspect")
+    assert len(requests) == len(decoded) == 4
+
+    # A failed refresh supersedes the previous gap. A new file signature is unchecked.
+    responses.append(httpx.ReadTimeout("offline"))
+    assert client.post("/album/rel-second/acoustid").status_code == 200
+    (album / "01 Track.m4a").touch()
+    assert _counts(client) == {
+        "All coverage gaps": 1,
+        "No fingerprint match": 1,
+        "Check failed": 1,
+        "Not checked": 1,
+    }
 
 
 def test_library_persists_failed_refresh_until_success(client, album, calls):

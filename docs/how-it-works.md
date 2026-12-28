@@ -445,7 +445,7 @@ marked "New".](images/library.png)
 | **Artwork updates** | have an **Addition** or **Replacement** waiting for review. An addition fills empty places; a replacement overwrites at least one existing image and may also fill gaps. |
 | **Lyrics** | have a track with lyrics, one that's likely missing them, or one with a possible upgrade or duplicate removal. See [lyrics](#lyrics). |
 | **AcoustID** | have a particular [audio check result](#checking-audio-with-acoustid) or files still to check. Available when AcoustID is configured. |
-| **Possible mismatch** | may be matched to the wrong release. See [when the match might be wrong](#when-the-match-might-be-wrong). |
+| **Possible release mismatch** | may be matched to the wrong release. See [when the match might be wrong](#when-the-match-might-be-wrong). |
 | **MB contributions** | have a release that's missing something you could add. See [giving back to MusicBrainz](#giving-back-to-musicbrainz). |
 
 After a restart, the Library can show M4A and FLAC albums while Harmonist
@@ -617,6 +617,17 @@ The Library counts an album once for each kind of finding. For example, one
 track could have a **Possible track mismatch** while another has **No recording
 linked**. **All agree** means every file could be compared and each expected
 recording was among its matches. An unassigned track prevents that conclusion.
+
+**All coverage gaps** combines **No fingerprint match** and **No recording
+linked**. The first means AcoustID returned no similar audio. The second
+means it found similar audio but none of the results linked to a MusicBrainz
+recording. An album with both kinds counts once. A failed or pending check
+provides no evidence of a gap.
+
+Coverage searches count the files affected by the selected kind of gap.
+**Just one gap** finds albums with one affected file across both kinds.
+Missing coverage alone says nothing about whether a track is correctly
+assigned or suitable for a contribution.
 
 Harmonist keeps agreements indefinitely. It compares saved links again
 whenever the expected recording changes. A manual check can refresh any answer.
@@ -845,7 +856,7 @@ An album counts as a download only when its
 album isn't checked.
 
 Harmonist compares that evidence with every release in the group. An album goes
-into the **Possible mismatch** filter when the evidence points somewhere other
+into the **Possible release mismatch** filter when the evidence points somewhere other
 than its current match, for example:
 
 - your store URL, or your barcode, belongs to a different release;

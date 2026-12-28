@@ -63,9 +63,9 @@ A contribution to the *wrong* release would be worse than none, so the match is
 settled before any edit is suggested. An album is in at most one of the two
 Library filters.
 
-### Possible mismatch
+### Possible release mismatch
 
-An album goes into **Possible mismatch** when its evidence points to a different
+An album goes into **Possible release mismatch** when its evidence points to a different
 release in the same release group than the one it's matched to: another release
 has its URL or barcode, the matched release's media don't fit the files
 (physical for a download, digital for a CD rip), or its barcode differs from the

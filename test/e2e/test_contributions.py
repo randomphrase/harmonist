@@ -113,7 +113,7 @@ def test_contribution_actions_and_review_progress_layout(
     page = browser.new_page()
     page.goto(f"{server}/album/{ALBUM}")
     panel = page.locator(f"#album-contributions-{ALBUM}")
-    mismatch = panel.locator("section").filter(has_text="Possible mismatch")
+    mismatch = panel.locator("section").filter(has_text="Possible release mismatch")
     browse = panel.get_by_role("link", name="Browse all releases on MusicBrainz")
     progress = panel.locator('[role="status"]')
     playwright_sync.expect(browse).to_be_visible()
