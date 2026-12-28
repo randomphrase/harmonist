@@ -32,8 +32,10 @@ from . import (
     activity_store,
     album_files,
     audio_damage,
+    compare,
     fingerprint_preview,
     formats,
+    match,
     mb_cache,
     mb_lookup,
     tagger,
@@ -253,6 +255,8 @@ class Track:
     title: str
     artist: str
     expected: AssignedRecording | None
+    file_length: str | None
+    release_length: str | None
 
 
 @dataclass(frozen=True)
@@ -299,6 +303,18 @@ class Evidence:
         links = sorted(best.recordings, key=lambda r: str(r.id) != expected)
         first = best.model_copy(update={"recordings": links})
         return [first, *(m for m in matches if m is not best)]
+
+    @property
+    def other_results(self) -> str:
+        """Separate extra links on the leading match from matches with their own score."""
+        if not self.assigned_match or not self.answer:
+            return ""
+        parts = []
+        if links := len(self.assigned_match.recordings) - 1:
+            parts.append(f"{links} other linked recording" + ("s" if links > 1 else ""))
+        if matches := len(self.answer.results) - 1:
+            parts.append(f"{matches} other fingerprint match" + ("es" if matches > 1 else ""))
+        return " · ".join(parts)
 
 
 @dataclass(frozen=True)
@@ -396,6 +412,7 @@ def _tracks(
     # Tags can label a file, but only an established pairing can supply an
     # expected recording. Never use an editor proposal or infer it by order.
     targets = tagger.tagsets_for(release, TaggingChoices()) if release else []
+    lengths = match.mb_track_lengths(release, fallback_to_recording=False) if release else []
     video = set(mb_lookup.video_media_of(release)) if release else set()
     audio = {i for i, t in enumerate(targets) if t.disc_num not in video}
     pairs = track_structure.pairs(tags, targets, audio)
@@ -418,7 +435,16 @@ def _tracks(
             and (local.disc_num > 1 or (assigned and assigned.disc_total > 1))
         ):
             number = f"{local.disc_num}.{number}"
-        tracks.append(Track(number, local.title or path.name, local.artist or "", expected))
+        tracks.append(
+            Track(
+                number,
+                local.title or path.name,
+                local.artist or "",
+                expected,
+                file_length=compare.mmss(local.duration_ms),
+                release_length=compare.mmss(lengths[slot]) if slot is not None else None,
+            )
+        )
     return tracks
 
 

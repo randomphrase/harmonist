@@ -250,12 +250,12 @@ def test_consistent_album_folds_to_its_summary(
     expect(third.locator(".audio-recording:visible")).to_have_count(1)
     expect(third.locator(".audio-detected:visible")).to_contain_text("Same recording")
     more = third.locator("summary")
-    expect(more).to_contain_text("Other results")
+    expect(more).to_contain_text("1 other linked recording · 2 other fingerprint matches")
     more.press("Space")
     expect(demo).to_be_visible()
     expect(live).to_be_hidden()
     expect(scores).to_have_text(["0.976 ↗", "0.913 ↗", "0.908 ↗"])
-    expect(third.get_by_text("Audio matched, no recording linked")).to_be_visible()
+    expect(third.get_by_text("Fingerprint matched, no recording linked")).to_be_visible()
     page.set_viewport_size({"width": 390, "height": 860})
     assert section.evaluate("el => el.scrollWidth <= el.clientWidth")
     more.click()
@@ -317,6 +317,10 @@ def test_opened_results_survive_a_later_comparison(
     expect(second.locator("summary")).to_contain_text("02 Hellmouth Lullaby.m4a")
     expect(second.get_by_text("Hellmouth Lullaby (live)")).to_be_hidden()
     expect(third.locator("summary")).to_contain_text("03 Cordelia")
+    expect(third.locator("summary")).to_contain_text(
+        "1 other linked recording · 1 other fingerprint match"
+    )
+    expect(third.locator(".audio-score a:visible")).to_have_text(["0.976 ↗", "0.913 ↗"])
     expect(third.get_by_text("Cordelia’s Theme (demo)")).to_be_visible()
     page.context.close()
 
@@ -329,7 +333,8 @@ def test_missing_recording_links_stay_visible(browser_factory, audio_server, htm
     expect = playwright_sync.expect
     htmx_ready(section.get_by_role("button", name="Check audio", exact=True)).click()
     row = section.locator("tbody").nth(1)
-    expect(row.get_by_text("Audio matched, no recording linked")).to_be_visible()
+    expect(row.get_by_text("Fingerprint matched, no recording linked")).to_be_visible()
+    expect(row.get_by_role("link", name="View fingerprints")).to_be_visible()
     expect(row.locator("summary")).to_have_count(0)
     expect(section).to_contain_text("1 track couldn’t be compared.")
     expect(section.locator("tbody:visible")).to_have_count(3)
@@ -359,7 +364,12 @@ def test_only_explicit_checks_send_fingerprints(browser_factory, audio_server, h
     expect(identifiers).to_have_attribute("aria-controls", "audio-table")
     expect(section).to_contain_text("2 of 3 tracks agree with MusicBrainz.")
     expect(section).to_contain_text("1 possible mismatch.")
-    headers = ["Title Filename", "AcoustID match", "Linked by AcoustID", "Expected on MusicBrainz"]
+    headers = [
+        "Title Filename",
+        "Fingerprint similarity",
+        "Linked by AcoustID",
+        "Expected on MusicBrainz",
+    ]
     previews = find_library("chromaprint")
     if previews:
         headers.insert(1, "File fingerprint")
@@ -371,6 +381,9 @@ def test_only_explicit_checks_send_fingerprints(browser_factory, audio_server, h
     linked = changed.locator(".audio-detected")
     expected = changed.locator(".audio-expected")
     expect(local).to_contain_text("02 Hellmouth Lullaby")
+    expect(local.get_by_text("File length 0:01", exact=True)).to_be_visible()
+    expect(expected.get_by_text("Release track length 0:01", exact=True)).to_be_visible()
+    expect(linked.get_by_text("Expected recording not listed")).to_be_visible()
     expect(linked.get_by_role("link", name="Hellmouth Lullaby (live)")).to_be_visible()
     expect(expected.get_by_role("link", name="Hellmouth Lullaby", exact=True)).to_be_visible()
     score = changed.locator(".audio-score")

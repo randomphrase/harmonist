@@ -158,7 +158,7 @@ def test_inspect_only_on_request_then_reuse_audio_and_rejudge_links(client, albu
     assert f"https://acoustid.org/track/{AID}" in first.text
     assert f"https://musicbrainz.org/recording/{OTHER}" in first.text
     assert "Same recording" in first.text and "Also linked" in first.text
-    assert "Other results" in first.text
+    assert "1 other linked recording" in first.text
     assert "0.984" in first.text
     (req,) = requests
     assert str(req.url) == "https://api.acoustid.org/v2/lookup"
@@ -174,7 +174,7 @@ def test_inspect_only_on_request_then_reuse_audio_and_rejudge_links(client, albu
     )
     assert "Also linked" in client.get(URL).text
     _release(AID)
-    assert "Different recording" in client.get(URL).text
+    assert "Expected recording not listed" in client.get(URL).text
     assert len(requests) == 1
     responses.append({"status": "ok", "results": []})
     assert "No matching fingerprint" in client.post(URL).text
@@ -183,7 +183,9 @@ def test_inspect_only_on_request_then_reuse_audio_and_rejudge_links(client, albu
     (album / "01 Track.m4a").touch()
     assert "No matching fingerprint" not in client.get(URL).text
     responses.append(_result())
-    assert "Audio matched, no recording linked" in client.post(URL).text
+    unlinked = client.post(URL).text
+    assert "Fingerprint matched, no recording linked" in unlinked
+    assert f"https://acoustid.org/mbid/{AID}" in unlinked
     assert len(decoded) == 2
 
 
@@ -207,7 +209,8 @@ def test_independent_results_repeated_recordings_and_retry(client, album, calls)
     assert not second_row.select_one("[role=alert]")
     assert len(page.select("[role=alert]")) == 1
     assert "Same recording" in result and "1 track couldn’t be compared." in result
-    assert "Different recording" not in result
+    assert "Expected recording not listed" not in result
+    assert "https://acoustid.org/mbid/" not in result
     responses.extend([_result(EXPECTED), _result(EXPECTED)])
     result = client.post(URL).text
     assert "Lookup failed" not in result
@@ -562,6 +565,43 @@ def test_audio_columns_keep_local_tags_lookup_and_assigned_recording_separate(
     assert "This track is consistent with its MusicBrainz recording." in client.get(URL).text
 
 
+def test_audio_times_follow_the_release_track_even_when_the_recording_has_a_length(
+    client, album, calls
+):
+    from bs4 import BeautifulSoup
+
+    _enable(client)
+    # The only file is paired to the second occurrence of the same recording.
+    local = MP4(album / "01 Track.m4a")
+    local["----:com.apple.iTunes:MusicBrainz Release Track Id"] = [b"rt-2"]
+    local.save()
+    release = _release_for_match("rel-inspect", n_tracks=2, length_ms=545000)
+    first, second = release["medium-list"][0]["track-list"]
+    first["recording"]["id"] = second["recording"]["id"] = EXPECTED
+    first["length"] = "270000"
+    second["length"] = "525900"
+
+    def save_release():
+        activity_store.store_release(
+            release["id"], mb_cache._key(mb_lookup.RELEASE_INCLUDES), release
+        )
+
+    save_release()
+    table = BeautifulSoup(client.post(URL).text, "html.parser").find("table")
+    assert "File length 0:01" in table.select_one(".audio-track").get_text(" ", strip=True)
+    assert "Release track length 8:46" in table.select_one(".audio-expected").get_text(
+        " ", strip=True
+    )
+    assert not table.select_one(".audio-different")
+
+    del second["length"]
+    save_release()
+    refreshed = BeautifulSoup(client.get(URL).text, "html.parser")
+    expected = refreshed.select_one(".audio-expected").get_text(" ", strip=True)
+    assert "Release track length unknown" in expected and "9:05" not in expected
+    assert len(calls[0]) == len(calls[1]) == 1
+
+
 def test_table_highlights_only_exclusive_differences_and_retains_all_links(
     client, album, calls, monkeypatch
 ):
@@ -587,6 +627,7 @@ def test_table_highlights_only_exclusive_differences_and_retains_all_links(
     assert "Track 1" in first.text and "Artist" in first.text
     assert "The other track" in first.text and "Other artist" in first.text
     assert first.select_one("tbody.audio-different")
+    assert first.text.count("Expected recording not listed") == 1
     assert len(first.select("tbody tr")) == 2
     assert not first.select_one("summary")
     assert "1 possible mismatch." in client.get(URL).text
@@ -600,6 +641,8 @@ def test_table_highlights_only_exclusive_differences_and_retains_all_links(
     assert first.select_one('a[href^="https://acoustid.org/track/"]')
     second = table()
     assert not second.select_one(".audio-different") and OTHER[:8] in second.text
+    assert "1 other fingerprint match" in second.select_one("summary").text
+    assert "https://acoustid.org/mbid/" not in str(second)
     assert len(second.select("tbody tr")) == 2 and second.select_one("tbody th")["rowspan"] == "2"
     assert second.select_one(".audio-expected")["rowspan"] == "2"
     assert len(second.select("svg.audio-strip")) == 1
@@ -612,6 +655,7 @@ def test_table_highlights_only_exclusive_differences_and_retains_all_links(
     third = table()
     assert not third.select_one(".audio-different") and "No matching fingerprint" in third.text
     assert not third.select(".audio-score a")
+    assert third.select_one(f'a[href="https://acoustid.org/mbid/{EXPECTED}"]')
 
 
 def _counts(client, query=""):

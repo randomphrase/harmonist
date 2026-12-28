@@ -45,6 +45,7 @@ async def calculate(path):
 
 class Simulated(acoustid.Inspector):
     checked_live_track = False
+    checked_demo_track = False
 
     async def lookup(self, client, keys, audio):
         i = _SAMPLES.index(audio.fingerprint) + 1
@@ -85,6 +86,10 @@ class Simulated(acoustid.Inspector):
                 result(i, 0.976, [recording(5, "Cordelia’s Theme (demo)"), *recordings]),
                 result(5, 0.908, []),
             ]
+            # A later lookup can return fewer matches while the disclosure is open.
+            if self.checked_demo_track:
+                results.pop()
+            self.checked_demo_track = True
         else:
             results = [result(i, 0.983 if i == 1 else 0.951, recordings)]
         return acoustid.Answer.model_validate({"status": "ok", "results": results})

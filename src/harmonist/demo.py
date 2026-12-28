@@ -319,6 +319,7 @@ def _release(
                         "id": _demo_mbid("rt", mbid, i),
                         "position": str(i),
                         "title": title,
+                        "length": str(length),
                         "artist-credit": [
                             {
                                 "artist": _credited_artist(artist_ids[credit], credit),

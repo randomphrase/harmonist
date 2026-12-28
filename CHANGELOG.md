@@ -15,6 +15,7 @@ versions follow [semantic versioning](https://semver.org).
 
 ### Changed
 
+- **AcoustID shows file and release track lengths** and distinguishes extra recording links from other fingerprint matches (#1391).
 - **Artists merged on MusicBrainz have their ID updated automatically**, instead
   of waiting in the Inbox (#1382).
 - **Undoing an artist update also ignores it** until MusicBrainz changes the

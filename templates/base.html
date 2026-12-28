@@ -216,6 +216,11 @@
         // Carry the hiding over, unless the image now has another address.
         Idiomorph.defaults.callbacks.beforeNodeMorphed = function (shown, incoming) {
             if (shown.hasAttribute?.('data-morph-ignore')) return false;
+            // A disclosure's result count can change while the owner has it open.
+            if (shown.tagName === 'DETAILS' && shown.hasAttribute('data-morph-keep-open')
+                    && shown.id === incoming.id) {
+                incoming.open = shown.open;
+            }
             if (shown.tagName === 'IMG' && shown.style.visibility === 'hidden'
                     && shown.getAttribute('src') === incoming.getAttribute('src')) {
                 incoming.style.visibility = 'hidden';

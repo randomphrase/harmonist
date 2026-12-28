@@ -60,7 +60,7 @@
             {% with display_prefix = 'acoustid' %}{% include 'partials/_track_display_toggle.html' %}{% endwith %}
         </th>
         {% if previews %}<th scope="col" class="audio-fingerprint">File fingerprint</th>{% endif %}
-        <th scope="col" class="audio-score">AcoustID match</th>
+        <th scope="col" class="audio-score">Fingerprint similarity</th>
         <th scope="col">Linked by AcoustID</th>
         <th scope="col">Expected on MusicBrainz</th>
     </tr></thead>
@@ -85,6 +85,7 @@
                         <span class="track-title">{{ row.track.title }}</span>
                         <span class="track-filename">{{ row.file }}</span>
                         {% if row.track.artist %}<span class="block font-normal text-muted">{{ row.track.artist }}</span>{% endif %}
+                        <span class="block font-normal text-muted tabular-nums">File length {{ row.track.file_length or 'unknown' }}</span>
                         {% if row.checked and audio.warning and not track_error %}<span class="block text-muted">Checked {{ ago(row.checked) }}</span>{% endif %}
                     </div>
                 </div>
@@ -104,12 +105,12 @@
             {% endif %}
         {% endif %}
             <td class="audio-score tabular-nums">
-                <span class="audio-label">AcoustID match</span>
+                <span class="audio-label">Fingerprint similarity</span>
                 {% if match %}
                 {% set score = '%.3f'|format(match.score) %}
                 <a href="https://acoustid.org/track/{{ match.id }}"
                    aria-label="{{ score }} fingerprint match with AcoustID"
-                   title="How closely this file’s fingerprint matches the AcoustID result · {{ match.id }}"
+                   title="Similarity between this file’s fingerprint and fingerprints stored for this AcoustID · {{ match.id }}"
                    target="_blank" rel="noopener" class="hover:underline">{{ score }} ↗</a>
                 {{ identifier(match.id, 'acoustid') }}
                 {% else %}—{% endif %}
@@ -123,7 +124,7 @@
                 </div>
                 {% endif %}
                 {% if match %}
-                {% set alternatives = loop.first and agrees and (matches|length > 1 or match.recordings|length > 1) %}
+                {% set alternatives = loop.first and agrees and row.other_results %}
                 {% for recording in match.recordings %}
                 <div class="audio-recording">
                     {% if expected and recording.id|string == expected.id %}
@@ -138,13 +139,13 @@
                     {% if loop.first and alternatives %}
                     {# The reader opens it, and a refresh leaves it as it was. The id keeps it
                        with its file when files come or go and the rows move. #}
-                    <details id="audio-more-{{ row.file|urlencode }}" class="audio-more mt-1" data-morph-ignore>
-                        <summary class="w-fit cursor-pointer select-none text-muted hover:text-ink">Other results<span class="sr-only"> for {{ row.file }}</span></summary>
+                    <details id="audio-more-{{ row.file|urlencode }}" class="audio-more mt-1" data-morph-keep-open>
+                        <summary class="w-fit cursor-pointer select-none text-muted hover:text-ink">{{ alternatives }}<span class="sr-only"> for {{ row.file }}</span></summary>
                     </details>
                     {% endif %}
                 </div>
-                {% else %}Audio matched, no recording linked{% endfor %}
-                {% if listed is false and match.recordings %}<span class="audio-flag">≠ Different recording</span>{% endif %}
+                {% else %}Fingerprint matched, no recording linked{% endfor %}
+                {% if loop.first and listed is false %}<span class="audio-flag">Expected recording not listed</span>{% endif %}
                 {% elif row.answer %}No matching fingerprint
                 {% elif not row.error %}Not checked
                 {% elif not track_error %}Check failed{% endif %}
@@ -155,8 +156,9 @@
                 {% if expected %}
                 {{ recording_link(expected.id, expected.title) }}
                 {% if expected.artist %}<span class="block text-muted">{{ expected.artist }}</span>{% endif %}
+                <span class="block text-muted tabular-nums">Release track length {{ row.track.release_length or 'unknown' }}</span>
                 {{ identifier(expected.id) }}
-                {% if listed is false %}
+                {% if row.answer and not listed and not row.error and not audio.warning %}
                 <a class="text-muted hover:underline" target="_blank" rel="noopener"
                    href="https://acoustid.org/mbid/{{ expected.id }}">View fingerprints ↗</a>
                 {% endif %}

@@ -297,6 +297,11 @@ release supplies the expected recording. Several plausible links can share
 a single score, so inspection reports all the links and leaves the assignment
 alone.
 
+Matching can use a shared recording's length as an estimate. When reviewing
+the audio against a specific release, that estimate could hide missing
+evidence or suggest a discrepancy with a different release. Only the
+assigned release track's own length belongs beside the file length here.
+
 The service doesn't supply reference fingerprints with those results.
 A colour strip summarises the cached local fingerprint, keeping the album
 page independent of the provider's website and avoiding another audio read.

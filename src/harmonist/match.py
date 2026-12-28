@@ -230,7 +230,7 @@ def _rank_key(c: MatchCandidate) -> tuple[int, int, int]:
     return (confidence, -count_gap, -total_delta)
 
 
-def mb_track_lengths(release: Release) -> list[int | None]:
+def mb_track_lengths(release: Release, *, fallback_to_recording: bool = True) -> list[int | None]:
     """Every track's length in ms, in the same order as `tagger.tagsets_for`.
 
     The tracklist comparison (#135) needs lengths beside the TagSets, and a
@@ -238,11 +238,17 @@ def mb_track_lengths(release: Release) -> list[int | None]:
     inside `TagSet`. Sharing `_flatten_tracks` with `tagsets_for` is what
     guarantees the two lists line up; zipping two independently-ordered
     sequences would silently compare each file against the wrong track.
+
+    When displaying evidence about this release alone, leave missing
+    track times unknown even if the shared recording has a length.
     """
-    return [_mb_track_length_ms(track) for _, _, track in _flatten_tracks(release)]
+    return [
+        _mb_track_length_ms(track, fallback_to_recording=fallback_to_recording)
+        for _, _, track in _flatten_tracks(release)
+    ]
 
 
-def _mb_track_length_ms(track: Track) -> int | None:
+def _mb_track_length_ms(track: Track, *, fallback_to_recording: bool = True) -> int | None:
     """Pull the track length in milliseconds out of an MB track dict.
 
     Prefer the per-release *track* length (what the release page shows and
@@ -250,7 +256,9 @@ def _mb_track_length_ms(track: Track) -> int | None:
     property of the shared recording entity and can differ by several
     seconds across releases.
     """
-    raw = track.get("length") or (track.get("recording") or {}).get("length")
+    raw = track.get("length")
+    if not raw and fallback_to_recording:
+        raw = (track.get("recording") or {}).get("length")
     if raw is None:
         return None
     try:

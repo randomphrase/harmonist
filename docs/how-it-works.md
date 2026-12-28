@@ -601,6 +601,13 @@ A high score can go with a different recording if a link is missing or
 wrong, or two versions sound alike. The [MusicBrainz guide](https://musicbrainz.org/doc/Guides/AcoustID)
 explains some common cases.
 
+Even a fingerprint similarity of 1.000 can go with different lengths.
+The file length comes from the audio on disk. The release track length
+belongs to that track on the selected MusicBrainz release. Different
+amounts of silence at the start or end can change the length. If the track
+length is missing, the [recording length](https://musicbrainz.org/doc/Recording#Length)
+may still be known from other releases.
+
 A comparison needs both an assigned recording and at least one recording
 linked to the audio. AcoustID can find a matching fingerprint without any
 recording links, or it can find no matching fingerprint at all.

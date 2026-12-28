@@ -2829,7 +2829,7 @@ def tracklist(
                 file_name=name,
                 disc=disc,
                 pregap_note=pregap_note,
-                pregap_length=_mmss(pregap.length_ms) if pregap is not None else None,
+                pregap_length=mmss(pregap.length_ms) if pregap is not None else None,
                 overflow=_overflow(tags, mb_track, choice.overflowed),
                 credits=_credit_lines(tags, mb_track, choice),
             )
@@ -3428,7 +3428,7 @@ def _length_field(disk_ms: int | None, mb_ms: int | None, *, unreadable: bool) -
     )
     if within_tolerance and not unreadable:
         return FieldComparison(
-            "Length", Kind.SCALAR, Agreement.MATCHES, disk=_mmss(disk_ms), mb=_mmss(mb_ms)
+            "Length", Kind.SCALAR, Agreement.MATCHES, disk=mmss(disk_ms), mb=mmss(mb_ms)
         )
     # `comparable=False`, always, and it is the one field that needs saying
     # explicitly (#340). A length is NOT a tag — nothing writes one to a file —
@@ -3444,7 +3444,7 @@ def _length_field(disk_ms: int | None, mb_ms: int | None, *, unreadable: bool) -
     # the one difference that must not be raised as a finding.
     return replace(
         compare_value(
-            "Length", kind=Kind.SCALAR, disk=_mmss(disk_ms), mb=_mmss(mb_ms), unreadable=unreadable
+            "Length", kind=Kind.SCALAR, disk=mmss(disk_ms), mb=mmss(mb_ms), unreadable=unreadable
         ),
         comparable=False,
     )
@@ -3486,7 +3486,7 @@ def _number(disc: int | None, track: int | None, multi_disc: bool) -> str | None
     return f"{disc or 1}-{track}" if multi_disc else str(track)
 
 
-def _mmss(ms: int | None) -> str | None:
+def mmss(ms: int | None) -> str | None:
     """A duration as "3:47". Rounded to the nearest second, so a length shown as
     equal to MusicBrainz's is equal to the second displayed."""
     if ms is None:
