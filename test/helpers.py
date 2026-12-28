@@ -78,6 +78,20 @@ def refresh_changed(runner: Any, paths: set[Path]) -> bool:
     return asyncio.run(run())
 
 
+def before_the_nfos_are_read_again(client: Any, monkeypatch: Any, write: Callable[[], Any]) -> None:
+    """Do `write`, leaving `client`'s list of artist NFOs as it was before (#1389).
+
+    What a page has when it's drawn once a file and its History are written, and
+    before the list has been read again.
+    """
+    runner = client.app.state.scan_runner
+    runner.refresh_now()
+    before = runner.nfo_inventory()
+    write()
+    monkeypatch.setattr(runner, "is_engaged", lambda: True)
+    monkeypatch.setattr(runner, "nfo_inventory", lambda: before)
+
+
 def run_album_pass[T](fn: Callable[..., Coroutine[Any, Any, T]], *args: Any, **kwargs: Any) -> T:
     """Run a domain pass with bounded file workers and drain them before return."""
     from harmonist.async_workers import Workers

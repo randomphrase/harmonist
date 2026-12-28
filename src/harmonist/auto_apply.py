@@ -321,7 +321,10 @@ async def apply_due(
         if not total:
             return PassResult(applied=0, held=0)
         applied = held = added = cleaned = updated = 0
-        with progress.job("Applying updates", total=total) as job:
+        # Artists' files are written one after another, faster than a page is
+        # worth redrawing (#1389). An album's own write still redraws it at once.
+        batch = bool(artists_todo)
+        with progress.job("Applying updates", total=total, batch_refreshes=batch) as job:
             # Named, so the bar says which album its tracks belong to (#815).
             for album in background.items(job.items(todo, lambda a: a.label)):
                 result = await _write_album(
@@ -1198,7 +1201,7 @@ async def _write_artist_queue[T](
     pass. `key` is what its card is queued under."""
     try:
         applied = failed = 0
-        with progress.job(title, total=len(todo)) as job:
+        with progress.job(title, total=len(todo), batch_refreshes=True) as job:
             for chosen in background.items(job.items(todo, label)):
                 owner = album_writes.current()
                 with owner.queue_lock:

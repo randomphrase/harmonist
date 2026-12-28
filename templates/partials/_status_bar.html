@@ -334,14 +334,20 @@
         // re-renders the Library grid. So does a sync's start and end (above).
         // Skipped when the list is already reloading: after a new snapshot or a
         // write's end, and, for the badge, while reconcile or a scan keeps it
-        // polling.
+        // polling. A job that spaces out its redraws moves the badge with each
+        // file it writes (#1389), so the list waits for those, and for whatever
+        // the badge still owes it once the job ends.
+        const batching = (data.progress ? data.progress.jobs : []).some(job => job.batching);
         const inboxCount = data.counts ? data.counts.inbox : undefined;
         const countChanged = lastInboxCount !== undefined && inboxCount !== lastInboxCount
-            && !inboxPolling;
-        if ((syncEdge || countChanged) && !snapshotChanged && !writeEnded) {
+            && !inboxPolling && !batching;
+        const redrawn = snapshotChanged || writeEnded;
+        if ((syncEdge || countChanged) && !redrawn) {
             document.body.dispatchEvent(new Event('inbox-changed'));
         }
-        lastInboxCount = inboxCount;
+        if (!batching || redrawn || syncEdge || lastInboxCount === undefined) {
+            lastInboxCount = inboxCount;
+        }
         if (lastArtworkRevision !== undefined && data.artwork_revision !== lastArtworkRevision) {
             refreshLibrary();
         }

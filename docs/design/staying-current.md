@@ -417,6 +417,28 @@ first after an NFO couldn't be read, which may have been anybody's. Creating an
 NFO records itself, as undoing it does, so with Apply on there is nothing for
 this to add.
 
+### Writing many artist NFOs
+
+Creating them, filling them in and updating them are passes of their own, so two
+can be writing at once, and a scan can be walking the library meanwhile (#1389).
+
+**Whichever is overtaken adds to the newer list.** After a write, the list of
+NFOs is read again and published. Two readings made at once each lack the
+other's file, and giving up the older left that file listed nowhere, and so
+never filled in, until a scan nothing was written during. Taking turns would
+prevent it too, but only by holding the list while files are read, and every
+page draws from it.
+
+**The file settles what the list hasn't caught up with.** A write is in History
+a moment before the file is listed. A page drawn between the two would call a
+new NFO removed, or offer an update that has just been written. So where the two
+disagree, the file is looked at before either is said.
+
+**A page is redrawn at intervals, not for each file**, as it is during the
+startup checks. The files come faster than anyone reads, and an Inbox that moves
+under the pointer every second can't be worked through. The status bar counts
+each one, and whatever is still owed is drawn when the pass ends.
+
 ### Applying from the album page
 
 **Apply updates writes the update the page shows** (#1060), from the stored

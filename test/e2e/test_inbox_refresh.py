@@ -36,13 +36,22 @@ def _path_is(path: str) -> Any:
 
 def test_the_inbox_list_reloads_when_its_count_moves(browser_factory, demo_server: str) -> None:
     """While the count holds, the idle Inbox asks for nothing; when it moves, the
-    list asks `/tasks` again, once the badge shows the new number."""
-    pinned = {"inbox": 40}
+    list asks `/tasks` again, once the badge shows the new number.
+
+    A job that spaces out its redraws moves the count with each file it writes
+    (#1389), so the list waits until it ends to catch up."""
+    pinned: dict[str, Any] = {"inbox": 40, "jobs": []}
+    # Once the demo is idle, its answer then is every later poll's: drawing the
+    # Inbox starts a reconcile, whose scan would redraw it for its own reasons.
+    idle: list[Any] = []
+    latest: list[Any] = []
 
     def status(route: Any) -> None:
-        response = route.fetch()
+        response = idle[0] if idle else route.fetch()
+        latest[:] = [response]
         data = response.json()
         data["counts"]["inbox"] = pinned["inbox"]
+        data["progress"]["jobs"] = pinned["jobs"]
         route.fulfill(response=response, json=data)
 
     browser = browser_factory("chromium")
@@ -55,6 +64,7 @@ def test_the_inbox_list_reloads_when_its_count_moves(browser_factory, demo_serve
     playwright_sync.expect(app_status).to_have_attribute("data-reconcile", "idle")
     playwright_sync.expect(page.locator("#task-list")).not_to_contain_text("Loading…")
     playwright_sync.expect(page.locator("#inbox-count")).to_have_text("40")
+    idle[:] = latest
 
     tasks: list[str] = []
     page.on("request", lambda r: tasks.append(r.url) if _path_is("/tasks")(r) else None)
@@ -66,5 +76,19 @@ def test_the_inbox_list_reloads_when_its_count_moves(browser_factory, demo_serve
     with page.expect_request(_path_is("/tasks"), timeout=5_000):
         pinned["inbox"] = 41
     playwright_sync.expect(page.locator("#inbox-count")).to_have_text("41")
+
+    tasks.clear()
+    pinned["jobs"] = [
+        {"label": "Creating artist NFOs", "done": 1, "total": 9, "item": "Carol", "batching": True}
+    ]
+    playwright_sync.expect(app_status).to_contain_text("Carol")
+    for count in (40, 39):
+        pinned["inbox"] = count
+        playwright_sync.expect(page.locator("#inbox-count")).to_have_text(str(count))
+    with page.expect_response(_path_is("/status")):
+        pass
+    assert tasks == []
+    with page.expect_request(_path_is("/tasks"), timeout=5_000):
+        pinned["jobs"] = []
 
     page.context.close()

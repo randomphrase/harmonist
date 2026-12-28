@@ -27,7 +27,7 @@ import contextvars
 import logging
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from functools import partial
@@ -363,10 +363,10 @@ class ScanRunner:
         published = self._albums.copy()
         published[position] = updated
         self._albums = published
-        if changed and not progress.defer_refresh(self._notify_observations):
+        if changed and not progress.defer_refresh(self._advance_seq):
             self._advance_seq_locked()
 
-    def _notify_observations(self) -> None:
+    def _advance_seq(self) -> None:
         with self._snapshot_lock:
             self._advance_seq_locked()
 
@@ -724,36 +724,37 @@ class ScanRunner:
     def _refresh_nfos(
         self, paths: set[Path], *, images: set[Path] | None = None, announce: bool = True
     ) -> None:
-        with self._snapshot_lock:
-            baseline = self._nfos
-            entries = self._scanned
-        if (
-            images is not None
-            and not baseline.errors
-            and not any(p.image_error and not p.image_candidates for p in baseline.profiles)
-        ):
-            inventory = baseline.refresh_images(self._music_dir, images)
-            if inventory is baseline:
-                return
-        else:
-            discovery = artist_nfo.Discovery(
-                self._music_dir,
-                list(set(baseline.paths) | paths),
-                album_dirs=set(baseline.album_dirs),
-                walked_dirs=set(baseline.walked_dirs),
-            )
-            inventory = discovery.finish([entry.album for entry in entries])
-        with self._snapshot_lock:
-            if self._nfos is not baseline or self._scanned is not entries:
-                # A newer publication wins. Retry against its album context
-                # rather than putting an earlier folder classification back.
-                self.request_quiet_rescan()
-                return
-            if inventory != self._nfos:
-                self._nfos = inventory
-                self._advance_seq_locked()
-            failures = self._nfo_diagnostics.changes(inventory)
-            albums = self._albums
+        """Read `paths` again, or the pictures `images` alone, and list them.
+
+        Overtaken by another publication, such as another pass's NFO, this adds
+        its own to the newer list (#1389): giving up would leave a file listed
+        nowhere until a scan that nothing is written during."""
+        reset = self._baseline().reset
+        while True:
+            current = self._baseline()
+            if current.reset != reset:
+                return  # What emptied the lists asked for the scan that fills them.
+            baseline = current.inventory
+            if (
+                images is not None
+                and not baseline.errors
+                and not any(p.image_error and not p.image_candidates for p in baseline.profiles)
+            ):
+                inventory = baseline.refresh_images(self._music_dir, images)
+                if inventory is baseline:
+                    return
+            else:
+                inventory = self._read_nfos(baseline, paths, current.scanned)
+            with self._snapshot_lock:
+                if self._nfos is not baseline or self._scanned is not current.scanned:
+                    continue
+                if inventory != baseline:
+                    self._nfos = inventory
+                    if not progress.defer_refresh(self._advance_seq):
+                        self._advance_seq_locked()
+                failures = self._nfo_diagnostics.changes(inventory)
+                albums = self._albums
+            break
         artist_nfo.report_failures(failures)
         if announce:
             gardener.record_without_nfo(
@@ -761,6 +762,20 @@ class ScanRunner:
                 gardener.Scanned(albums, inventory),
                 self._music_dir,
             )
+
+    def _read_nfos(
+        self, known: artist_nfo.Inventory, paths: Iterable[Path], entries: list[scanner.ScannedDir]
+    ) -> artist_nfo.Inventory:
+        """`known` with `paths` in it too, each file as it is now. What its walk
+        found and couldn't read still stands, since only a walk can tell."""
+        return artist_nfo.Discovery(
+            self._music_dir,
+            [*known.paths, *paths],
+            walk_errors=list(known.walk_errors),
+            album_dirs=set(known.album_dirs),
+            walked_dirs=set(known.walked_dirs),
+            failures=[f for f in known.failures if f.operation == "walk"],
+        ).finish([entry.album for entry in entries])
 
     def _report_rebuilt(self, albums: list[Album]) -> None:
         # Before the first completion every album is new, and the warm-up covers it.
@@ -803,8 +818,12 @@ class ScanRunner:
                     if entry is not original.get(path):
                         collected[path] = entry
                 entries = list(collected.values())
-            nfos = inventory if current.inventory is baseline.inventory else current.inventory
-            published = self._try_publish(current, entries, inventory=nfos, notify=notify)
+            if current.inventory is not baseline.inventory:
+                # Written during the walk, or since. Neither list has every file:
+                # the walk had passed some by, and has found others (#1389).
+                inventory = self._read_nfos(inventory, current.inventory.paths, entries)
+                baseline = replace(baseline, inventory=current.inventory)
+            published = self._try_publish(current, entries, inventory=inventory, notify=notify)
             if published is not None:
                 if notify:
                     scanner.prune_cache(self._cache, {e.album.path for e in entries})

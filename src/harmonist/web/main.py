@@ -4188,11 +4188,18 @@ async def _nfos_to_create(
         created = await jobs.store.nfos_created()
     except activity_store.StoreUnavailableError:
         return None  # logged by the store
-    return [
-        replace(card, held=why)
-        for card in cards
-        if (why := auto_apply.nfo_held_reason(card, created)) is not None
-    ]
+
+    def held() -> list[artists.NfoToCreate]:
+        return [
+            replace(card, held=why)
+            for card in cards
+            if (why := auto_apply.nfo_held_reason(card, created)) is not None
+            # History has a new one a moment before the listing does, which
+            # isn't one that was removed (#1389).
+            and not (card.folder / "artist.nfo").exists()
+        ]
+
+    return await jobs.io.run(held)
 
 
 NfosToCreate = Annotated[list[artists.NfoToCreate] | None, Depends(_nfos_to_create)]
@@ -5622,6 +5629,14 @@ async def _artist_listing(request: Request, ignored: ArtistBookmarks) -> ArtistL
             return ArtistListing(inventory, None, frozenset(), None, None, None, frozenset())
 
 
+def _as_listed(profile: artist_nfo.Profile) -> bool:
+    """Whether the file still holds what the list of NFOs says it does."""
+    try:
+        return artist_nfo.read(profile.path).digest == profile.digest
+    except artist_nfo.NfoError:
+        return False
+
+
 async def _list_artists(
     work: artist_work.ArtistWork,
     inventory: artist_nfo.Inventory,
@@ -5655,13 +5670,19 @@ async def _list_artists(
             return credits.get((key, digest))
 
         # A new NFO's is about to be written without asking (#1186), so
-        # there's nothing to review in it.
+        # there's nothing to review in it. Nor, for the moment before the list
+        # is read again, in what has just been written (#1389): History has it
+        # already, so only the file can say.
         filling = {waiting.path for waiting in new}
+        waiting = artist_updates.waiting(listed, stored, ignored, credited=credited)
+        filling |= {
+            card.profile.path
+            for card in waiting
+            if nfo_history.bare(card.profile) and not _as_listed(card.profile)
+        }
         reviewed = [p for p in listed.profiles if p.path not in filling]
         return artist_updates.by_artist(reviewed, stored, credited=credited), [
-            card
-            for card in artist_updates.waiting(listed, stored, ignored, credited=credited)
-            if card.profile.path not in filling
+            card for card in waiting if card.profile.path not in filling
         ]
 
     levels, waiting = await io.run(judge)

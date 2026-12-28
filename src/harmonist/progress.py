@@ -47,23 +47,39 @@ class Job:
     closing_level: str = "info"
     #: The job this one runs inside, if any (`_enclosing`).
     parent: Job | None = None
-    # A warm-up owns its pending redraws. Only its own task adds and flushes them.
+    # When a job that batches its redraws next sends them, and those it owes.
+    # Its writes add theirs from worker threads, so both are read under _lock.
     _refresh_at: float | None = None
     _pending: set[Callable[[], None]] = field(default_factory=set)
 
     def advance(self, n: int = 1) -> None:
         with _lock:
             self.done += n
-        if self._refresh_at is not None and self._pending:
-            now = monotonic()
-            if now >= self._refresh_at:
-                self._flush()
-                self._refresh_at = now + _REFRESH_SECONDS
+        self._send_due()
 
-    def _flush(self) -> None:
-        for notify in self._pending:
+    def _send_due(self) -> None:
+        """Send the redraws owed, once an interval has passed."""
+        with _lock:
+            now = monotonic()
+            if self._refresh_at is None or not self._pending or now < self._refresh_at:
+                return
+            owed = self._take()
+            self._refresh_at = now + _REFRESH_SECONDS
+        for notify in owed:
             notify()
-        self._pending.clear()
+
+    def _end_batch(self) -> None:
+        """Send what's still owed, and hold no more back. Writing a file can
+        outlast the pass that began it (#1389), with nothing then to send its."""
+        with _lock:
+            self._refresh_at = None
+            owed = self._take()
+        for notify in owed:
+            notify()
+
+    def _take(self) -> set[Callable[[], None]]:
+        owed, self._pending = self._pending, set()
+        return owed
 
     def items[T](self, items: Iterable[T], name: Callable[[T], str]) -> Iterator[T]:
         """Name the file being processed; count it after its iteration completes.
@@ -78,6 +94,7 @@ class Job:
             with _lock:
                 self.done += 1
                 self.item = None
+            self._send_due()
 
 
 _lock = threading.Lock()
@@ -93,16 +110,21 @@ _enclosing: ContextVar[Job | None] = ContextVar("progress_enclosing", default=No
 
 
 def defer_refresh(notify: Callable[[], None]) -> bool:
-    """Batch Library redraws only for the warm-up publishing this change (#1341).
+    """Batch redraws only for the job publishing this change: a warm-up's album
+    (#1341), or an artist's NFO in a pass writing many (#1389).
 
-    The album is already visible. Keep progress live and let unrelated requests
-    notify immediately, even while the warm-up is running. Callbacks take the
-    publisher's lock, so run them outside both that lock and the progress lock.
+    What changed is already in the list a page is drawn from. Keep progress live
+    and let unrelated requests notify immediately, even while the job is
+    running. Callbacks take the publisher's lock, so run them outside both that
+    lock and the progress lock.
     """
     current = _enclosing.get()
-    if current is None or current._refresh_at is None:
+    if current is None:
         return False
-    current._pending.add(notify)
+    with _lock:
+        if current._refresh_at is None:
+            return False
+        current._pending.add(notify)
     return True
 
 
@@ -112,8 +134,8 @@ def job(
 ) -> Iterator[Job]:
     """Show `label` with `done`/`total` in the status bar while the block runs.
 
-    With batch_refreshes, advance() sends pending redraws at intervals and
-    leaving the block sends any still owed, even on early exit.
+    With batch_refreshes, each item done sends pending redraws if an interval
+    has passed, and leaving the block sends any still owed, even on early exit.
     """
     global _finished
     current = Job(label, total, foreground=foreground, parent=_enclosing.get())
@@ -130,7 +152,7 @@ def job(
         raise
     finally:
         _enclosing.reset(token)
-        current._flush()  # Even a stopped or failed pass may have published changes.
+        current._end_batch()  # Even a stopped or failed pass may have published changes.
     with _lock:
         _running.remove(current)
         if current.closing is not None:
@@ -166,6 +188,9 @@ def status() -> dict[str, Any]:
                     "done": j.done,
                     "total": j.total,
                     **({"item": j.item} if j.item is not None else {}),
+                    # An open page waits for its redraws, rather than follow the
+                    # Inbox's count from one poll to the next (#1389).
+                    **({"batching": True} if j._refresh_at is not None else {}),
                     **({"foreground": True} if j.foreground or (step and step.foreground) else {}),
                     **(
                         {"step": {"label": step.label, "done": step.done, "total": step.total}}

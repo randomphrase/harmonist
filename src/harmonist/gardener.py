@@ -1091,7 +1091,7 @@ async def fill_new_nfos(
     if not todo:
         return
     filled = 0
-    with progress.job("Filling in artist NFOs", total=len(todo)) as job:
+    with progress.job("Filling in artist NFOs", total=len(todo), batch_refreshes=True) as job:
         for new in background.items(job.items(todo, lambda new: new.label)):
             try:
                 if unread(new):

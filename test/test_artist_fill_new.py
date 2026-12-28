@@ -32,7 +32,7 @@ from harmonist.artist_store import ArtistStore
 from harmonist.config import GardenerConfig
 from harmonist.formats.owned import Significance
 from harmonist.web import artist_work, main
-from test.helpers import settle_startup
+from test.helpers import before_the_nfos_are_read_again, settle_startup
 from test.test_artist_create_nfo import album, flash, undo
 from test.test_artist_web import ALICE, artist_client
 from test.test_artist_write_boundary import JPEG
@@ -388,6 +388,26 @@ def test_a_file_already_filled_in_is_an_ordinary_update(library, little):
 
     assert library.asked == [CAROL]
     assert path.read_bytes() == filled
+    assert listed_updates(library.client) == (["Carol"], ["Carol"])
+
+
+def test_one_just_filled_in_has_no_update_before_it_is_read_again(library, monkeypatch):
+    """History has the filling in a moment before the list of NFOs does, which
+    still has the file as it was created (#1389)."""
+    path = library.create()
+    before_the_nfos_are_read_again(library.client, monkeypatch, library.run)
+    assert artist_nfo.read(path).sort_name == "Carol, The"
+    assert listed_updates(library.client) == ([], [])
+
+
+def test_one_put_back_as_it_was_created_is_an_ordinary_update(library, monkeypatch):
+    """By hand, so History's last write isn't what the file holds, and the
+    list is right about it."""
+    path = library.create()
+    created = path.read_bytes()
+    library.run()
+    path.write_bytes(created)
+    before_the_nfos_are_read_again(library.client, monkeypatch, lambda: None)
     assert listed_updates(library.client) == (["Carol"], ["Carol"])
 
 
@@ -956,7 +976,7 @@ def test_the_status_bar_shows_the_filling_in_and_not_the_routine_check(library, 
     monkeypatch.setattr(mb_lookup, "fetch_release_async", release)
     library.run(level="review")
 
-    job = {"label": "Filling in artist NFOs", "total": 2}
+    job = {"label": "Filling in artist NFOs", "total": 2, "batching": True}
     assert seen == {
         CAROL: [{**job, "done": 0, "item": "Carol"}],
         DAVE: [{**job, "done": 1, "item": "Dave"}],

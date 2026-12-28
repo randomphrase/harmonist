@@ -292,12 +292,14 @@ Updates** in Settings, decides what else happens to those same artists.
 **Inbox** lists them there, a page at a time, to tick and create together.
 **Apply** creates them without asking. Either way they start with the name and
 MusicBrainz ID alone, and are filled in from MusicBrainz in the background
-shortly after, whether or not the background check is on. Their images follow
-more slowly, two artists every ten minutes, because fanart.tv's terms exclude
-bulk downloads. Most arrive within a day, and the Artists page shows **Image
-queued** until then. With the background check on, an artist neither source has
-an image for is looked up again each week, and so are NFOs that Harmonist didn't
-create. An image that was undone or deleted isn't fetched again except by the ↻.
+shortly after, whether or not the background check is on. While many are being
+written the status bar counts each one, and an open page catches up every half
+minute and at the end. Their images follow more slowly, two artists every ten
+minutes, because fanart.tv's terms exclude bulk downloads. Most arrive within a
+day, and the Artists page shows **Image queued** until then. With the background
+check on, an artist neither source has an image for is looked up again each
+week, and so are NFOs that Harmonist didn't create. An image that was undone or
+deleted isn't fetched again except by the ↻.
 
 A card whose folder has moved since it was drawn creates nothing, and Activity
 says why. **Leave without an NFO**, on an artist's page, keeps them out of the

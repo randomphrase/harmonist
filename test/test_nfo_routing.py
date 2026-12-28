@@ -24,7 +24,7 @@ from harmonist import (
 from harmonist.activity_store import Level, Source
 from harmonist.models import Sidecar
 from harmonist.web import main
-from test.helpers import refresh_changed
+from test.helpers import before_the_nfos_are_read_again, refresh_changed
 from test.test_artist_create_nfo import album, release
 from test.test_artist_inbox_create import (
     CAROL,
@@ -265,6 +265,20 @@ def test_one_removed_is_not_created_again_but_waits_in_the_inbox(creating, how):
     creating.create(creating.cards()["Carol"])
     assert creating.nfo().exists()
     assert creating.cards() == {}
+
+
+def test_one_just_created_is_not_called_removed_before_it_is_listed(creating, monkeypatch):
+    """History has it a moment before the list of NFOs does (#1389)."""
+    monkeypatch.setattr(main, "_start_filling_in", Mock(return_value=None))
+    before = creating.badge()
+    before_the_nfos_are_read_again(creating.client, monkeypatch, lambda: tick(creating))
+    assert creating.nfo().exists()
+    assert creating.cards() == {}
+    assert creating.badge() == before
+    # The same list, and now it's true.
+    creating.nfo().unlink()
+    assert held(creating) == {"Carol": REMOVED}
+    assert creating.badge() == before + 1
 
 
 def test_one_harmonist_only_updated_is_created_once_gone(creating):

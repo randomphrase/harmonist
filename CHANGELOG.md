@@ -23,6 +23,10 @@ versions follow [semantic versioning](https://semver.org).
 ### Fixed
 
 - **Pages reload once** if their controls fail to start, then show an error if the retry fails (#1384).
+- **Artist NFOs written at the same moment, or during a library scan, are all
+  listed**, so none is left without its details filled in (#1389).
+- **The Inbox no longer redraws after every file** while many artist NFOs are
+  written, but every half minute and at the end (#1389).
 
 ## [1.39.0] - 2026-12-27
 
