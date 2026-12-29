@@ -364,7 +364,7 @@
         // A dialog while embiggened; on the page, part of the section.
         if (open) {
             panel.setAttribute('role', 'dialog');
-            panel.setAttribute('aria-label', 'Artwork picker');
+            panel.setAttribute('aria-label', panel.dataset.label || 'Artwork picker');
             // Opened from its image, which the larger layout hides: the
             // keyboard goes to the toggle that put it there, ready for ← →.
             const focused = document.activeElement;
@@ -520,10 +520,12 @@
     // So note where the section sits on screen before a swap, and put it back
     // there straight after, before anything is painted: wherever the browser
     // left it, the section the user is looking at stays put.
+    // An album's section, or an artist's (#1400).
+    const section = '#album-artwork, #artist-images';
     const onScreen = new WeakMap();
     document.addEventListener('htmx:beforeSwap', event => {
         const target = event.detail.target;
-        if (target.id !== 'album-artwork' || event.defaultPrevented || !event.detail.shouldSwap) return;
+        if (!target.matches(section) || event.defaultPrevented || !event.detail.shouldSwap) return;
         onScreen.set(target, target.getBoundingClientRect().top);
     });
     document.addEventListener('htmx:afterSwap', event => {
@@ -543,13 +545,13 @@
     const sentFrom = new WeakMap();
     const movedSince = new WeakMap();
     document.addEventListener('htmx:beforeRequest', event => {
-        if (event.detail.target.id !== 'album-artwork') return;
+        if (!event.detail.target.matches(section)) return;
         const form = pickerOf(event.detail.target);
         if (form) sentFrom.set(event.detail.xhr, place(form));
     });
     document.addEventListener('htmx:beforeSwap', event => {
         const target = event.detail.target;
-        if (target.id !== 'album-artwork' || event.defaultPrevented || !event.detail.shouldSwap) return;
+        if (!target.matches(section) || event.defaultPrevented || !event.detail.shouldSwap) return;
         const then = sentFrom.get(event.detail.xhr);
         const now = place(pickerOf(target));
         if (!then || !now) return;

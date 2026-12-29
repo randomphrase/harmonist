@@ -51,13 +51,13 @@ preserving its images; artwork backups stay in `artwork`.
 
 ## `[artwork_store]`
 
-Copies of artwork Harmonist has replaced, kept in `artwork` in the config folder
-so you can undo the change.
+Copies of album artwork and artist images Harmonist has replaced, kept in
+`artwork` in the config folder so you can undo the change.
 
 | Key | Env | Default | |
 |---|---|---|---|
-| `keep_per_album` | | `5` | Recent changes per album prioritised when the store is full. |
-| `max_bytes` | | `1073741824` (1 GB) | Total size limit; backups outside each album's recent changes go first, then the oldest remaining copies if necessary. `0` keeps nothing, and Harmonist then won't replace any artwork, since it couldn't undo it. |
+| `keep_per_album` | | `5` | Recent changes per album, and per artist, prioritised when the store is full. |
+| `max_bytes` | | `1073741824` (1 GB) | Total size limit; backups outside those recent changes go first, then the oldest remaining copies if necessary. `0` keeps nothing, and Harmonist then won't replace any artwork or artist image, since it couldn't undo it. |
 
 ## `[tagging]`
 

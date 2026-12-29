@@ -610,6 +610,15 @@ plugin reads only an address in `<thumb>`, so it shows no picture from an NFO
 kept in a separate artist information folder, while Navidrome itself finds
 `artist.jpg` in an artist's own folder.
 
+**Only a person replaces a picture** (#1400), by choosing another on the artist
+page. Every `artist.*` in the folder then makes way for the one chosen, since
+two of them would leave each player to pick. A picture under any other name
+stays: Harmonist didn't write it, and `artist.*` is read before it. What is
+written is what the page showed. A picture that has changed since, in the folder
+or at its service, is shown again instead, because the choice was between other
+images. An NFO whose `<thumb>` names a local file has already made the choice,
+so none is offered.
+
 **The row is the review.** The only decision is which artist, and the row that
 offers one already says who it is, with MusicBrainz a link away, so its
 **Identify** writes. A dialog repeating the row was built and removed: it added a

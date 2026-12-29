@@ -55,6 +55,10 @@ _COMMONS_HOST = "commons.wikimedia.org"
 #: widest of them within 1000.
 PICTURE_WIDTH = 960
 
+#: How many of an item's images are asked about at once, the most Commons
+#: answers for in one request. Few items have more than two or three.
+MOST_PICTURES = 50
+
 
 class WikimediaError(Exception):
     """Wikidata or Wikipedia couldn't be asked, or answered something that
@@ -198,26 +202,48 @@ async def picture(
     answers something unreadable, including a rendition that isn't on one of
     Wikimedia's own image hosts.
     """
-    headers = {"User-Agent": user_agent}
+    name = _best_value(await _image_statements(item, user_agent, client))
+    if name is None:
+        return None
+    found = await _on_commons([name], user_agent, client)
+    return found[0] if found else None
+
+
+async def pictures(
+    item: str, *, user_agent: str, client: httpx.AsyncClient
+) -> list[CommonsPicture]:
+    """Every image Wikidata gives `item`, for a person to choose from (#1400):
+    the preferred ones first, and none it has deprecated. Raises as `picture`
+    does, for any of them."""
+    names = _current_values(await _image_statements(item, user_agent, client))
+    return await _on_commons(names[:MOST_PICTURES], user_agent, client) if names else []
+
+
+async def _image_statements(item: str, user_agent: str, client: httpx.AsyncClient) -> object:
+    """What Wikidata says of `item`'s image (P18)."""
     claims = (
         await _ask(
             client,
             _WIKIDATA_API,
             {"action": "wbgetclaims", "entity": item, "property": "P18", "format": "json"},
-            headers,
+            {"User-Agent": user_agent},
             empty=("no-such-entity",),
         )
     ).get("claims")
-    name = _best_value((claims or {}).get("P18") if isinstance(claims, dict) else None)
-    if name is None:
-        return None
+    return (claims or {}).get("P18") if isinstance(claims, dict) else None
+
+
+async def _on_commons(
+    names: Sequence[str], user_agent: str, client: httpx.AsyncClient
+) -> list[CommonsPicture]:
+    """The files `names`, in that order, without any Commons doesn't have."""
     query = (
         await _ask(
             client,
             _COMMONS_API,
             {
                 "action": "query",
-                "titles": f"File:{name}",
+                "titles": "|".join(f"File:{name}" for name in names),
                 "prop": "imageinfo",
                 "iiprop": "url|extmetadata",
                 "iiurlwidth": str(PICTURE_WIDTH),
@@ -225,13 +251,28 @@ async def picture(
                 "format": "json",
                 "formatversion": "2",
             },
-            headers,
+            {"User-Agent": user_agent},
         )
     ).get("query")
     pages = query.get("pages") if isinstance(query, dict) else None
-    if not isinstance(pages, list) or not pages or not isinstance(pages[0], dict):
-        raise WikimediaError(f"Commons answered with no page for {name!r}")
-    page = pages[0]
+    if not isinstance(pages, list) or not pages or not all(isinstance(p, dict) for p in pages):
+        raise WikimediaError(f"Commons answered with no page for {', '.join(names)}")
+    # Commons answers in an order of its own, with each title as it spells it.
+    order = {_title(f"File:{name}"): at for at, name in enumerate(names)}
+    pages = sorted(pages, key=lambda p: order.get(_title(str(p.get("title", ""))), len(order)))
+    return [found for page in pages if (found := _commons_picture(page)) is not None]
+
+
+def _title(name: str) -> str:
+    """A file's title however it's spelled: Commons reads an underscore as a
+    space and capitalizes the first letter after `File:`."""
+    space, _, title = name.replace("_", " ").partition(":")
+    return f"{space}:{title[:1].upper()}{title[1:]}"
+
+
+def _commons_picture(page: Mapping[str, Any]) -> CommonsPicture | None:
+    """One file as Commons describes it, or None for one it doesn't have."""
+    name = str(page.get("title", ""))
     infos = page.get("imageinfo")
     if page.get("missing") or not isinstance(infos, list) or not infos:
         return None
@@ -271,18 +312,30 @@ def _best_value(statements: object) -> str | None:
     None when there isn't exactly one. Wikidata ranks a statement preferred,
     normal or deprecated: a deprecated one is known to be wrong, and a
     preferred one outranks the normal ones."""
-    if not isinstance(statements, list):
-        return None
-    current = [s for s in statements if isinstance(s, dict) and s.get("rank") != "deprecated"]
+    current = _current(statements)
     best = [s for s in current if s.get("rank") == "preferred"] or current
-    values = []
-    for statement in best:
-        snak = statement.get("mainsnak")
-        datavalue = snak.get("datavalue") if isinstance(snak, dict) else None
-        value = datavalue.get("value") if isinstance(datavalue, dict) else None
-        if isinstance(value, str) and value:
-            values.append(value)
+    values = [value for s in best if (value := _value(s)) is not None]
     return values[0] if len(best) == 1 and len(values) == 1 else None
+
+
+def _current_values(statements: object) -> list[str]:
+    """The values of a property's statements that Wikidata hasn't deprecated,
+    the preferred ones first, each once."""
+    ranked = sorted(_current(statements), key=lambda s: s.get("rank") != "preferred")
+    return list(dict.fromkeys(value for s in ranked if (value := _value(s)) is not None))
+
+
+def _current(statements: object) -> list[dict[str, Any]]:
+    if not isinstance(statements, list):
+        return []
+    return [s for s in statements if isinstance(s, dict) and s.get("rank") != "deprecated"]
+
+
+def _value(statement: Mapping[str, Any]) -> str | None:
+    snak = statement.get("mainsnak")
+    datavalue = snak.get("datavalue") if isinstance(snak, dict) else None
+    value = datavalue.get("value") if isinstance(datavalue, dict) else None
+    return value if isinstance(value, str) and value else None
 
 
 def _plain(markup: str) -> str:

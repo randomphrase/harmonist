@@ -1,2 +1,2 @@
 {# A picker candidate's facts line, measured the first time it was shown (#659). -#}
-{% from 'partials/_artwork_images.html' import facts_line %}{{ facts_line(facts, oversize) }}
+{% from 'partials/_artwork_images.html' import facts_line %}{{ facts_line(facts, oversize, current=current|default(false)) }}

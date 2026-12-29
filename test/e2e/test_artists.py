@@ -746,7 +746,9 @@ def test_artist_identity_panel_and_title(browser_factory, artist_identity_server
         pw.expect(detail).not_to_have_attribute("data-before-refresh", "yes")
         pw.expect(biography).to_have_js_property("open", True)
         headings = page.locator("#artist-detail > section h2")
-        pw.expect(headings).to_have_text(["Artist info", "Albums 2", re.compile(r"History")])
+        pw.expect(headings).to_have_text(
+            ["Artist info", "Image", "Albums 2", re.compile(r"History")]
+        )
         columns = info.locator("div.grid > .album-identity__fields")
         if width >= 768:
             assert (

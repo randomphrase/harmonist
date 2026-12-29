@@ -15,6 +15,8 @@ versions follow [semantic versioning](https://semver.org).
   automatically, under **Background Updates** in Settings (#1382).
 - **Click the main image on an artist's or album's page to see it full size**,
   whole rather than cropped to a square (#1396).
+- **Choose an artist's image** on their page from all those on fanart.tv and
+  Wikimedia Commons, with Undo to put the old one back (#1400).
 
 ### Changed
 

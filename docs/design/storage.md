@@ -223,8 +223,9 @@ lines at exit. Neither overflow nor shutdown discards Activity or audit rows.
 - **NFO changes**: the same for every write into an artist NFO, with the artist
   page each write moved the file away from, the article and Wikidata item a
   biography it filled in came from, and the picture it put beside the file, by
-  name and digest, with its source, and the digest of a file it created or
-  filled in as new (see [history](history.md#undoing-an-nfo-write)).
+  name and digest, with its source and any it took the place of, and the digest
+  of a file it created or filled in as new (see
+  [history](history.md#undoing-an-nfo-write)).
 - **Album aliases**: old ID to new ID, recorded when an album is re-identified
   (see [the model](model.md#identity)).
 - **Audio fingerprints, dated AcoustID answers and outstanding failures** for
@@ -296,7 +297,7 @@ would have to be run once more, in a special way, by someone who wants rid of it
 A copy needs neither, at the price of what was recorded after the upgrade.
 
 Two things kept in the config folder are files rather than rows, because they
-hold images: **kept artwork**, the images Harmonist replaced (see
+hold images: **kept artwork**, the album and artist images Harmonist replaced (see
 [artwork](artwork.md#a-backup-is-what-permits-a-replacement)), and the **Cover
 Art Archive image cache**. Images would bloat a database that's read on every
 feed refresh.

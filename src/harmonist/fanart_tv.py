@@ -2,8 +2,9 @@
 
 fanart.tv files its artist thumbnails, square and usually 1000 pixels a side,
 under the artist's MBID, so the picture is about whoever MusicBrainz says the
-artist is and nothing is matched by name. Only the first thumbnail is used:
-choosing among several would be a guess.
+artist is and nothing is matched by name. Harmonist fills in the first
+thumbnail: choosing among several would be a guess. A person choosing one is
+offered them all (`artist_choices`, #1400).
 
 Every request carries Harmonist's project key, and a user's personal key when
 they have one, which gets them newer images (two days old rather than seven).
@@ -81,12 +82,35 @@ async def artist_thumb(
     Raises `FanartError` when it can't be asked or answers something
     unreadable, including a thumbnail that isn't on its own image host.
     """
+    listed = await _listed(mbid, personal_key, user_agent, client)
+    return _thumb(mbid, listed[0]) if listed else None
+
+
+async def artist_thumbs(
+    mbid: str, *, personal_key: str, user_agent: str, client: httpx.AsyncClient
+) -> list[Thumb]:
+    """Every thumbnail fanart.tv has of the artist `mbid`, in its order, for a
+    person to choose from (#1400). Empty where `artist_thumb` gives None, and
+    raises as it does, for any of them."""
+    listed = await _listed(mbid, personal_key, user_agent, client)
+    return [_thumb(mbid, entry) for entry in listed]
+
+
+def page_for(mbid: str) -> str:
+    """fanart.tv's page for the artist, where an image can be added."""
+    return _PAGE.format(mbid=mbid)
+
+
+async def _listed(
+    mbid: str, personal_key: str, user_agent: str, client: httpx.AsyncClient
+) -> list[Any]:
+    """The artist's thumbnails as fanart.tv lists them."""
     try:
         response = await client.get(
             _API.format(mbid=mbid), headers=_headers(personal_key, user_agent), timeout=TIMEOUT
         )
         if response.status_code == httpx.codes.NOT_FOUND:
-            return None
+            return []
         response.raise_for_status()
         answer: Any = response.json()
     except httpx.HTTPError as exc:
@@ -95,16 +119,18 @@ async def artist_thumb(
         raise FanartError("fanart.tv answered with no JSON") from exc
     if not isinstance(answer, dict):
         raise FanartError("fanart.tv answered with no object")
-    thumbs = answer.get("artistthumb") or []
-    if not isinstance(thumbs, list) or not thumbs:
-        return None
-    first = thumbs[0]
-    url = str(first.get("url", "")) if isinstance(first, dict) else ""
+    thumbs = answer.get("artistthumb")
+    return thumbs if isinstance(thumbs, list) else []
+
+
+def _thumb(mbid: str, entry: object) -> Thumb:
+    said = entry if isinstance(entry, dict) else {}
+    url = str(said.get("url", ""))
     _check_host(url)
-    holder = str(first.get("copyright") or "").strip()
+    holder = str(said.get("copyright") or "").strip()
     return Thumb(
         url=url,
-        page=_PAGE.format(mbid=mbid),
+        page=page_for(mbid),
         copyright="" if holder.casefold() == "unknown" else holder,
     )
 

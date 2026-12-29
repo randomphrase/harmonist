@@ -15,9 +15,13 @@
 
    Its own macro, not the album page's, because the picker's facts route
    answers with this line alone. Trimmed so a line with nothing to say is an
-   empty span. #}
-{% macro facts_line(facts, oversize, incoming=false) -%}
-    <span class="art-row__meta">{{ facts or '' }}{% if oversize %}
+   empty span.
+
+   `current` marks a candidate the artist has already (#1400), which is known
+   only once it has been fetched, as its facts are: the stylesheet then has a
+   ✓ for its Use. #}
+{% macro facts_line(facts, oversize, incoming=false, current=false) -%}
+    <span class="art-row__meta"{% if current %} data-current{% endif %}>{{ facts or '' }}{% if oversize %}
         {% set limit = '{:,}'.format(image_size_limit) %}
         {% if incoming %}
         <span class="art-row__oversize text-warning"
@@ -28,10 +32,16 @@
         {% endif %}{% endif %}</span>
 {%- endmacro %}
 {% macro thumbnail(image, album_id, who, prefix='art-', alt='', review='') %}
+{{ opens_viewer(prefix ~ image.digest[:12],
+                review_url('/artwork/image/' ~ album_id ~ '/' ~ image.digest, review), who, alt) }}
+{% endmacro %}
+
+{# The small image that opens the `viewer` with this id. #}
+{% macro opens_viewer(id, src, who, alt='') %}
 <button type="button" class="art-row__art"
-        popovertarget="{{ prefix }}{{ image.digest[:12] }}"
+        popovertarget="{{ id }}"
         aria-label="View {{ who }} full size">
-    <img src="{{ review_url('/artwork/image/' ~ album_id ~ '/' ~ image.digest, review) }}" alt="{{ alt }}" loading="lazy">
+    <img src="{{ src }}" alt="{{ alt }}" loading="lazy">
 </button>
 {% endmacro %}
 

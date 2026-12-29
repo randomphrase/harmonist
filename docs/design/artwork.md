@@ -11,7 +11,9 @@ carries, and the Cover Art Archive. When the archive has no suitable cover, the
 correction belongs there, where it helps every MusicBrainz user and every tagger
 rather than one library (#909). An artist's picture is the exception, because
 MusicBrainz keeps no artist images to correct (see
-[external services](external-services.md#fanarttv-and-wikimedia-commons)).
+[external services](external-services.md#fanarttv-and-wikimedia-commons)). It is
+chosen in the same picker (#1400), so the two are learnt once. With one image
+and one place for it, there is no plan to draw up and nothing to turn down.
 
 ## One plan decides everything
 
@@ -605,6 +607,10 @@ behind an Undo that another album was still
 offering. What's protected is computed from the same history records the page
 offers Undo for, so the two can't disagree. The album page checks that a backup
 exists before offering Undo, since a button that fails is worse than none.
+
+**An artist's replaced images are kept here too** (#1400), under the same rules
+and the same allowance for each artist. A store of their own would need a second
+size limit, and one of the two would fill while the other had room.
 
 An addition needs no backup: undoing it just removes the image again, so it stays
 undoable however full the store gets.

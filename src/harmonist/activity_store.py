@@ -1522,16 +1522,24 @@ class ArtworkBackup:
     digests: frozenset[str]
 
 
+#: The search for `"replaced"` only spares reading every image ever filled in:
+#: what a row it finds really replaced is read from its JSON.
 ARTWORK_BACKUPS_SELECT = (
-    "SELECT e.album_id, c.event_id, e.action_id, c.changes "
+    "SELECT e.album_id, c.event_id, e.action_id, c.changes, NULL "
     "FROM tag_changes c JOIN events e ON e.id = c.event_id "
     "WHERE e.album_id IS NOT NULL "
-    "ORDER BY c.event_id DESC"
+    "UNION ALL "
+    "SELECT e.artist_id, n.event_id, e.action_id, NULL, n.picture "
+    "FROM nfo_changes n JOIN events e ON e.id = n.event_id "
+    "WHERE e.artist_id IS NOT NULL AND instr(n.picture, '\"replaced\"') "
+    "ORDER BY 2 DESC"
 )
 
 
 def artwork_backups() -> list[ArtworkBackup]:
-    """Every tagging that replaced artwork, newest first.
+    """Every tagging that replaced artwork, and every write that replaced an
+    artist's image (#1400), newest first. An artist's are counted as an
+    album's are, under the artist page the write was recorded for.
 
     Facts, not policy: how many an album keeps is `artwork_store`'s decision.
     This answers only "which images were replaced by which tagging, on which
@@ -1563,14 +1571,14 @@ def artwork_backups() -> list[ArtworkBackup]:
     sets are still its own backups — they are protected under whichever id they
     were written with, so a re-identification cannot orphan them.
     """
-    from . import album_writes, background
+    from . import background
 
     if jobs := background.current():
         try:
-            rows = jobs.sync(
-                jobs.store.artwork_backup_rows,
-                completing=album_writes.executing() or jobs.owns_current_job(),
-            )
+            # Only a write keeping what it's about to replace asks this, and
+            # an accepted write, an album's or an artist's, is drained by
+            # `close()` before the store is.
+            rows = jobs.sync(jobs.store.artwork_backup_rows, completing=True)
         except StoreUnavailableError:
             # Already logged by the async reader. Preserve retention's existing
             # oldest-first fallback: a broken read must not disable the cap.
@@ -1590,22 +1598,13 @@ def artwork_backups() -> list[ArtworkBackup]:
     #: the one that orders it.
     by_unit: dict[tuple[str, str], tuple[int, set[str]]] = {}
     order: list[tuple[str, str]] = []
-    for album_id, event_id, action_id, payload in rows:
-        try:
-            parsed = json.loads(payload)
-        except TypeError, ValueError:
-            log.warning("tag_changes row %s has unreadable JSON — skipping", event_id)
-            continue
-        pair = parsed.get(ARTWORK) if isinstance(parsed, dict) else None
-        # `[before, after]`, and only a real `before` is a backup: a track that
-        # GAINED art it never had has nothing kept for it — its Undo takes the
-        # image off rather than putting anything back (#471).
-        if not isinstance(pair, list) or len(pair) != 2 or not isinstance(pair[0], str):
-            continue
-        if not pair[0]:
-            continue
-        # Nor is an image a rename kept where it was (#907): nothing was kept.
-        if pair[0] == pair[1]:
+    for album_id, event_id, action_id, payload, pictured in rows:
+        replaced = (
+            [digest for _file, digest in replaced_pictures(_nfo_picture(event_id, pictured))]
+            if payload is None
+            else _replaced_artwork(event_id, payload)
+        )
+        if not replaced:
             continue
         # The `event:` prefix cannot collide with an action id, which is a uuid4
         # hex — so a record from before correlation stands alone rather than
@@ -1614,10 +1613,38 @@ def artwork_backups() -> list[ArtworkBackup]:
         if unit not in by_unit:
             by_unit[unit] = (int(event_id), set())
             order.append(unit)
-        by_unit[unit][1].add(pair[0])
+        by_unit[unit][1].update(replaced)
     return [
         ArtworkBackup(album_id=u[0], event_id=by_unit[u][0], digests=frozenset(by_unit[u][1]))
         for u in order
+    ]
+
+
+def _replaced_artwork(event_id: int, payload: str) -> list[str]:
+    """The digest of the image one file's tagging replaced, if it replaced one."""
+    try:
+        parsed = json.loads(payload)
+    except ValueError:
+        log.warning("tag_changes row %s has unreadable JSON — skipping", event_id)
+        return []
+    pair = parsed.get(ARTWORK) if isinstance(parsed, dict) else None
+    # `[before, after]`, and only a real `before` is a backup: a track that
+    # GAINED art it never had has nothing kept for it — its Undo takes the
+    # image off rather than putting anything back (#471).
+    if not isinstance(pair, list) or len(pair) != 2 or not isinstance(pair[0], str):
+        return []
+    # Nor is an image a rename kept where it was (#907): nothing was kept.
+    return [pair[0]] if pair[0] and pair[0] != pair[1] else []
+
+
+def replaced_pictures(picture: Mapping[str, Any] | None) -> list[tuple[str, str]]:
+    """What a recorded artist's image took the place of (#1400), as the name
+    and digest of each file that had been there, the one shown first."""
+    listed = (picture or {}).get("replaced")
+    return [
+        (str(one["file"]), str(one["digest"]))
+        for one in (listed if isinstance(listed, list) else [])
+        if isinstance(one, dict) and one.get("file") and one.get("digest")
     ]
 
 

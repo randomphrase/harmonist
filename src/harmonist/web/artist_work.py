@@ -18,7 +18,7 @@ from typing import Any
 
 import httpx
 
-from harmonist import activity, artist_updates
+from harmonist import activity, artist_choices, artist_updates
 from harmonist.artist_store import ArtistStore
 from harmonist.async_shared import Shared
 from harmonist.async_shutdown import Shutdown
@@ -45,6 +45,8 @@ class ArtistWork:
         # memory, so a restart tries again, as for an album's failed update.
         self.unfillable: set[Path] = set()
         self.http = httpx.AsyncClient(timeout=httpx.Timeout(10.0), follow_redirects=True)
+        # What the artist pages offer to choose an image from (#1400).
+        self.choices = artist_choices.Choices()
         self.io = Workers(4, "artist-files")
         self.store = ArtistStore()
         self.write_io = Workers(2, "artist-write")
@@ -189,6 +191,7 @@ class ArtistWork:
             return
         self._stopping = True
         self._refreshes.stop()
+        self.choices.stop()
         for task in self._lookups | self._waiting:
             task.cancel()
 
@@ -198,6 +201,7 @@ class ArtistWork:
 
     async def _close(self) -> None:
         await self._refreshes.close()
+        await self.choices.close()
         pending = self._lookups | self._waiting
         if pending:
             await asyncio.gather(*pending, return_exceptions=True)

@@ -304,7 +304,14 @@ Undoing a MusicBrainz update also ignores it, so that it isn't written again
 as an album's artwork addition is: an addition needs no backup, since removing it
 loses nothing that was there before. A picture replaced since is left alone and
 named, as a field changed since is. Undoing that Undo puts its fields back but
-not the picture, since nothing kept a copy; reading the artist again fills it in.
+not the picture, since nothing kept a copy; its services still have it.
+
+**A picture a person replaced is put back** (#1400), from the copy kept before it
+went ([artwork](artwork.md#a-backup-is-what-permits-a-replacement)). The one it
+made way for is kept in turn, so this Undo can be undone. The record names each
+picture that went, by the name it had and its digest. A name read back from it is
+used only if it's one an artist's picture has, so a damaged record can't point a
+write anywhere else.
 
 **Undoing a creation removes the file, and only while it is untouched** (#1181).
 Putting back the fields would empty it and leave it behind, as a Not identified

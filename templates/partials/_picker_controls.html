@@ -1,10 +1,63 @@
-{# Shared by the artwork and lyrics comparisons. A checked row anchors the
-   picker. artwork-viewer.js moves the row radio within its own form. #}
-{% from 'partials/_artwork_images.html' import arrow %}
+{# Shared by the artwork, artist image and lyrics comparisons. A checked row
+   anchors the picker. artwork-viewer.js moves the row radio within its own
+   form. #}
+{% from 'partials/_artwork_images.html' import arrow, size_icon %}
 {% macro position(row, index) -%}
 {{ row }} :is(.art-pick__picker, .art-pick__ghost) { --art-pick-row: {{ index + 1 }}; }
 {{ row }} .art-pick__for[data-row="{{ index }}"] { display: block; }
 {%- endmacro %}
+
+{# ‹ and ›, at either end of the shown image's title line at either size
+   (#918): ‹ before the title, so it never moves as the title changes, and ›
+   at the end of the line. #}
+{% macro turns() %}
+<button type="button" class="art-arrow art-pick__turn art-pick__turn--back" data-art-step="-1"
+        data-art-group="candidate" aria-label="Previous image">{{ arrow('left') }}</button>
+<button type="button" class="art-arrow art-pick__turn art-pick__turn--on" data-art-step="1"
+        data-art-group="candidate" aria-label="Next image">{{ arrow('right') }}</button>
+{% endmacro %}
+
+{# Embiggened, what puts the picker back: the section header's Embiggen is
+   behind the backdrop. #}
+{% macro put_back(panel, what) %}
+<button type="button" class="art-max art-pick__size" popovertarget="{{ panel }}"
+        popovertargetaction="hide" aria-label="Put the {{ what }} picker back"
+        title="Back to the page">{{ size_icon('in') }}</button>
+{% endmacro %}
+
+{# In the picker while it has nothing to show yet and somebody is asked. #}
+{% macro loading(words) %}
+<div class="art-pick__loading" role="status">
+    <span class="art-pick__placeholder" aria-hidden="true">
+        <svg class="animate-spin" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="9" opacity=".25"/>
+            <path d="M21 12a9 9 0 0 0-9-9"/>
+        </svg>
+    </span>
+    <span>{{ words }}</span>
+</div>
+{% endmacro %}
+
+{# Where an image would be, in a picker that has none (#946). `frame` is its
+   place in a carousel slide. #}
+{% macro no_image(frame='') %}
+<span class="art-row__art art-row__art--none {{ frame }}" aria-hidden="true"><svg
+    viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.6"
+    stroke-linecap="round" stroke-linejoin="round"
+    ><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.6"/><path
+    d="M21 16l-5-5-9 9"/><path d="M3 3l18 18" stroke-width="1.8"/></svg></span>
+{% endmacro %}
+
+{# The press that writes what the After Apply column shows. #}
+{% macro apply_button(idle, busy, label, hint) %}
+<button type="submit"
+        class="btn btn-apply text-2xs"
+        title="{{ hint }}"
+        aria-label="{{ label }}">
+    <span class="artwork-apply__idle">{{ idle }}</span>
+    <span class="artwork-apply__busy" role="status">{{ busy }}</span>
+</button>
+{% endmacro %}
 
 {% macro row_controls() %}
 <div class="art-pick__ctl">

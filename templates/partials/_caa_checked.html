@@ -1,9 +1,12 @@
-{# The same provenance and explicit refresh in album and release-review views. #}
-{% macro caa_checked(checked_at, refresh_url, target) %}
-    <dt class="col-start-1 text-2xs text-muted uppercase tracking-widest self-baseline">CAA checked</dt>
+{# The same provenance and explicit refresh in album and release-review views,
+   and, asking other services, in an artist's (#1400). `included` is a form
+   whose choices the refresh is to keep, and `sync` what else it waits with. #}
+{% macro caa_checked(checked_at, refresh_url, target, title='CAA checked', service='Cover Art Archive',
+                     asks='Ask the Cover Art Archive about this release again', included=none, sync=none) %}
+    <dt class="col-start-1 text-2xs text-muted uppercase tracking-widest self-baseline">{{ title }}</dt>
     {% if checked_at %}
     <dd class="caa-last text-ink tabular-nums self-baseline whitespace-nowrap"
-        title="Cover Art Archive last asked {{ local_stamp(checked_at) }}">
+        title="{{ service }} last asked {{ local_stamp(checked_at) }}">
         {{ ago(checked_at) }}
     </dd>
     {% else %}
@@ -24,10 +27,10 @@
         <button type="button"
                 hx-get="{{ refresh_url }}"
                 hx-target="{{ target }}" hx-swap="innerHTML settle:0ms"
-                hx-indicator="{% if target == '#album-artwork' %}#album-artwork .caa-status, #album-artwork .art-pick__loading{% else %}closest .caa-status{% endif %}"
-                hx-disabled-elt="this"
-                title="Ask the Cover Art Archive about this release again"
-                aria-label="Ask the Cover Art Archive about this release again"
+                hx-indicator="{% if target in ('#album-artwork', '#artist-images') %}{{ target }} .caa-status, {{ target }} .art-pick__loading{% else %}closest .caa-status{% endif %}"
+                hx-disabled-elt="this"{% if included %} hx-include="{{ included }}"{% endif %}{% if sync %} hx-sync="{{ sync }}"{% endif %}
+                title="{{ asks }}"
+                aria-label="{{ asks }}"
                 class="caa-refresh inline-flex items-center justify-center w-4 h-4 rounded-full text-muted hover:text-mb-purple hover:bg-mb-purple/10 transition">
             <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor"
                  stroke-width="2.5" aria-hidden="true">

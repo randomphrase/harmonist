@@ -67,6 +67,7 @@ from harmonist import (
     album_files,
     album_writes,
     archive,
+    artist_choices,
     artist_fill,
     artist_images,
     artist_nfo,
@@ -89,6 +90,7 @@ from harmonist import (
     cover_art,
     derived,
     disc_fill,
+    fanart_tv,
     formats,
     gardener,
     id_registry,
@@ -5455,6 +5457,225 @@ async def _check_artist(request: Request, artist_key: str) -> str | None:
     return None
 
 
+#: What the Image section says where Apply found either image changed (#1400),
+#: as an album's Artwork section does.
+_IMAGE_MOVED = (
+    "The image changed after the page showed it, so nothing was written. "
+    "This is what applying would do now."
+)
+
+
+async def _choosing_profile(
+    request: Request, work: artist_work.ArtistWork, artist_key: str
+) -> artist_nfo.Profile:
+    """The NFO whose image an artist page's Image section is about (#1400)."""
+    runner: ScanRunner = request.app.state.scan_runner
+    inventory = await runner.nfo_inventory_async(work.io)
+    profile = inventory.for_artist(artists.page_key(artist_key)).profile
+    if profile is None or not profile.offers_pictures:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "no image to choose for this artist")
+    return profile
+
+
+async def _image_listing(
+    request: Request,
+    work: artist_work.ArtistWork,
+    profile: artist_nfo.Profile,
+    *,
+    check: bool = False,
+    again: bool = False,
+) -> artist_choices.Listing:
+    """The images there are to choose from for an artist (#1400), asking for
+    them as `Choices.listing` says. Which Commons images are the artist's is
+    MusicBrainz's to say, so an answer that was never stored is read first,
+    through the read the page makes behind itself."""
+    assert profile.mbid is not None
+    answer = await _stored_answer(work, profile.mbid)
+    if answer is None and (check or again or work.choices.known(profile.mbid, None) is None):
+        await _check_artist(request, profile.mbid)
+        answer = await _stored_answer(work, profile.mbid)
+    return await work.choices.listing(
+        profile.mbid,
+        answer,
+        asking=_asking(request.app.state.cfg),
+        client=work.http,
+        check=check,
+        again=again,
+    )
+
+
+async def _stored_answer(work: artist_work.ArtistWork, mbid: str) -> Mapping[str, Any] | None:
+    """What MusicBrainz last said about the artist, or None where it hasn't
+    been read or that can't be: either way nobody knows what it links."""
+    try:
+        stored = await work.store.cached_artist(mbid)
+    except activity_store.StoreUnavailableError:
+        return None  # logged by the store
+    return stored.payload if stored is not None else None
+
+
+async def _image_candidate(
+    request: Request, work: artist_work.ArtistWork, artist_key: str, image_id: str
+) -> artist_choices.Candidate:
+    """One image listed for this artist, by the ID its page names it by."""
+    profile = await _choosing_profile(request, work, artist_key)
+    found = (await _image_listing(request, work, profile)).get(image_id)
+    if found is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "no such image")
+    return found
+
+
+async def _fetch_choice(
+    request: Request, work: artist_work.ArtistWork, candidate: artist_choices.Candidate
+) -> artist_choices.Fetched | None:
+    """A listed image, or None where it couldn't be fetched: each caller says
+    so where the image would be, and the log has why."""
+    try:
+        return await work.choices.image(
+            candidate, asking=_asking(request.app.state.cfg), client=work.http
+        )
+    except artist_fill.PictureFetchError as exc:
+        log.warning("could not fetch an artist image: %s", exc, extra=_LOG_ONLY)
+        return None
+
+
+def _current_image(
+    profile: artist_nfo.Profile, detail: Mapping[int, activity_store.NfoChanges]
+) -> artist_choices.Current | None:
+    """The image the artist has, read now, so that it's what is replaced.
+    Raises `OSError` where there is one that can't be read."""
+    path = profile.image_path
+    if path is None:
+        return None
+    try:
+        data = path.read_bytes()
+    except FileNotFoundError:
+        return None  # Gone since the scan, which will notice.
+    art = formats.EmbeddedArt.of(data, f"image/{path.suffix.lstrip('.').lower()}")
+    credit = nfo_history.recorded_picture_credit(detail, path.name, art.digest)
+    return artist_choices.Current(path, art, credit)
+
+
+async def _artist_image_section(
+    request: Request,
+    work: artist_work.ArtistWork,
+    artist_key: str,
+    *,
+    check: bool = False,
+    again: bool = False,
+    use: str = "",
+    candidate: str = "",
+    notice: str = "",
+) -> HTMLResponse:
+    """An artist page's Image section (#1400): the image the artist has, the
+    one `use` names in its place, and the picker showing `candidate`. `notice`
+    is what came of the last press, where that isn't what it asked for.
+
+    With none of those it's being opened, and drawn from what's held about the
+    artist, with an element that comes back to `check` where that isn't fresh,
+    as an album's Artwork section does (#436): asking the services takes a
+    while, and the image the artist has shouldn't wait for them."""
+    profile = await _choosing_profile(request, work, artist_key)
+    assert profile.mbid is not None
+    opening = not (check or again or use or candidate)
+    listing = (
+        work.choices.known(profile.mbid, await _stored_answer(work, profile.mbid))
+        if opening
+        else await _image_listing(request, work, profile, check=check, again=again)
+    )
+    chosen = listing.get(use) if listing else None
+    if use and chosen is None:
+        notice = notice or "That image isn't listed any more."
+    incoming = await _fetch_choice(request, work, chosen) if chosen else None
+    if chosen and incoming is None:
+        notice = f"Couldn't fetch that image from {chosen.credit.source}."
+        chosen = None
+    try:
+        _history, detail = await work.store.history(profile.key)
+    except activity_store.StoreUnavailableError:
+        detail = {}  # Logged by the store; the image's source isn't named.
+    current, unreadable = None, False
+    try:
+        current = await work.io.run(partial(_current_image, profile, detail))
+    except OSError:
+        log.warning("could not read %s", profile.image_path, exc_info=True, extra=_LOG_ONLY)
+        unreadable = True
+    if incoming and current and incoming.art.digest == current.art.digest:
+        chosen, incoming = None, None  # It's what the artist has already.
+    listed = listing.candidates if listing else ()
+    facts = {c.id: held.art for c in listed if (held := work.choices.held(c)) is not None}
+    section = artist_choices.Section(
+        listing=listing,
+        current=current,
+        chosen=chosen,
+        incoming=incoming.art if incoming else None,
+        shown=(listing.get(candidate) if listing else None)
+        or chosen
+        or next(
+            (
+                c
+                for c in listed
+                if not (current and c.id in facts and facts[c.id].digest == current.art.digest)
+            ),
+            listed[0] if listed else None,
+        ),
+        facts=facts,
+        due=opening and (listing is None or not listing.fresh),
+    )
+    return await work.io.run(
+        lambda: _templates(request).TemplateResponse(
+            request,
+            "partials/_artist_images.html",
+            _ctx(
+                request,
+                artist_key=profile.key,
+                images=section,
+                image_version=profile.image_version,
+                image_unreadable=unreadable,
+                image_notice=notice,
+                fanart_page=fanart_tv.page_for(profile.mbid or ""),
+            ),
+        )
+    )
+
+
+def _replace_artist_image(
+    request: Request,
+    profile: artist_nfo.Profile,
+    chosen: artist_choices.Candidate,
+    image: artist_choices.Fetched,
+    showing: str,
+) -> dict[str, str]:
+    """Put the image someone chose beside an artist's NFO (#1400) and record
+    it, and return the headers that tell the page: none where the artist had
+    it already. Raises `nfo_writer.NfoWriteError` or `OSError`, and then
+    nothing was written."""
+    data = profile.path.read_bytes()
+    if nfo_history.page_key(profile.path, data) != profile.key:
+        raise nfo_writer.NfoChangedError("the NFO has just changed")
+    written = nfo_history.write(
+        profile.path,
+        root=request.app.state.cfg.paths.music_dir,
+        expected=data,
+        wanted={},
+        picture=nfo_history.NewPicture(image.data, chosen.credit),
+        replacing=nfo_history.Shown(profile.image_path, showing),
+    )
+    if written is None:
+        return {}
+    verb = "Image replaced" if showing else "Image added"
+    problems = [p for p in (written.picture_error, written.history_error) if p]
+    details = "; ".join([f"{written.picture} from {chosen.credit.source}", *problems])
+    level = Level.WARNING if problems else Level.INFO
+    _record_artist_written(
+        request.app.state.scan_runner, written, profile.path, verb, details, level
+    )
+    told = _flash_response(
+        verb, details, level=level, artist=(written.key, written.label), record_activity=False
+    )
+    return {"HX-Trigger": told.headers["HX-Trigger"]}
+
+
 async def _gather_artist(
     request: Request,
     work: artist_work.ArtistWork,
@@ -8907,6 +9128,8 @@ def _register_routes(app: FastAPI) -> None:
                 biography_unlinked=not unavailable and artist_fill.unlinked(checked),
                 artist_image=image is not None,
                 artist_image_url=inventory.image_url(artist.key),
+                # The name of what the Image section replaces, for its heading.
+                artist_image_name=image.name if image is not None else None,
                 # The picture's source is credited while it is the file
                 # Harmonist wrote, and an identified artist without one says
                 # why (#1020).
@@ -8966,6 +9189,117 @@ def _register_routes(app: FastAPI) -> None:
         except OSError as exc:
             log.exception("Could not serve local artist artwork")
             raise HTTPException(status_code=503, detail="local artist artwork unavailable") from exc
+
+    @app.get("/artist/{artist_key}/images", response_class=HTMLResponse)
+    async def artist_images_section(
+        request: Request,
+        artist_key: str,
+        check: bool = False,
+        reread: bool = False,
+        use: str = "",
+        candidate: str = "",
+        pick: str = "",
+        drop: str = "",
+    ) -> Response:
+        """An artist page's Image section (#1400), which asks for itself when
+        it's opened, and takes the parameters an album's Artwork section does:
+        `check` asks the services what they have unless they've answered
+        lately, `reread` asks whatever they answered, `use` is the image
+        chosen so far, `candidate` the one the picker shows, and `pick` and
+        `drop` choose that one and take the choice back. It writes nothing."""
+        async with _artist_runtime(request) as work:
+            return await _artist_image_section(
+                request,
+                work,
+                artist_key,
+                check=check,
+                again=reread,
+                use=candidate if pick else "" if drop else use,
+                candidate=candidate,
+            )
+
+    @app.get("/artist/{artist_key}/images/{image_id}")
+    async def artist_candidate_image(request: Request, artist_key: str, image_id: str) -> Response:
+        """One of the images the section offers, through Harmonist, so the page
+        talks to one host. Only an image listed for this artist is fetched.
+
+        Asked about again each time it's drawn, unlike an album's candidates:
+        an address on Commons can come to serve another image."""
+        async with _artist_runtime(request) as work:
+            listed = await _image_candidate(request, work, artist_key, image_id)
+            image = await _fetch_choice(request, work, listed)
+        if image is None:
+            raise HTTPException(status.HTTP_502_BAD_GATEWAY, "image unavailable")
+        etag = f'"{image.art.digest}"'
+        return _not_modified(request, etag) or Response(
+            image.data, media_type=image.art.mime, headers={"ETag": etag, **_REVALIDATE}
+        )
+
+    @app.get("/artist/{artist_key}/images/{image_id}/facts", response_class=HTMLResponse)
+    async def artist_candidate_facts(
+        request: Request, artist_key: str, image_id: str, showing: str = ""
+    ) -> Response:
+        """The facts line of one of the section's images, asked for the first
+        time it's shown, as an album's candidates' are (#659), and whether it's
+        the one the artist has, whose digest is `showing`."""
+        async with _artist_runtime(request) as work:
+            listed = await _image_candidate(request, work, artist_key, image_id)
+            image = await _fetch_choice(request, work, listed)
+            return await work.io.run(
+                lambda: _templates(request).TemplateResponse(
+                    request,
+                    "partials/_candidate_facts.html",
+                    {
+                        "facts": artwork.describe(image.art) if image else "couldn't be fetched",
+                        "oversize": False,
+                        "current": image is not None and image.art.digest == showing,
+                    },
+                )
+            )
+
+    @app.post("/artist/{artist_key}/images", response_class=HTMLResponse)
+    async def apply_artist_image(
+        request: Request,
+        artist_key: str,
+        use: str = Form(...),
+        digest: str = Form(...),
+        showing: str = Form(""),
+    ) -> Response:
+        """Write the image the section shows under After Apply (#1400).
+
+        `digest` is that image's and `showing` the one under Now, or "" for
+        none. Nothing is written unless both are still what the page showed:
+        the section comes back as it would be now, to be looked at again."""
+        request.state.skip_rescan = True
+        async with _artist_runtime(request) as work:
+            again = partial(_artist_image_section, request, work, artist_key)
+            profile = await _choosing_profile(request, work, artist_key)
+            chosen = (await _image_listing(request, work, profile)).get(use)
+            image = await _fetch_choice(request, work, chosen) if chosen else None
+            if chosen is None or image is None:
+                return await again(use=use)  # Which finds the same, and says it.
+            if image.art.digest != digest:
+                return await again(use=use, notice=_IMAGE_MOVED)
+            try:
+                told = await work.write(
+                    profile.path,
+                    lambda: _serialized_artist(
+                        profile.path,
+                        lambda: _replace_artist_image(request, profile, chosen, image, showing),
+                    ),
+                )
+            except artist_work.Stopping:
+                return await again(use=use, notice="Harmonist is stopping; nothing was written.")
+            except nfo_history.PictureChangedError:
+                # The scan may not have noticed yet either.
+                runner: ScanRunner = request.app.state.scan_runner
+                await work.io.run(partial(runner.refresh_nfo, profile.path))
+                return await again(use=use, notice=_IMAGE_MOVED)
+            except (OSError, nfo_writer.NfoWriteError) as exc:
+                return await again(use=use, notice=f"Nothing was written: {exc}.")
+            response = await again(candidate=use)
+            response.headers.update(told)
+            return response
 
     @app.get("/artist/{artist_key}/search", response_class=HTMLResponse)
     async def artist_search(
@@ -9794,14 +10128,19 @@ def _register_routes(app: FastAPI) -> None:
         field or a value. Fields changed since the write are left alone, and so
         is a picture replaced since."""
         root = request.app.state.cfg.paths.music_dir
+        # A write of a picture alone (#1020, #1400) has no fields to speak of.
+        if record.changes:
+            moved, done = "these fields have changed", "these fields are already back"
+        else:
+            moved = "the image has changed"
+            restores = activity_store.replaced_pictures(record.picture)
+            done = "the image is already back" if restores else "the image is already gone"
         try:
             plan = nfo_history.undo_plan(record, root=root)
             if not plan.revert and plan.picture is None:
                 return _flash_response(
                     "Nothing to undo",
-                    "these fields have changed since that write"
-                    if plan.kept
-                    else "these fields are already back",
+                    f"{moved} since that write" if plan.kept else done,
                     tasks_changed=False,
                     # A no-op writes no History line, as for tags (#86).
                     record_activity=False,
@@ -9815,6 +10154,7 @@ def _register_routes(app: FastAPI) -> None:
                     expected=plan.expected,
                     wanted=plan.revert,
                     remove_picture=plan.picture,
+                    restore=plan.restore,
                 )
             )
         except (nfo_history.UndoUnavailableError, nfo_writer.NfoWriteError) as exc:
@@ -9824,7 +10164,7 @@ def _register_routes(app: FastAPI) -> None:
         if written is None:
             return _flash_response(
                 "Nothing to undo",
-                "these fields are already back",
+                done,
                 tasks_changed=False,
                 record_activity=False,
             )
@@ -9845,15 +10185,17 @@ def _register_routes(app: FastAPI) -> None:
             f"left alone, changed since: {kept}" if kept else _relative_path(plan.path, root)
         ]
         if written.picture and written.changes:
-            details.append(f"removed {written.picture}")
+            details.append("put the image back" if plan.restore else f"removed {written.picture}")
         if ignored:
             details.append("ignored until MusicBrainz changes")
         problems = [p for p in (written.picture_error, problem, written.history_error) if p]
         details += problems
         if plan.created_from is not None:
             verb = "Removed NFO"
+        elif written.changes:
+            verb = "NFO fields put back"
         else:
-            verb = "NFO fields put back" if written.changes else f"Removed {written.picture}"
+            verb = "Image put back" if plan.restore else f"Removed {written.picture}"
         return _artist_written(
             request,
             written,

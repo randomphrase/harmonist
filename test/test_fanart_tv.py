@@ -13,7 +13,7 @@ MBID = "77777777-7777-4777-8777-777777777777"
 THUMB = f"https://assets.fanart.tv/fanart/music/{MBID}/artistthumb/carol-1.jpg"
 
 
-def ask(handler, *, personal_key=""):
+def ask(handler, *, personal_key="", asked=None):
     requests: list[httpx.Request] = []
 
     def record(request: httpx.Request) -> httpx.Response:
@@ -22,11 +22,15 @@ def ask(handler, *, personal_key=""):
 
     async def run():
         async with httpx.AsyncClient(transport=httpx.MockTransport(record)) as client:
-            return await fanart_tv.artist_thumb(
+            return await (asked or fanart_tv.artist_thumb)(
                 MBID, personal_key=personal_key, user_agent="Harmonist/test", client=client
             )
 
     return asyncio.run(run()), requests
+
+
+def ask_for_all(handler):
+    return ask(handler, asked=fanart_tv.artist_thumbs)
 
 
 def answering(body, status=200):
@@ -56,6 +60,49 @@ def test_the_first_thumbnail_is_the_picture_and_its_page_is_credited(monkeypatch
     assert request.headers["api-key"] == "project"
     assert request.headers["client-key"] == "mine"
     assert request.headers["User-Agent"] == "Harmonist/test"
+
+
+def test_every_thumbnail_is_listed_in_fanart_tvs_order_for_a_person_to_choose_from():
+    """The first is the one filled in without anyone choosing (#1400)."""
+    second = THUMB.replace("-1", "-2")
+    listed, (request,) = ask_for_all(
+        answering(
+            {
+                "artistthumb": [
+                    {"id": "1", "url": THUMB, "likes": "3", "copyright": "Carol Records"},
+                    {"id": "2", "url": second, "likes": "9"},
+                ]
+            }
+        )
+    )
+    page = f"https://fanart.tv/artist/{MBID}/"
+    assert listed == [
+        fanart_tv.Thumb(url=THUMB, page=page, copyright="Carol Records"),
+        fanart_tv.Thumb(url=second, page=page),
+    ]
+    assert str(request.url) == f"https://webservice.fanart.tv/v3.2/music/{MBID}"
+
+
+@pytest.mark.parametrize(
+    "answer", [answering({"name": "Carol"}), answering({"status": "error"}, status=404)]
+)
+def test_an_artist_without_thumbnails_lists_none(answer):
+    listed, _ = ask_for_all(answer)
+    assert listed == []
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        answering({"error message": "Invalid API key"}, status=401),
+        answering([]),
+        answering({"artistthumb": [{"url": THUMB}, {"url": "https://evil.example/2.jpg"}]}),
+        answering({"artistthumb": [{"url": THUMB}, "not a thumbnail"]}),
+    ],
+)
+def test_a_listing_that_cant_be_used_is_a_failure_not_a_shorter_one(answer):
+    with pytest.raises(fanart_tv.FanartError):
+        ask_for_all(answer)
 
 
 def test_an_unknown_copyright_holder_is_none():

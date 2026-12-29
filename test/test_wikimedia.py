@@ -238,8 +238,8 @@ def imageinfo(**info: Any) -> dict[str, Any]:
     return {**found, **info}
 
 
-def commons(claims: list[dict[str, Any]] | None, page: dict[str, Any] | None = None):
-    """Wikidata answering with `claims` for P18, and Commons with `page`."""
+def commons(claims: list[dict[str, Any]] | None, *pages: dict[str, Any]):
+    """Wikidata answering with `claims` for P18, and Commons with `pages`."""
     asked: list[httpx.Request] = []
 
     def answer(request: httpx.Request) -> httpx.Response:
@@ -251,21 +251,29 @@ def commons(claims: list[dict[str, Any]] | None, page: dict[str, Any] | None = N
                 body = {"claims": {"P18": claims} if claims else {}}
             return httpx.Response(200, json=body)
         if request.url.host == "commons.wikimedia.org":
-            found = (
-                page if page is not None else {"title": f"File:{FILE}", "imageinfo": [imageinfo()]}
-            )
-            return httpx.Response(200, json={"query": {"pages": [found]}})
+            found = pages or ({"title": f"File:{FILE}", "imageinfo": [imageinfo()]},)
+            return httpx.Response(200, json={"query": {"pages": list(found)}})
         raise AssertionError(f"asked {request.url.host}")
 
     return answer, asked
 
 
-def picture(answer):
+def picture(answer, ask=None):
     async def run():
         async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as client:
-            return await wikimedia.picture(ITEM, user_agent=AGENT, client=client)
+            return await (ask or wikimedia.picture)(ITEM, user_agent=AGENT, client=client)
 
     return asyncio.run(run())
+
+
+def pictures(answer):
+    return picture(answer, wikimedia.pictures)
+
+
+def file(title: str) -> dict[str, Any]:
+    """Commons' page for a file, at an address that says which it is."""
+    page = f"https://commons.wikimedia.org/wiki/{title.replace(' ', '_')}"
+    return {"title": title, "imageinfo": [imageinfo(descriptionurl=page)]}
 
 
 def test_the_items_image_is_fetched_as_a_rendition_with_its_author_and_licence():
@@ -314,6 +322,60 @@ def test_only_one_best_ranked_image_is_the_artists(claims, expected):
         assert asked[1].url.params["titles"] == f"File:{expected}"
 
 
+def test_every_image_wikidata_hasnt_deprecated_is_listed_the_preferred_first():
+    """For a person to choose from (#1400), where `picture` would find two of
+    one rank to be no picture. One request asks Commons about them all, and
+    it answers in an order, and with a spelling, of its own."""
+    answer, asked = commons(
+        [
+            p18("on stage.jpg"),
+            p18("Wrong band.jpg", "deprecated"),
+            p18("In_the_studio.jpg", "preferred"),
+            p18("on stage.jpg"),
+            p18("Backstage.jpg"),
+        ],
+        file("File:Backstage.jpg"),
+        file("File:In the studio.jpg"),
+        file("File:On stage.jpg"),
+    )
+    assert [found.page.rpartition(":")[2] for found in pictures(answer)] == [
+        "In_the_studio.jpg",
+        "On_stage.jpg",
+        "Backstage.jpg",
+    ]
+    _, info = asked
+    assert (
+        info.url.params["titles"] == "File:In_the_studio.jpg|File:on stage.jpg|File:Backstage.jpg"
+    )
+
+
+def test_a_listed_file_commons_doesnt_have_is_left_out():
+    answer, _ = commons(
+        [p18("Gone.jpg"), p18(FILE)],
+        {"title": "File:Gone.jpg", "missing": True},
+        file(f"File:{FILE}"),
+    )
+    (found,) = pictures(answer)
+    assert found.page == FILE_PAGE
+
+
+@pytest.mark.parametrize("claims", [[], None])
+def test_an_item_with_no_image_lists_none_without_asking_commons(claims):
+    answer, asked = commons(claims)
+    assert pictures(answer) == []
+    assert len(asked) == 1
+
+
+def test_a_listed_address_off_wikimedias_own_hosts_fails_the_listing():
+    answer, _ = commons(
+        [p18("A.jpg"), p18("B.jpg")],
+        file("File:A.jpg"),
+        {"title": "File:B.jpg", "imageinfo": [imageinfo(thumburl="https://evil.example/b.jpg")]},
+    )
+    with pytest.raises(wikimedia.WikimediaError):
+        pictures(answer)
+
+
 @pytest.mark.parametrize("claims", [[], None])
 def test_an_item_with_no_image_or_no_item_at_all_has_no_picture(claims):
     answer, asked = commons(claims)
@@ -322,7 +384,7 @@ def test_an_item_with_no_image_or_no_item_at_all_has_no_picture(claims):
 
 
 def test_a_file_commons_doesnt_have_is_no_picture():
-    answer, _ = commons([p18(FILE)], page={"title": f"File:{FILE}", "missing": True})
+    answer, _ = commons([p18(FILE)], {"title": f"File:{FILE}", "missing": True})
     assert picture(answer) is None
 
 
@@ -331,7 +393,7 @@ def test_an_original_narrower_than_the_rendition_is_fetched_from_where_originals
     original = "https://upload.wikimedia.org/wikipedia/commons/a/ab/Radiohead_2016.jpg"
     answer, _ = commons(
         [p18(FILE)],
-        page={"title": f"File:{FILE}", "imageinfo": [imageinfo(thumburl=original)]},
+        {"title": f"File:{FILE}", "imageinfo": [imageinfo(thumburl=original)]},
     )
     found = picture(answer)
     assert found is not None and found.url == original
@@ -349,9 +411,7 @@ def test_an_original_narrower_than_the_rendition_is_fetched_from_where_originals
 def test_an_address_off_wikimedias_own_hosts_is_refused(info):
     """The rendition is fetched and the file's page linked from the credit,
     so both have to be where Wikimedia keeps them."""
-    answer, _ = commons(
-        [p18(FILE)], page={"title": f"File:{FILE}", "imageinfo": [imageinfo(**info)]}
-    )
+    answer, _ = commons([p18(FILE)], {"title": f"File:{FILE}", "imageinfo": [imageinfo(**info)]})
     with pytest.raises(wikimedia.WikimediaError):
         picture(answer)
 
@@ -362,7 +422,7 @@ def test_a_licence_address_that_isnt_a_web_address_isnt_linked():
     metadata = imageinfo()["extmetadata"] | {"LicenseUrl": {"value": "javascript:alert(1)"}}
     answer, _ = commons(
         [p18(FILE)],
-        page={"title": f"File:{FILE}", "imageinfo": [imageinfo(extmetadata=metadata)]},
+        {"title": f"File:{FILE}", "imageinfo": [imageinfo(extmetadata=metadata)]},
     )
     found = picture(answer)
     assert found is not None and found.licence == "CC BY-SA 4.0" and found.licence_url == ""

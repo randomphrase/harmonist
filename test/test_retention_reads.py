@@ -14,9 +14,10 @@ from functools import partial
 import aiosqlite
 import pytest
 
-from harmonist import activity, activity_store, artwork_store, audit, background
+from harmonist import activity, activity_store, artwork_store, audit, background, nfo_history
+from harmonist.web.artist_work import ArtistWork
 from test.helpers import start_file_write
-from test.test_artwork_store import _album_action, _image, _replaced
+from test.test_artwork_store import _album_action, _image, _replaced, _replaced_artists
 from test.test_async_shutdown import checkpoint
 
 
@@ -35,6 +36,7 @@ def test_retention_reads_owned_sql_and_groups_current_history_off_loop(monkeypat
     _replaced("album-a", _image(0))
     _album_action("album-a", [_image(1), _image(2)])
     _replaced("album-b", _image(3))
+    _replaced_artists("artist", _image(5))
     expected = activity_store.artwork_backups()
 
     async def run():
@@ -59,11 +61,11 @@ def test_retention_reads_owned_sql_and_groups_current_history_off_loop(monkeypat
                 patch.setattr(activity_store.json, "loads", decode)
                 assert await jobs.io.run(activity_store.artwork_backups) == expected
                 assert await jobs.io.run(artwork_store.protected_digests) == frozenset(
-                    artwork_store.digest(_image(i)) for i in (1, 2, 3)
+                    artwork_store.digest(_image(i)) for i in (1, 2, 3, 5)
                 )
                 await jobs.write_io.run(partial(_album_action, "album-a", [_image(4)]))
                 assert await jobs.io.run(artwork_store.protected_digests) == frozenset(
-                    artwork_store.digest(_image(i)) for i in (3, 4)
+                    artwork_store.digest(_image(i)) for i in (3, 4, 5)
                 )
             assert parsed
             # The same owner must reconnect after a demo database replacement.
@@ -176,6 +178,61 @@ def test_cap_eviction_keeps_accepted_ownership_and_audit_through_shutdown(
         assert errors[0].exc_info and "retention read unavailable" in str(errors[0].exc_info[1])
 
 
+def test_an_accepted_artists_image_still_keeps_the_old_one_through_shutdown(tmp_path):
+    """The app stops its jobs before it drains the artist writes it accepted
+    (#1400), and with no copy kept one of those would replace nothing. The store
+    is over its cap, so what to keep has to be read to make room."""
+    old, new, spare = (_image(i) for i in (1, 2, 3))
+    folder = tmp_path / "Artist"
+    folder.mkdir()
+    (folder / "artist.nfo").write_text("<artist><name>Artist</name></artist>")
+    (folder / "artist.jpg").write_bytes(old)
+    artwork_store.keep_all([(spare, "image/jpeg")])
+    artwork_store.configure(tmp_path / "artwork", max_bytes=len(old) + 100, keep_per_album=1)
+    replace = partial(
+        nfo_history.write,
+        folder / "artist.nfo",
+        root=tmp_path,
+        expected=(folder / "artist.nfo").read_bytes(),
+        wanted={},
+        picture=nfo_history.NewPicture(new, nfo_history.PictureCredit("fanart.tv", "")),
+        replacing=nfo_history.Shown(folder / "artist.jpg", artwork_store.digest(old)),
+    )
+
+    async def run():
+        jobs = background.Jobs(workers=1)
+        jobs.attach_loop()
+        with background.using(jobs):
+            work = ArtistWork()
+        loop = asyncio.get_running_loop()
+        entered, allow = asyncio.Event(), threading.Event()
+
+        def write():
+            loop.call_soon_threadsafe(entered.set)
+            assert allow.wait(5), "test did not release the accepted writer"
+            return replace()
+
+        try:
+            with background.using(jobs):
+                writing = asyncio.create_task(work.write(folder / "artist.nfo", write))
+            await asyncio.wait_for(entered.wait(), 5)
+            jobs.stop()
+            work.stop()
+            allow.set()
+            written = await asyncio.wait_for(writing, 5)
+            assert written is not None and written.picture == "artist.jpg"
+        finally:
+            allow.set()
+            await work.close()
+            await jobs.close()
+
+    asyncio.run(run())
+    assert (folder / "artist.jpg").read_bytes() == new
+    copy = artwork_store.path_for(artwork_store.digest(old))
+    assert copy is not None and copy.read_bytes() == old
+    assert artwork_store.path_for(artwork_store.digest(spare)) is None
+
+
 def test_queued_retention_read_cancels_without_executing_sql(monkeypatch):
     async def run():
         jobs = background.Jobs(workers=1)
@@ -218,8 +275,12 @@ def test_queued_retention_read_cancels_without_executing_sql(monkeypatch):
 def test_malformed_retention_detail_is_reported_and_valid_backups_survive(monkeypatch, caplog):
     bad = _replaced("album-a", _image(1))
     _replaced("album-b", _image(2))
+    bad_artists = _replaced_artists("artist", _image(3))
     activity_store._ensure().execute(
         "UPDATE tag_changes SET changes = '{bad' WHERE event_id = ?", (bad,)
+    )
+    activity_store._ensure().execute(
+        "UPDATE nfo_changes SET picture = '{bad \"replaced\"' WHERE event_id = ?", (bad_artists,)
     )
     activity_store._ensure().commit()
     activity.install_log_handler()

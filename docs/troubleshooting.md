@@ -762,14 +762,17 @@ MusicBrainz link, says which of these happened:
   have one now, press the ↻ beside **MB checked**.
 - **"None fetched, since cover.jpg is here"** (or another name): the folder
   already has a picture some player reads as the artist's, though Harmonist's
-  page doesn't show it. To have one fetched instead, rename or remove that file
-  and press the ↻ beside **MB checked**.
+  page doesn't show it. To have an `artist.jpg` beside it, choose one in the
+  page's **Image** section. To have one fetched instead, rename or remove that
+  file and press the ↻ beside **MB checked**.
 - **"None fetched, since the NFO names thumb.jpg"**: the NFO's `<thumb>` names
   a local file, and that is the artist's picture as far as the NFO is concerned.
   Empty the `<thumb>` element and press the ↻.
 - **"None on fanart.tv or Wikimedia Commons"**: fanart.tv has no thumbnail for
   the artist's MBID, and their Wikidata item has no image, or more than one of
-  equal rank. With **Check MusicBrainz for updates** on, both are checked again
+  equal rank. The page's **Image** section offers all of those to choose from, or
+  links to the artist on fanart.tv, where one can be added. With **Check
+  MusicBrainz for updates** on, both are checked again
   each week, and the row says when. The ↻ checks now. A new fanart.tv
   image is visible to Harmonist a week after it's approved, or two days with a
   [personal key](configuration.md#artists).

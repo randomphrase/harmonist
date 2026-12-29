@@ -303,8 +303,21 @@ async def _fanart(mbid: str, asking: Asking, client: httpx.AsyncClient, deadline
         return _Found(failed="fanart.tv", wait=getattr(exc, "wait", None))
     if thumb is None or data is None:
         return _Found()
-    credit = nfo_history.PictureCredit("fanart.tv", thumb.page, author=thumb.copyright)
-    return _Found(nfo_history.NewPicture(data, credit))
+    return _Found(nfo_history.NewPicture(data, fanart_credit(thumb)))
+
+
+def fanart_credit(thumb: fanart_tv.Thumb) -> nfo_history.PictureCredit:
+    return nfo_history.PictureCredit("fanart.tv", thumb.page, author=thumb.copyright)
+
+
+def commons_credit(picture: wikimedia.CommonsPicture) -> nfo_history.PictureCredit:
+    return nfo_history.PictureCredit(
+        "Wikimedia Commons",
+        picture.page,
+        author=picture.author,
+        licence=picture.licence,
+        licence_url=picture.licence_url,
+    )
 
 
 async def _picture(
@@ -345,18 +358,7 @@ async def _picture(
         return _picture_lookup(found, source="Wikimedia Commons")
     if found_on_commons is None or data is None:
         return _Found(lookup=_looked("missing", item=item))
-    found = _Found(
-        nfo_history.NewPicture(
-            data,
-            nfo_history.PictureCredit(
-                "Wikimedia Commons",
-                found_on_commons.page,
-                author=found_on_commons.author,
-                licence=found_on_commons.licence,
-                licence_url=found_on_commons.licence_url,
-            ),
-        )
-    )
+    found = _Found(nfo_history.NewPicture(data, commons_credit(found_on_commons)))
     return _picture_lookup(found, source="Wikimedia Commons")
 
 

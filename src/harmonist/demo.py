@@ -204,10 +204,17 @@ WIKIPEDIA: dict[str, tuple[str, str]] = {
 #: The demo's artist pictures (#1020): fanart.tv has Wyld Stallion, whose
 #: empty NFO gets one when identified, and Commons has the image Wikidata gives
 #: The Unplayed Satellites, whose NFO gets one when read again. Mouse Rat is
-#: on neither, and its MusicBrainz links no Wikidata item.
-FANART_TV: dict[str, str] = {"Wyld Stallion": "wyld.png"}
-COMMONS: dict[str, tuple[str, str]] = {
-    "Q900000002": ("Unplayed Satellites live.jpg", "cover-5.jpg")
+#: on neither, and its MusicBrainz links no Wikidata item. The first of several
+#: is the one filled in, and an artist's page offers the rest (#1400).
+FANART_TV: dict[str, tuple[str, ...]] = {
+    "Wyld Stallion": ("wyld.png", "sonic.png", "stillwater.png")
+}
+COMMONS: dict[str, tuple[tuple[str, str], ...]] = {
+    "Q900000001": (("Wyld Stallion in the garage.png", "blues.png"),),
+    "Q900000002": (
+        ("Unplayed Satellites live.jpg", "cover-5.jpg"),
+        ("Unplayed Satellites soundcheck.jpg", "cover-2.jpg"),
+    ),
 }
 _DEMO_FANART_ASSETS = "https://assets.fanart.tv/fanart/music/demo/"
 _DEMO_COMMONS_UPLOADS = "https://upload.wikimedia.org/wikipedia/commons/demo/"
@@ -1308,32 +1315,46 @@ async def wikipedia_biography(
     )
 
 
+async def fanart_thumbs(
+    mbid: str, *, personal_key: str, user_agent: str, client: object = None
+) -> list[fanart_tv.Thumb]:
+    """Demo counterpart of fanart.tv's artist thumbnails (#1400)."""
+    return [
+        fanart_tv.Thumb(url=_DEMO_FANART_ASSETS + asset, page=fanart_tv.page_for(mbid))
+        for asset in FANART_TV.get(_known_artists().get(mbid, ""), ())
+    ]
+
+
 async def fanart_thumb(
     mbid: str, *, personal_key: str, user_agent: str, client: object = None
 ) -> fanart_tv.Thumb | None:
-    """Demo counterpart of fanart.tv's artist thumbnails (#1020)."""
-    asset = FANART_TV.get(_known_artists().get(mbid, ""))
-    if asset is None:
-        return None
-    return fanart_tv.Thumb(
-        url=_DEMO_FANART_ASSETS + asset, page=f"https://fanart.tv/artist/{mbid}/"
-    )
+    """Demo counterpart of the first of them (#1020)."""
+    listed = await fanart_thumbs(mbid, personal_key=personal_key, user_agent=user_agent)
+    return listed[0] if listed else None
+
+
+async def commons_pictures(
+    item: str, *, user_agent: str, client: object = None
+) -> list[wikimedia.CommonsPicture]:
+    """Demo counterpart of the images Wikidata gives an item, on Commons (#1400)."""
+    return [
+        wikimedia.CommonsPicture(
+            url=_DEMO_COMMONS_UPLOADS + asset,
+            page=f"https://commons.wikimedia.org/wiki/File:{title.replace(' ', '_')}",
+            author="A. Demo Photographer",
+            licence="CC BY-SA 4.0",
+            licence_url="https://creativecommons.org/licenses/by-sa/4.0",
+        )
+        for title, asset in COMMONS.get(item, ())
+    ]
 
 
 async def commons_picture(
     item: str, *, user_agent: str, client: object = None
 ) -> wikimedia.CommonsPicture | None:
-    """Demo counterpart of the image Wikidata gives an item, on Commons (#1020)."""
-    if item not in COMMONS:
-        return None
-    title, asset = COMMONS[item]
-    return wikimedia.CommonsPicture(
-        url=_DEMO_COMMONS_UPLOADS + asset,
-        page=f"https://commons.wikimedia.org/wiki/File:{title.replace(' ', '_')}",
-        author="A. Demo Photographer",
-        licence="CC BY-SA 4.0",
-        licence_url="https://creativecommons.org/licenses/by-sa/4.0",
-    )
+    """Demo counterpart of the one it prefers (#1020), the first."""
+    listed = await commons_pictures(item, user_agent=user_agent)
+    return listed[0] if listed else None
 
 
 async def download_picture(url: str, *, user_agent: str, client: object = None) -> bytes | None:
@@ -1781,7 +1802,9 @@ def install() -> None:
     # without a key.
     wikimedia.biography = wikipedia_biography
     wikimedia.picture = commons_picture
+    wikimedia.pictures = commons_pictures
     fanart_tv.artist_thumb = fanart_thumb
+    fanart_tv.artist_thumbs = fanart_thumbs
     fanart_tv.available = lambda personal_key: True
     artist_fill.download_picture = download_picture
     formats.write_tags = _paced_write_tags

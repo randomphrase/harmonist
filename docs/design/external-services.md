@@ -21,8 +21,8 @@ the configured MusicBrainz User-Agent, including its contact address.
 | [Bandcamp](#bandcamp) via bandcampsync | Login cookies, fan ID, paging token and purchase requests | One purchase at a time, up to five automatic downloads per sync | Collection checkpoint and purchase decisions |
 | [Wikidata](#wikidata-and-wikipedia) Action API | Public lookup by item ID | One query for all preferred languages, a separate one for the fallback picture | Biography lookup outcome by item and language preferences |
 | [Wikipedia](#wikidata-and-wikipedia) Action API | Public lookup by article title and language | One request for introduction and revision | Text with the artist until applied, then in the NFO |
-| [fanart.tv](#fanarttv-and-wikimedia-commons) music API v3.2 | Artist MBID, project key and optional personal key | On request for one artist missing an image, and in the background for two artists every ten minutes | Local picture and a record of the lookup |
-| [Wikimedia Commons](#fanarttv-and-wikimedia-commons) Action API | Public file lookup and image download | Only on a fanart.tv miss | Local picture and a record of the lookup |
+| [fanart.tv](#fanarttv-and-wikimedia-commons) music API v3.2 | Artist MBID, project key and optional personal key | On request for one artist, and in the background for two artists every ten minutes | Local picture, a record of the lookup, and the images offered for an artist, in memory for a week |
+| [Wikimedia Commons](#fanarttv-and-wikimedia-commons) Action API | Public file lookup and image download | On a fanart.tv miss, or on request for one artist | As fanart.tv |
 | [Tailscale PAM](#tailscale-pam) signing keys | Public request for the whole key set | At most one refresh every 30 seconds | Keys in memory for up to five minutes |
 
 **Links the owner follows.** The browser opens
@@ -537,8 +537,8 @@ images the archive could hold (#909).
 
 - **Found by identity, never by name.** The [fanart.tv music API](https://api.fanart.tv/)
   files artist thumbnails under the artist's MBID. The first thumbnail is the
-  picture. Without one, Wikidata's `wbgetclaims` supplies the linked item's
-  image (P18), only when there is a single best-ranked claim. Commons'
+  picture filled in. Without one, Wikidata's `wbgetclaims` supplies the linked
+  item's image (P18), only when there is a single best-ranked claim. Commons'
   `imageinfo` supplies a rendition URL and the credit together.
   MusicBrainz's own "image" links aren't used, since an artist often has
   several and choosing one would be a guess.
@@ -590,12 +590,29 @@ images the archive could hold (#909).
   artist, but its image would then either stand where fanart.tv has a better
   one, or be swapped for it later. An image that changes by itself is more
   confusing than one that is on its way.
+- **A person choosing is offered everything both services have** (#1400): every
+  thumbnail, then every image Wikidata lists that isn't deprecated. The two
+  rules above are for filling in unasked. Someone looking at the images can
+  settle what a rank can't, and has no reason to be kept from Commons because
+  fanart.tv answered. Nothing is suggested, since neither service says which of
+  its images is best.
+- **An artist's images are asked about when their section is opened**, one
+  artist at a time, and fetched as each is shown. Listing them with every artist
+  page would be the bulk download the background pace avoids.
+- **A listing lasts a week, in memory.** That is how often a missing image is
+  looked for too. It's lost at a restart, which costs one more look when the
+  section is next opened. Storing it would be keeping something nothing else
+  reads. A service that can't be read keeps what it listed last, and is named,
+  so an outage never reads as an artist without images.
+- **A missing image is added at fanart.tv**, which is what the page links to.
+  Harmonist takes no image from the user's computer: one added at the source
+  reaches everyone, as a cover added to the archive does.
 - **The artist page shows the [source credit](#access-and-content-rights)**
   while the file is still the one written.
-- **The picture lives beside the NFO.** There is no separate image cache for
-  either source. The stored artist keeps the lookup outcome so the page can
-  explain a missing picture. The write's History keeps the credit separately
-  from the image.
+- **The picture lives beside the NFO.** Neither source has an image cache on
+  disk. The stored artist keeps the lookup outcome so the page can explain a
+  missing picture. The write's History keeps the credit separately from the
+  image.
 - **Every address a service gives is checked before it is asked.** A picture
   must be on fanart.tv's or Wikimedia's own image host, and a redirect isn't
   followed. A licence's address is linked only when it is a web address, since

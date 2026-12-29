@@ -2123,6 +2123,10 @@ dialog::backdrop {
   font-size: .72rem;
   color: var(--color-muted);
 }
+/* An artist's image (#1400): there's one row, so the image shown says itself
+   whether the artist has it. Known once it has been fetched, with its facts. */
+.art-compare--pick:has(input[name="candidate"]:checked ~ .art-row__facts [data-current]) .art-row__slot { display: none; }
+.art-compare--pick:has(input[name="candidate"]:checked ~ .art-row__facts [data-current]) .art-row__unchanged { display: flex; }
 
 /* Remove: a small ×, under the incoming image's facts. */
 .art-row__drop {
@@ -2174,6 +2178,8 @@ dialog::backdrop {
   cursor: default;
 }
 .art-pick__use--done:hover { background: var(--color-line); }
+.art-compare--pick:has(input[name="candidate"]:checked ~ .art-row__facts [data-current]) .art-pick__use--go { display: none; }
+.art-compare--pick:has(input[name="candidate"]:checked ~ .art-row__facts [data-current]) .art-pick__use--done { display: block; }
 
 @media (min-width: 64rem) {
   /* Beside, where three images and three sets of facts fit — with a gutter
@@ -2309,6 +2315,8 @@ dialog::backdrop {
     align-items: center;
     margin: 0;
   }
+  /* Half-way down by itself too, where there is one row and so no ↑ or ↓. */
+  .art-pick__ctl:not(:has(.art-pick__step)) { justify-content: center; }
   .art-pick__step { translate: calc((1.15rem - .7rem) / 2) 0; }
   /* The arrow IS the Use button, pointing into the checked row's After Apply:
      the direction it points is the thing it does. */

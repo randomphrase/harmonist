@@ -1,8 +1,10 @@
+{% from 'partials/_artwork_images.html' import size_icon %}
 {# The heading of an album page section (#1277). Every one of them folds, and
    the page's script remembers by `data-fold` which were left open. It goes
    first inside a `<details class="album-fold" data-fold="…">`, which stays on
    the page while responses fill in what it holds, so that none of them can
-   close a section its reader has open.
+   close a section its reader has open. An artist page's Image section folds
+   the same way (#1400), and nothing remembers it.
 
    `digest` says what a folded section holds, and goes away once it is open and
    says so itself, unless it `stays`. `finding` is for a digest that reports
@@ -11,6 +13,22 @@
 {% macro fold_digest(text='', finding=false, id=none, oob=false, stays=false) -%}
 <span{% if id %} id="{{ id }}"{% endif %}{% if oob %} hx-swap-oob="true"{% endif %}{% if finding %} data-finding{% endif %} class="album-fold__digest{{ ' album-fold__digest--stays' if stays }} min-w-0 text-xs {{ 'text-warning font-semibold' if finding else 'text-muted' }}">{{ text }}</span>
 {%- endmacro %}
+
+{# The controls on a picker section's heading line, with when it was checked
+   on the right (`caller`). Embiggen is in the middle (#918): the images of the
+   picker `panel` full size, beside the row's. #}
+{% macro picker_tools(panel=none) %}
+<header class="album-fold__tools flex items-center justify-between flex-wrap gap-3 sm:grid sm:grid-cols-[1fr_auto_1fr]">
+    <span class="max-sm:hidden"></span>
+    {% if panel %}
+    <button type="button" class="art-embiggen" popovertarget="{{ panel }}"
+            popovertargetaction="show">Embiggen {{ size_icon('out') }}</button>
+    {% else %}
+    <span class="max-sm:hidden"></span>
+    {% endif %}
+    {{ caller() }}
+</header>
+{% endmacro %}
 
 {% macro fold_heading(title, digest='', finding=false, digest_id=none, stays=false) -%}
 <summary class="album-fold__head -m-4 p-4 flex flex-wrap items-center gap-x-2 gap-y-1">

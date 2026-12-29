@@ -39,6 +39,8 @@ _BOMS = (
     codecs.BOM_UTF16_BE,
 )
 _IMAGES = {".jpg", ".jpeg", ".png", ".webp"}
+#: The names that say a picture is the artist's, in the order one is shown.
+_EXPLICIT = ("artist.jpg", "artist.png", "artist.jpeg", "artist.webp")
 #: The largest artist picture Harmonist shows or writes (#1020): Navidrome's
 #: default `MaxImageSize`, the largest image a player is known to read.
 IMAGE_LIMIT = 20 * 1024 * 1024
@@ -174,6 +176,26 @@ class Profile:
         """The scan found nothing any player would show as the artist, which is
         the only case a picture is filled in. One it couldn't read isn't that."""
         return self.image_path is None and not self.image_error and not self.other_picture
+
+    @property
+    def image_version(self) -> str:
+        """Which picture the scan observed: another whenever it changes, and
+        "none" without one.
+
+        A browser can reuse a decoded image within one document without an
+        HTTP request at all, so its address carries this, and is otherwise
+        stable, with normal ETag revalidation on the route."""
+        if self.image_path is None:
+            return "none"
+        return hashlib.sha256(repr((self.image_path, self.image_stamp)).encode()).hexdigest()[:16]
+
+    @property
+    def offers_pictures(self) -> bool:
+        """Whether its page offers pictures to choose from (#1400): it says who
+        the artist is, and one put there as `artist.*` would be shown. That
+        isn't so where a `<thumb>` names a local file, the NFO's own choice.
+        Nor is one replaced that the scan couldn't read, which the page says."""
+        return self.mbid is not None and not names_local(self.image_ref) and not self.image_error
 
     @property
     def disambiguation(self) -> str:
@@ -460,7 +482,6 @@ def local_image(
     """Prefer declared local artwork; generic names need artist-folder evidence."""
     base = profile.path.parent.resolve()
     allowed = root.resolve() if root is not None else base
-    explicit = ("artist.jpg", "artist.png", "artist.jpeg", "artist.webp")
     generic = (
         (
             "thumb.jpg",
@@ -475,7 +496,7 @@ def local_image(
         if base in artist_dirs
         else ()
     )
-    refs: tuple[str, ...] = (profile.image_ref, *explicit, *generic)
+    refs: tuple[str, ...] = (profile.image_ref, *_EXPLICIT, *generic)
     for reference in refs:
         if not reference or ":" in reference or reference.startswith("\\"):
             continue
@@ -505,13 +526,32 @@ def picture_in(folder: Path, image_ref: str = "") -> str | None:
     A `<thumb>` counts whether or not its file is there: it is the NFO's
     choice, and the element is the file's. Raises `OSError` when the folder
     can't be listed, since "couldn't look" isn't "nothing there"."""
-    if image_ref and ":" not in image_ref and not image_ref.startswith("\\"):
+    if names_local(image_ref):
         return image_ref
     with os.scandir(folder) as entries:
         for entry in sorted(entries, key=lambda e: e.name):
             if _names_picture(Path(entry.name)) and not entry.is_dir():
                 return entry.name
     return None
+
+
+def names_local(image_ref: str) -> bool:
+    """Whether a `<thumb>` names a file rather than an address."""
+    return bool(image_ref) and ":" not in image_ref and not image_ref.startswith("\\")
+
+
+def names_artist(path: Path) -> bool:
+    """Whether a file's name says it's the artist's picture and nothing else:
+    `artist.*`, of a type Harmonist shows. The only names it replaces a
+    picture under (#1400)."""
+    return str(path) in _EXPLICIT
+
+
+def artist_pictures(folder: Path) -> list[Path]:
+    """The `artist.*` pictures in `folder`, in the order `local_image` shows
+    one. Raises `OSError` when one can't be looked at."""
+    named = [folder / name for name in _EXPLICIT]
+    return [path for path in named if _present(path) and S_ISREG(path.stat().st_mode)]
 
 
 def _names_picture(path: Path) -> bool:
@@ -628,13 +668,7 @@ class Inventory:
         profile = self.for_artist(identity).profile
         if profile is None or profile.image_path is None:
             return None
-        # A browser can reuse a decoded image within one document without an
-        # HTTP request at all. Change src when the scan observed a new picture;
-        # keep it stable otherwise, with normal ETag revalidation on the route.
-        version = hashlib.sha256(
-            repr((profile.image_path, profile.image_stamp)).encode()
-        ).hexdigest()[:16]
-        return f"/artist/{profile.key}/image?v={version}"
+        return f"/artist/{profile.key}/image?v={profile.image_version}"
 
     @cached_property
     def by_key(self) -> dict[str, tuple[Profile, ...]]:

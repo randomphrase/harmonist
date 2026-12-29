@@ -175,7 +175,9 @@ _PRISTINE_GLOBALS = {
     (caa_async, "create"): caa_async.create,
     (wikimedia, "biography"): wikimedia.biography,
     (wikimedia, "picture"): wikimedia.picture,
+    (wikimedia, "pictures"): wikimedia.pictures,
     (fanart_tv, "artist_thumb"): fanart_tv.artist_thumb,
+    (fanart_tv, "artist_thumbs"): fanart_tv.artist_thumbs,
     (fanart_tv, "available"): fanart_tv.available,
     (artist_fill, "download_picture"): artist_fill.download_picture,
 }

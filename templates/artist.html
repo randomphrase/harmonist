@@ -2,6 +2,7 @@
 {% from 'macros.html' import release_name %}
 {% from 'partials/_reread_icons.html' import reread_spinner %}
 {% from 'partials/_artwork_images.html' import main_image %}
+{% from 'partials/_album_fold.html' import fold_heading %}
 {% block title %}{{ artist.name }} — Harmonist{% endblock %}
 {% block content %}
 {# `hx-disinherit`: these attributes are this container's own refresh. A
@@ -270,6 +271,33 @@
     {% endif %}
     {% endwith %}
 
+    {# The image, and the picker that offers others (#1400), as an album's
+       Artwork section is. Folded until it's asked for, since opening it is
+       what asks fanart.tv and Wikimedia Commons. Once open it's its own: the
+       page's redraws leave what's in it alone, as they leave it open, so a
+       choice being made there isn't lost to one. #}
+    {% if nfo.profile and nfo.profile.offers_pictures %}
+    <section class="border border-line rounded-lg p-4">
+        <details id="artist-image-section" class="album-fold" data-morph-keep-open>
+        {{ fold_heading('Image', artist_image_name or 'no image', stays=true) }}
+        <div id="artist-images" class="album-fold__body space-y-3" data-morph-ignore
+             hx-get="/artist/{{ artist.key }}/images" hx-trigger="toggle from:closest details once"
+             hx-swap="innerHTML settle:0ms" hx-indicator="find p">
+            <p class="text-2xs text-muted italic">Reading the artist's image…</p>
+        </div>
+        {# Unless the image itself is another, filled in meanwhile or changed in
+           its folder: a new element then, which has the section drawn again
+           where it was drawn with the old one, keeping what was chosen in it. #}
+        {% set version = nfo.profile.image_version %}
+        <div id="artist-image-{{ version }}" class="hidden"
+             hx-get="/artist/{{ artist.key }}/images" hx-include="#art-pick-{{ artist.key }}"
+             hx-trigger="load[!!document.querySelector('#artist-images > [data-image]:not([data-image=v{{ version }}])')]"
+             hx-target="#artist-images" hx-swap="innerHTML settle:0ms"
+             hx-sync="#artist-images:replace" hx-indicator="#artist-images .caa-status"></div>
+        </details>
+    </section>
+    {% endif %}
+
     {% if artist.albums %}
     <section aria-labelledby="artist-albums-heading" class="border border-line rounded-lg p-4 space-y-3">
         <h2 id="artist-albums-heading" class="text-sm font-bold text-ink uppercase tracking-widest">Albums <span class="font-normal text-muted normal-case tracking-normal">{{ total_done }}</span></h2>
@@ -295,6 +323,7 @@
     {% call(e) history_section(history, history_unavailable, "this artist's",
             "Nothing recorded for this artist yet. Entries appear here as Harmonist fills in its NFO.") %}
     {% set write = history_writes.get(e.id) %}
+    {% set image_only = write and write.picture and not write.changes %}
     <div class="album-history__head">
         <span class="min-w-0">{{ e.message }}</span>
         {% if write and write.undoable %}
@@ -305,12 +334,20 @@
                 hx-confirm="Remove {{ write.file }}{% if write.picture %}, and the image that came with it{% endif %}?"
                 title="Remove the NFO Harmonist created"
                 aria-label="Undo creating this NFO"
+                {% elif image_only and write.picture.replaced %}
+                hx-confirm="Put back the image this write replaced? The undo is itself recorded, so it can be undone in turn."
+                title="Put back the image this artist had before this write"
+                aria-label="Undo replacing the artist's image"
+                {% elif image_only %}
+                hx-confirm="Remove {{ write.picture.file }}?"
+                title="Remove the image this write added"
+                aria-label="Undo adding the artist's image"
                 {% else %}
                 hx-confirm="Put back the NFO fields this write changed? Fields changed since are left alone, and the undo is itself recorded, so it can be undone in turn."
                 title="Restore the values this artist NFO held before this write"
                 aria-label="Undo this write's NFO changes"
                 {% endif %}
-                class="tag-changes__undo tag-changes__undo--tags">{{ "Undo NFO creation" if write.created else "Undo NFO changes" }}</button>
+                class="tag-changes__undo tag-changes__undo--tags">{{ "Undo NFO creation" if write.created else "Undo image change" if image_only else "Undo NFO changes" }}</button>
         {% endif %}
     </div>
     {% if write %}

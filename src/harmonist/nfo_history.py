@@ -8,7 +8,9 @@ changed since alone, and is itself a write, recorded the same way.
 
 A write can also put a picture beside the file (#1020), recorded by its name
 and digest. Undo removes it while it is still that file, as it puts back a
-field still holding what was written, and leaves one replaced since alone.
+field still holding what was written, and leaves one replaced since alone. One
+a person chose takes the place of what was there (#1400): a copy of that is
+kept in `artwork_store` first, as album artwork's is, and Undo puts it back.
 
 `create` makes an NFO where there was none (#1181), recorded as a write whose
 fields were all empty before, with the digest of the file it made. Undoing that
@@ -36,7 +38,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from . import activity_store, artist_nfo, artists, audit, id_registry, images, nfo_writer
+from . import (
+    activity_store,
+    artist_nfo,
+    artists,
+    artwork_store,
+    audit,
+    id_registry,
+    images,
+    nfo_writer,
+)
 from .activity_store import Source, StoredEvent
 from .tag_history import IdRef
 
@@ -44,9 +55,8 @@ log = logging.getLogger(__name__)
 
 #: The audit event an NFO write records, and that its change detail hangs off.
 WRITE_EVENT = "nfo.write"
-
-#: The names a picture is written under: Navidrome's, and Plex reads it too.
-_PICTURE_FILES = frozenset({"artist.jpg", "artist.png"})
+#: What a write that replaces an artist's image records before it does (#1400).
+REPLACE_EVENT = "artist.image.replace"
 
 #: Keeps a failure's detail out of the Activity feed, for one already reported
 #: there, or one that drawing a page would report on every redraw.
@@ -77,6 +87,32 @@ class UndoUnavailableError(Exception):
 
 class PictureWriteError(nfo_writer.NfoWriteError):
     """A picture couldn't be put beside the NFO, and nothing else was written."""
+
+
+class PictureChangedError(PictureWriteError):
+    """The folder's picture isn't the one the page showed (#1400), so the
+    choice made there was between other images."""
+
+
+@dataclass(frozen=True)
+class Shown:
+    """The artist's picture as a page showed it (#1400), which one chosen there
+    replaces: the file, or None for no picture, and its digest."""
+
+    path: Path | None = None
+    digest: str = ""
+
+    def check(self, held: Sequence[tuple[Path, bytes]]) -> None:
+        """Raise `PictureChangedError` unless it's still what the folder shows,
+        where `held` is its `artist.*`, the one shown first. With none of
+        those, it's one under another name, such as `folder.jpg`."""
+        now = ""
+        if held:
+            now = images.digest(held[0][1])
+        elif self.path is not None and self.path.exists():
+            now = images.digest(self.path.read_bytes())
+        if now != self.digest:
+            raise PictureChangedError("The artist's image has just changed, so nothing was written")
 
 
 @dataclass(frozen=True)
@@ -157,7 +193,22 @@ class NewPicture:
 
     @property
     def name(self) -> str:
-        return "artist.png" if images.mime_of(self.data) == "image/png" else "artist.jpg"
+        return picture_name(images.mime_of(self.data))
+
+
+def picture_name(mime: str | None) -> str:
+    """The name a picture of this type is written under: Navidrome's, and Plex
+    reads it too."""
+    return "artist.png" if mime == "image/png" else "artist.jpg"
+
+
+@dataclass(frozen=True)
+class KeptPicture:
+    """A picture a write took the place of (#1400): the name it had, and the
+    digest its copy in `artwork_store` is found by."""
+
+    file: str
+    digest: str
 
 
 @dataclass(frozen=True)
@@ -169,6 +220,8 @@ class PictureChange:
     digest: str
     added: bool
     credit: PictureCredit | None = None
+    #: What it took the place of, the one that was shown first.
+    replaced: tuple[KeptPicture, ...] = ()
 
     #: Drawn through the same before-and-after pair as a field's change,
     #: which asks whether a row holds IDs.
@@ -219,6 +272,8 @@ class UndoPlan:
     #: The picture the write put there, while it is still that file, to
     #: remove, and its digest, which the removal checks again.
     picture: tuple[Path, str] | None = None
+    #: What that picture took the place of (#1400), to put back in its place.
+    restore: tuple[KeptPicture, ...] = ()
     #: The page the write created the file from (#1181), which undoing it goes
     #: back to: the whole file is removed, by `remove`. None for a write into
     #: a file that was already there.
@@ -258,7 +313,9 @@ def write(
     wanted: Mapping[str, str | None],
     credits: Mapping[str, Credit] | None = None,
     picture: NewPicture | None = None,
+    replacing: Shown | None = None,
     remove_picture: tuple[Path, str] | None = None,
+    restore: Sequence[KeptPicture] = (),
     filling: bool = False,
 ) -> Written | None:
     with serialized(path):
@@ -269,7 +326,9 @@ def write(
             wanted=wanted,
             credits=credits,
             picture=picture,
+            replacing=replacing,
             remove_picture=remove_picture,
+            restore=restore,
             filling=filling,
         )
 
@@ -282,7 +341,9 @@ def _write(
     wanted: Mapping[str, str | None],
     credits: Mapping[str, Credit] | None,
     picture: NewPicture | None,
+    replacing: Shown | None,
     remove_picture: tuple[Path, str] | None,
+    restore: Sequence[KeptPicture],
     filling: bool,
 ) -> Written | None:
     """Write `wanted` into the NFO at `path`, which holds `expected`, and record
@@ -294,9 +355,12 @@ def _write(
 
     `picture` goes beside the file as an addition (#1020): only while its
     folder still has no picture, looked at again just before, so one that has
-    appeared since stands. `remove_picture`, an Undo's file and the digest it
-    planned on, is removed only while it is still that file. Either is
-    recorded with the fields.
+    appeared since stands. With `replacing`, someone chose it on a page that
+    showed that (#1400): it takes the place of what is there, a copy of which
+    is kept first, unless that has changed since.
+    `remove_picture`, an Undo's file and the digest it planned on, is removed
+    only while it is still that file, and `restore`, what it had taken the
+    place of, is put back. Either is recorded with the fields.
 
     None when nothing would change, and then nothing is written or recorded: a
     write that changed nothing has nothing to undo.
@@ -321,10 +385,18 @@ def _write(
     placed: dict[str, Any] | None = None
     error: str | None = None
     try:
-        if picture is not None:
+        if picture is not None and replacing is not None:
+            placed, error = _replace(path.parent, before, picture, replacing)
+        elif picture is not None:
             placed = _place(path.parent, picture)
+        elif remove_picture is not None and restore:
+            placed, error = _restore(path.parent, before, *remove_picture, restore)
         elif remove_picture is not None:
             placed = _remove(path.parent, *remove_picture)
+    except PictureWriteError as exc:
+        if not changes:
+            raise
+        error = str(exc)
     except OSError as exc:
         verb = "write" if picture is not None else "remove"
         name = (
@@ -487,6 +559,8 @@ def _record(
         if placed
         else {}
     )
+    if placed and placed.get("replaced"):
+        pictured["replaced"] = _named((r["file"], r["digest"]) for r in placed["replaced"])
     done: dict[str, Any] = {whole: True} if whole else {}
     event = audit.record(
         WRITE_EVENT, artist_id=key, file=path, fields=",".join(changes), **done, **pictured
@@ -524,17 +598,128 @@ def _place(folder: Path, picture: NewPicture) -> dict[str, Any] | None:
     reads half of it."""
     if artist_nfo.picture_in(folder) is not None:
         return None
-    target = folder / picture.name
-    temporary = nfo_writer.temporary_for(target)
+    _put([(folder / picture.name, picture.data)])
+    return _placed(picture)
+
+
+def _replace(
+    folder: Path, key: str, picture: NewPicture, shown: Shown
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Put the `picture` someone chose in `folder` in place of whatever is
+    there as `artist.*`, and return its record, and what went wrong if it was
+    only partly done (#1400). None when it's what is there already.
+
+    All of those go, so it's the one every player shows. A picture under
+    another name, such as `folder.jpg`, isn't one Harmonist writes, and stays:
+    `artist.*` is shown before it."""
+    held = [(path, path.read_bytes()) for path in artist_nfo.artist_pictures(folder)]
+    shown.check(held)
+    wanted = [(picture.name, images.digest(picture.data))]
+    if [(path.name, images.digest(data)) for path, data in held] == wanted:
+        return None, None
+    if not held:
+        _put([(folder / picture.name, picture.data)])
+        return _placed(picture), None
+    replaced, error = _swap(folder, key, [(picture.name, picture.data)], held)
+    return _placed(picture) | _replaced(replaced), error
+
+
+def _restore(
+    folder: Path, key: str, target: Path, digest: str, back: Sequence[KeptPicture]
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Undo a replacement (#1400): put `back` what the picture at `target` took
+    the place of, and return the record as `_replace` does, so this can be
+    undone in turn. None when either has changed since it was planned, as for
+    `_remove`."""
+    data = _still(folder, target, digest)
+    if data is None or _standing_in(folder, target, back) is not None:
+        return None, None
+    put = []
+    for kept in back:
+        copy = artwork_store.path_for(kept.digest)
+        if copy is None:
+            raise PictureWriteError(f"the copy of {kept.file} is no longer kept")
+        put.append((kept.file, copy.read_bytes()))
+    replaced, error = _swap(folder, key, put, [(target, data)])
+    shown = {"file": back[0].file, "digest": back[0].digest, "added": True}
+    return shown | _replaced(replaced), error
+
+
+def _named(pictures: Iterable[tuple[str, str]]) -> str:
+    """Pictures in an audit line, each with the digest its kept copy goes by,
+    so it can be found by hand."""
+    return ",".join(f"{name}@{digest}" for name, digest in pictures)
+
+
+def _swap(
+    folder: Path, key: str, put: Sequence[tuple[str, bytes]], held: Sequence[tuple[Path, bytes]]
+) -> tuple[list[KeptPicture], str | None]:
+    """Write `put` into `folder`, by name, and take away `held`. Returns what
+    was taken away, and why any of it couldn't be.
+
+    A copy of each is kept first, and with no copy nothing is written, as for
+    album artwork (#470)."""
+    kept = artwork_store.keep_all((data, images.mime_of(data)) for _path, data in held)
+    lost = [path.name for path, data in held if images.digest(data) not in kept]
+    if lost:
+        raise PictureWriteError(f"couldn't keep a copy of {', '.join(lost)}")
+    # Said before the folder is touched: `_record` says what came of it, and a
+    # write cut short never gets that far.
+    audit.record(
+        REPLACE_EVENT,
+        artist_id=key,
+        folder=folder,
+        replaces=_named((path.name, images.digest(data)) for path, data in held),
+        writes=_named((name, images.digest(data)) for name, data in put),
+    )
+    # The one that is shown goes last, so until then the folder shows what it did.
+    _put([(folder / name, data) for name, data in reversed(put)])
+    replaced: list[KeptPicture] = []
+    error: str | None = None
+    for path, data in held:
+        try:
+            if path.name not in dict(put):
+                path.unlink()
+        except OSError as exc:
+            log.exception("could not remove %s", path)
+            error = f"couldn't remove {path.name}: {exc.strerror or exc}"
+            continue
+        replaced.append(KeptPicture(path.name, images.digest(data)))
+    return replaced, error
+
+
+def _put(files: Sequence[tuple[Path, bytes]]) -> None:
+    """Write `files`, each whole under another name and then moved into place.
+    None is moved until all are written, so running out of room part-way leaves
+    the folder as it was."""
+    written: list[tuple[Path, Path]] = []
     try:
-        with open(temporary, "wb") as stream:
-            stream.write(picture.data)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, target)
+        for target, data in files:
+            temporary = nfo_writer.temporary_for(target)
+            with open(temporary, "wb") as stream:
+                written.append((temporary, target))
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+        for temporary, target in written:
+            os.replace(temporary, target)
     except OSError:
-        temporary.unlink(missing_ok=True)
+        for temporary, _target in written:
+            temporary.unlink(missing_ok=True)
         raise
+
+
+def _replaced(pictures: Sequence[KeptPicture]) -> dict[str, Any]:
+    """The part of a picture's record that says what it took the place of. A
+    release before #1400 reads the rest and leaves this alone: its Undo takes
+    the picture away without putting the other back, whose copy is still kept."""
+    if not pictures:
+        return {}
+    return {"replaced": [{"file": p.file, "digest": p.digest} for p in pictures]}
+
+
+def _placed(picture: NewPicture) -> dict[str, Any]:
+    """The record of `picture` as a write that put it there keeps it."""
     credit = picture.credit
     return {
         "file": picture.name,
@@ -558,16 +743,29 @@ def _remove(folder: Path, target: Path, digest: str) -> dict[str, Any] | None:
     """Remove the picture an Undo planned to, if it is still the file it
     planned on, read again just before: one replaced or removed since stands,
     as a field changed since does. None when there is nothing to remove."""
-    if target.parent != folder or target.name.lower() not in _PICTURE_FILES:
+    if _still(folder, target, digest) is None:
+        return None
+    target.unlink()
+    return {"file": target.name, "digest": digest, "added": False}
+
+
+def _still(folder: Path, target: Path, digest: str) -> bytes | None:
+    """The picture at `target` while it is still the file `digest` names."""
+    if target.parent != folder or not artist_nfo.names_artist(Path(target.name)):
         raise UndoUnavailableError(f"{target.name} isn't a picture Harmonist writes")
     try:
         data = target.read_bytes()
     except FileNotFoundError:
         return None
-    if images.digest(data) != digest:
-        return None
-    target.unlink()
-    return {"file": target.name, "digest": digest, "added": False}
+    return data if images.digest(data) == digest else None
+
+
+def _standing_in(folder: Path, target: Path, back: Sequence[KeptPicture]) -> str | None:
+    """A picture someone has put since where one of `back` would go, by name.
+    The one at `target` isn't: it's what goes."""
+    return next(
+        (k.file for k in back if k.file != target.name and (folder / k.file).exists()), None
+    )
 
 
 def undo_plan(record: activity_store.NfoChanges, *, root: Path) -> UndoPlan:
@@ -604,13 +802,35 @@ def _plan(
             elif now[field] != before:
                 kept.append(field)
     picture = _picture_to_remove(record.picture, path.parent, kept)
+    restore = _kept_pictures(record.picture) if picture else ()
+    if picture and (since := _standing_in(path.parent, picture[0], restore)):
+        kept.append(since)
+        picture, restore = None, ()
+    if restore and not (
+        artwork_store.can_keep() and all(artwork_store.path_for(k.digest) for k in restore)
+    ):
+        raise UndoUnavailableError(
+            f"the copy of {', '.join(k.file for k in restore)} is no longer kept"
+        )
     return UndoPlan(
         path,
         data,
         revert,
         tuple(kept),
         picture,
+        restore,
         created_from=record.key_before if record.created is not None else None,
+    )
+
+
+def _kept_pictures(recorded: Mapping[str, Any] | None) -> tuple[KeptPicture, ...]:
+    """What a recorded picture took the place of (#1400). One under a name
+    that isn't an artist's picture could only be a damaged record, and a name
+    from one never reaches a path."""
+    return tuple(
+        KeptPicture(file, digest)
+        for file, digest in activity_store.replaced_pictures(recorded)
+        if artist_nfo.names_artist(Path(file))
     )
 
 
@@ -619,12 +839,12 @@ def _picture_to_remove(
 ) -> tuple[Path, str] | None:
     """The picture a write added, while its folder still holds that file, by
     digest. One replaced since is added to `kept` and left alone. A picture an
-    Undo took away isn't put back: nothing kept a copy of it, and reading the
-    artist again fills it in."""
+    Undo took away isn't put back: nothing kept a copy of it, and the page's
+    Image section offers it again."""
     if not recorded or not recorded.get("added"):
         return None
     name, digest = str(recorded["file"]), str(recorded["digest"])
-    if name.lower() not in _PICTURE_FILES:
+    if not artist_nfo.names_artist(Path(name)):
         return None
     target = folder / name
     try:
@@ -674,6 +894,7 @@ def history_writes(
                     str(record.picture["digest"]),
                     bool(record.picture.get("added")),
                     PictureCredit.of(record.picture),
+                    _kept_pictures(record.picture),
                 )
                 if record.picture
                 else None
@@ -711,6 +932,22 @@ def picture_credit_for(
     for write in named:
         if write.picture and write.picture.digest == digest:
             return write.picture.credit
+    return None
+
+
+def recorded_picture_credit(
+    detail: Mapping[int, activity_store.NfoChanges], file: str, digest: str
+) -> PictureCredit | None:
+    """`picture_credit_for` a picture already read, from the stored writes
+    alone: the artist page's Image section draws no History (#1400)."""
+    for event_id in sorted(detail, reverse=True):
+        picture = detail[event_id].picture or {}
+        if (
+            picture.get("added")
+            and (picture.get("file"), picture.get("digest")) == (file, digest)
+            and (credit := PictureCredit.of(picture)) is not None
+        ):
+            return credit
     return None
 
 

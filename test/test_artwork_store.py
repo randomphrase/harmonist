@@ -237,6 +237,28 @@ def _album_action(album_id: str, befores: list[bytes], after: bytes = b"new") ->
             )
 
 
+def _replaced_artists(artist_id: str, *befores: bytes) -> int:
+    """Record a write that put an image beside an artist's NFO, taking the
+    place of `befores`, the way `nfo_history` does (#1400)."""
+    event_id = activity_store.append(
+        message="nfo.write file=Artist/artist.nfo",
+        level=activity_store.Level.INFO,
+        source=activity_store.Source.AUDIT,
+        artist_id=artist_id,
+    )
+    assert event_id is not None
+    picture: dict[str, object] = {"file": "artist.jpg", "digest": "abc", "added": True}
+    if befores:
+        picture["replaced"] = [
+            {"file": f"artist.{suffix}", "digest": artwork_store.digest(before)}
+            for suffix, before in zip(("jpg", "png"), befores, strict=False)
+        ]
+    activity_store.record_nfo_changes(
+        event_id, file="Artist/artist.nfo", key_before=artist_id, changes={}, picture=picture
+    )
+    return event_id
+
+
 def _image(seed: int) -> bytes:
     return b"\xff\xd8\xff" + bytes([seed]) * 4000
 
@@ -274,6 +296,22 @@ class TestProtectedDigests:
             _replaced("album-busy", _image(10 + i))
 
         assert artwork_store.digest(mine) in artwork_store.protected_digests()
+
+    def test_an_artists_recent_images_are_protected_as_an_albums_are(self):
+        """Each artist has an allowance of their own, and every image one write
+        replaced goes with it (#1400)."""
+        artwork_store.configure(artwork_store._root, keep_per_album=1)
+        album, older, jpg, png, other = (_image(i) for i in range(5))
+        _replaced("album-a", album)
+        _replaced_artists("artist-a", older)
+        _replaced_artists("artist-a", jpg, png)
+        _replaced_artists("artist-b", other)
+        # One put where there was none took nothing's place.
+        _replaced_artists("artist-c")
+
+        assert artwork_store.protected_digests() == frozenset(
+            artwork_store.digest(i) for i in (album, jpg, png, other)
+        )
 
     def test_art_a_track_gained_is_not_a_backup(self):
         """Nothing was replaced, so nothing was kept — undoing it takes the image

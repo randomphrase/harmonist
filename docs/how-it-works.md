@@ -277,6 +277,13 @@ Jellyfin `folder.jpg` or `poster.jpg` instead, so their users can copy the file
 to one of those names. A [personal fanart.tv key](configuration.md#artists)
 gets newer pictures.
 
+Both services often have several images of an artist, and the first isn't always
+the one you'd pick. The **Image** section of an identified artist's page offers
+all of them, and works as the album page's Artwork section does. The one you
+apply takes the place of any `artist.*` in the folder, while an image under
+another name, such as `folder.jpg`, is left there. A better image belongs on
+[fanart.tv](https://fanart.tv), where every player that uses it can find it.
+
 An artist without an NFO has **Create NFO** on their page, which writes a new
 `artist.nfo` holding what Identify would. It goes in the folder with the
 artist's name, however it's capitalised, above an album that credits them; an
@@ -352,7 +359,8 @@ the file lacks. Where an artist has two NFOs, each is identified on its own.
 Harmonist only fills in files that exist: an empty `artist.nfo` is how to ask
 for an artist to be filled in. Each write is listed in the artist's
 **History**, field by field, with **Undo NFO changes**, which also removes a
-picture the write added while it is still that file.
+picture the write added while it is still that file. An image you replaced has
+its own **Undo image change**, which puts the old one back.
 
 An incomplete NFO scan keeps readable profiles, biographies and local pictures
 available, with the affected paths and a warning that other matching files may
@@ -380,7 +388,7 @@ name a folder cover; that is the owner's choice.
 
 Artist browsing reads local tags, NFOs and local raster artwork. It makes no
 MusicBrainz or image-provider requests, doesn't create NFOs and never changes
-tags based on them; only finding or identifying an artist asks MusicBrainz, and only **Identify** writes. Remote image URLs in an NFO are not downloaded. With local
+tags based on them; only finding or identifying an artist asks MusicBrainz, and only **Identify** writes. Opening an artist's **Image** section asks fanart.tv and Wikimedia Commons for the images they have. Remote image URLs in an NFO are not downloaded. With local
 NFOs and image files, the artist pages remain available offline. The MusicBrainz
 link opens the artist's page separately. An NFO's `<album>` entries stay in the
 file and aren't shown: an artist's albums are the Library's. The file watcher
@@ -785,10 +793,11 @@ Every tagging is recorded field by field, and the album's **History** shows what
 changed. **Undo tag changes** puts the old values back. It won't touch a field
 that has changed since, and it checks every file before writing any.
 
-Artwork has its own undo. Harmonist keeps a copy of any image it replaces, up to
-1 GB in total (adjustable in [configuration](configuration.md#artwork_store)).
-Backups are removed only when the store is full, prioritising each album's last
-five artwork changes. If it can't keep a copy, it leaves the image alone rather
+Artwork has its own undo. Harmonist keeps a copy of any image it replaces, an
+artist's included, up to 1 GB in total (adjustable in
+[configuration](configuration.md#artwork_store)). Backups are removed only when
+the store is full, prioritising the last five artwork changes to each album or
+artist. If it can't keep a copy, it leaves the image alone rather
 than replace it.
 
 Embedded lyrics have their own **Undo** in album History. It can remove an

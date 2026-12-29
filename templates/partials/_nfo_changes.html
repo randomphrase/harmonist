@@ -13,7 +13,8 @@
 
    A picture put beside the file, or an Undo's taking it away (#1020), is a
    row of its own after the fields, by its file's name, with its source's
-   credit under it as a biography's is.
+   credit under it as a biography's is. One that took the place of another
+   (#1400) names that too, or says "replaced" where both had the one name.
 
    An Inbox card draws a waiting update through these rows too (#1078), so it
    reads as its History entry will. Ticking the card agrees to the text the
@@ -44,7 +45,11 @@
     {% endfor %}
     {% with p = write.picture %}{% if p %}
     <dt>Image</dt>
-    <dd><div class="w-full">{{ pair(p, none if p.added else p.file, p.file if p.added else none, none, none, removed_by='this write') }}</div>
+    {% set was = p.replaced[0].file if p.replaced else none %}
+    <dd><div class="w-full">
+            {%- if was == p.file %}<span class="tag-changes__after">{{ p.file }}</span> <span class="text-muted">replaced</span>
+            {%- else %}{{ pair(p, was if p.added else p.file, p.file if p.added else none, none, none, removed_by='this write') }}{% endif -%}
+        </div>
         {% if p.credit %}<p class="mt-1 text-xs">{% with credit = p.credit %}{% include 'partials/_picture_credit.html' %}{% endwith %}</p>{% endif %}</dd>
     {% endif %}{% endwith %}
 </dl>
