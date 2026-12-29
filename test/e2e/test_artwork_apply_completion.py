@@ -31,7 +31,7 @@ def test_slow_apply_blocks_competing_requests_and_refreshes_album(
     page.goto(f"{reset_demo_server}/album/{aid}")
     page.wait_for_selector("#album-artwork .art-row")
     page.wait_for_function("() => !document.querySelector('.htmx-request, .htmx-settling')")
-    cover = page.locator(f'#album-identity img[src="/cover/{aid}"]')
+    cover = page.locator(f'#album-identity button.main-image img[src="/cover/{aid}"]')
     pw.expect(cover).to_be_hidden()
     page.locator("#album-artwork button.art-pick__use:visible").click()
     page.wait_for_function("() => !document.querySelector('.htmx-request, .htmx-settling')")

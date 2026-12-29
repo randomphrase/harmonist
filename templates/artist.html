@@ -1,6 +1,7 @@
 {% extends 'base.html' %}
 {% from 'macros.html' import release_name %}
 {% from 'partials/_reread_icons.html' import reread_spinner %}
+{% from 'partials/_artwork_images.html' import main_image %}
 {% block title %}{{ artist.name }} — Harmonist{% endblock %}
 {% block content %}
 {# `hx-disinherit`: these attributes are this container's own refresh. A
@@ -48,7 +49,7 @@
             {# A picture Harmonist wrote credits its source beneath it, while it
                is still that file (#1020). #}
             <figure class="w-full md:w-44 md:flex-shrink-0 self-start" style="max-width: 11rem;">
-                <img src="{{ artist_image_url }}" alt="{{ artist.name }}" class="w-full aspect-square object-cover rounded border border-line bg-art-mat">
+                {{ main_image(artist_image_url, artist.name, "the artist's image") }}
                 {% if picture_credit %}
                 <figcaption id="artist-picture-credit" class="mt-1 text-xs break-words">{% with credit = picture_credit %}{% include 'partials/_picture_credit.html' %}{% endwith %}</figcaption>
                 {% endif %}

@@ -45,6 +45,9 @@
         image.style.height = `${height * scale}px`;
         cursor(stage, fit, native);
         label(viewer.querySelector('[data-art-zoom]'), fit, native);
+        // An image the page was drawn without reading says its size here (#1396).
+        const size = viewer.querySelector('[data-art-size]');
+        if (size) size.textContent = `${width}×${height}`;
     }
     function zoom(viewer, event) {
         const stage = viewer.querySelector('.art-full__stage');
@@ -72,6 +75,7 @@
         const stage = viewer.querySelector('.art-full__stage');
         const focus = viewerFocus.find(selector => viewer.querySelector(selector) === document.activeElement);
         inspections.set(target, {
+            viewer,
             id: viewer.id,
             source: sourceOf(viewer.querySelector('img')),
             mode: viewer.dataset.zoom,
@@ -89,6 +93,9 @@
         if (!inspection) return;
         inspections.delete(target);
         const viewer = document.getElementById(inspection.id);
+        // A morph keeps the viewer itself (base.html), so it is already as the
+        // user left it, closed since included (#1396).
+        if (viewer === inspection.viewer) return;
         // Do not reopen a different image if the refreshed gallery lost this one.
         if (!viewer || !target.contains(viewer) ||
             sourceOf(viewer.querySelector('img')) !== inspection.source) return;

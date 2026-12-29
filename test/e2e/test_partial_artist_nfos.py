@@ -56,7 +56,7 @@ def test_partial_profiles_filters_and_watcher_recovery(
         biography = page.locator("#artist-biography .artist-bio__text")
         pw.expect(biography).to_contain_text("A locally stored biography.")
         pw.expect(page.locator("#library-grid .lib-tile")).to_have_count(2)
-        image = page.locator(f'img[src^="/artist/{ALICE}/image"]')
+        image = page.locator(f'button.main-image img[src^="/artist/{ALICE}/image"]')
         image.evaluate("e => e.decode()")
         assert image.evaluate("e => e.naturalWidth > 0")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")

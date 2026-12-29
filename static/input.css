@@ -2972,6 +2972,8 @@ button.art-row__art--absent:hover {
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+/* The size alone is short: beside a long name, it's the name that gives way. */
+.art-full__meta[data-art-size] { flex: none; margin-right: auto; }
 .art-full__close {
   display: inline-flex;
   flex: none;

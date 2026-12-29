@@ -252,8 +252,8 @@ def test_background_refreshes_keep_what_they_did_not_change_on_the_artist_page(
     # The read behind the page draws Artist info again; let it finish first.
     pw.expect(page.locator("#artist-check")).to_have_count(0)
     images = page.locator("#artist-detail img")
-    # The artist's picture, and the cover of each of the two albums.
-    pw.expect(images).to_have_count(3)
+    # The artist's picture, its full-size view, and each of the two albums' covers.
+    pw.expect(images).to_have_count(4)
     page.evaluate(
         """() => {
             window.imagesBefore = [...document.querySelectorAll('#artist-detail img')];
@@ -729,7 +729,7 @@ def test_artist_identity_panel_and_title(browser_factory, artist_identity_server
         pw.expect(dates.locator("dd")).to_have_attribute(
             "title", _local_stamp(datetime(2020, 1, 2, 3, 4, 5, tzinfo=UTC))
         )
-        pw.expect(panel.locator("img")).to_be_visible()
+        pw.expect(panel.locator("button.main-image img")).to_be_visible()
         info = page.get_by_role("region", name="Artist info")
         pw.expect(info.locator("dt", has_text="Disambiguation").locator("+ dd")).to_have_text(
             "local project"

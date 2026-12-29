@@ -216,6 +216,12 @@
         // Carry the hiding over, unless the image now has another address.
         Idiomorph.defaults.callbacks.beforeNodeMorphed = function (shown, incoming) {
             if (shown.hasAttribute?.('data-morph-ignore')) return false;
+            // The same goes for an image viewer while it is open: its scale and
+            // the size its image is drawn at are the script's. Redrawn, the
+            // image jumped to its own size and back at every refresh (#1396).
+            if (shown.matches?.('.art-full:popover-open')
+                    && shown.querySelector('img').getAttribute('src')
+                        === incoming.querySelector('img')?.getAttribute('src')) return false;
             // A disclosure's result count can change while the owner has it open.
             if (shown.tagName === 'DETAILS' && shown.hasAttribute('data-morph-keep-open')
                     && shown.id === incoming.id) {

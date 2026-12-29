@@ -13,6 +13,8 @@ versions follow [semantic versioning](https://semver.org).
   new choices in Settings beside the one to list them in the Inbox (#1381).
 - **Choose separately what happens to artist updates**, including applying them
   automatically, under **Background Updates** in Settings (#1382).
+- **Click the main image on an artist's or album's page to see it full size**,
+  whole rather than cropped to a square (#1396).
 
 ### Changed
 

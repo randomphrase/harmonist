@@ -175,7 +175,9 @@ the same spot on the other, and at 100% the smaller is scaled up to match, which
 is where its softness shows. It is the picker's own panel in the top layer
 rather than a viewer of its own: the controls are the page's, so nothing is kept
 in step between two copies, and putting it back leaves the picker where the user
-moved it. A separate viewer remains for images with nothing to compare against.
+moved it. A separate viewer remains for images with nothing to compare against,
+and for the one at the head of an album's or artist's page, where a press asks
+to see that image rather than to choose between two (#1396).
 
 **On the page, the three images are drawn alike** (#918). Now, After Apply and
 the archive's image are one size, each with its caption to its right, and the

@@ -69,7 +69,9 @@
 {%- endmacro %}
 
 {# One full-size view. `options` are its gallery's viewers, (id, caption) each:
-   ‹ and › step to the one before and after, and stop at either end.
+   ‹ and › step to the one before and after, and stop at either end. An image
+   the page hasn't read has no `meta`: it loads when the viewer opens, and the
+   script then says its size.
 
    The Close button is the one focused on opening, but by `data-autofocus` and
    artwork-viewer.js rather than `autofocus`: HTMX focuses an inserted
@@ -92,7 +94,7 @@
         </span>
         {% endif %}
         <span class="art-full__who">{{ who }}</span>
-        <span class="art-full__meta">{{ meta or '' }}</span>
+        <span class="art-full__meta"{% if not meta %} data-art-size{% endif %}>{{ meta or '' }}</span>
         {{ zoom_button() }}
         <button type="button" class="art-full__close" aria-label="Close artwork viewer" data-autofocus
                 onclick="this.closest('[popover]').hidePopover()"><svg viewBox="0 0 16 16" width="14" height="14"
@@ -101,9 +103,24 @@
     </div>
     <div class="art-full__stage" role="region" aria-label="Artwork detail" tabindex="0">
         <div class="art-full__canvas">
-            <img src="{{ src }}" alt="{{ who }}"
+            <img src="{{ src }}" alt="{{ who }}"{% if not meta %} loading="lazy"{% endif %}
                  {% if size %}width="{{ size.width }}" height="{{ size.height }}"{% endif %}>
         </div>
     </div>
 </div>
+{% endmacro %}
+
+{# The image at the head of an album's or artist's page, and the viewer it
+   opens (#1396). The page shows a square of it and the viewer all of it. One a
+   page, so the id is fixed.
+
+   An image that can't be loaded takes the button with it, but hides only
+   itself: that's the style a page's redraw carries over (base.html). #}
+{% macro main_image(src, who, label) %}
+<button type="button" popovertarget="main-image" aria-label="View {{ label }} full size"
+        class="main-image block w-full p-0 overflow-hidden rounded border border-line bg-art-mat cursor-zoom-in hover:border-accent has-[img[style]]:invisible">
+    <img src="{{ src }}" alt="{{ who }}" class="block w-full aspect-square object-cover"
+         onerror="this.style.visibility='hidden'">
+</button>
+{{ viewer('main-image', 'main-image', src, who, none) }}
 {% endmacro %}

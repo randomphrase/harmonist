@@ -1,6 +1,7 @@
 {# The album panel on /album/<id>. Was also rendered into a dialog for the
    Library tile and the potential-download verify flow; both are ordinary links
    to the page now (#129), so every `full_page` branch this carried is gone. #}
+{% from 'partials/_artwork_images.html' import main_image %}
 {% set sc = album.sidecar %}
 {% set bc = sc.bandcamp if sc else None %}
 {# A linked purchase's URL came from the owner's Bandcamp collection, so it is a
@@ -36,11 +37,9 @@
     </div>
 
     <div class="p-4 flex flex-col md:flex-row gap-4">
-        <img loading="lazy" src="/cover/{{ album.id }}"
-             onerror="this.style.visibility='hidden'" alt=""
-             {# self-start or the flex row stretches it taller than aspect-square. #}
-             class="w-full md:w-44 md:flex-shrink-0 self-start aspect-square object-cover rounded border border-line bg-art-mat"
-             style="max-width: 11rem;">
+        <div class="w-full md:w-44 md:flex-shrink-0" style="max-width: 11rem;">
+            {{ main_image('/cover/' ~ album.id, album.title, "the album's cover") }}
+        </div>
 
         {# A flex COLUMN, not a plain block, so the action row at its foot can
            take whatever height the cover beside it leaves over (#370). The
