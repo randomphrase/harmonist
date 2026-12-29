@@ -1412,32 +1412,39 @@ def test_the_warm_up_reports_progress_and_only_finishes_a_full_pass(
         ]
 
 
-def _slowed(monkeypatch, seconds: float) -> None:
-    """Make each album's look take at least `seconds`, so pacing is measurable."""
-    real = gardener.plan_for
-
-    def slow(album: Album, release: dict, **kwargs) -> tagger.AlbumPlan:
-        time.sleep(seconds)
-        return real(album, release, **kwargs)
-
-    monkeypatch.setattr(gardener, "plan_for", slow)
-
-
-def test_with_no_request_in_flight_the_check_runs_at_the_speed_of_its_work(tmp_path, monkeypatch):
+def test_with_no_request_in_flight_the_check_runs_at_the_speed_of_its_work(
+    tmp_path, monkeypatch, caplog
+):
     """The startup check took half an hour on a 1,000-album NAS (#793): five
     minutes of work, rested three times over whether or not anyone was using the
-    UI. With nobody to be in the way of, it has no reason to rest at all."""
+    UI. With nobody to be in the way of, it has no reason to rest at all.
+
+    A rest is a sleep, or a timer on the pass's own event loop, so those are what
+    this looks for. How long the pass took can't tell one from a busy machine."""
     activity_store.init(tmp_path / "activity.db")
     release = _release()
     album = _tagged(tmp_path, release)
     _store(release)
-    _slowed(monkeypatch, 0.05)
+    rests: list[str] = []
 
-    started = time.monotonic()
-    run_pass(gardener.warm_from_cache_async, [album] * 4, ignored={})
+    async def watched(*args, **kwargs):
+        loop = asyncio.get_running_loop()
+        call_at = loop.call_at
 
-    # 0.2 s of work. Resting at the old quarter duty made it 0.8 s.
-    assert time.monotonic() - started < 0.5
+        def timer(when, *args, **kwargs):
+            rests.append(f"a {when - loop.time():.3f} s timer")
+            return call_at(when, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(loop, "call_at", timer)
+            patch.setattr(time, "sleep", lambda seconds: rests.append(f"a {seconds:.3f} s sleep"))
+            return await gardener.warm_from_cache_async(*args, **kwargs)
+
+    with caplog.at_level(logging.INFO, logger="harmonist.gardener"):
+        run_pass(watched, [album] * 4, ignored={})
+
+    assert "0 of 4 albums with a stored release have an update" in caplog.text
+    assert rests == []
 
 
 def test_the_check_waits_while_a_request_is_being_served(engaged, monkeypatch):
