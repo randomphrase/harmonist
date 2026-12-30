@@ -23,7 +23,7 @@ dependencies = [
     "pydantic",
     "python-iso639",
     "python-multipart",
-    "pyyaml>=6.0.3",
+    "pyyaml>=6.0.5",
     "tomlkit",
     "uvicorn[standard]",
     "watchfiles",
