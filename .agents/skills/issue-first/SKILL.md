@@ -89,6 +89,12 @@ branch + PR for trivial work (no issue required).
    git push origin main
    ```
 
+   **After a clean rebase, don't rerun the full suite before the force-push.** CI
+   runs it on those exact commits, and nothing lands until it's green, so a local
+   run first only delays the push. Where there were conflicts to resolve, the
+   code changed: that gets `make check` like any other edit. Either way the
+   force-push itself still needs its go-ahead (`source-control` §1).
+
    GitHub's rebase-merge **re-creates the commits and strips their GPG signature**
    — the author survives, the signature doesn't. Landing it yourself keeps history
    linear *and* signed. The fast-forward makes the PR head reachable from `main`,
