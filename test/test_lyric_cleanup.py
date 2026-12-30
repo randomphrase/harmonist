@@ -82,6 +82,11 @@ def test_cleanup_badges_and_affected_tracks_use_the_reviewed_scan(client, cfg): 
     assert library.select_one("#lib-rel-One .sev").get_text(strip=True) == "Cleanup"
     summary = _html(client.get("/album/rel-One/lyrics"))
     assert summary.select_one("#lyrics-local .sev").get_text(strip=True) == "Cleanup"
+    assert "3 of 4 tracks" in summary.get_text()
+    grid = summary.select_one(".lyrics-summary")
+    assert [row.text for row in grid.select(".tag-changes__before")] == ["2 copies"] * 3
+    assert [row.text for row in grid.select(".tag-changes__after")] == ["1 copy"] * 3
+    assert not grid.select_one("[data-title='Title'] .tag-changes__after")
     page = _html(client.get("/tasks"))
     assert page.select_one("#inbox-lyrics-head .sev").get_text(strip=True) == "Cleanup"
     card = page.select_one("#task-lyrics-rel-One")

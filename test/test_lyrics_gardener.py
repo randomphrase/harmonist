@@ -246,6 +246,10 @@ def test_album_reviews_only_the_checked_versions(client, cfg, provider):
     page = _html(client.get(album + "/lyrics"))
     button = page.select_one('#lyrics-local [hx-post*="?timing="]')
     assert "Review timing" in button.text
+    track = page.select_one(".lyrics-summary [data-title='Title']")
+    assert track.select_one(".tag-changes__before").text == "Plain text"
+    assert track.select_one(".tag-changes__after").text == "Line-synced"
+    assert track.select_one('a[href="https://lrclib.net/tracks/1"]')
     assert calls == ["/api/v2/search", "/api/get/1"]
     review = _html(client.post(button["hx-post"]))
     assert [item["data-version"] for item in review.select("[data-version]")] == ["1"]
@@ -356,6 +360,11 @@ def test_line_upgrade_needs_real_word_timing_and_preserves_other_copies(client, 
     _sweep(client)
     assert calls == ["/api/v2/search", "/api/get/1", "/api/get/2"]
     assert "Line-synced → Word-synced" in client.get("/tasks").text
+    summary = _html(client.get("/album/rel-One/lyrics")).select_one(".lyrics-summary li")
+    assert "Copy 1" in summary.text
+    assert summary.select_one(".tag-changes__before").text == "Line-synced"
+    assert summary.select_one(".tag-changes__after").text == "Word-synced"
+    assert calls == ["/api/v2/search", "/api/get/1", "/api/get/2"]
     _act(client, "timing", _choices(client))
     assert MP4(path)["©lyr"] == [enhanced, "Another language"]
 

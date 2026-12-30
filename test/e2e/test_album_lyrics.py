@@ -622,6 +622,11 @@ def test_review_duplicate_removals_independently_of_the_lyrics_picker(
     second = current.nth(1)
     credit = second.locator("[data-copy]:not([inert]) .art-row__meta-plain")
     before = credit.inner_text()
+    pw.expect(finder).to_contain_text("2 of 3 tracks")
+    pw.expect(page.locator("#lyrics-digest")).to_contain_text("2 duplicates")
+    pw.expect(finder.locator(".lyrics-summary .tag-changes__after")).to_have_text(
+        ["1 copy", "1 copy"]
+    )
     second.get_by_role("button", name="Next local lyrics").click()
     assert {before, credit.inner_text()} == {
         "Plain text · Embedded · USLT English",
@@ -1273,7 +1278,11 @@ def test_apply_lyrics_and_undo_from_history(browser_factory, lyrics_server):
 def test_timing_inbox_reviews_only_the_discovered_copy(browser_factory, tmp_path, htmx_ready):
     # A dedicated demo keeps the scheduler and opt-in out of other cases.
     for base in _run_demo_server(tmp_path, app_module="harmonist.web.main:app"):
-        path = min((tmp_path / "harmonist-demo" / "Stillwater" / "Fever Dog").glob("*.mp3"))
+        folder = tmp_path / "harmonist-demo" / "Stillwater" / "Fever Dog"
+        path, unchanged, _ = sorted(folder.glob("*.mp3"))
+        tags = ID3(unchanged)
+        tags.add(USLT(encoding=3, lang="eng", desc="", text="A different verse"))
+        tags.save()
         tags = ID3(path)
         words = (
             "The house lights dim\nThe bassist counts to four\n"
@@ -1298,11 +1307,30 @@ def test_timing_inbox_reviews_only_the_discovered_copy(browser_factory, tmp_path
         pw.expect(group).to_contain_text("Plain text →", timeout=15000)
         group.get_by_role("link", name="Fever Dog").click()
         section = page.locator("#album-lyrics")
+        pw.expect(section).to_contain_text("1 of 3 tracks")
+        summary = section.locator(".lyrics-summary")
+        pw.expect(summary.locator(".tag-changes__after")).to_have_count(1)
+        track = summary.locator("[data-title='Fever Dog']")
+        pw.expect(track.locator("[data-position]")).to_have_text("2 of 2")
+        pw.expect(track.locator("[data-copy]:not([inert])")).to_contain_text("Original")
+        pw.expect(track.locator(".tag-changes__before")).to_have_text("Plain text")
+        pw.expect(track.locator(".tag-changes__after")).to_have_text("Line-synced")
+        pw.expect(summary.locator("[data-title='Love Thing']")).to_contain_text("No change")
+        pw.expect(summary.locator("[data-title='Chelsea Hotel']")).to_contain_text(
+            "No local lyrics"
+        )
+        track.get_by_role("button", name="Previous local lyrics for Fever Dog").press("Enter")
+        pw.expect(track.locator("[data-copy]:not([inert])")).to_contain_text("French")
+        pw.expect(track).to_contain_text("Copy 2")
+        section.locator("summary").press("Enter")
+        pw.expect(section.locator("#lyrics-digest")).to_contain_text("1 timing upgrade")
+        section.locator("summary").press("Enter")
         htmx_ready(section.get_by_role("button", name="Review timing upgrades")).click()
         pw.expect(
             section.locator("[data-target]").filter(has_text="Original").locator("[data-next]")
         ).to_contain_text("Same words")
         htmx_ready(section.get_by_role("button", name="Cancel")).click()
+        pw.expect(track.locator(".tag-changes__after")).to_have_text("Line-synced")
         pw.expect(section.get_by_role("button", name="Review timing upgrades")).to_be_visible()
         assert ID3(path)["USLT:Original:XXX"].text == words
         page.goto(inbox)

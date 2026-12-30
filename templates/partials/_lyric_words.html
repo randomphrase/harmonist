@@ -1,3 +1,17 @@
+{% from 'partials/_change_pair.html' import pair %}
+
+{% macro affected_tracks(count, total) -%}
+{{ count }}{% if total > 1 %} of {{ total }} tracks{% else %} track{% endif %}
+{%- endmacro %}
+
+{% macro copies_label(count) -%}
+{{ count }} {{ 'copy' if count == 1 else 'copies' }}
+{%- endmacro %}
+
+{% macro change(before, after) -%}
+<span class="inline-flex items-baseline">{{ pair(none, before, after, none, none) }}</span>
+{%- endmacro %}
+
 {% macro duration(seconds) -%}
     {% set secs = seconds | round | int %}
     {{ secs // 60 }}:{{ '%02d' | format(secs % 60) }}
@@ -54,16 +68,16 @@
 </div>
 {% endmacro %}
 
-{% macro version_nav(count, label='version', has_marker=false) %}
+{% macro version_nav(count, label='version', has_marker=false, position=1) %}
 {% if count > 1 or (count and has_marker) %}
 {% from 'partials/_artwork_images.html' import arrow %}
 <div class="art-pick__nav">
-    <button type="button" data-step="-1" class="art-arrow" disabled>
+    <button type="button" data-step="-1" class="art-arrow"{% if position == 1 %} disabled{% endif %}>
         {{ arrow('left') }}<span class="sr-only">Previous {{ label }}</span>
         {% if has_marker %}<span data-mark-label hidden>No lyrics</span>{% endif %}
     </button>
-    <span data-position class="art-full__count" aria-live="polite" aria-atomic="true">1 of {{ count }}</span>
-    <button type="button" data-step="1" class="art-arrow" aria-label="Next {{ label }}">{{ arrow('right') }}</button>
+    <span data-position class="art-full__count" aria-live="polite" aria-atomic="true">{{ position }} of {{ count }}</span>
+    <button type="button" data-step="1" class="art-arrow" aria-label="Next {{ label }}"{% if position == count and not has_marker %} disabled{% endif %}>{{ arrow('right') }}</button>
 </div>
 {% endif %}
 {% endmacro %}
@@ -123,7 +137,7 @@
 {% endmacro %}
 
 {# The track heading stays put as the excerpt and its source change together. #}
-{% macro current(track, results=none, number=none, checked=false, cleanup_only=false, timing_only=false) %}
+{% macro current(track, results=none, number=none, checked=false, cleanup_only=false, timing_only=false, initial_copy=1) %}
 {% set result = results.get(track.release_track_id) if results else none %}
 {% set title = track.title or track.filename %}
 {% set track_no = track_position(track.disc, track.number) %}
@@ -136,7 +150,7 @@
                      none if selectable else number, checked, track_no) }}
     {% for copy in copies %}
     {% set target = selectable and not copy.source.tag.startswith('.') %}
-    <div data-copy {% if target %}data-target="{{ loop.index }}"{% endif %} {% if not grouped and not loop.first %}inert{% endif %}>
+    <div data-copy {% if target %}data-target="{{ loop.index }}"{% endif %} {% if not grouped and loop.index != initial_copy %}inert{% endif %}>
         {% if grouped %}
         {% if target %}
         <label class="art-row__select lyric-heading">
@@ -167,7 +181,7 @@
         {% endif %}
     </div>
     {% endfor %}
-    {% if not grouped %}{{ version_nav(copies|length, 'local lyrics for ' ~ title) }}{% endif %}
+    {% if not grouped %}{{ version_nav(copies|length, 'local lyrics for ' ~ title, position=initial_copy) }}{% endif %}
     {% set work = track.no_lyrics_work if not copies else none %}
     {% if work or track.marked_no_lyrics %}
     <span class="art-row__meta-plain flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -208,11 +222,28 @@
 </div>
 {% endmacro %}
 
-{% macro summary_grid(tracks, album_id=none, results=none) %}
+{% macro summary_grid(tracks, album_id=none, results=none, timing=none, cleanup=none) %}
+{# A timing check belongs to the exact local tag snapshot, including the copy order. #}
+{% set upgrades = dict(timing.timing | groupby('key')) if timing else {} %}
 <ol class="lyrics-summary">
     {% for track in tracks %}
     <li class="min-w-0 space-y-2 wrap-anywhere" data-title="{{ track.title or track.filename }}">
-        {{ current(track, results) }}
+        {% set matches = upgrades.get(track.key, []) if upgrades else [] %}
+        {% set removal = track.cleanup if cleanup else none %}
+        {{ current(track, results, initial_copy=matches[0].position if matches else 1) }}
+        {% for match in matches %}
+        <div class="flex flex-wrap items-baseline gap-x-2">
+            {% if match.multiple %}<span class="text-muted">Copy {{ match.position }}</span>{% endif %}
+            {{ change(match.before, match.after) }}
+            <span class="text-muted">{{ record_link(match.record) }}</span>
+        </div>
+        {% endfor %}
+        {% if removal %}
+        {% set count = track.lyric_field.copies|length %}
+        <div>{{ change(copies_label(count), copies_label(count - removal.pairs|length)) }}</div>
+        {% elif (timing or cleanup) and not matches and track.sources and not track.errors %}
+        <div class="text-muted">No change</div>
+        {% endif %}
         {% if album_id and track.keeping_copies %}
         <button type="button" data-resume-cleanup class="text-xs text-accent hover:underline"
                 hx-post="/album/{{ album_id }}/lyrics/resume-cleanup" hx-swap="none"

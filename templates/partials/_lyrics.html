@@ -1,11 +1,13 @@
-{% from 'partials/_lyric_words.html' import summary_grid %}
+{% from 'partials/_lyric_words.html' import summary_grid, affected_tracks %}
 {% from 'macros.html' import severity_chip %}
+{% set timing = request.state.lyric_timing %}
+{% set cleanup = lyric_tracks | map(attribute='cleanup') | select | list %}
 {% set wordless = all_no_lyrics(lyric_tracks) %}
 {% set searchable = [] if wordless else lyric_tracks | selectattr('searchable') | list %}
 {% if oob %}
 {% from 'partials/_album_fold.html' import fold_digest %}
 {% from 'partials/_lyrics_digest.html' import lyrics_digest %}
-{{ fold_digest(lyrics_digest(lyric_tracks, wordless), lyric_tracks | selectattr('errors') | list, id='lyrics-digest', oob=true) }}
+{{ fold_digest(lyrics_digest(lyric_tracks, wordless, timing, cleanup), lyric_tracks | selectattr('errors') | list, id='lyrics-digest', oob=true) }}
 {% endif %}
 <div id="lyrics-local" class="mt-3 pt-2"{% if wordless %} data-start-folded{% endif %}{% if oob %} hx-swap-oob="true"{% endif %}>
     {% if lyrics_warning %}<p role="alert" class="text-warning">{{ lyrics_warning }}</p>{% endif %}
@@ -28,20 +30,22 @@
     {% endif %}
     {% if request.state.timing_unavailable %}
     <p role="alert" class="text-warning">Couldn’t read lyric timing checks.</p>
-    {% elif request.state.lyric_timing %}
+    {% elif timing %}
     <div class="flex items-center gap-2 flex-wrap mb-3">
     {{ severity_chip('timing') }}
+    <span>{{ affected_tracks(timing.tracks, lyric_tracks|length) }}</span>
     <button type="button" class="btn text-xs"
-            hx-post="/album/{{ album.id }}/lyrics?timing={{ request.state.lyric_timing.fingerprint }}"
+            hx-post="/album/{{ album.id }}/lyrics?timing={{ timing.fingerprint }}"
             hx-target="#lyrics-finder" hx-swap="innerHTML settle:0ms" hx-disabled-elt="#lyrics-local button">
         Review timing upgrades
     </button>
-    <span class="text-xs text-muted">Checked {{ ago(request.state.lyric_timing.checked_at) }}</span>
+    <span class="text-xs text-muted">Checked {{ ago(timing.checked_at) }}</span>
     </div>
     {% endif %}
-    {% if lyric_tracks|selectattr('cleanup')|first %}
+    {% if cleanup %}
     <div class="flex items-center gap-2 flex-wrap mb-3">
     {{ severity_chip('cleanup') }}
+    <span>{{ affected_tracks(cleanup|length, lyric_tracks|length) }}</span>
     <button type="button" class="btn text-xs"
             hx-get="/album/{{ album.id }}/lyrics?cleanup=true" hx-target="#lyrics-finder"
             hx-swap="innerHTML settle:0ms" hx-disabled-elt="#lyrics-local button">
@@ -52,7 +56,7 @@
     {% if lyric_tracks|selectattr('rejected')|first or lyric_tracks|selectattr('sources')|first
           or lyric_tracks|selectattr('errors')|first or lyric_tracks|selectattr('no_lyrics_work')|first
           or lyric_tracks|selectattr('marked_no_lyrics')|first %}
-    {{ summary_grid(lyric_tracks, album.id) }}
+    {{ summary_grid(lyric_tracks, album.id, timing=timing, cleanup=cleanup) }}
     {% elif lyric_tracks %}
     <p class="text-muted">No local lyrics on this album.</p>
     {% elif lyrics_warning %}
