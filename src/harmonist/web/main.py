@@ -4257,13 +4257,18 @@ async def _nfos_to_create(
         return [
             replace(card, held=why)
             for card in cards
-            if (why := auto_apply.nfo_held_reason(card, created)) is not None
-            # History has a new one a moment before the listing does, which
-            # isn't one that was removed (#1389).
-            and not (card.folder / "artist.nfo").exists()
+            if (why := _nfo_held(card, created)) is not None
         ]
 
     return await jobs.io.run(held)
+
+
+def _nfo_held(card: artists.NfoToCreate, created: Container[str]) -> str | None:
+    """Why Harmonist won't create this NFO without asking, or None where it's
+    about to, or just has: History has a new one a moment before the listing
+    does, which isn't one that was removed (#1389)."""
+    why = auto_apply.nfo_held_reason(card, created)
+    return why if why is not None and not (card.folder / "artist.nfo").exists() else None
 
 
 NfosToCreate = Annotated[list[artists.NfoToCreate] | None, Depends(_nfos_to_create)]
@@ -8925,6 +8930,20 @@ def _register_routes(app: FastAPI) -> None:
                     nfo_left = (await runner.jobs.store.artists_left()).get(mbid, False)
                 except activity_store.StoreUnavailableError:
                     nfo_left = None  # logged by the store
+            # Whom Harmonist has created an NFO for before, which it won't do
+            # again without asking (#1411). None where it creates none by
+            # itself: without the setting, and while that can't be read.
+            nfos_created: Container[str] | None = None
+            if (
+                profile is None
+                and listed[key].mbid
+                and request.app.state.cfg.artists.create_nfos
+                and _history_kept(request.app)
+            ):
+                try:
+                    nfos_created = await runner.jobs.store.nfos_created()
+                except activity_store.StoreUnavailableError:
+                    pass  # logged by the store
             # Whether an image is on its way (#1303). Nothing is promised where
             # that can't be read.
             standing = artist_images.Standing()
@@ -8969,6 +8988,7 @@ def _register_routes(app: FastAPI) -> None:
                     ignored=ignored,
                     ignored_artists=ignored_artists,
                     nfo_left=nfo_left,
+                    nfos_created=nfos_created,
                     standing=standing,
                 )
             )
@@ -9002,6 +9022,7 @@ def _register_routes(app: FastAPI) -> None:
         check_failed: str | None,
         standing: artist_images.Standing,
         nfo_left: datetime | Literal[False] | None = False,
+        nfos_created: Container[str] | None = None,
     ) -> Response:
         key = artists.page_key(artist_key) or ""
         artist = listed[key]
@@ -9083,6 +9104,19 @@ def _register_routes(app: FastAPI) -> None:
             result.profile and result.profile.biography_digest and not result.profile.biography
         )
         updates = {} if unavailable else _file_updates(files, checked, detail)
+        # Where Create would put this artist's NFO, or why nowhere (#1181). None
+        # for one who has an NFO, or whom no album credits.
+        place = artists.nfo_places(
+            list(listed.values()), inventory, request.app.state.cfg.paths.music_dir
+        ).get(artist.key)
+        # Whether Harmonist creates it without asking, unless they're left
+        # without one, by what its own pass goes by (#1411).
+        creates = (
+            nfos_created is not None
+            and place is not None
+            and place.folder is not None
+            and _nfo_held(artists.NfoToCreate(artist, place.folder, ()), nfos_created) is None
+        )
 
         return _templates(request).TemplateResponse(
             request,
@@ -9104,11 +9138,11 @@ def _register_routes(app: FastAPI) -> None:
                 artist_badges=artists.badges(artist),
                 nfo=result,
                 nfo_files=files,
-                # Where Create would put this artist's NFO, or why nowhere
-                # (#1181). None for one who has an NFO, or whom no album credits.
-                nfo_place=artists.nfo_places(
-                    list(listed.values()), inventory, request.app.state.cfg.paths.music_dir
-                ).get(artist.key),
+                nfo_place=place,
+                nfo_creates=creates,
+                # And whether it's about to, so that Create would only do
+                # what's coming.
+                nfo_coming=creates and nfo_left is False,
                 # Whether they've been left without one (#1186): when, False
                 # where not, None where that can't be read.
                 nfo_left=nfo_left,
@@ -9494,8 +9528,10 @@ def _register_routes(app: FastAPI) -> None:
         them (#1181), holding what Identify would write into an empty one.
 
         The page says who the artist is and the scan says where, so the request
-        carries neither. Nothing is written where the button wouldn't be
-        offered now, or where an NFO has appeared since."""
+        carries neither. Nothing is written where there's no such folder now, or
+        where an NFO has appeared since. One Harmonist is about to create anyway
+        is still created here: the button waits then (#1411), but a page drawn
+        earlier can ask."""
         request.state.skip_rescan = True
         async with _artist_runtime(request) as work:
 
@@ -10048,26 +10084,23 @@ def _register_routes(app: FastAPI) -> None:
         except activity_store.StoreUnavailableError:
             return await _flash_response_async(
                 request,
-                "Leave without an NFO not changed",
+                "NFO creation not changed",
                 "it could not be saved; try again",
                 level=Level.ERROR,
                 status_code=503,
                 artist=label,
                 tasks_changed=False,
             )
-        if leave:
-            return await _flash_response_async(
-                request,
-                "Left without an NFO",
-                None if changed else "this artist already was",
-                level=Level.INFO if changed else Level.WARNING,
-                artist=label,
-                tasks_changed=changed,
-            )
+        # The same words whichever way the setting has it: the box stops both
+        # the Inbox offering one and Harmonist creating it (#1411).
+        if not changed:
+            outcome = "NFO creation not changed"
+        else:
+            outcome = "NFO creation turned off" if leave else "NFO creation turned back on"
         return await _flash_response_async(
             request,
-            "Taken back" if changed else "Not left",
-            "no longer left without an NFO" if changed else "this artist wasn't left without one",
+            outcome,
+            None if changed else f"it was already {'off' if leave else 'on'} for this artist",
             level=Level.INFO if changed else Level.WARNING,
             artist=label,
             tasks_changed=changed,

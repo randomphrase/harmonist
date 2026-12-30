@@ -291,7 +291,9 @@ An artist without an NFO has **Create NFO** on their page, which writes a new
 artist's name, however it's capitalised, above an album that credits them; an
 album's own folder doesn't count, so a self-titled album needs an artist folder
 around it. Harmonist doesn't create or rename folders, so with no such folder
-the button is disabled and its tooltip says why. The Artists page's **Can create NFO** filter lists the
+the button is disabled and its tooltip says why. It's disabled too while
+Harmonist is about to create the NFO automatically, which takes ten minutes or
+so (below). The Artists page's **Can create NFO** filter lists the
 artists with one. An empty `artist.nfo` placed by hand in any other folder can
 be identified instead, as above. Undoing a creation removes the file, unless
 something has changed it since.
@@ -311,9 +313,10 @@ week, and so are NFOs that Harmonist didn't create. An image that was undone or
 deleted isn't fetched again except by the ↻.
 
 A card whose folder has moved since it was drawn creates nothing, and Activity
-says why. **Leave without an NFO**, on an artist's page, keeps them out of the
-list, and keeps **Apply** from creating theirs, until it is unticked; creating
-their NFO ends it too. An NFO that Harmonist created and that was then undone or
+says why. An artist's page has a box to keep them out of the list, **Don't offer
+in the Inbox**, which is **Don't create automatically** where **Apply** would
+create theirs. Either stops both until it is unticked; creating their NFO ends
+it too. An NFO that Harmonist created and that was then undone or
 deleted isn't created again without asking: its artist waits in the Inbox.
 
 The ↻ beside **MB checked** reads the artist from MusicBrainz again and fills in

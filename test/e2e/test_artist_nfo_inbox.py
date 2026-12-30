@@ -159,8 +159,17 @@ def test_pages_create_and_leave_it(browser_factory, htmx_complete, nfo_inbox_ser
     left = cards.evaluate_all("cards => cards.map(card => card.id)")[0]
     left_key = left.removeprefix("artist-nfo-")
     page.goto(f"{base}/artist/{left_key}")
-    box = page.get_by_role("checkbox", name="Leave without an NFO")
+    box = page.get_by_role("checkbox", name="Don't offer in the Inbox")
     pw.expect(box).not_to_be_checked()
+    # On a phone, the box's words stay whole and inside the panel, which would
+    # hide whatever ran past its edge (#1411).
+    desktop = page.viewport_size
+    page.set_viewport_size({"width": 390, "height": 800})
+    words = page.locator("label", has=box).bounding_box()
+    panel = page.locator("#artist-identity").bounding_box()
+    assert words["x"] + words["width"] <= panel["x"] + panel["width"]
+    assert words["height"] < 30
+    page.set_viewport_size(desktop)
     with page.expect_response(posted(f"/artist/{left_key}/leave-nfo")) as answer:
         box.check()
     assert answer.value.ok

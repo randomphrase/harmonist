@@ -399,7 +399,7 @@ def test_leave_it_takes_the_card_away_and_the_page_takes_it_back(library):
     library.offering()
     before = library.badge()
     response = library.leave()
-    assert status(response)["verb"] == "Left without an NFO"
+    assert status(response)["verb"] == "NFO creation turned off"
     assert "Carol" not in library.cards()
     assert library.badge() == before - 1
     assert checkbox(library).has_attr("checked")
@@ -411,7 +411,7 @@ def test_leave_it_takes_the_card_away_and_the_page_takes_it_back(library):
     library.offering()
     assert "Carol" not in library.cards()
     taken = library.leave(on=False)
-    assert status(taken)["verb"] == "Taken back"
+    assert status(taken)["verb"] == "NFO creation turned back on"
     assert "Carol" in library.cards()
     assert not checkbox(library).has_attr("checked")
 
@@ -421,12 +421,14 @@ def test_leaving_twice_keeps_one_and_taking_back_twice_says_so(library):
     assert status(library.leave())["level"] == "info"
     second = library.leave()
     assert status(second)["level"] == "warning"
-    assert said("Left without an NFO") == [
-        (CAROL, "Left without an NFO"),
-        (CAROL, "Left without an NFO — this artist already was"),
+    assert said("NFO creation") == [
+        (CAROL, "NFO creation turned off"),
+        (CAROL, "NFO creation not changed — it was already off for this artist"),
     ]
     library.leave(on=False)
-    assert status(library.leave(on=False))["verb"] == "Not left"
+    again = status(library.leave(on=False))
+    assert again["verb"] == "NFO creation not changed"
+    assert again["details"] == "it was already on for this artist"
 
 
 def test_the_page_offers_leave_it_only_where_the_inbox_would_list_them(library):
@@ -493,12 +495,12 @@ def test_a_leave_it_that_cannot_be_saved_says_so(library, monkeypatch):
     library.offering()
 
     async def broken(_mbid):
-        raise activity_store.StoreUnavailableError("could not change Leave without an NFO")
+        raise activity_store.StoreUnavailableError("could not change NFO creation")
 
     monkeypatch.setattr(library.client.app.state.scan_runner.jobs.store, "leave_artist", broken)
     response = library.leave()
     assert response.status_code == 503
-    assert status(response)["verb"] == "Leave without an NFO not changed"
+    assert status(response)["verb"] == "NFO creation not changed"
     assert "Carol" in library.cards()
 
 

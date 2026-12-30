@@ -36,7 +36,7 @@ from test.test_artist_inbox_create import (
     said,
     settings_form,
 )
-from test.test_artist_web import artist_client
+from test.test_artist_web import BOB, artist_client
 
 __all__ = ["_restarted", "artist_client", "library"]
 
@@ -384,6 +384,96 @@ def test_an_nfo_that_appears_meanwhile_is_left_alone_without_a_word(creating, mo
     assert creating.nfo().read_text() == "<artist><name>Someone's</name></artist>"
     assert creating.nfo("Dave").exists()
     assert said("NFO not created") == []
+
+
+# --- Create NFO on their page --------------------------------------------------
+
+
+def waits(library: Library, key: str = CAROL) -> str | None:
+    """Why the page's Create NFO can't be pressed, or None where it can be."""
+    page = BeautifulSoup(library.client.get(f"/artist/{key}").text, "html.parser")
+    (button,) = page.select("#artist-create-nfo")
+    assert button.has_attr("disabled") != button.has_attr("hx-post")
+    return str(button["title"]) if button.has_attr("disabled") else None
+
+
+def test_create_waits_where_harmonist_is_about_to_do_it(creating):
+    """Pressed, it would only do what's coming (#1411). An artist with no
+    folder to create one in is told that instead."""
+    assert waits(creating) == "Harmonist is about to create this artist's NFO automatically"
+    assert waits(creating, BOB) == "None of this artist's albums is in a folder named “Bob”"
+    tick(creating)
+    assert creating.nfo().exists()
+
+
+@pytest.mark.parametrize(
+    "why",
+    ["setting", "left", "undone", "deleted", "unwritable", "artists_left", "nfos_created", "empty"],
+)
+def test_create_can_be_pressed_where_harmonist_would_not_do_it(creating, monkeypatch, why):
+    """Nothing else is coming, so it's the way to have one. Every case is one
+    the timer's pass then does leave alone, so the two can't come apart."""
+    store = creating.client.app.state.scan_runner.jobs.store
+    if why == "setting":
+        creating.settings(create_nfos=False)
+    elif why == "left":
+        creating.leave()
+    elif why == "undone":
+        tick(creating)
+        undo(creating)
+    elif why == "deleted":
+        tick(creating)
+        creating.nfo().unlink()
+        creating.client.app.state.scan_runner.refresh_now()
+    elif why == "unwritable":
+        refused = Mock(side_effect=nfo_writer.NfoWriteError("Permission denied"))
+        monkeypatch.setattr(nfo_writer, "create", refused)
+        tick(creating)
+    elif why == "empty":  # a History that couldn't be opened
+        monkeypatch.setattr(activity_store, "persistent", lambda: False)
+    else:
+        broken = AsyncMock(side_effect=activity_store.StoreUnavailableError("could not read"))
+        monkeypatch.setattr(store, why, broken)
+    assert waits(creating) is None
+    tick(creating)
+    assert not creating.nfo().exists()
+
+
+def test_turning_an_artist_s_creation_off_gives_create_back(creating):
+    creating.leave()
+    assert waits(creating) is None
+    creating.leave(on=False)
+    assert waits(creating) is not None
+
+
+def test_create_still_waits_while_a_new_one_is_not_listed_yet(creating, monkeypatch):
+    """History has it a moment before the list of NFOs does (#1389), which
+    isn't one that was removed."""
+    monkeypatch.setattr(main, "_start_filling_in", Mock(return_value=None))
+    before_the_nfos_are_read_again(creating.client, monkeypatch, lambda: tick(creating))
+    assert creating.nfo().exists()
+    assert waits(creating) is not None
+
+
+@pytest.mark.parametrize(
+    ("routing", "says"),
+    [
+        ("inbox", "Don't offer in the Inbox"),
+        ("apply", "Don't create automatically"),
+        # Harmonist won't create another, so being listed is all there is to stop.
+        ("removed", "Don't offer in the Inbox"),
+    ],
+)
+def test_the_box_says_what_ticking_it_stops(library, routing, says):
+    library.settings(**{"inbox_without_nfo" if routing == "inbox" else "create_nfos": True})
+    if routing == "removed":
+        tick(library)
+        undo(library)
+    for ticked_now in (False, True):
+        library.leave(on=ticked_now)
+        box = checkbox(library)
+        assert box.has_attr("checked") == ticked_now
+        assert box.find_parent("label").get_text(strip=True) == says
 
 
 # --- Log -----------------------------------------------------------------------

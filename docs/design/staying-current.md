@@ -409,6 +409,11 @@ failed update is held against its MusicBrainz version. So the Inbox lists these
 artists even where its own column isn't ticked: it's the way out for whatever
 Apply won't do.
 
+**An artist's own Create NFO waits while Apply is about to create theirs**
+(#1411), since pressing it would only repeat what's coming. By the same rules it
+can be pressed wherever Apply won't act, when it may be the only way to have
+one.
+
 **The Log column is about finding them.** It records an artist who could have an
 NFO created and couldn't when the library was last read: one new to the Library,
 or one whose NFO was deleted by hand. The first scan is the baseline, since an

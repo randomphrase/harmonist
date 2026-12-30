@@ -76,12 +76,15 @@
                 {% endif %}
                 {# Where the path will be, an artist without an NFO has the button
                    that creates one (#1181), in the folder named after them. With
-                   no such folder it's disabled, and its tooltip says why. #}
+                   no such folder, or where Harmonist is about to create it
+                   without asking (#1411), it's disabled, and its tooltip says why. #}
                 {% if nfo_place %}
                 <dt>NFO</dt>
-                <dd class="flex items-center gap-2">
+                <dd class="flex flex-wrap items-center gap-x-2">
                     <button type="button" id="artist-create-nfo"
-                            {% if nfo_place.folder %}
+                            {% if nfo_coming %}
+                            disabled title="Harmonist is about to create this artist's NFO automatically"
+                            {% elif nfo_place.folder %}
                             hx-post="/artist/{{ artist.key }}/create-nfo"
                             hx-swap="none" hx-disabled-elt="this" hx-indicator="#artist-creating-nfo"
                             title="Create {{ rel_path(nfo_place.folder, cfg.paths.music_dir) }}/artist.nfo from MusicBrainz"
@@ -89,7 +92,7 @@
                             disabled title="{{ nfo_place.why_not }}"
                             {% endif %}
                             class="btn btn-tinted btn-compact whitespace-nowrap">Create NFO</button>
-                    {% if nfo_place.folder %}
+                    {% if nfo_place.folder and not nfo_coming %}
                     <span id="artist-creating-nfo" class="mb-refreshing w-4 h-4 items-center justify-center text-muted"
                           role="status" title="Reading this artist from MusicBrainz…">
                         {{ reread_spinner() }}
@@ -100,11 +103,13 @@
                        does without asking (#1381): shown where it would, or
                        where the artist has been left out of it, since this is
                        where that's taken back. Not where whether they've been
-                       left can't be read (`nfo_left` None). #}
-                    {% set creates = cfg.artists.create_nfos %}
-                    {% if artist.mbid and nfo_left is not none and (nfo_left or ((cfg.artists.inbox_without_nfo or creates) and nfo_place.folder)) %}
+                       left can't be read (`nfo_left` None). It says what ticking
+                       it stops for this artist (`nfo_creates`), not just what the
+                       setting says: one that Harmonist won't create again is
+                       only listed (#1411). #}
+                    {% if artist.mbid and nfo_left is not none and (nfo_left or ((cfg.artists.inbox_without_nfo or cfg.artists.create_nfos) and nfo_place.folder)) %}
                     <label class="album-update__ignore"
-                           title="{% if nfo_left and creates %}Untick to let Harmonist create this artist's NFO by itself again.{% elif nfo_left %}Untick to have the Inbox offer to create this artist's NFO again.{% elif creates %}Stop Harmonist from creating this artist's NFO by itself. Create NFO here still works.{% else %}Stop offering to create this artist's NFO in the Inbox. Create NFO here still works.{% endif %}">
+                           title="{% if nfo_left and nfo_creates %}Untick to let Harmonist create this artist's NFO automatically again.{% elif nfo_left %}Untick to have the Inbox offer to create this artist's NFO again.{% elif nfo_creates %}Stop Harmonist from creating this artist's NFO automatically. You can still create it here.{% else %}Stop the Inbox from offering to create this artist's NFO. You can still create it here.{% endif %}">
                         <input type="checkbox" name="leave" value="true" class="cursor-pointer"
                                {% if nfo_left %}checked{% endif %}
                                hx-post="/artist/{{ artist.key }}/leave-nfo"
@@ -112,7 +117,7 @@
                                {# The page redraws on success; a failed write
                                   redraws nothing, so put the tick back. #}
                                hx-on::after-request="if (!event.detail.successful) this.checked = !this.checked">
-                        Leave without an NFO
+                        {{ "Don't create automatically" if nfo_creates else "Don't offer in the Inbox" }}
                     </label>
                     {% endif %}
                 </dd>
