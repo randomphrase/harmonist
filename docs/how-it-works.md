@@ -98,7 +98,7 @@ with several copies. Only a search can tell whether a word-synced
 version is available. **Duplicate lyrics** finds albums with a suggested removal.
 All four filters work offline.
 
-**Check LRCLIB for updates** is off by default. When enabled, Harmonist
+Background checks for LRCLIB are off by default. When enabled, Harmonist
 sends eligible track titles and artists to LRCLIB in the background.
 Every five minutes, when idle, it checks up to 20 files. It revisits
 unchanged files after 30 days, including those with no match.
@@ -316,8 +316,8 @@ artists with one. An empty `artist.nfo` placed by hand in any other folder can
 be identified instead, as above. Undoing a creation removes the file, unless
 something has changed it since.
 
-[**When an artist has no NFO**](configuration.md#artists), under **Background
-Updates** in Settings, decides what else happens to those same artists.
+[**When an artist has no NFO**](configuration.md#artists), under **Update
+Routing** in Settings, decides what else happens to those same artists.
 **Inbox** lists them there, a page at a time, to tick and create together.
 **Apply** creates them without asking. Either way they start with the name and
 MusicBrainz ID alone, and are filled in from MusicBrainz in the background
@@ -354,12 +354,12 @@ for a file without one, or the article for a new Wikidata item where
 MusicBrainz has since linked the artist to another, in place of the biography
 Harmonist wrote from the old one. Only Harmonist's own biography, as it wrote
 it, is ever replaced. The Artists page's **Updates** filter lists the artists with one, as of
-when each was last read. With **Check MusicBrainz for updates** in the
-background, identified artists are checked along with the albums, reading
+when each was last read. With MusicBrainz background updates on,
+identified artists are checked along with the albums, reading
 MusicBrainz, and Wikipedia where a biography is wanted.
 
 [**When an artist update is found**](configuration.md#gardener), under
-**Background Updates** in Settings, decides what happens to each level, as **When
+**Update Routing** in Settings, decides what happens to each level, as **When
 a tag update is found** does for albums. Until it is saved, the Inbox and
 Activity Log follow the choices made for tags, and nothing is applied. In the
 Inbox, updates wait under **Artist updates**, a card for each NFO, and cards can
@@ -528,8 +528,8 @@ what would change. Nothing is written until **Apply updates** is pressed, and
 then it writes what the page showed: if MusicBrainz has changed in between,
 nothing is written and the page shows the new update instead.
 
-Harmonist checks an album whenever its page is opened. Setting **Check
-MusicBrainz for updates** to **In the background** in Settings extends that to
+Harmonist checks an album whenever its page is opened. Turning on **Background
+updates** for **MusicBrainz** under **Settings → Services** extends that to
 the whole library, identified [artist NFOs](#artists-and-local-metadata)
 included: a few every ten minutes, so each comes round about weekly. Checking only finds updates; what happens to them is set
 separately, below. It's off by default to go easy on MusicBrainz, a
@@ -704,8 +704,8 @@ on the next scan. Harmonist’s own tag changes preserve it.
 
 ## Artwork
 
-**Check MusicBrainz for updates → In the background** also checks the Cover Art Archive
-in the background, independently of tag changes. The checks are paced in small
+MusicBrainz background updates also check the Cover Art Archive
+independently of tag changes. The checks are paced in small
 batches, using the archive cache's freshness interval (a week by default).
 They propose changes without writing to the music files. With background checks
 off, opening an album still checks the archive when its cached answer is stale;

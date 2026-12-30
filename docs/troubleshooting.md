@@ -778,8 +778,8 @@ MusicBrainz link, says which of these happened:
 - **"None on fanart.tv or Wikimedia Commons"**: fanart.tv has no thumbnail for
   the artist's MBID, and their Wikidata item has no image, or more than one of
   equal rank. The page's **Image** section offers all of those to choose from, and
-  links to the artist on fanart.tv, where one can be added. With **Check
-  MusicBrainz for updates** on, both are checked again
+  links to the artist on fanart.tv, where one can be added. With MusicBrainz
+  background updates on, both are checked again
   each week, and the row says when. The ↻ checks now. A new fanart.tv
   image is visible to Harmonist a week after it's approved, or two days with a
   [personal key](configuration.md#artists).
@@ -793,8 +793,8 @@ MusicBrainz link, says which of these happened:
   at fanart.tv doesn't fall back on Commons, since the image fanart.tv has would
   then never be filled in.
 - **"None"**: no lookup is planned. Either Harmonist's image was undone or
-  deleted, or another program made the NFO and **Check MusicBrainz for updates**
-  is off. The ↻ looks one up.
+  deleted, or another program made the NFO and MusicBrainz background updates
+  are off. The ↻ looks one up.
 
 ### Kodi or Jellyfin doesn't show the artist picture
 

@@ -6719,20 +6719,35 @@ def test_settings_save_rejects_an_unknown_artist_names_value(client, cfg):
     assert client.app.state.cfg.tagging.standardize_artist_names is ArtistNames.VARIATIONS
 
 
-def test_services_groups_personal_keys_beneath_bandcamp(client):
+def test_settings_groups_service_controls_above_update_routing(client):
     from bs4 import BeautifulSoup
 
     client.app.state.cfg.artists.fanart_tv_personal_key = "abc123"
 
     soup = BeautifulSoup(client.get("/settings").text, "html.parser")
 
-    headings = [h.get_text(strip=True) for h in soup.select("form section > h2")]
-    assert headings.index("Services") == headings.index("Bandcamp") + 1
     section = soup.find(id="services-heading").parent
-    assert [field["name"] for field in section.select('input[type="text"]')] == [
-        "fanart_tv_personal_key",
-        "acoustid_user_key",
+    checks = section.select("select")
+    assert [field["name"] for field in checks] == [
+        "gardener_level",
+        "gardener_lyrics_background",
+        "acoustid_background",
     ]
+    for check in checks:
+        assert [option.get_text(strip=True) for option in check.select("option")] == ["Off", "On"]
+    assert [field["name"] for field in section.select('input[type="text"]')] == [
+        "acoustid_user_key",
+        "fanart_tv_personal_key",
+    ]
+    routing = section.find_next_sibling("section")
+    assert routing.h2.get_text(strip=True) == "Update Routing"
+    assert {field["name"] for field in routing.select('fieldset input[name$="_routing"]')} == {
+        "gardener_routing",
+        "gardener_artwork_routing",
+        "gardener_lyrics_routing",
+        "gardener_artist_routing",
+        "artist_nfo_routing",
+    }
     assert section.select_one('a[href="https://fanart.tv/get-an-api-key/"]')
     field = section.select_one('input[name="fanart_tv_personal_key"]')
     assert field is not None and field["value"] == "abc123"

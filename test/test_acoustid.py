@@ -917,7 +917,7 @@ def test_background_is_separate_opt_in_and_clearing_key_turns_it_off(client, cfg
 
     page = BeautifulSoup(client.get("/settings").text, "html.parser")
     control = page.select_one(
-        'section[aria-labelledby="updates-heading"] [name="acoustid_background"]'
+        'section[aria-labelledby="services-heading"] [name="acoustid_background"]'
     )
     assert control
     selected = control.select_one("option[selected]")

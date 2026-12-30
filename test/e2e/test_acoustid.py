@@ -138,11 +138,23 @@ def test_personal_key_alone_controls_album_checks(
     expect(field).to_have_attribute("type", "text")
     expect(field).to_have_value("simulated")
     expect(field).to_have_attribute("autocomplete", "off")
-    assert fanart.bounding_box()["y"] == field.bounding_box()["y"]
-    assert fanart.bounding_box()["x"] < field.bounding_box()["x"]
-    page.set_viewport_size({"width": 390, "height": 860})
-    assert fanart.bounding_box()["y"] < field.bounding_box()["y"]
-    assert section.evaluate("el => el.scrollWidth <= el.clientWidth")
+    checks = section.get_by_role("combobox")
+    expect(checks).to_have_count(3)
+    for width in (1024, 390):
+        page.set_viewport_size({"width": width, "height": 860})
+        assert section.evaluate("el => el.scrollWidth <= el.clientWidth")
+        boxes = [control.bounding_box() for control in checks.all()]
+        assert len({(box["x"], box["width"]) for box in boxes}) == 1
+        for name, box in zip(("MusicBrainz", "LRCLIB", "AcoustID"), boxes, strict=True):
+            label = section.get_by_text(name, exact=True).bounding_box()
+            assert box["y"] <= label["y"] + label["height"] / 2 <= box["y"] + box["height"]
+        audio, art = field.bounding_box(), fanart.bounding_box()
+        assert audio["x"] == art["x"] and audio["width"] == art["width"]
+        assert audio["y"] < art["y"]
+        if width == 1024:
+            assert audio["y"] == boxes[-1]["y"]
+        else:
+            assert audio["y"] >= boxes[-1]["y"] + boxes[-1]["height"]
 
     fanart.fill("artExample")
     field.clear()
@@ -531,17 +543,17 @@ def test_background_audio_opt_in(browser_factory, audio_server, htmx_ready, engi
     page = browser_factory(engine).new_page(viewport={"width": 390, "height": 880})
     page.goto(f"{audio_server}/settings")
     expect = playwright_sync.expect
-    control = page.get_by_role("combobox", name="Check audio with AcoustID")
+    control = page.get_by_role("combobox", name="AcoustID background updates")
     key = page.get_by_role("textbox", name="AcoustID personal key")
     save = page.get_by_role("button", name="Save settings")
     status = page.locator("#acoustid-check-status")
     expect(control).to_have_value("off")
     expect(key).to_have_value("simulated")
-    control.select_option(label="In the background")
+    control.select_option(label="On")
     htmx_ready(save).click()
     expect(status).to_contain_text("files checked")
     expect(status).to_contain_text("Next")
-    expect(page.get_by_role("combobox", name="Check MusicBrainz for updates")).to_have_value("off")
+    expect(page.get_by_role("combobox", name="MusicBrainz background updates")).to_have_value("off")
     page.reload()
     expect(control).to_have_value("on")
     key.clear()

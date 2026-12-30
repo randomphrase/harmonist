@@ -122,8 +122,8 @@ per sync by default, adjustable in Settings.
 
 ## After that
 
-- **Check MusicBrainz for updates** (**In the background**) in Settings has Harmonist
-  check the whole library against MusicBrainz in the background. See
+- Turning on **Background updates** for **MusicBrainz** under **Settings → Services**
+  extends checks to the whole library. See
   [keeping tags up to date](how-it-works.md#keeping-tags-up-to-date).
 - The [Library's filters](how-it-works.md#the-library) find gaps and
   inconsistencies in your collection, from missing tracks to mixed formats.

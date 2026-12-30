@@ -70,11 +70,11 @@ Return to the unfiltered Library. The cover now has an **Enrichment** badge.
 **End check.** Scroll back to the comparison. The short date and the Enrichment
 proposal should be back. If preferred, use this as the closing shot.
 
-**Optional cutaway for background checks.** In **Settings → Background Updates**,
-show **Check MusicBrainz for updates → In the background** and the two routing
-grids. By default, Structure goes to the Inbox and Enrichment
+**Optional cutaway for background checks.** In **Settings → Services**,
+show **MusicBrainz** with **Background updates** set to **On**, then the tag
+grid under **Update Routing**. By default, Structure goes to the Inbox and Enrichment
 stays in the Library for review. Other settings can route eligible updates to
-the Inbox or apply them automatically. The grids tell that story in one shot.
+the Inbox or apply them automatically. The grid tells that story in one shot.
 Restore **Off** if you saved the change.
 
 ## 2. Choose your artwork

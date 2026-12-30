@@ -17,17 +17,37 @@
 {% endif %}
 {% endmacro %}
 
-{% macro service_key(service, name, value, url) %}
-<div class="min-w-0">
-    <div class="flex flex-wrap items-baseline justify-between gap-x-2 mb-1 text-xs">
-        <label for="{{ name }}" class="font-bold text-ink">{{ service }} personal key</label>
-        <a href="{{ url }}" target="_blank" rel="noopener" class="text-accent hover:underline" aria-label="Get a key for {{ service }}">Get a key <span aria-hidden="true">↗</span></a>
+{% macro service_row(service, check=none, enabled=false, on_value='on', key=none, value='', url=none) %}
+<div class="settings-service items-center gap-y-1.5 py-3 text-xs">
+    {% if check %}
+    <label for="{{ check }}" class="font-bold text-ink">{{ service }}</label>
+    {% else %}
+    <span class="font-bold text-ink">{{ service }}</span>
+    {% endif %}
+    {% if key %}
+    <div class="col-span-full grid min-w-0 grid-cols-[1fr_auto] items-center gap-x-3 gap-y-1 sm:col-span-1">
+        <label for="{{ key }}" class="font-bold text-ink sm:sr-only">Personal key</label>
+        <input id="{{ key }}" type="text" name="{{ key }}" value="{{ value }}"
+               aria-label="{{ service }} personal key" aria-describedby="{{ key }}-help"
+               placeholder="{{ 'Required for checks' if check else 'Optional' }}"
+               autocomplete="off" spellcheck="false" autocapitalize="none" autocorrect="off"
+               data-1p-ignore data-bwignore="true" data-lpignore="true" data-form-type="other"
+               class="field field-compact h-8 w-full font-mono col-span-full row-start-2 sm:col-span-1 sm:row-start-1">
+        <a href="{{ url }}" target="_blank" rel="noopener" class="col-start-2 row-start-1 whitespace-nowrap text-accent hover:underline" aria-label="Get a key for {{ service }}">Get a key <span aria-hidden="true">↗</span></a>
     </div>
-    <input id="{{ name }}" type="text" name="{{ name }}" value="{{ value }}" aria-describedby="{{ name }}-help"
-           autocomplete="off" spellcheck="false" autocapitalize="none" autocorrect="off"
-           data-1p-ignore data-bwignore="true" data-lpignore="true" data-form-type="other"
-           class="field w-full font-mono">
-    <p id="{{ name }}-help" class="text-xs text-muted mt-1">{{ caller() }}</p>
+    {% else %}
+    <span class="hidden sm:block text-muted" aria-hidden="true">—</span>
+    {% endif %}
+    {% if check %}
+    <select id="{{ check }}" name="{{ check }}" class="field field-compact h-8 w-full col-start-2 row-start-1 sm:col-start-3"
+            aria-label="{{ service }} background updates" aria-describedby="{{ key or check }}-help">
+        <option value="off" {{ 'selected' if not enabled }}>Off</option>
+        <option value="{{ on_value }}" {{ 'selected' if enabled }}>On</option>
+    </select>
+    {% else %}
+    <span class="hidden sm:block text-center text-muted" aria-hidden="true">—</span>
+    {% endif %}
+    <div class="col-span-full space-y-1 text-muted" id="{{ key or check }}-help">{{ caller() }}</div>
 </div>
 {% endmacro %}
 
@@ -152,18 +172,46 @@
             </div>
         </section>
 
-        <section aria-labelledby="updates-heading" class="border border-line rounded-lg">
-            <h2 id="updates-heading" class="rounded-t-lg px-4 py-2.5 bg-line/50 border-b border-line text-sm font-bold text-ink uppercase tracking-widest">Background Updates</h2>
+        <section aria-labelledby="services-heading" class="border border-line rounded-lg">
+            <h2 id="services-heading" class="rounded-t-lg px-4 py-2.5 bg-line/50 border-b border-line text-sm font-bold text-ink uppercase tracking-widest">Services</h2>
+            {# The markers distinguish clearing a key from saving an older form.
+               Only mark AcoustID when the form actually showed a saved key. #}
+            <input type="hidden" name="fanart_tv" value="1">
+            {% if request.app.state.acoustid and cfg.acoustid.user_key %}
+            <input type="hidden" name="acoustid_key_shown" value="1">
+            {% endif %}
+            <div class="px-4 pt-3 divide-y divide-line">
+                <div class="settings-service pb-2 text-xs font-bold text-muted" aria-hidden="true">
+                    <span>Service</span>
+                    <span class="hidden sm:block">Personal key</span>
+                    <span>Background updates</span>
+                </div>
+                {% call service_row("MusicBrainz", "gardener_level", cfg.gardener.level == "review", on_value="review") %}
+                    <p>Checks tags and artist details, plus artwork from the Cover Art Archive.</p>
+                    {% include 'partials/_update_check.html' %}
+                {% endcall %}
+                {% call service_row("LRCLIB", "gardener_lyrics_background", cfg.gardener.lyrics_background) %}
+                    <p>Sends track titles and artists to LRCLIB to find better timing for the same words. Cleanup runs locally.</p>
+                    {% if request.state.timing_unavailable|default(false) %}<p class="text-warning">Couldn’t read timing checks.</p>{% endif %}
+                {% endcall %}
+                {% if request.app.state.acoustid %}
+                {% call service_row("AcoustID", "acoustid_background", cfg.acoustid.background_enabled,
+                                    key="acoustid_user_key", value=cfg.acoustid.user_key, url="https://acoustid.org/api-key") %}
+                    <p>A personal key enables manual checks. The first background pass uses disk and CPU to decode each matched track.
+                        AcoustID receives fingerprints and durations. Audio files and tags stay on this server.</p>
+                    {% include 'partials/_acoustid_check.html' %}
+                {% endcall %}
+                {% endif %}
+                {% call service_row("fanart.tv", key="fanart_tv_personal_key", value=cfg.artists.fanart_tv_personal_key,
+                                    url="https://fanart.tv/get-an-api-key/") %}
+                    <p>With a personal key, artist images become available two days after approval instead of seven.</p>
+                {% endcall %}
+            </div>
+        </section>
+
+        <section aria-labelledby="routing-heading" class="border border-line rounded-lg">
+            <h2 id="routing-heading" class="rounded-t-lg px-4 py-2.5 bg-line/50 border-b border-line text-sm font-bold text-ink uppercase tracking-widest">Update Routing</h2>
             <div class="p-4 space-y-3">
-            <label class="block">
-                <span class="block text-xs font-bold text-ink mb-1">Check MusicBrainz for updates</span>
-                <select name="gardener_level" class="field w-full">
-                    {% for value, label in [('off', 'Off'), ('review', 'In the background')] %}
-                    <option value="{{ value }}" {{ 'selected' if value == cfg.gardener.level }}>{{ label }}</option>
-                    {% endfor %}
-                </select>
-            </label>
-            {% include 'partials/_update_check.html' %}
             {# Where each level's updates go (#273), widest first: a grid of tick
                cells, one checkbox each. Apply ticks run up from Settings, never
                to Structure; Inbox ticks run down from Structure; a row ticks at
@@ -231,15 +279,6 @@
                             severity_chip, waiting_by_level, update_outcome, update_logged, 'structure') }}
             {{ routing_grid('When an artwork update is found', 'gardener_artwork', 'operation', 'artwork %ss', artwork_operations,
                             artwork_chip, artwork_waiting, artwork_outcome, artwork_logged, 'replacement') }}
-            <div>
-                <label class="flex items-center gap-2 text-sm font-bold">
-                    <input type="checkbox" name="gardener_lyrics_background" aria-describedby="lyrics-background-help"
-                           {% if cfg.gardener.lyrics_background %}checked{% endif %}>
-                    Check LRCLIB for updates
-                </label>
-                <p class="mt-1 text-xs text-muted" id="lyrics-background-help">Sends track titles and artists to LRCLIB to find better timing for the same words. Cleanup runs locally.</p>
-                {% if request.state.timing_unavailable|default(false) %}<p class="text-xs text-warning">Couldn’t read timing checks.</p>{% endif %}
-            </div>
             {{ routing_grid('When a lyrics update is found', 'gardener_lyrics', 'lyrics-level', 'lyrics %s', lyrics_levels,
                             severity_chip, lyrics_waiting, lyrics_outcome, lyrics_logged, 'timing') }}
             {{ routing_grid('When an artist update is found', 'gardener_artist', 'artist-level', '%s artist updates', artist_levels,
@@ -296,22 +335,6 @@
                 });
             })();
             </script>
-            {% if request.app.state.acoustid %}
-            <div class="border-t border-line pt-3 space-y-2">
-                <label class="block">
-                    <span class="block text-xs font-bold text-ink mb-1">Check audio with AcoustID</span>
-                    <select name="acoustid_background" aria-describedby="acoustid-background-help" class="field w-full">
-                        <option value="off" {{ 'selected' if not cfg.acoustid.background_enabled }}>Off</option>
-                        <option value="on" {{ 'selected' if cfg.acoustid.background_enabled }}>In the background</option>
-                    </select>
-                </label>
-                <p id="acoustid-background-help" class="text-xs text-muted">
-                    Requires a personal key in Services. The first pass uses disk and CPU to read and decode each matched track.
-                    AcoustID receives fingerprints and durations. Audio files and tags stay on this server.
-                </p>
-                {% include "partials/_acoustid_check.html" %}
-            </div>
-            {% endif %}
             </div>
         </section>
 
@@ -339,24 +362,6 @@
                 </label>
             </div>
             {% include 'partials/_ignored.html' %}
-            </div>
-        </section>
-
-        <section aria-labelledby="services-heading" class="border border-line rounded-lg">
-            <h2 id="services-heading" class="rounded-t-lg px-4 py-2.5 bg-line/50 border-b border-line text-sm font-bold text-ink uppercase tracking-widest">Services</h2>
-            {# The markers distinguish clearing a key from saving an older form.
-               Only mark AcoustID when the form actually showed a saved key. #}
-            <input type="hidden" name="fanart_tv" value="1">
-            <div class="grid grid-cols-1 gap-4 p-4{% if request.app.state.acoustid %} sm:grid-cols-2{% endif %}">
-                {% call service_key("fanart.tv", "fanart_tv_personal_key", cfg.artists.fanart_tv_personal_key, "https://fanart.tv/get-an-api-key/") %}
-                    Optional. Artist images become available two days after approval instead of seven.
-                {% endcall %}
-                {% if request.app.state.acoustid %}
-                {% if cfg.acoustid.user_key %}<input type="hidden" name="acoustid_key_shown" value="1">{% endif %}
-                {% call service_key("AcoustID", "acoustid_user_key", cfg.acoustid.user_key, "https://acoustid.org/api-key") %}
-                    Enables manual album checks. Automatic checks are optional under Background Updates.
-                {% endcall %}
-                {% endif %}
             </div>
         </section>
 

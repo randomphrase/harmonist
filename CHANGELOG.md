@@ -13,7 +13,7 @@ versions follow [semantic versioning](https://semver.org).
 - **Create artists' NFOs automatically**, or log artists found without one, with
   new choices in Settings beside the one to list them in the Inbox (#1381).
 - **Choose separately what happens to artist updates**, including applying them
-  automatically, under **Background Updates** in Settings (#1382).
+  automatically, under **Update Routing** in Settings (#1382).
 - **Click the main image on an artist's or album's page to see it full size**,
   whole rather than cropped to a square (#1396).
 - **Choose an artist's image** on their page from all those on fanart.tv and
@@ -21,6 +21,7 @@ versions follow [semantic versioning](https://semver.org).
 
 ### Changed
 
+- **Settings** groups personal keys and background checks under **Services**, with **Update Routing** directly below (#1416).
 - **Find lyrics** suggests better timing for individual copies when the words match exactly one of them, leaving translations intact (#1406).
 - **AcoustID shows file and release track lengths** and distinguishes extra recording links from other fingerprint matches (#1391).
 - **Artists merged on MusicBrainz have their ID updated automatically**, instead

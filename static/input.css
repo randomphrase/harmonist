@@ -329,6 +329,16 @@
 .tag-changes__id { text-decoration: underline dotted; text-underline-offset: 2px; }
 .tag-changes__id:hover { text-decoration-style: solid; }
 
+/* On phones the personal key moves below the service and its On/Off choice. */
+.settings-service {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 8.25rem;
+  column-gap: .75rem;
+}
+@media (width >= 40rem) {
+  .settings-service { grid-template-columns: 9rem minmax(0, 1fr) 8.25rem; column-gap: 1rem; }
+}
+
 /* Where each level's updates go (#273): a grid of tick cells, each a visually
    hidden checkbox inside its label, so it keeps the keyboard, focus and screen
    reader behaviour of the native control. The outcome follows each row's own
