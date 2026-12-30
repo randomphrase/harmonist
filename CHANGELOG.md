@@ -34,6 +34,7 @@ versions follow [semantic versioning](https://semver.org).
 
 ### Fixed
 
+- **An artist NFO in a folder that also has a symlink to it** is no longer reported as conflicting with itself after an edit (#1421).
 - **Activity names and links the artist** when MusicBrainz couldn't be read for
   them, instead of showing their ID (#1409).
 - **Pages reload once** if their controls fail to start, then show an error if the retry fails (#1384).

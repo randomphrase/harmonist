@@ -7,7 +7,11 @@ from contextlib import suppress
 from datetime import timedelta
 from pathlib import Path
 
+from harmonist import activity, activity_store
 from harmonist.web.dir_watcher import watch_music_dir
+from harmonist.web.scan_runner import ScanRunner
+from test.test_artist_web import ALICE
+from test.test_nfo_inventory import write_nfo
 
 
 async def _wait(predicate, *, timeout_ticks: int = 400) -> None:
@@ -82,6 +86,39 @@ def test_watcher_coalesces_a_burst_into_one_rescan(tmp_path, io_workers, event_w
     asyncio.run(go())
     assert len(calls) == 1, f"a settled burst should rescan exactly once, got {len(calls)}"
     assert calls[0]
+
+
+def test_a_link_to_an_ancestor_stops_a_polling_watcher_but_not_a_scan(
+    tmp_path, monkeypatch, caplog, io_workers, event_writer
+):
+    """Polling follows the link round until the filesystem refuses (#1421). It
+    says it has stopped, and a scan, which follows no folder link, finds what
+    changed since."""
+    monkeypatch.setenv("WATCHFILES_FORCE_POLLING", "true")
+    activity_store.init(tmp_path / "activity.db")
+    activity.install_log_handler()
+    music = tmp_path / "music"
+    nfo = write_nfo(music, "Artist", ALICE)
+    (nfo.parent / "up").symlink_to("..", target_is_directory=True)
+    runner = ScanRunner(music)
+    runner.refresh_now()
+
+    async def go() -> None:
+        async with asyncio.timeout(5):
+            await watch_music_dir(music, lambda paths: None, io=io_workers, events=event_writer)
+
+    asyncio.run(go())
+    assert "File system loop found" in caplog.text
+    [event] = activity_store.recent(10)
+    assert event.level is activity.Level.ERROR
+    assert "File watcher stopped" in event.message
+
+    write_nfo(music, "Artist", ALICE, "Edited")
+    runner.refresh_now()
+    assert runner.nfo_inventory().paths == (nfo,)
+    result = runner.nfo_inventory().for_artist(ALICE)
+    assert result.errors == ()
+    assert result.profile is not None and result.profile.name == "Edited"
 
 
 def test_watcher_no_op_when_dir_missing(tmp_path, io_workers, event_writer):

@@ -14,7 +14,7 @@ from mutagen.mp4 import MP4
 from harmonist import formats, library_index, live_counts, nfo_writer, scanner
 from harmonist.web.dir_watcher import watch_music_dir
 from harmonist.web.scan_runner import ScanRunner
-from test.helpers import finish_writes
+from test.helpers import finish_writes, refresh_changed
 from test.test_auto_apply import _cfg, _flagged, _no_musicbrainz
 from test.test_gardener import _release
 from test.test_scan_runner import _album
@@ -256,6 +256,20 @@ def test_targeted_refresh_updates_counts_indexes_and_is_idempotent(client, cfg):
     seq = runner.status()["seq"]
     assert not runner.refresh_album([album_dir], notify=True)
     assert runner.status()["seq"] == seq
+
+
+def test_an_edit_reported_through_a_folder_link_refreshes_its_album(tmp_path, monkeypatch):
+    # Linux's native watcher names only the link's path for such an edit (#1421).
+    album_dir = _album(tmp_path, "One")
+    link = tmp_path / "Link"
+    link.symlink_to(album_dir, target_is_directory=True)
+    runner = ScanRunner(tmp_path)
+    runner.refresh_now()
+    walk = Mock(side_effect=AssertionError("a known album's file needs no library walk"))
+    monkeypatch.setattr(scanner, "iter_album_dirs", walk)
+    track = _title(album_dir, "Edited in Picard")
+    assert refresh_changed(runner, {link / track.name})
+    assert [(a.path, a.title) for a in runner.albums()] == [(album_dir, "Edited in Picard")]
 
 
 def test_unreadable_watcher_refresh_requests_full_scan(tmp_path, monkeypatch, caplog):

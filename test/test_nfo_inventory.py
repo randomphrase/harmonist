@@ -1,7 +1,10 @@
 """The scan owns NFO discovery, including directories without audio."""
 
 import os
+import shutil
 from unittest.mock import Mock
+
+import pytest
 
 from harmonist import artist_nfo, formats, scanner
 from harmonist.web.scan_runner import ScanRunner
@@ -93,6 +96,125 @@ def test_targeted_nfo_events_change_the_inventory_without_walking_or_reading_aud
     assert runner.nfo_inventory().paths == ()
     assert runner.nfo_inventory().errors == ()
     no_walk.assert_not_called()
+
+
+def _linked_folder(root):
+    """An NFO, and its path through a link to its folder. The walk follows no
+    such link, but a watcher does. For one edit, polling reports both paths and
+    Linux's native watcher reports only the link's (#1421)."""
+    nfo = write_nfo(root, "Hunter_Game", ALICE)
+    link = root / "Hunter" / "Game"
+    link.parent.mkdir()
+    link.symlink_to("../Hunter_Game", target_is_directory=True)
+    return nfo, link / nfo.name
+
+
+def _inventory_without_a_walk(root, monkeypatch, change, events):
+    """What the events of `change` make of a scanned library, having checked
+    that a scan afterwards says the same."""
+    runner = ScanRunner(root)
+    runner.refresh_now()
+    change()
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            scanner,
+            "iter_album_dirs",
+            Mock(side_effect=AssertionError("a settled NFO path needs no library walk")),
+        )
+        assert refresh_changed(runner, events)
+    inventory = runner.nfo_inventory()
+    scanned = ScanRunner(root)
+    scanned.refresh_now()
+    assert inventory == scanned.nfo_inventory()
+    return inventory
+
+
+@pytest.mark.parametrize("reported", ["file", "link", "both"])
+def test_an_edit_reported_through_a_folder_link_is_one_nfo(tmp_path, monkeypatch, reported):
+    nfo, linked = _linked_folder(tmp_path)
+    inventory = _inventory_without_a_walk(
+        tmp_path,
+        monkeypatch,
+        lambda: write_nfo(tmp_path, "Hunter_Game", ALICE, "Edited"),
+        {"file": {nfo}, "link": {linked}, "both": {nfo, linked}}[reported],
+    )
+    result = inventory.for_artist(ALICE)
+    assert result.errors == ()
+    assert result.profile is not None
+    assert (result.profile.path, result.profile.name) == (nfo, "Edited")
+
+
+@pytest.mark.parametrize("removed", ["file", "folder"])
+def test_a_removal_reported_through_a_folder_link_leaves_nothing_listed(
+    tmp_path, monkeypatch, removed
+):
+    nfo, linked = _linked_folder(tmp_path)
+    inventory = _inventory_without_a_walk(
+        tmp_path,
+        monkeypatch,
+        nfo.unlink if removed == "file" else lambda: shutil.rmtree(nfo.parent),
+        {linked},
+    )
+    assert inventory.paths == ()
+    assert inventory.errors == ()
+
+
+def test_separate_nfos_still_conflict_when_one_is_reported_through_a_link(tmp_path, monkeypatch):
+    nfo, linked = _linked_folder(tmp_path)
+    other = tmp_path / "Other" / "artist.nfo"
+    inventory = _inventory_without_a_walk(
+        tmp_path, monkeypatch, lambda: write_nfo(tmp_path, "Other", ALICE), {linked, other}
+    )
+    assert inventory.for_artist(ALICE).candidates == (nfo, other)
+    assert inventory.for_artist(ALICE).errors
+
+
+def test_an_nfo_that_is_itself_a_link_is_listed_as_the_scan_lists_it(tmp_path, monkeypatch):
+    # The walk lists a file by its name in the folder, wherever its data is.
+    nfo = write_nfo(tmp_path, "Hunter_Game", ALICE)
+    link = tmp_path / "Hunter" / "artist.nfo"
+    link.parent.mkdir()
+    inventory = _inventory_without_a_walk(
+        tmp_path, monkeypatch, lambda: link.symlink_to(nfo), {link}
+    )
+    assert inventory.paths == (link, nfo)
+
+
+def test_an_nfo_through_a_link_out_of_the_library_is_not_the_librarys(tmp_path, monkeypatch):
+    root = tmp_path / "library"
+    nfo = write_nfo(root, "Hunter_Game", ALICE)
+    outside = write_nfo(tmp_path, "elsewhere", ALICE)
+    link = root / "link"
+    link.symlink_to(outside.parent, target_is_directory=True)
+    inventory = _inventory_without_a_walk(
+        root,
+        monkeypatch,
+        lambda: write_nfo(tmp_path, "elsewhere", ALICE, "Edited"),
+        {link / outside.name},
+    )
+    assert inventory.paths == (nfo,)
+    assert inventory.identities_complete
+
+
+def test_an_edit_reported_under_the_librarys_real_path_is_one_nfo(tmp_path, monkeypatch):
+    real = tmp_path / "real"
+    nfo = write_nfo(real, "Hunter_Game", ALICE)
+    root = tmp_path / "library"
+    root.symlink_to(real, target_is_directory=True)
+    inventory = _inventory_without_a_walk(
+        root, monkeypatch, lambda: write_nfo(real, "Hunter_Game", ALICE, "Edited"), {nfo}
+    )
+    assert inventory.paths == (root / "Hunter_Game" / "artist.nfo",)
+    assert inventory.for_artist(ALICE).errors == ()
+
+
+@pytest.mark.parametrize("reported", ["library", "real"])
+def test_a_change_to_the_library_folder_itself_requests_a_scan(tmp_path, reported):
+    (tmp_path / "real").mkdir()
+    (tmp_path / "library").symlink_to("real", target_is_directory=True)
+    runner = ScanRunner(tmp_path / "library")
+    runner.refresh_now()
+    assert not refresh_changed(runner, {tmp_path / reported})
 
 
 def test_full_rescan_discovers_and_removes_nfos_in_non_album_directories(tmp_path):

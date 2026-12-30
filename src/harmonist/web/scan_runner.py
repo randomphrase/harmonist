@@ -699,6 +699,7 @@ class ScanRunner:
         return complete
 
     def _changed_album_paths(self, paths: set[Path]) -> set[Path] | None:
+        paths = scanner.as_walked(self._music_dir, paths)
         # An NFO write's temporary file, or its picture's, sits in an artist's
         # folder, usually no album's, so it would read as a change of layout.
         # The NFO's or the picture's own path says everything it could.

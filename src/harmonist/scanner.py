@@ -160,6 +160,30 @@ def iter_album_dirs(
         yield d, contents.files, contents.videos, contents.signature
 
 
+def as_walked(root: Path, paths: Iterable[Path]) -> set[Path]:
+    """The `paths` a file watcher reports, as `iter_album_dirs` would name them.
+
+    The walk follows no link to a folder, but a watcher does. It reports a file
+    in a linked folder under its own path, the link's, or both, and Linux's
+    native watcher may give the link's alone (#1421). So a path through a link
+    becomes the file's own, and one that leads out of the library is left out.
+    A file that is itself a link keeps its name, which is how the walk lists it.
+
+    Only the folders of `paths` are looked up, however large the library is."""
+    resolved = root.resolve()
+    folders: dict[Path, Path] = {}
+    walked: set[Path] = set()
+    for path in paths:
+        folder = folders.get(path.parent)
+        if folder is None:
+            folder = folders[path.parent] = path.parent.resolve()
+        if folder.is_relative_to(resolved):
+            walked.add(root / folder.relative_to(resolved) / path.name)
+        elif path == root or not path.is_relative_to(root):
+            walked.add(path)  # Not through a link: the caller's to judge.
+    return walked
+
+
 class DirContents(NamedTuple):
     """One directory's audio, video and fingerprint, from `stat` alone."""
 
