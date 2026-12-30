@@ -58,6 +58,16 @@ def id_of(name: str) -> str:
     return artist_choices.Candidate(address(name), credit).id
 
 
+#: One of her on Wikimedia Commons.
+STAGE = wikimedia.CommonsPicture(
+    url=address("stage"),
+    page="https://commons.wikimedia.org/wiki/File:Stage.jpg",
+    author="Jo Bloggs",
+    licence="CC BY-SA 4.0",
+    licence_url="https://creativecommons.org/licenses/by-sa/4.0",
+)
+
+
 @dataclass
 class Carol:
     """An identified artist without albums, and the services her page asks."""
@@ -246,15 +256,7 @@ def test_opening_shows_the_artists_image_and_asks_for_the_rest_behind_it(carol):
 
 
 def test_every_image_is_offered_each_with_where_it_is_from(carol):
-    carol.pictures = [
-        wikimedia.CommonsPicture(
-            url=address("stage"),
-            page="https://commons.wikimedia.org/wiki/File:Stage.jpg",
-            author="Jo Bloggs",
-            licence="CC BY-SA 4.0",
-            licence_url="https://creativecommons.org/licenses/by-sa/4.0",
-        )
-    ]
+    carol.pictures = [STAGE]
     section = carol.section(check="1")
     assert offered(section) == [id_of(n) for n in ("first.jpg", "second.jpg", "third.png", "stage")]
     captions = [text(f) for f in section.select(".art-pick__slide .art-row__facts")]
@@ -270,13 +272,34 @@ def test_every_image_is_offered_each_with_where_it_is_from(carol):
     assert slide.select_one("[hx-get]")["hx-trigger"] == "intersect once"
 
 
-def test_nothing_anywhere_says_so_and_links_to_add_one_on_fanart_tv(carol):
+def test_nothing_anywhere_says_so(carol):
     carol.thumbs = []
     section = carol.section(check="1")
     none = section.select_one(".art-pick__none")
-    assert text(none) == "No images on fanart.tv or Wikimedia Commons Add on fanart.tv ↗"
-    assert none.a["href"] == f"https://fanart.tv/artist/{CAROL}/"
+    assert text(none) == "No images on fanart.tv or Wikimedia Commons"
     assert offered(section) == [] and section.select_one(".art-embiggen") is None
+
+
+@pytest.mark.parametrize(
+    ("thumbs", "pictures", "down", "params"),
+    [
+        (["first.jpg"], [], set(), {"check": "1"}),
+        ([], [STAGE], set(), {"check": "1"}),
+        ([], [], set(), {"check": "1"}),
+        ([], [], {artist_choices.FANART}, {"check": "1"}),
+        (["first.jpg"], [], set(), {}),
+    ],
+    ids=["on fanart.tv", "only on Commons", "nowhere", "fanart.tv down", "before asking"],
+)
+def test_an_image_can_be_added_on_fanart_tv_whatever_there_is(
+    carol, thumbs, pictures, down, params
+):
+    """None of those there may be any good, and one that's only on Commons is
+    missing from fanart.tv for everyone else."""
+    carol.thumbs, carol.pictures, carol.down = thumbs, pictures, down
+    link = one(carol.section(**params), 'a[href^="https://fanart.tv/"]')
+    assert link["href"] == f"https://fanart.tv/artist/{CAROL}/"
+    assert text(link) == "Add on fanart.tv ↗"
 
 
 @pytest.mark.parametrize(

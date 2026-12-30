@@ -73,12 +73,21 @@
 </p>
 {% else %}
 {% call picker_tools(panel if picker else none) %}
-<dl class="caa-status grid grid-cols-[auto_auto_auto] items-center gap-x-2 text-xs sm:justify-self-end">
-    {{ caa_checked(images.listing.at if images.listing else none, base ~ '?reread=1', '#artist-images',
-                   title='Images checked', service='fanart.tv and Wikimedia Commons',
-                   asks='Ask fanart.tv and Wikimedia Commons again',
-                   included='#' ~ form, sync='#artist-images:replace') }}
-</dl>
+{# Whatever the picker has: none of it may be any good, and an image that's only
+   on Commons is missing from fanart.tv for everyone else. Beside the check,
+   which is what finds an image once it's been added. Its label is short where
+   the line has the section's heading on it and little room. #}
+<div class="flex items-center gap-3 sm:justify-self-end max-sm:contents">
+    <a href="{{ fanart_page }}" target="_blank" rel="noopener noreferrer"
+       class="btn text-2xs text-muted hover:text-ink whitespace-nowrap"
+       title="Open this artist on fanart.tv, where an image can be added for everyone">Add <span class="sm:max-md:sr-only">on fanart.tv</span> <span aria-hidden="true">↗</span></a>
+    <dl class="caa-status grid grid-cols-[auto_auto_auto] items-center gap-x-2 text-xs whitespace-nowrap">
+        {{ caa_checked(images.listing.at if images.listing else none, base ~ '?reread=1', '#artist-images',
+                       title='Images checked', service='fanart.tv and Wikimedia Commons',
+                       asks='Ask fanart.tv and Wikimedia Commons again',
+                       included='#' ~ form, sync='#artist-images:replace') }}
+    </dl>
+</div>
 {% endcall %}
 {# With nothing else to offer, the picker says it instead (below). #}
 {% if failed and picker %}
@@ -213,9 +222,6 @@
             {% else %}
             <span class="art-row__who">No images</span>
             <span class="art-row__meta-plain">on fanart.tv or Wikimedia Commons</span>
-            <a href="{{ fanart_page }}" target="_blank" rel="noopener noreferrer"
-               class="art-pick__others btn text-2xs text-muted hover:text-ink"
-               title="Open this artist on fanart.tv, where an image can be added for everyone">Add on fanart.tv <span aria-hidden="true">↗</span></a>
             {% endif %}
         </div>
     </div>

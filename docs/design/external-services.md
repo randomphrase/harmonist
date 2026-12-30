@@ -604,7 +604,9 @@ images the archive could hold (#909).
   section is next opened. Storing it would be keeping something nothing else
   reads. A service that can't be read keeps what it listed last, and is named,
   so an outage never reads as an artist without images.
-- **A missing image is added at fanart.tv**, which is what the page links to.
+- **A missing or better image is added at fanart.tv**, which the section links
+  to whatever it has found (#1400). None of an artist's images may be any good,
+  and one that is only on Commons is missing from fanart.tv for everyone else.
   Harmonist takes no image from the user's computer: one added at the source
   reaches everyone, as a cover added to the archive does.
 - **The artist page shows the [source credit](#access-and-content-rights)**

@@ -770,7 +770,7 @@ MusicBrainz link, says which of these happened:
   Empty the `<thumb>` element and press the ↻.
 - **"None on fanart.tv or Wikimedia Commons"**: fanart.tv has no thumbnail for
   the artist's MBID, and their Wikidata item has no image, or more than one of
-  equal rank. The page's **Image** section offers all of those to choose from, or
+  equal rank. The page's **Image** section offers all of those to choose from, and
   links to the artist on fanart.tv, where one can be added. With **Check
   MusicBrainz for updates** on, both are checked again
   each week, and the row says when. The ↻ checks now. A new fanart.tv

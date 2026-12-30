@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import re
+from itertools import combinations
 
 import pytest
 
@@ -89,6 +90,46 @@ def test_nothing_is_asked_until_the_section_opens_and_then_once(
     summary.click()
     pw.expect(section.get_by_text("No images", exact=True)).to_be_visible()
     assert len(asked) == 2
+    page.context.close()
+
+
+@pytest.mark.parametrize("engine", ["chromium", "webkit"])
+def test_the_heading_lines_controls_never_cover_each_other(
+    browser_factory, reset_public_demo_server, folder, engine
+):
+    """They share the line with the section's own heading from 40rem up, where
+    what the heading says and the controls are laid out separately."""
+    page = browser_factory(engine).new_page(viewport={"width": 1280, "height": 900})
+    page.goto(f"{reset_public_demo_server}/artist/{SATELLITES}")
+    section = _open_section(page)
+    summary = page.locator("#artist-image-section > summary")
+    line = {
+        "heading": summary.locator("h2"),
+        "file": summary.locator(".album-fold__digest"),
+        "embiggen": section.get_by_role("button", name="Embiggen"),
+        "add": section.get_by_role("link", name=re.compile("Add on fanart.tv")),
+        "checked": section.locator(".caa-status"),
+    }
+    # The longest the date gets in the week a check is kept.
+    date = section.locator(".caa-last")
+    date.evaluate("e => { e.textContent = '59 minutes ago'; }")
+    for width in (1280, 768, 640, 390):
+        page.set_viewport_size({"width": width, "height": 900})
+        label = section.get_by_text("Images checked", exact=True)
+        assert label.bounding_box()["height"] < 24, f"the date's label wraps at {width}px"
+        boxes = {}
+        for name, part in line.items():
+            pw.expect(part).to_be_visible()
+            boxes[name] = part.bounding_box()
+        for (a, one), (b, other) in combinations(boxes.items(), 2):
+            apart = (
+                one["x"] + one["width"] <= other["x"]
+                or other["x"] + other["width"] <= one["x"]
+                or one["y"] + one["height"] <= other["y"]
+                or other["y"] + other["height"] <= one["y"]
+            )
+            assert apart, f"{a} and {b} overlap at {width}px: {one} {other}"
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), width
     page.context.close()
 
 
