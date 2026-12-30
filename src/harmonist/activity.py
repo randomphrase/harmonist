@@ -211,8 +211,8 @@ def clear() -> None:
     activity_store.clear()
 
 
-def _album_ref(rec: logging.LogRecord) -> tuple[str | None, str | None]:
-    """The album a log record names via `extra=`, or `(None, None)`.
+def _extra(rec: logging.LogRecord, name: str) -> str | None:
+    """What a log record says for the feed via `extra=`, or None.
 
     A call site that knows which album it is talking about says so —
     `log.warning(..., extra={"album_id": ..., "album_label": ...})` — and the
@@ -220,20 +220,20 @@ def _album_ref(rec: logging.LogRecord) -> tuple[str | None, str | None]:
     global feed attributed to nothing (#260). The mirror used to call
     `record(msg, level)` and nothing else, so *every* mirrored line landed with
     a NULL album and `album_history`, which selects by id, could never find it.
+    `artist_id` and `artist_label` do the same for an artist page.
 
-    Opt-in on purpose: most WARNING+ records genuinely aren't about one album,
-    and they go on mirroring unattributed exactly as before.
+    `activity_message` is the entry's text where the log line's own won't do:
+    the server log has to give an ID, which the feed links by name instead.
+
+    Opt-in on purpose: most WARNING+ records genuinely aren't about one album
+    or artist, and they go on mirroring unattributed exactly as before.
 
     Type-checked rather than trusted, because `extra` is an arbitrary dict — a
     caller passing a `Path` or an `Album` here would otherwise put a non-string
     into a TEXT column and break the reader, far from the call site that did it.
     """
-    album_id = getattr(rec, "album_id", None)
-    album_label = getattr(rec, "album_label", None)
-    return (
-        album_id if isinstance(album_id, str) else None,
-        album_label if isinstance(album_label, str) else None,
-    )
+    value = getattr(rec, name, None)
+    return value if isinstance(value, str) else None
 
 
 class _ActivityLogHandler(logging.Handler):
@@ -271,14 +271,20 @@ class _ActivityLogHandler(logging.Handler):
 
     def emit(self, rec: logging.LogRecord) -> None:
         try:
-            msg = rec.getMessage()
+            msg = _extra(rec, "activity_message") or rec.getMessage()
         except Exception:
             return
         level = Level.ERROR if rec.levelno >= logging.ERROR else Level.WARNING
-        album_id, album_label = _album_ref(rec)
         # The original log line already went to the server handler.
         if message := msg.strip():
-            _append(message, level, album_id, album_label)
+            _append(
+                message,
+                level,
+                _extra(rec, "album_id"),
+                _extra(rec, "album_label"),
+                _extra(rec, "artist_id"),
+                _extra(rec, "artist_label"),
+            )
 
 
 _handler_installed = False

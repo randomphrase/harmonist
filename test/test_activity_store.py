@@ -889,6 +889,25 @@ def test_mirrored_log_record_carries_the_album_it_names(caplog):
     assert history[0].album_label == "Some Artist — Some Album"
 
 
+def test_mirrored_log_record_names_an_artist_in_words_of_its_own(caplog):
+    """A log line identifies an artist by ID, which the feed's words mustn't:
+    the entry says `activity_message`, against the artist the record names."""
+    activity.install_log_handler()
+    logging.getLogger("harmonist.web").warning(
+        "could not read artist %s",
+        "artist-1",
+        extra={
+            "artist_id": "artist-1",
+            "artist_label": "Some Artist",
+            "activity_message": "Couldn't read MusicBrainz",
+        },
+    )
+
+    (entry,) = activity_store.artist_history("artist-1")
+    assert (entry.message, entry.artist_label) == ("Couldn't read MusicBrainz", "Some Artist")
+    assert entry.level == "warning"
+
+
 def test_mirrored_log_record_without_an_album_still_reaches_the_feed():
     """The opt-in must not become a requirement: the overwhelming majority of
     WARNING+ records name no album, and they go on mirroring unattributed."""

@@ -5439,22 +5439,46 @@ async def _check_artist(request: Request, artist_key: str) -> str | None:
         except artist_work.Stopping:
             return "Harmonist is stopping"
         except TimeoutError:
-            await activity.log_async(
-                work.store.events,
-                partial(
-                    log.warning, "MusicBrainz didn't answer for artist %s within 30 seconds", mbid
-                ),
+            reason = said = "MusicBrainz didn't answer within 30 seconds"
+            warn = partial(
+                log.warning, "MusicBrainz didn't answer for artist %s within 30 seconds", mbid
             )
-            return "MusicBrainz didn't answer within 30 seconds"
+        except mb_lookup.ArtistNotFoundError as exc:
+            # The exception's own words give the ID.
+            reason = said = "MusicBrainz has no artist with this ID"
+            warn = partial(log.warning, "could not refresh artist %s: %s", mbid, exc)
         except mb_lookup.MBError as exc:
             # As an album's failed refresh is (#387): the page keeps the answer
             # it had, and says what it is.
-            await activity.log_async(
-                work.store.events,
-                partial(log.warning, "could not refresh artist %s: %s", mbid, exc),
-            )
-            return str(exc)
-    return None
+            reason = str(exc)
+            said = f"Couldn't read MusicBrainz — {reason}"
+            warn = partial(log.warning, "could not refresh artist %s: %s", mbid, exc)
+        else:
+            return None
+        # The server log gives the ID; Activity links the artist by name.
+        about = await _artist_ref(request, work, mbid)
+        await activity.log_async(
+            work.store.events, partial(warn, extra={**about, "activity_message": said})
+        )
+        return reason
+
+
+async def _artist_ref(
+    request: Request, work: artist_work.ArtistWork, mbid: str | None
+) -> dict[str, str]:
+    """An artist for a log record's `extra`, so that its Activity entry links
+    to their page, by the name that page has for them. Nothing where they have
+    no page, as Various Artists has none."""
+    runner: ScanRunner = request.app.state.scan_runner
+    inventory = await runner.nfo_inventory_async(work.io)
+
+    def named() -> str | None:
+        eligible = [a for a in _albums(request) if a.state in _TERMINAL_STATES]
+        index = artists.build_index(eligible, inventory)
+        return next((a.name for a in index if a.key == mbid), None)
+
+    name = await work.io.run(named)
+    return {} if mbid is None or name is None else {"artist_id": mbid, "artist_label": name}
 
 
 #: What the Image section says where Apply found either image changed (#1400),

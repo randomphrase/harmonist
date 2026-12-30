@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from datetime import datetime, timedelta
 
 import httpx
@@ -15,7 +16,7 @@ from harmonist import activity_store, id_registry, mb_lookup
 from harmonist.formats.owned import Significance
 from harmonist.web import artist_work, main
 from test.test_artist_identify import CAROL, CAROL_MB, history, identify
-from test.test_artist_web import artist_client
+from test.test_artist_web import ALICE, artist_client
 
 __all__ = ["artist_client", "identify"]
 
@@ -35,6 +36,16 @@ def carol(identify):
     path.write_text(AGREES)
     activity_store.store_artist(CAROL, CAROL_MB)
     return client, path, id_registry.get_or_mint(path), lookup
+
+
+@pytest.fixture
+def server_log(caplog):
+    """What the server log is given. The app's logger doesn't propagate to the
+    root logger, where `caplog` listens."""
+    logger = logging.getLogger("harmonist")
+    logger.addHandler(caplog.handler)
+    yield caplog
+    logger.removeHandler(caplog.handler)
 
 
 def finding(page):
@@ -129,6 +140,78 @@ def test_a_failed_read_keeps_the_answer_and_says_so(carol):
     note = BeautifulSoup(checked.text, "html.parser").select_one("#artist-check-failed")
     assert "Couldn't read MusicBrainz again just now" in note.get_text(" ", strip=True)
     assert check(checked) is None
+
+
+def feed_entries(client):
+    """What Activity shows: each entry's link, if any, and the text after it."""
+    feed = BeautifulSoup(client.get("/activity").text, "html.parser")
+    found = []
+    for row in feed.select("#activity-list > li"):
+        link = row.select_one("a")
+        words = row.select_one("span.min-w-0").get_text(" ", strip=True)
+        found.append((link and (link["href"], link.get_text(strip=True)), words))
+    return found
+
+
+@pytest.mark.parametrize(
+    ("failure", "says", "logs"),
+    [
+        (
+            TimeoutError(),
+            "MusicBrainz didn't answer within 30 seconds",
+            f"MusicBrainz didn't answer for artist {CAROL} within 30 seconds",
+        ),
+        (
+            mb_lookup.MBError("unavailable"),
+            "Couldn't read MusicBrainz — unavailable",
+            f"could not refresh artist {CAROL}: unavailable",
+        ),
+        (
+            mb_lookup.ArtistNotFoundError(f"MusicBrainz has no artist {CAROL}"),
+            "MusicBrainz has no artist with this ID",
+            f"could not refresh artist {CAROL}: MusicBrainz has no artist {CAROL}",
+        ),
+    ],
+    ids=["timeout", "error", "gone"],
+)
+def test_a_failed_read_links_the_artist_in_activity_and_logs_their_id(
+    carol, server_log, failure, says, logs
+):
+    """A person reads who it was, by name; the server log has the ID to look
+    up. One warning either way, and no traceback for an outage."""
+    client, _path, _file_key, lookup = carol
+    stale(CAROL)
+    lookup.side_effect = failure
+
+    page = client.get(f"/artist/{CAROL}?check=1")
+
+    assert lookup.call_count == 1
+    assert feed_entries(client) == [((f"/artist/{CAROL}", "Carol"), f"Carol · {says}")]
+    note = BeautifulSoup(page.text, "html.parser").select_one("#artist-check-failed")
+    assert CAROL not in note.get_text()
+    warnings = [r for r in server_log.records if r.levelno >= logging.WARNING]
+    assert [(r.getMessage(), r.exc_info) for r in warnings] == [(logs, None)]
+
+
+@pytest.mark.parametrize("credited", [True, False], ids=["tags", "folder"])
+def test_a_failed_read_calls_an_unnamed_artist_what_their_page_does(carol, credited):
+    """An NFO with an ID and no name: the page calls them what the tags credit
+    them as, or failing that their folder's name, and so does Activity."""
+    client, path, _file_key, lookup = carol
+    artist = ALICE if credited else CAROL
+    if credited:
+        path = next(path.parents[1].glob("ArtistInfo/*/artist.nfo"))
+    else:
+        activity_store.store_artist(CAROL, {**CAROL_MB, "name": "Caroline"})
+        stale(CAROL)
+    path.write_text(f"<artist><musicbrainzartistid>{artist}</musicbrainzartistid></artist>")
+    lookup.side_effect = TimeoutError()
+
+    page = client.get(f"/artist/{artist}?check=1")
+
+    name = page.context["artist"].name
+    assert name == ("Alice" if credited else path.parent.name)
+    assert [link for link, _words in feed_entries(client)] == [(f"/artist/{artist}", name)]
 
 
 def test_the_page_s_own_redraws_dont_read_again_after_a_failed_read(carol):

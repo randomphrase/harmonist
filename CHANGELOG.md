@@ -29,6 +29,8 @@ versions follow [semantic versioning](https://semver.org).
 
 ### Fixed
 
+- **Activity names and links the artist** when MusicBrainz couldn't be read for
+  them, instead of showing their ID (#1409).
 - **Pages reload once** if their controls fail to start, then show an error if the retry fails (#1384).
 - **Artist NFOs written at the same moment, or during a library scan, are all
   listed**, so none is left without its details filled in (#1389).
