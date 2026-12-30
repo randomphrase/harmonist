@@ -347,7 +347,8 @@ class GardenerConfig(BaseModel):
     artwork_review_from: ArtworkReviewFrom = "none"
     artwork_apply_up_to: ArtworkReviewFrom = "none"
     artwork_activity_from: ArtworkReviewFrom = Operation.ADDITION
-    # Local duplicate removal is opt-in, independent of the MusicBrainz check.
+    # LRCLIB lookups and local duplicate removal each require their own opt-in.
+    lyrics_background: bool = False
     lyrics_review_from: LyricsReviewFrom = LyricsSignificance.CLEANUP
     lyrics_apply_up_to: LyricsReviewFrom = "none"
     lyrics_activity_from: LyricsReviewFrom = LyricsSignificance.CLEANUP
@@ -383,6 +384,13 @@ class GardenerConfig(BaseModel):
                 "structure updates are never applied automatically; choose settings, "
                 "cosmetic, enrichment, identity or none"
             )
+        return value
+
+    @field_validator("lyrics_apply_up_to")
+    @classmethod
+    def _never_apply_timing(cls, value: LyricsReviewFrom) -> LyricsReviewFrom:
+        if value == LyricsSignificance.TIMING:
+            raise ValueError("Timing upgrades always need review.")
         return value
 
     @field_validator("artwork_apply_up_to")
@@ -610,6 +618,8 @@ def _apply_env_overrides(data: dict[str, Any]) -> dict[str, Any]:
     if v := env.get("HARMONIST_GARDENER_ARTWORK_APPLY_UP_TO"):
         # Unvalidated, for the reason the level is (above).
         gardener["artwork_apply_up_to"] = v.strip()
+    if v := env.get("HARMONIST_GARDENER_LYRICS_BACKGROUND"):
+        gardener["lyrics_background"] = v.strip()
     if v := env.get("HARMONIST_GARDENER_LYRICS_REVIEW_FROM"):
         gardener["lyrics_review_from"] = v.strip()
     if v := env.get("HARMONIST_GARDENER_LYRICS_APPLY_UP_TO"):

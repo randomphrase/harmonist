@@ -75,6 +75,14 @@ class AudioCache:
     failures: dict[tuple[str, str], AudioFailure]
 
 
+@dataclass(frozen=True)
+class LyricCheck:
+    signature: str
+    checked_at: str | None
+    matches: str | None
+    failed_at: str | None = None
+
+
 class JobStore:
     """One lazy connection, owned by Jobs alongside its bounded file workers."""
 
@@ -106,6 +114,50 @@ class JobStore:
                 await self.provenance_reads.close()
             finally:
                 await self._db.close()
+
+    async def lyric_checks(
+        self, *, matches_only: bool = False, paths: list[Path] | None = None
+    ) -> dict[Path, LyricCheck]:
+        """Only a discovery pass needs misses and retry dates."""
+
+        async def read(conn: aiosqlite.Connection) -> dict[Path, LyricCheck]:
+            sql = "SELECT path,signature,checked_at,matches,failed_at FROM lyric_checks"
+            if matches_only:
+                sql += " WHERE matches IS NOT NULL"
+            params = []
+            if paths is not None:
+                params = [str(p) for p in paths]
+                sql += (
+                    (" AND " if matches_only else " WHERE ")
+                    + "path IN ("
+                    + ",".join("?" for _ in paths)
+                    + ")"
+                )
+            async with conn.execute(sql, params) as cursor:
+                return {Path(path): LyricCheck(*fields) async for path, *fields in cursor}
+
+        return await self._db.run(read, write=False)
+
+    async def forget_lyric_check(self, path: Path, check: LyricCheck) -> None:
+        async def forget(conn: aiosqlite.Connection) -> None:
+            async with conn.execute(
+                "DELETE FROM lyric_checks WHERE path=? AND signature=? AND matches=?",
+                (str(path), check.signature, check.matches),
+            ):
+                pass
+
+        await self._db.run(forget, write=True)
+
+    async def remember_lyric_check(self, path: Path, check: LyricCheck) -> None:
+        async def save(conn: aiosqlite.Connection) -> None:
+            async with conn.execute(
+                "INSERT OR REPLACE INTO lyric_checks(path,signature,checked_at,matches,failed_at) "
+                "VALUES (?,?,?,?,?)",
+                (str(path), check.signature, check.checked_at, check.matches, check.failed_at),
+            ):
+                pass
+
+        await self._db.run(save, write=True)
 
     async def audio_gaps(self) -> audio_damage.Observations:
         async def read(conn: aiosqlite.Connection) -> audio_damage.Observations:

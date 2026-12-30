@@ -123,7 +123,7 @@
 {% endmacro %}
 
 {# The track heading stays put as the excerpt and its source change together. #}
-{% macro current(track, results=none, number=none, checked=false, cleanup_only=false) %}
+{% macro current(track, results=none, number=none, checked=false, cleanup_only=false, timing_only=false) %}
 {% set result = results.get(track.release_track_id) if results else none %}
 {% set title = track.title or track.filename %}
 {% set track_no = track_position(track.disc, track.number) %}
@@ -151,9 +151,9 @@
         {% set label = "copy " ~ loop.index ~ " of " ~ title ~ " · " ~ local_credit(copy.source) %}
         {% if copy.languages %}{% set label = label ~ " · " ~ (copy.languages|map('lyric_language_name')|join(", ")) %}{% endif %}
         <button type="button" data-remove-copy="{{ loop.index }}" data-label="{{ label }}"
-                {% if copy.keeper %}data-keeper="{{ copy.keeper }}" data-suggested data-staged{% endif %}
-                aria-label="{{ 'Keep' if copy.keeper else 'Remove' }} {{ label }}"
-                title="{{ 'Keep this copy' if copy.keeper else 'Remove this copy on Apply' }}"
+                {% if copy.keeper and not timing_only %}data-keeper="{{ copy.keeper }}" data-suggested data-staged{% endif %}
+                aria-label="{{ 'Keep' if copy.keeper and not timing_only else 'Remove' }} {{ label }}"
+                title="{{ 'Keep this copy' if copy.keeper and not timing_only else 'Remove this copy on Apply' }}"
                 class="text-2xs">
             <span class="btn">Remove</span>
             <span class="font-semibold text-mb-purple">Remove on Apply <span class="art-row__drop" aria-hidden="true">×</span></span>

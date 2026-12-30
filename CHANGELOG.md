@@ -8,6 +8,7 @@ versions follow [semantic versioning](https://semver.org).
 
 ### Added
 
+- **Find better timing for embedded lyrics** with optional background LRCLIB checks and review the upgrades in the Inbox (#1414).
 - **Find AcoustID coverage gaps** in the Library, sort albums by affected files or focus on just one gap. **Possible release mismatch** distinguishes release checks from track checks (#1393).
 - **Create artists' NFOs automatically**, or log artists found without one, with
   new choices in Settings beside the one to list them in the Inbox (#1381).

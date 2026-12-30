@@ -105,6 +105,7 @@ from harmonist import (
     lyric_languages,
     lyric_writes,
     lyrics,
+    lyrics_gardener,
     match,
     mb_cache,
     mb_client,
@@ -1346,6 +1347,15 @@ def create_app(
                 stop_event=watch_stop,
             )
         )
+        lyrics_task = asyncio.create_task(
+            periodic.run_periodically(
+                lyrics_gardener.TICK,
+                lambda: _lyrics_check_if_idle(_app, sync_runner, reconcile_runner, scan_runner),
+                name="lyrics check",
+                events=scan_runner.jobs.store.events,
+                stop_event=watch_stop,
+            )
+        )
         audio_task = asyncio.create_task(
             periodic.run_periodically(
                 acoustid_gardener.TICK,
@@ -1372,6 +1382,7 @@ def create_app(
             check_task.cancel()
             apply_task.cancel()
             artwork_task.cancel()
+            lyrics_task.cancel()
             audio_task.cancel()
 
             async def finish() -> None:
@@ -1381,6 +1392,7 @@ def create_app(
                     check_task,
                     apply_task,
                     artwork_task,
+                    lyrics_task,
                     audio_task,
                 ):
                     try:
@@ -2458,6 +2470,7 @@ def _library_page_vars(
     *,
     ignored: Mapping[str, activity_store.IgnoredUpdate],
     audio: _LibraryAudio = _LibraryAudio(),
+    timing: Container[str] = (),
 ) -> dict[str, Any]:
     """Everything `partials/library_page.html` needs to render one page of the
     Library grid (#139).
@@ -2621,6 +2634,7 @@ def _library_page_vars(
         "affected_files": affected,
         "new_album_ids": new_album_ids,
         "lyrics_updates": lyrics_updates,
+        "timing_updates": timing,
         "artwork_operations": artwork_operations,
         "page": page,
         "total_pages": total_pages,
@@ -4219,6 +4233,7 @@ class InboxRouting:
     albums: list[Album]
     joined: set[str]
     damaged: list[audio_damage.Finding] | None
+    timing: dict[str, lyric_coverage.LyricsPlan]
 
 
 def _artist_update_ctx(listing: ArtistListing) -> dict[str, Any]:
@@ -6097,6 +6112,60 @@ def _periodic_rescan_if_idle(
     scan_runner.request_quiet_rescan()
 
 
+def _lyrics_check_if_idle(
+    app: FastAPI,
+    sync_runner: SyncRunner,
+    reconcile_runner: ReconcileRunner,
+    scan_runner: ScanRunner,
+) -> None:
+    routing: config_mod.GardenerConfig = app.state.cfg.gardener
+    jobs = scan_runner.jobs
+
+    def available() -> bool:
+        return (
+            routing.lyrics_background
+            and app.state.cfg.gardener == routing
+            and not sync_runner.is_running
+            and not reconcile_runner.is_running
+            and not jobs.writes.any_writing()
+        )
+
+    if (
+        not available()
+        or not scan_runner.has_completed()
+        or scan_runner.status()["state"] == "scanning"
+    ):
+        return
+
+    def allowed(album: Album) -> bool:
+        # Settings itself can trigger a scan after this pass starts. The
+        # runner checks the file revision. An unrelated refreshed observation
+        # needn't interrupt discovery, but new work evidence can rule it out.
+        current = scan_runner.current(album)
+        return (
+            available()
+            and current is not None
+            and (
+                lyric_coverage.for_album(current).no_lyrics
+                == lyric_coverage.for_album(album).no_lyrics
+            )
+        )
+
+    async def run() -> None:
+        if await jobs.read(
+            lambda: lyrics_gardener.sweep(
+                jobs,
+                app.state.lrclib,
+                scan_runner.albums(),
+                routing,
+                allowed=allowed,
+            )
+        ):
+            scan_runner.lyrics_changed()
+
+    jobs.start_async("lyrics-check", run)
+
+
 def _acoustid_check_if_idle(
     app: FastAPI,
     sync_runner: SyncRunner,
@@ -6555,7 +6624,9 @@ def _start_bulk_artwork_apply(app: FastAPI, chosen: Mapping[str, str]) -> str | 
     )
 
 
-def _start_lyrics_cleanup(app: FastAPI, chosen: Mapping[str, str], *, keep: bool) -> str | None:
+def _start_lyrics_review(
+    app: FastAPI, chosen: Mapping[str, str], *, keep: bool, timing: bool
+) -> str | None:
     state = app.state
     runner: ScanRunner = state.scan_runner
     if state.sync_runner.is_running or state.reconcile_runner.is_running:
@@ -6572,11 +6643,26 @@ def _start_lyrics_cleanup(app: FastAPI, chosen: Mapping[str, str], *, keep: bool
     if todo is None:
         return "Updates are already being applied"
 
+    async def review(album: Album, jobs: background.Jobs) -> bool:
+        def current() -> Album | None:
+            if not state.cfg.gardener.lyrics_background:
+                return None
+            return runner.current(album)
+
+        return await lyrics_gardener.review(
+            jobs, state.lrclib, album, chosen[album.id], current=current, decline=keep
+        )
+
     async def run() -> None:
-        await auto_apply.write_claimed_lyrics(todo, chosen, runner.jobs, keep=keep)
+        await auto_apply.write_claimed_lyrics(
+            todo, chosen, runner.jobs, keep=keep, timing=review if timing else None
+        )
 
     return _submit_async_apply_pass(
-        runner.jobs, "lyrics-cleanup", run, auto_apply.release_lyrics_claim
+        runner.jobs,
+        "lyrics-timing" if timing else "lyrics-cleanup",
+        run,
+        auto_apply.release_lyrics_claim,
     )
 
 
@@ -8129,13 +8215,16 @@ def _artwork_cards(
 
 
 def _lyrics_cards(
-    request: Request, albums: list[Album]
+    request: Request, albums: list[Album], timing: dict[str, lyric_coverage.LyricsPlan]
 ) -> list[tuple[Album, lyric_coverage.LyricsPlan]]:
     routing: config_mod.GardenerConfig = request.app.state.cfg.gardener
     if routing.lyrics_apply_up_to == routing.lyrics_review_from == "none":
         return []
     cards = []
+    review_timing = gardener.lyrics_outcome(lyric_coverage.Significance.TIMING, routing) == "review"
     for album in albums:
+        if review_timing and album.id in timing:
+            cards.append((album, timing[album.id]))
         if plan := lyric_coverage.cleanup(album):
             outcome = gardener.lyrics_outcome(plan.significance, routing)
             if outcome == "review" or (
@@ -8636,10 +8725,26 @@ def _register_routes(app: FastAPI) -> None:
             log.exception("Could not read saved audio gaps", extra=_LOG_ONLY)
             return None
 
+    async def _timing_plans(
+        request: Request, albums: list[Album] = Depends(_scanned_albums)
+    ) -> dict[str, lyric_coverage.LyricsPlan]:
+        if not request.app.state.cfg.gardener.lyrics_background:
+            return {}
+        jobs: background.Jobs = request.app.state.scan_runner.jobs
+        try:
+            paths = [p for p, _, _ in albums[0].scanned_audio] if len(albums) == 1 else None
+            checks = await jobs.store.lyric_checks(matches_only=True, paths=paths)
+            return await jobs.local_io.run(partial(lyrics_gardener.plans, albums, checks))
+        except sqlite3.Error, activity_store.StoreUnavailableError, PydanticValidationError:
+            log.exception("Cannot read LRCLIB timing observations", extra={"_activity": True})
+            request.state.timing_unavailable = True
+            return {}
+
     async def _inbox_routing(
         request: Request,
         albums: list[Album] = Depends(_scanned_albums),
         findings: dict[str, audio_damage.Finding] | None = Depends(_scanned_audio_findings),
+        timing: dict[str, lyric_coverage.LyricsPlan] = Depends(_timing_plans),
     ) -> InboxRouting:
         jobs: background.Jobs = request.app.state.scan_runner.jobs
         runner: ScanRunner = request.app.state.scan_runner
@@ -8668,7 +8773,7 @@ def _register_routes(app: FastAPI) -> None:
             inventory = await runner.nfo_inventory_async(jobs.io)
             await _prepare_artist_names(request, inventory, hints=request.url.path == "/tasks")
         damaged = [f for f in findings.values() if not f.muted] if findings is not None else None
-        return InboxRouting(albums, joined, damaged)
+        return InboxRouting(albums, joined, damaged, timing)
 
     @app.exception_handler(_ReplacementUnavailable)
     async def replacement_unavailable(request: Request, exc: _ReplacementUnavailable) -> Response:
@@ -8743,7 +8848,7 @@ def _register_routes(app: FastAPI) -> None:
             damaged=routing.damaged,
             updates=_review_updates(request, albums, ignored),
             artwork_cards=_artwork_cards(request, albums),
-            lyrics_cards=_lyrics_cards(request, albums),
+            lyrics_cards=_lyrics_cards(request, albums, routing.timing),
             **_artist_update_ctx(artist_listing),
             **_nfo_create_ctx(nfo_cards),
             total_albums=len(albums),
@@ -8767,6 +8872,7 @@ def _register_routes(app: FastAPI) -> None:
                 _library_search(q),
                 ignored=ignored,
                 audio=audio,
+                timing=routing.timing,
             ),
             album_artists=_album_artists(_artist_index(request, _nfo_inventory(request))),
         )
@@ -10313,7 +10419,7 @@ def _register_routes(app: FastAPI) -> None:
             damaged=routing.damaged,
             updates=_review_updates(request, albums, ignored),
             artwork_cards=_artwork_cards(request, albums),
-            lyrics_cards=_lyrics_cards(request, albums),
+            lyrics_cards=_lyrics_cards(request, albums, routing.timing),
             artist_cards=_artist_cards(request, albums),
             **_artist_update_ctx(artist_listing),
             **_nfo_create_ctx(nfo_cards),
@@ -10609,6 +10715,7 @@ def _register_routes(app: FastAPI) -> None:
         update_times: Mapping[str, datetime] | None,
         left: Container[str] | None,
         listing: ArtistListing,
+        timing: dict[str, lyric_coverage.LyricsPlan],
         **extra: Any,
     ) -> dict[str, Any]:
         """The settings page's context, in one place.
@@ -10647,14 +10754,21 @@ def _register_routes(app: FastAPI) -> None:
                 for op in artwork_updates.ORDER
             },
             lyrics_waiting=Counter(
-                plan.significance for a in albums if (plan := lyric_coverage.cleanup(a))
+                {
+                    lyric_coverage.Significance.CLEANUP: sum(
+                        lyric_coverage.cleanup(a) is not None for a in albums
+                    ),
+                    lyric_coverage.Significance.TIMING: len(timing)
+                    if cfg.gardener.lyrics_background
+                    else 0,
+                }
             ),
             lyrics_outcome={
                 level: gardener.lyrics_outcome(level, cfg.gardener)
                 for level in lyric_coverage.Significance
             },
             lyrics_logged={
-                level: level == cfg.gardener.lyrics_activity_from
+                level: gardener.lyrics_records(level, cfg.gardener.lyrics_activity_from)
                 for level in lyric_coverage.Significance
             },
             artist_waiting=dict.fromkeys(artist_updates.SCALE)
@@ -10697,6 +10811,7 @@ def _register_routes(app: FastAPI) -> None:
         left: ArtistsLeft,
         artist_listing: ArtistListingRead,
         update_times: Annotated[dict[str, datetime] | None, Depends(_update_check_times)],
+        timing: dict[str, lyric_coverage.LyricsPlan] = Depends(_timing_plans),
         audio_status: acoustid_gardener.Plan | None = Depends(_audio_status),
     ) -> Response:
         cfg: config_mod.Config = request.app.state.cfg
@@ -10711,6 +10826,7 @@ def _register_routes(app: FastAPI) -> None:
                 left=left,
                 listing=artist_listing,
                 audio_status=audio_status,
+                timing=timing,
             ),
         )
 
@@ -10767,6 +10883,8 @@ def _register_routes(app: FastAPI) -> None:
         gardener_artwork_review: list[str] = Form(default=[]),
         gardener_artwork_apply: list[str] = Form(default=[]),
         gardener_artwork_log: list[str] = Form(default=[]),
+        timing: dict[str, lyric_coverage.LyricsPlan] = Depends(_timing_plans),
+        gardener_lyrics_background: bool = Form(False),
         gardener_lyrics_routing: str | None = Form(None),
         gardener_lyrics_review: list[str] = Form(default=[]),
         gardener_lyrics_apply: list[str] = Form(default=[]),
@@ -10821,6 +10939,7 @@ def _register_routes(app: FastAPI) -> None:
                 "artwork_review_from": cfg.gardener.artwork_review_from,
                 "artwork_apply_up_to": cfg.gardener.artwork_apply_up_to,
                 "artwork_activity_from": cfg.gardener.artwork_activity_from,
+                "lyrics_background": cfg.gardener.lyrics_background,
                 "lyrics_review_from": cfg.gardener.lyrics_review_from,
                 "lyrics_apply_up_to": cfg.gardener.lyrics_apply_up_to,
                 "lyrics_activity_from": cfg.gardener.lyrics_activity_from,
@@ -10840,16 +10959,19 @@ def _register_routes(app: FastAPI) -> None:
                 routing["artwork_apply_up_to"] = _artwork_apply_up_to(gardener_artwork_apply)
                 routing["artwork_activity_from"] = _artwork_review_from(gardener_artwork_log)
             if gardener_lyrics_routing is not None:
-                # Just one possible tick per column. Reject any unknown or extra
-                # value rather than granting broader permission to write.
+                routing["lyrics_background"] = gardener_lyrics_background
+                levels = list(lyric_coverage.Significance)
                 for key, ticks in (
                     ("lyrics_review_from", gardener_lyrics_review),
                     ("lyrics_apply_up_to", gardener_lyrics_apply),
                     ("lyrics_activity_from", gardener_lyrics_log),
                 ):
-                    if len(ticks) > 1:
-                        raise ValueError("Only Cleanup is available for lyrics updates.")
-                    routing[key] = lyric_coverage.Significance(ticks[0]) if ticks else "none"
+                    selected = [lyric_coverage.Significance(tick) for tick in ticks]
+                    if len(selected) != len(set(selected)) or (
+                        key == "lyrics_apply_up_to" and len(selected) > 1
+                    ):
+                        raise ValueError("Only Cleanup can be applied automatically.")
+                    routing[key] = max(selected, key=levels.index) if selected else "none"
             if gardener_artist_routing is not None:
                 routing |= {
                     "artist_review_from": _narrowest(gardener_artist_review),
@@ -10945,6 +11067,7 @@ def _register_routes(app: FastAPI) -> None:
                         listing=artist_listing,
                         error=error,
                         audio_status=audio_status,
+                        timing=timing,
                     ),
                 )
             )
@@ -10965,6 +11088,7 @@ def _register_routes(app: FastAPI) -> None:
                     "gardener.artwork_review_from": str(new_gardener.artwork_review_from),
                     "gardener.artwork_apply_up_to": str(new_gardener.artwork_apply_up_to),
                     "gardener.artwork_activity_from": str(new_gardener.artwork_activity_from),
+                    "gardener.lyrics_background": new_gardener.lyrics_background,
                     "gardener.lyrics_review_from": str(new_gardener.lyrics_review_from),
                     "gardener.lyrics_apply_up_to": str(new_gardener.lyrics_apply_up_to),
                     "gardener.lyrics_activity_from": str(new_gardener.lyrics_activity_from),
@@ -11032,6 +11156,10 @@ def _register_routes(app: FastAPI) -> None:
             _start_settings_recheck(state.scan_runner, before, after, then=_apply)
         else:
             _apply()
+        if new_gardener.lyrics_background and not cfg.gardener.lyrics_background:
+            _lyrics_check_if_idle(
+                request.app, state.sync_runner, state.reconcile_runner, state.scan_runner
+            )
         await activity.record_async(jobs.store.events, "Settings updated")
         audio_status = await _audio_status(request)
 
@@ -11048,6 +11176,7 @@ def _register_routes(app: FastAPI) -> None:
                     listing=artist_listing,
                     saved=True,
                     audio_status=audio_status,
+                    timing=timing,
                 ),
             )
         )
@@ -11118,7 +11247,7 @@ def _register_routes(app: FastAPI) -> None:
         # And the artwork updates routed to it (#852), each its own card: an
         # album with both a tag and an artwork update has two things to look at.
         counts["inbox"] += len(_review_artwork(request, albums))
-        counts["inbox"] += len(_lyrics_cards(request, albums))
+        counts["inbox"] += len(_lyrics_cards(request, albums, routing.timing))
         # And identified artists' updates routed to it (#1078), a card per file.
         # None counted while the store can't be read; the Inbox says so.
         counts["inbox"] += len(artist_listing.cards or [])
@@ -11298,6 +11427,7 @@ def _register_routes(app: FastAPI) -> None:
     def library(
         request: Request,
         ignored: AlbumBookmarks,
+        timing: dict[str, lyric_coverage.LyricsPlan] = Depends(_timing_plans),
         albums: list[Album] = Depends(_scanned_albums),
         audio: _LibraryAudio = Depends(_library_audio),
         page: int = 1,
@@ -11340,6 +11470,7 @@ def _register_routes(app: FastAPI) -> None:
             _library_search(q),
             ignored=ignored,
             audio=audio,
+            timing=timing,
         )
         response = _templates(request).TemplateResponse(
             request,
@@ -11392,6 +11523,7 @@ def _register_routes(app: FastAPI) -> None:
         album_id: AlbumRouteId,
         track: list[str] = Form(default=[]),
         cleanup: bool = False,
+        timing: str = "",
     ) -> Response:
         """Find lyrics sends only the eligible tracks shown when the button was pressed."""
         request.state.skip_rescan = True
@@ -11412,7 +11544,28 @@ def _register_routes(app: FastAPI) -> None:
             tracks = []
             warning = "Couldn’t read the album’s files."
         local = cleanup and request.method == "GET" and any(t.cleanup for t in tracks)
-        if tracks and request.method == "POST":
+        request.state.lyric_timing = (await _timing_plans(request, [album])).get(album.id)
+        if tracks and request.method == "POST" and timing:
+            try:
+                if not request.state.lyric_timing:
+                    raise lyric_choices.Stale("Timing checks are off or the suggestions changed.")
+                plan, previews = await lyrics_gardener.reviewed_versions(
+                    jobs, provider, album, timing
+                )
+                results = lyric_choices.timing_results(tracks, plan, previews)
+            except (lyric_choices.Stale, lrclib.Unavailable) as error:
+                warning = str(error)
+                if isinstance(error, lyric_choices.Stale):
+                    request.state.lyric_timing = None
+                    request.app.state.scan_runner.lyrics_changed()
+                await activity.record_async(
+                    jobs.store.events,
+                    f"Lyric timing review — {warning}",
+                    Level.WARNING,
+                    album_id=album.id,
+                    album_label=album.label,
+                )
+        elif tracks and request.method == "POST":
             chosen = set(track)
             selected = [t for t in tracks if t.searchable and t.key in chosen]
             if not chosen or len(selected) != len(chosen):
@@ -11441,6 +11594,7 @@ def _register_routes(app: FastAPI) -> None:
                     lyric_tracks=tracks,
                     results={r.track.release_track_id: r for r in results},
                     cleanup_only=local,
+                    timing_only=bool(timing),
                     lyrics_warning=warning,
                 ),
                 headers={"Cache-Control": "no-store"},
@@ -12266,6 +12420,7 @@ def _register_routes(app: FastAPI) -> None:
                 '<p class="text-2xs text-muted italic mt-2">'
                 "No MusicBrainz release to compare against.</p>"
             )
+        request.state.lyric_timing = (await _timing_plans(request, [album])).get(album.id)
         # Around the whole thing (#300). The MusicBrainz fetch and the tag read
         # carry their own guards, but this is the one that catches a page that
         # was slow without any single phase crossing its threshold — which is
@@ -15591,8 +15746,10 @@ def _register_routes(app: FastAPI) -> None:
         )
 
     @app.post("/lyrics-updates/{action}", response_class=HTMLResponse)
-    async def review_lyrics_cleanup(
-        request: Request, action: Literal["apply", "keep"], album: list[str] = Form(default=[])
+    async def review_lyrics_updates(
+        request: Request,
+        action: Literal["apply", "keep", "timing", "decline"],
+        album: list[str] = Form(default=[]),
     ) -> Response:
         request.state.skip_rescan = True
         chosen: dict[str, str] = {}
@@ -15610,8 +15767,11 @@ def _register_routes(app: FastAPI) -> None:
                 tasks_changed=False,
             )
         jobs: background.Jobs = request.app.state.scan_runner.jobs
-        keep = action == "keep"
-        refused = await jobs.io.run(partial(_start_lyrics_cleanup, request.app, chosen, keep=keep))
+        keep = action in {"keep", "decline"}
+        timing = action in {"timing", "decline"}
+        refused = await jobs.io.run(
+            partial(_start_lyrics_review, request.app, chosen, keep=keep, timing=timing)
+        )
         if refused is not None:
             return await _flash_response_async(
                 request, "Not applied", refused, level=Level.WARNING, tasks_changed=False
@@ -15619,7 +15779,9 @@ def _register_routes(app: FastAPI) -> None:
         count = len(chosen)
         return await _flash_response_async(
             request,
-            "Keeping duplicate lyrics" if keep else "Removing duplicate lyrics",
+            ("Declining lyric timing" if keep else "Updating lyric timing")
+            if timing
+            else ("Keeping duplicate lyrics" if keep else "Removing duplicate lyrics"),
             f"{count} album{'s' if count != 1 else ''} selected",
         )
 

@@ -98,6 +98,24 @@ with several copies. Only a search can tell whether a word-synced
 version is available. **Duplicate lyrics** finds albums with a suggested removal.
 All four filters work offline.
 
+**Check LRCLIB for updates** is off by default. When enabled, Harmonist
+sends eligible track titles and artists to LRCLIB in the background.
+Every five minutes, when idle, it checks up to 20 files. It revisits
+unchanged files after 30 days, including those with no match.
+
+A **Timing** suggestion adds line or word cues to plain text, or word
+cues to line-synced lyrics. The complete words must match exactly after
+ignoring cues and whitespace differences. On a track with translations,
+each suggestion identifies the one copy it matches. Identical copies,
+tracks marked **No lyrics** and tracks with neighbouring lyrics files
+stay out of these suggestions.
+
+Timing upgrades always need approval. They appear in the Inbox and
+Activity Log by default. They can be reviewed on the album or applied
+across selected albums. **Don’t suggest** declines the listed versions.
+A changed file or a revised transcription can require a fresh review.
+History and Undo cover each album separately.
+
 Opening the album stays local. **Find lyrics** sends the title and track
 artist of every eligible song on the album to
 [LRCLIB](design/external-services.md#lrclib), including songs that already

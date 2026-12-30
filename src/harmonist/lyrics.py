@@ -310,7 +310,7 @@ def scan_adjacent(tags: formats.ScanFields, files: Sequence[Path]) -> formats.Sc
     if not files:
         return tags
     sources, errors = _adjacent(files)
-    local = tags.lyrics | Local.of(sources)
+    local = tags.lyrics | Local.of(sources) | Local.ADJACENT
     return tags._replace(lyrics=local | Local.UNREADABLE if errors else local)
 
 

@@ -366,6 +366,10 @@ class ScanRunner:
         if changed and not progress.defer_refresh(self._advance_seq):
             self._advance_seq_locked()
 
+    def lyrics_changed(self) -> None:
+        """Refresh the Inbox and Library after a batch of new LRCLIB evidence."""
+        self._advance_seq()
+
     def _advance_seq(self) -> None:
         with self._snapshot_lock:
             self._advance_seq_locked()

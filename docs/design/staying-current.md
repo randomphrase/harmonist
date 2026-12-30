@@ -481,6 +481,20 @@ of each pair and the full set of copies on each affected track. An album
 that changes under review can wait without blocking other albums. Each
 album retains its own History and Undo.
 
+### Lyrics timing upgrades
+
+Matching words are a stronger constraint than matching a recording.
+A changed transcription needs a listener to judge the difference, even
+when a file has only one copy. Restricting background suggestions to
+[the same text](external-services.md#lrclib) makes the change small
+enough to describe in an Inbox row. Timing can still drift between
+editions, so even a match needs approval. Automatic cleanup grants no
+permission to contact LRCLIB or replace a transcription.
+
+The album and Inbox review the same set of copies and provider versions.
+An album can gain another match as discovery progresses. A selection
+covers exactly the set shown, so an extra match requires another review.
+
 ### Applying a selection
 
 Updates waiting in the Inbox can be selected and applied together. It is the

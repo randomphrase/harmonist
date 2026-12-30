@@ -1268,3 +1268,46 @@ def test_apply_lyrics_and_undo_from_history(browser_factory, lyrics_server):
     assert "©lyr" not in MP4(first)
     assert "----:com.apple.iTunes:LANGUAGE" not in MP4(last)
     page.context.close()
+
+
+def test_timing_inbox_reviews_only_the_discovered_copy(browser_factory, tmp_path, htmx_ready):
+    # A dedicated demo keeps the scheduler and opt-in out of other cases.
+    for base in _run_demo_server(tmp_path, app_module="harmonist.web.main:app"):
+        path = min((tmp_path / "harmonist-demo" / "Stillwater" / "Fever Dog").glob("*.mp3"))
+        tags = ID3(path)
+        words = (
+            "The house lights dim\nThe bassist counts to four\n"
+            "A snare drum wakes the neighbours\nAnd the crowd calls out for more"
+        )
+        tags.add(USLT(encoding=3, lang="XXX", desc="Original", text=words))
+        tags.add(USLT(encoding=3, lang="fra", desc="", text="Des mots différents"))
+        tags.save()
+        page = browser_factory().new_page()
+        page.goto(f"{base}/album/demo-rel-fever-std")
+        pw.expect(page.locator("#lyrics-local")).to_contain_text("Fever Dog")
+        page.goto(f"{base}/settings")
+        opt_in = page.get_by_label("Check LRCLIB for updates")
+        pw.expect(opt_in).not_to_be_checked()
+        opt_in.check()
+        htmx_ready(page.get_by_role("button", name="Save settings", exact=True)).click()
+        pw.expect(page.get_by_text("Settings saved", exact=True)).to_be_visible()
+        inbox = f"{base}/?tab=inbox"
+        page.goto(inbox)
+        group = page.locator("#inbox-lyrics-timing")
+        pw.expect(group).to_contain_text("Plain text →", timeout=15000)
+        group.get_by_role("link", name="Fever Dog").click()
+        section = page.locator("#album-lyrics")
+        htmx_ready(section.get_by_role("button", name="Review timing upgrades")).click()
+        pw.expect(
+            section.locator("[data-target]").filter(has_text="Original").locator("[data-next]")
+        ).to_contain_text("Same words")
+        htmx_ready(section.get_by_role("button", name="Cancel")).click()
+        pw.expect(section.get_by_role("button", name="Review timing upgrades")).to_be_visible()
+        assert ID3(path)["USLT:Original:XXX"].text == words
+        page.goto(inbox)
+        group.locator(".update-pick").check()
+        htmx_ready(group.locator('[hx-post="/lyrics-updates/timing"]')).click()
+        pw.expect(group).to_have_count(0)
+        assert ID3(path)["USLT:Original:XXX"].text.startswith("[")
+        assert ID3(path)["USLT::fra"].text == "Des mots différents"
+        page.context.close()

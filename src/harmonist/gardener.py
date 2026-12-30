@@ -1771,12 +1771,16 @@ def records(significance: owned.Significance, activity_from: ReviewFrom) -> bool
 
 
 def lyrics_outcome(level: lyric_coverage.Significance, routing: GardenerConfig) -> str:
-    """Cleanup is the sole lyrics level. As with tags, Apply wins any overlap."""
-    if level == routing.lyrics_apply_up_to:
+    """Only Cleanup may be applied automatically. Timing always needs a decision."""
+    if level == routing.lyrics_apply_up_to == lyric_coverage.Significance.CLEANUP:
         return "apply"
-    if level == routing.lyrics_review_from:
+    if lyrics_records(level, routing.lyrics_review_from):
         return "review"
     return "library"
+
+
+def lyrics_records(level: lyric_coverage.Significance, threshold: str) -> bool:
+    return threshold == level or threshold == lyric_coverage.Significance.CLEANUP
 
 
 def record_lyrics_changes(

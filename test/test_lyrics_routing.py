@@ -33,7 +33,7 @@ def test_cleanup_defaults_counts_and_library_only(client, cfg):
     _copies(cfg.paths.music_dir)
     [choice] = _select(client)
     page = _html(client.get("/settings"))
-    [row] = page.select("[data-lyrics-level]")
+    [row] = page.select("[data-lyrics-level=cleanup]")
     assert row["data-lyrics-level"] == "cleanup" and row["data-count"] == "1"
     assert [box["name"] for box in row.select("input[checked]")] == [
         "gardener_lyrics_review",

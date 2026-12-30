@@ -1,45 +1,66 @@
 {% from 'partials/_update_card.html' import album_card, change_list %}
-{% from 'partials/_lyric_words.html' import track_position %}
+{% from 'partials/_lyric_words.html' import track_position, record_link %}
 {% set busy = applying_updates() %}
-{% set page = inbox_pages.of('lyrics', group|length) %}
-<section id="inbox-lyrics" class="mt-6 update-group" data-count-noun="album">
+{% set timing = level == 'timing' %}
+{% set section = 'lyrics-timing' if timing else 'lyrics' %}
+{% set page = inbox_pages.of(section, group|length) %}
+<section id="inbox-{{ section }}" class="mt-6 update-group" data-count-noun="album">
     {% set buttons %}
-    {% for verb, action in [('Apply', 'apply'), ('Keep both', 'keep')] %}
+    {% set actions = [('Apply', 'timing'), ('Don’t suggest', 'decline')] if timing else [('Apply', 'apply'), ('Keep both', 'keep')] %}
+    {% for verb, action in actions %}
     <button type="button" class="album-finding__act update-group__apply btn btn-tinted" disabled
-            hx-post="/lyrics-updates/{{ action }}" hx-swap="none" hx-include="#inbox-lyrics .update-pick"
-            hx-disabled-elt="#inbox-lyrics .update-group__apply">
-        {{ verb }}{% if action == 'apply' %} <span class="update-group__count"></span>{% endif %}
+            hx-post="/lyrics-updates/{{ action }}" hx-swap="none" hx-include="#inbox-{{ section }} .update-pick"
+            hx-disabled-elt="#inbox-{{ section }} .update-group__apply">
+        {{ verb }}{% if verb == 'Apply' %} <span class="update-group__count"></span>{% endif %}
     </button>
     {% endfor %}
     {% endset %}
     {% set title %}Lyrics updates {{ severity_chip(level) }}{% endset %}
+    {% if timing %}
+    {% set line %}Apply adds better timing to the same words. Don’t suggest skips these versions until they change.{% endset %}
+    {% else %}
     {% set line %}Apply removes an XXX copy only when it matches exactly one language-specific copy. Keep both hides these suggestions until the lyrics change.{% endset %}
-    {% call inbox_fold('group-LYRICS-CLEANUP', 'inbox-lyrics-head', title, page.total,
-                       line=line, page=page, label='lyrics cleanup', buttons=buttons,
+    {% endif %}
+    {% call inbox_fold('group-LYRICS-' ~ level|upper, 'inbox-' ~ section ~ '-head', title, page.total,
+                       line=line, page=page, label='lyrics ' ~ level, buttons=buttons,
                        busy=busy, applying=any_queued(lyrics_queued, group | map(attribute='0'))) %}
-    <div id="lyrics-cards-{{ page.first_row }}-{{ page.size }}" class="update-cards update-cards--pickable mt-3">
+    <div id="{{ section }}-cards-{{ page.first_row }}-{{ page.size }}" class="update-cards update-cards--pickable mt-3">
         {% for album, proposal in group[page.start:page.stop] %}
         {% set selection = album.id ~ ':' ~ proposal.fingerprint %}
-        {% call album_card(album, 'task-lyrics-' ~ album.id, lyrics_queued(album), busy,
-                           selection, 'lyrics:' ~ selection, '#album-lyrics') %}
-            {% set why = lyrics_held_reason(album, proposal) %}
+        {% call album_card(album, 'task-' ~ section ~ '-' ~ album.id, lyrics_queued(album), busy,
+                           selection, section ~ ':' ~ selection, '#album-lyrics') %}
+            {% if timing %}
+            <span class="text-xs text-muted">Checked {{ ago(proposal.checked_at) }}</span>
+            {% endif %}
+            {% set why = lyrics_held_reason(album, proposal) if not timing else none %}
             {% if why %}
             <p class="text-xs text-warning">Not applied automatically: {{ why }}</p>
             {% endif %}
             {% set rows = proposal.rows(album) %}
             {% set lead = rows if rows|length <= update_lead_rows + 1 else rows[:update_lead_rows] %}
-            {% call(tracks, compact) change_list('lyrics-changes-' ~ album.id, rows, lead, 'tracks') %}
+            {% call(tracks, compact) change_list(section ~ '-changes-' ~ album.id, rows, lead, 'tracks') %}
             <dl class="tag-changes">
-                <dt>{{ proposal.copies }} duplicate{{ 's' if proposal.copies != 1 }}</dt>
+                <dt>{{ proposal.copies }} {{ 'upgrade' if timing else 'duplicate' }}{{ 's' if proposal.copies != 1 }}</dt>
                 <dd>
                     <ol class="tag-changes__lines">
                         {% for filename, tags in tracks %}
+                        {% if timing %}
+                        {% for match in proposal.timing if match.track_id == tags.release_track_id %}
+                        <li class="tag-changes__line">
+                            <span class="tag-changes__num" title="{{ filename }}">{{ track_position(tags.disc_num, tags.track_num) or '—' }}</span>
+                            <span class="tag-changes__pair wrap-anywhere">{{ match.title }}{% if match.multiple %} · Copy {{ match.position }}{% endif %}
+                                <span class="tag-changes__reach">{{ match.before }} → {{ match.after }}</span>
+                                <span class="tag-changes__reach">{{ record_link(match.record) }}</span></span>
+                        </li>
+                        {% endfor %}
+                        {% else %}
                         {% set count = tags.lyric_cleanup.pairs | length %}
                         <li class="tag-changes__line">
                             <span class="tag-changes__num" title="{{ filename }}">{{ track_position(tags.disc_num, tags.track_num) or '—' }}</span>
                             <span class="tag-changes__pair wrap-anywhere">{{ tags.lyric_title or filename }}
                                 {%- if count > 1 %}<span class="tag-changes__reach">{{ count }} duplicates</span>{% endif %}</span>
                         </li>
+                        {% endif %}
                         {% endfor %}
                     </ol>
                 </dd>

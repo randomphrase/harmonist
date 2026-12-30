@@ -20,7 +20,7 @@
                 {% set title = track.title or track.filename %}
                 <div class="art-row wrap-anywhere" data-lyric-row="{{ number }}" data-title="{{ title }}"
                      {% if not track.sources and (track.no_lyrics_work or track.marked_no_lyrics or (found and not result.candidates)) %}data-compact{% endif %}>
-                    {{ current(track, results, number if found else none, result is sameas active, cleanup_only) }}
+                    {{ current(track, results, number if found else none, result is sameas active, cleanup_only, timing_only) }}
                     {% if found and not track.can_edit_copies %}
                     {{ next_choice(title,number,track.next_languages,track.can_replace and result.candidates, track if not result.candidates else none, track.lyric_field) }}
                     {% if track.can_replace %}
@@ -77,7 +77,7 @@
                             <span class="art-row__art art-row__art--none">None</span>
                             {% endif %}
                             <div class="art-row__facts">
-                                <span class="art-row__meta-plain"><span data-timing>{{ preview.source.timing if preview else item.timing }}</span> · <span data-lyric-credit>{{ record_link(item.id) }}</span>{% if preview and not rejected %} · Updated{% endif %}</span>
+                                <span class="art-row__meta-plain"><span data-timing>{{ preview.source.timing if preview else item.timing }}</span> · <span data-lyric-credit>{{ record_link(item.id) }}</span>{% if preview and not rejected and not timing_only %} · Updated{% endif %}</span>
                                 {% set difference = item.difference(track.duration_ms) %}
                                 {% if item.album_name or difference %}
                                 <span class="art-row__meta-plain">

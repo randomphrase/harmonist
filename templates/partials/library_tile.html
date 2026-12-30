@@ -33,7 +33,8 @@
              class="w-full aspect-square object-cover rounded-md border border-line bg-surface group-hover:opacity-90 transition">
         {% set artwork_operation = artwork_operations.get(album.id) %}
         {% set lyrics_level = lyrics_updates.get(album.id) %}
-        {% if is_new or album.update_available or artwork_operation or lyrics_level %}
+        {% set timing = album.id in timing_updates|default(()) %}
+        {% if is_new or album.update_available or artwork_operation or lyrics_level or timing %}
         {# Share a wrapping row: long severity labels must not overlap New on
            narrow covers. Both badge palettes are opaque over the artwork. #}
         <div class="absolute top-1.5 left-1.5 right-1.5 flex flex-wrap items-start justify-between gap-1">
@@ -58,6 +59,7 @@
         {% endif %}
         {% if artwork_operation %}{{ artwork_chip(artwork_operation) }}{% endif %}
         {% if lyrics_level %}{{ severity_chip(lyrics_level) }}{% endif %}
+        {% if timing %}{{ severity_chip('timing') }}{% endif %}
         {% if is_new %}
         {# Newly added to Harmonist, regardless of where the files came from. #}
         <span class="ml-auto px-1.5 py-0.5 text-2xs font-bold uppercase tracking-widest rounded bg-bc-fill text-on-bc shadow-sm">New</span>

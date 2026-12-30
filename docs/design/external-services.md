@@ -17,7 +17,7 @@ the configured MusicBrainz User-Agent, including its contact address.
 | [MusicBrainz](#musicbrainz) WS/2 JSON | Public lookup by ID, store URL or search terms | One request per second including retries and redirects | Release and artist snapshots stay fresh for an hour. Searches stay live. |
 | [Cover Art Archive](#the-cover-art-archive) and Internet Archive | Public listings by release or group ID and image downloads | Two connections on the shared async client. Background checks back off on failure. | Listings and cover checks for a week, including misses. 1 GB image cache. |
 | [AcoustID](#acoustid) fingerprint lookup | Fingerprint, duration, application and personal keys | Manual and opt-in background checks share one queue, up to three requests per second with backoff | File fingerprints and dated recording links |
-| [LRCLIB](#lrclib) search, preview and embedding | Title and track artist for a search, record ID for preview or verification. No key. | Explicit album search or Apply, one request at a time with at least 750 ms between requests | Identical queries or record IDs within a search or Apply |
+| [LRCLIB](#lrclib) search, preview and embedding | Title and track artist for a search, record ID for preview or verification. No key. | Explicit search, review, Apply or opt-in timing check. One request at a time with at least 750 ms between requests | Identical queries and IDs within a batch. Dated timing evidence without transcriptions |
 | [Bandcamp](#bandcamp) via bandcampsync | Login cookies, fan ID, paging token and purchase requests | One purchase at a time, up to five automatic downloads per sync | Collection checkpoint and purchase decisions |
 | [Wikidata](#wikidata-and-wikipedia) Action API | Public lookup by item ID | One query for all preferred languages, a separate one for the fallback picture | Biography lookup outcome by item and language preferences |
 | [Wikipedia](#wikidata-and-wikipedia) Action API | Public lookup by article title and language | One request for introduction and revision | Text with the artist until applied, then in the NFO |
@@ -379,9 +379,14 @@ doesn’t invalidate its neighbours. A failed lookup or unreadable response
 stops the batch, preserving earlier results and distinguishing unsearched
 tracks from misses. Rate limits and overload responses also
 hold subsequent requests for the provider’s retry interval, or a minute
-if none was supplied. There are no automatic retries or background checks.
-Results last only on the page. A new search asks again, including after
-a miss. A [track ID can outlive a revision of the lyrics](https://github.com/tranxuanthang/lrclib/blob/main/ARCHITECTURE.md).
+if none was supplied. An explicit search asks again, including after
+a miss. Background checks require separate consent because the titles
+and artists sent over time can reveal much of a collection. Small batches
+leave room for other work. The background check yields the next request
+slot to an interactive search and checks permission again after waiting.
+
+Only the [timing evidence](storage.md#activitydb) survives a background
+lookup. Review and Apply fetch the proposed records again. A [track ID can outlive a revision of the lyrics](https://github.com/tranxuanthang/lrclib/blob/main/ARCHITECTURE.md).
 The summary can reveal newly available timing, but changes to the words
 or timestamps require comparing the lyrics themselves. Demo mode uses
 fictional results without contacting LRCLIB.

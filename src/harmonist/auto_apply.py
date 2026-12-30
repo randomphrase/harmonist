@@ -1055,20 +1055,30 @@ def _apply_lyrics(
 
 
 async def write_claimed_lyrics(
-    todo: Sequence[Album], chosen: Mapping[str, str], jobs: background.Jobs, *, keep: bool
+    todo: Sequence[Album],
+    chosen: Mapping[str, str],
+    jobs: background.Jobs,
+    *,
+    keep: bool,
+    timing: Callable[[Album, background.Jobs], Awaitable[bool]] | None = None,
 ) -> ChosenResult:
-    """Apply or decline the local proposals selected in the Inbox."""
+    """Share the pass, claims and History boundaries for both kinds of lyrics review."""
 
     def write(album: Album) -> bool:
+        if timing is not None:
+            raise RuntimeError("Timing review requires the application job owner")
         return _apply_lyrics(album, chosen[album.id], keep=keep)
 
+    label = "Keeping duplicate lyrics" if keep else "Removing duplicate lyrics"
+    if timing is not None:
+        label = "Declining lyric timing" if keep else "Updating lyric timing"
     return await _write_selection(
         todo,
-        "Keeping duplicate lyrics" if keep else "Removing duplicate lyrics",
+        label,
         album_writes.current().lyrics_queue,
         release_lyrics_claim,
         write,
-        lambda album, owner: owner.write_io.run(partial(write, album)),
+        timing or (lambda album, owner: owner.write_io.run(partial(write, album))),
         io=jobs.io,
         write_io=jobs.write_io,
     )

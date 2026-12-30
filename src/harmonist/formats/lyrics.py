@@ -99,6 +99,8 @@ class Local(IntFlag):
     TEXT = auto()
     WORD_SYNCED = auto()
     UNREADABLE = auto()
+    CAN_IMPROVE = auto()
+    ADJACENT = auto()
 
     @classmethod
     def of(cls, sources: Iterable[Source], target: Field | None = None) -> Local:
@@ -114,6 +116,8 @@ class Local(IntFlag):
                 found |= cls.LABEL
                 continue
             found |= cls.TEXT
+            if target and source.better_timings:
+                found |= cls.CAN_IMPROVE
             if source.timing == "Word-synced":
                 found |= cls.WORD_SYNCED
         return found

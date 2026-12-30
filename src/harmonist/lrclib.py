@@ -7,19 +7,36 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from email.utils import parsedate_to_datetime
+from typing import TYPE_CHECKING
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 from pydantic.alias_generators import to_camel
 
-from . import background, lyrics, lyricsfile
+from . import lyricsfile
 from .formats.lyrics import Source, digest, parse
 from .models import LyricVersion
 
+if TYPE_CHECKING:
+    from . import background, lyrics
+
 log = logging.getLogger(__name__)
+
+
+# Only the gardener supplies a guard. Recheck permission after waiting for a
+# busy client or rate slot, before disclosing even one more track.
+background_allowed: ContextVar[Callable[[], bool] | None] = ContextVar(
+    "lrclib_background_allowed", default=None
+)
+
+
+class Paused(Exception):
+    """A pass yielded to other work or a settings change."""
 
 
 class Unavailable(Exception):
@@ -212,6 +229,9 @@ def _retry_delay(response: httpx.Response) -> float:
     return 60
 
 
+Searches = dict[tuple[str, str], tuple[list[Candidate], str]]
+
+
 class Client:
     """One request at a time per app, including previews and other tabs."""
 
@@ -230,13 +250,33 @@ class Client:
             timeout=10,
         )
 
+    @property
+    def retry_in(self) -> float:
+        return max(0, self._retry - time.monotonic())
+
+    @asynccontextmanager
+    async def _slot(self) -> AsyncIterator[None]:
+        guard = background_allowed.get()
+        while True:
+            async with self._lock:
+                if guard and not guard():
+                    raise Paused
+                if self.retry_in:
+                    raise Unavailable("LRCLIB is busy. Try again later.")
+                delay = max(0, self._next - time.monotonic())
+                if not guard or not delay:
+                    if delay:
+                        await asyncio.sleep(delay)
+                    yield
+                    return
+            # The background queue never holds a future slot. A manual search
+            # arriving during this wait can immediately claim it.
+            await asyncio.sleep(delay)
+
     async def _read(
         self, client: httpx.AsyncClient, path: str, params: dict[str, str] | None = None
     ) -> bytes:
-        async with self._lock:
-            if time.monotonic() < self._retry:
-                raise Unavailable("LRCLIB is busy. Try again later.")
-            await asyncio.sleep(max(0, self._next - time.monotonic()))
+        async with self._slot():
             try:
                 async with asyncio.timeout(15), client.stream("GET", path, params=params) as r:
                     if r.status_code in (429, 503):
@@ -262,8 +302,11 @@ class Client:
             finally:
                 self._next = time.monotonic() + 0.75
 
-    async def search(self, jobs: background.Jobs, tracks: list[lyrics.Track]) -> list[Result]:
-        answers: dict[tuple[str, str], tuple[list[Candidate], str]] = {}
+    async def search(
+        self, jobs: background.Jobs, tracks: list[lyrics.Track], *, answers: Searches | None = None
+    ) -> list[Result]:
+        if answers is None:
+            answers = {}
         previews: dict[int, Preview] = {}
         results = []
         stopped = False
@@ -288,7 +331,9 @@ class Client:
                     versions = sorted(candidates, key=lambda c: c.order_for(track))
                     # Summary IDs survive corrections. Only re-read rejections
                     # that actually occur in this explicit search, once per ID.
-                    if track.rejected:
+                    # The gardener verifies every eligible preview itself, including
+                    # any declined version, and never asks about unrelated ones.
+                    if track.rejected and background_allowed.get() is None:
                         known = {v.record_id for v in track.rejected}
                         for item in versions:
                             if item.id in known and item.previewable:

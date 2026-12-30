@@ -228,6 +228,13 @@ lines at exit. Neither overflow nor shutdown discards Activity or audit rows.
   [history](history.md#undoing-an-nfo-write)).
 - **Album aliases**: old ID to new ID, recorded when an album is re-identified
   (see [the model](model.md#identity)).
+- **LRCLIB timing checks** keep the last successful check against the local
+  file and its release track and preferences. A dated miss saves another
+  search after restart. A separate failure date leaves the last good answer
+  intact. Candidate summaries, copy positions and digests identify the
+  versions offered for review without storing the provider’s transcriptions.
+  These observations can be rebuilt. The listener’s choices belong in the
+  album’s sidecar.
 - **Audio fingerprints, dated AcoustID answers and outstanding failures** for
   [audio inspection](external-services.md#acoustid). Keeping these against the
   local path lets two copies of a release give different answers. Device,

@@ -376,3 +376,22 @@ def test_acoustid_retry_time_accepts_failures_without_dates(db):
             ("2026-12-20T00:00:00+00:00",),
             (None,),
         ]
+
+
+def test_lyrics_checks_survive_earlier_history_writers(db):
+    with sqlite3.connect(db) as conn:
+        for step in activity_store._MIGRATIONS[:24]:
+            for statement in step:
+                conn.execute(statement)
+        conn.execute("CREATE TABLE schema_version (applied INTEGER NOT NULL)")
+        conn.execute("INSERT INTO schema_version VALUES (24)")
+        conn.execute("PRAGMA user_version = 15")
+    _record_as_released(db, V1_35, "before")
+    activity_store.init(db)
+    with sqlite3.connect(db) as conn:
+        conn.execute("INSERT INTO lyric_checks(path, signature) VALUES ('file', 'stamp')")
+    _record_as_released(db, V1_35, "after")
+    activity_store.init(db)
+    assert _messages() == ["before", "after"]
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT signature FROM lyric_checks").fetchall() == [("stamp",)]

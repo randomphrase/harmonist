@@ -231,8 +231,17 @@
                             severity_chip, waiting_by_level, update_outcome, update_logged, 'structure') }}
             {{ routing_grid('When an artwork update is found', 'gardener_artwork', 'operation', 'artwork %ss', artwork_operations,
                             artwork_chip, artwork_waiting, artwork_outcome, artwork_logged, 'replacement') }}
+            <div>
+                <label class="flex items-center gap-2 text-sm font-bold">
+                    <input type="checkbox" name="gardener_lyrics_background" aria-describedby="lyrics-background-help"
+                           {% if cfg.gardener.lyrics_background %}checked{% endif %}>
+                    Check LRCLIB for updates
+                </label>
+                <p class="mt-1 text-xs text-muted" id="lyrics-background-help">Sends track titles and artists to LRCLIB to find better timing for the same words. Cleanup runs locally.</p>
+                {% if request.state.timing_unavailable|default(false) %}<p class="text-xs text-warning">Couldn’t read timing checks.</p>{% endif %}
+            </div>
             {{ routing_grid('When a lyrics update is found', 'gardener_lyrics', 'lyrics-level', 'lyrics %s', lyrics_levels,
-                            severity_chip, lyrics_waiting, lyrics_outcome, lyrics_logged) }}
+                            severity_chip, lyrics_waiting, lyrics_outcome, lyrics_logged, 'timing') }}
             {{ routing_grid('When an artist update is found', 'gardener_artist', 'artist-level', '%s artist updates', artist_levels,
                             severity_chip, artist_waiting, artist_outcome, artist_logged,
                             noun='artist', left='Left on the Artists page') }}

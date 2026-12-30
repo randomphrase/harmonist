@@ -487,6 +487,13 @@ rest of the album. **Activity** and the album’s history show
 search, preview and verification failures. The server log can identify a
 malformed field without printing the lyrics.
 
+If a manual search finds a timed version missing from the Inbox, check
+whether background LRCLIB checks and **Timing** review are enabled.
+A background check needs the same words, including punctuation and case,
+in exactly one embedded copy. A neighbouring lyrics file also prevents
+a suggestion. Large libraries can take several passes. A failed check
+keeps its previous answer and becomes eligible to retry after a day.
+
 If LRCLIB is busy or unavailable, wait before searching the album again.
 Earlier results stay visible. A failed preview pauses automatic loading
 until you retry it or start a new search.

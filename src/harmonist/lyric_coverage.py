@@ -4,9 +4,10 @@ import hashlib
 import json
 from collections import Counter
 from dataclasses import dataclass
+from datetime import datetime
 from enum import StrEnum
 
-from . import album_files, credits, lyric_languages, mb_tracks
+from . import album_files, credits, lrclib, lyric_languages, mb_tracks
 from .formats.lyrics import Cleanup, Local
 from .formats.types import ScanFields
 from .models import Album, AlbumState, Release, Track
@@ -22,7 +23,27 @@ class Finding(StrEnum):
 class Significance(StrEnum):
     """The kind of lyrics change, independent of where it is routed."""
 
+    TIMING = "timing"
     CLEANUP = "cleanup"
+
+
+@dataclass(frozen=True)
+class Timing:
+    """One reviewed copy. No transcriptions are retained outside the file."""
+
+    track_id: str
+    key: str
+    title: str
+    position: int
+    multiple: bool
+    before: str
+    after: str
+    candidate: lrclib.Candidate
+    digest: str
+
+    @property
+    def record(self) -> int:
+        return self.candidate.id
 
 
 @dataclass(frozen=True)
@@ -33,6 +54,8 @@ class LyricsPlan:
     fingerprint: str
     track_ids: frozenset[str]
     copies: int
+    timing: tuple[Timing, ...] = ()
+    checked_at: datetime | None = None
 
     @property
     def tracks(self) -> int:

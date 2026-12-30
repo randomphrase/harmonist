@@ -9,7 +9,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt, TypeAdapter
 
-from . import background, lrclib, lyric_languages, lyrics, sidecar
+from . import background, lrclib, lyric_coverage, lyric_languages, lyrics, sidecar
 from .models import Album, LyricVersion, Sidecar, TrackLyrics
 
 
@@ -58,6 +58,32 @@ class Prepared:
     remove: frozenset[int] = frozenset()
     languages: tuple[str, ...] = ()
     replacements: dict[int, Selection] = field(default_factory=dict)
+
+
+def timing_results(
+    tracks: Iterable[lyrics.Track],
+    plan: lyric_coverage.LyricsPlan,
+    previews: dict[int, lrclib.Preview],
+) -> list[lrclib.Result]:
+    """Use the same local and remote evidence for the chooser and bulk Apply."""
+    rows = {t.key: t for t in tracks if t.release_track_id}
+    results: dict[str, lrclib.Result] = {}
+    for match in plan.timing:
+        row = rows.get(match.key)
+        preview = previews[match.record]
+        if (
+            not row
+            or row.release_track_id != match.track_id
+            or preview.version.digest != match.digest
+            or preview.version in row.rejected
+            or row.upgrade(preview.source) != lyrics.Upgrade(match.position, "Timing")
+            or preview.source.timing != match.after
+        ):
+            raise Stale("Tracks, lyrics or preferences changed. Check the album again.")
+        result = results.setdefault(match.track_id, lrclib.Result(row, []))
+        result.candidates.append(match.candidate)
+        result.checked[match.record] = preview
+    return list(results.values())
 
 
 def _languages(codes: list[str] | None, current: tuple[str, ...]) -> tuple[str, ...]:

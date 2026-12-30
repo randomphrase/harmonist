@@ -48,7 +48,7 @@
     </p>
     <p class="text-2xs text-muted mt-1">Large libraries on a network mount can take a few minutes.</p>
 </div>
-{% elif not albums and not pending and not redownloading|default([]) and not updates|default([]) and not artwork_cards|default([]) and not lyrics_cards|default([]) and not artist_cards|default([]) and not artist_update_cards|default([]) and not artist_updates_unavailable|default(false) and not nfo_cards|default([]) and not nfo_cards_unavailable|default(false) and not damaged|default([]) and damaged is not none %}
+{% elif not albums and not pending and not redownloading|default([]) and not updates|default([]) and not artwork_cards|default([]) and not lyrics_cards|default([]) and not request.state.timing_unavailable|default(false) and not artist_cards|default([]) and not artist_update_cards|default([]) and not artist_updates_unavailable|default(false) and not nfo_cards|default([]) and not nfo_cards_unavailable|default(false) and not damaged|default([]) and damaged is not none %}
 <div class="p-10 text-center border border-line rounded-lg">
     <p class="text-muted italic">
         {% if total_albums %}
@@ -262,10 +262,13 @@
 </section>
 {% endif %}
 
+{% if request.state.timing_unavailable|default(false) %}
+<p role="alert" class="text-warning">Couldn’t read lyric timing checks.</p>
+{% endif %}
 {% if lyrics_cards|default([]) and not reconciling %}
 {% for level in lyrics_levels %}
 {% set group = lyrics_cards | selectattr('1.significance', 'equalto', level) | list %}
-{% if group and level == 'cleanup' %}
+{% if group %}
 {% include 'partials/_lyrics_cleanup.html' %}
 {% endif %}
 {% endfor %}

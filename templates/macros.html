@@ -78,6 +78,7 @@
 {% macro severity_icon(significance) -%}
 {% set _s = significance | string %}
 {% if _s == 'cosmetic' %}<span class="sev__aa" aria-hidden="true">Aa</span>
+{% elif _s == 'timing' %}<svg class="sev__g" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg>
 {% elif _s == 'cleanup' %}<svg class="sev__g" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v10a4 3.5 0 1 0 3 3.4V10l9-2v5a4 3.5 0 1 0 3 3.4V2Z"/></svg>
 {% elif _s == 'enrichment' %}<svg class="sev__g" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
 {% elif _s == 'settings' %}<svg class="sev__g" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2.2" fill="currentColor" stroke="none"/><circle cx="16" cy="12" r="2.2" fill="currentColor" stroke="none"/><circle cx="7" cy="18" r="2.2" fill="currentColor" stroke="none"/></svg>
@@ -89,6 +90,7 @@
 {% macro severity_chip(significance) -%}
 {% set _s = significance | string %}
 {% set _spec = {
+    'timing':     ('Timing',     'sev--cleanup'),
     'cleanup':    ('Cleanup',    'sev--cleanup'),
     'settings':   ('Settings',   'sev--settings'),
     'cosmetic':   ('Cosmetic',   'sev--cosmetic'),
@@ -98,7 +100,7 @@
 } %}
 {% if _s in _spec %}
 {% set label, cls = _spec[_s] %}
-<span class="sev {{ cls }}" title="{% if _s == 'cleanup' %}Duplicate embedded lyrics are available for review.{% else %}How far this update reaches: {{ label|lower }}. Harmonist ranks a change by how much of the album it calls into question.{% endif %}">
+<span class="sev {{ cls }}" title="{% if _s == 'cleanup' %}Duplicate embedded lyrics are available for review.{% elif _s == 'timing' %}Better timing for the same lyrics.{% else %}How far this update reaches: {{ label|lower }}. Harmonist ranks a change by how much of the album it calls into question.{% endif %}">
     {{ severity_icon(significance) }}
     {{ label }}
 </span>

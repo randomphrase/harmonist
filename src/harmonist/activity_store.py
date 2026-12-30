@@ -568,6 +568,17 @@ _MIGRATIONS: tuple[tuple[str, ...], ...] = (
             muted INTEGER NOT NULL DEFAULT 0
         )""",
     ),
+    # 24 -> 25. A disposable LRCLIB observation per file. Older builds ignore it.
+    (
+        """CREATE TABLE lyric_checks (
+            path TEXT PRIMARY KEY,
+            signature TEXT NOT NULL,
+            checked_at TEXT,
+            matches TEXT,
+            failed_at TEXT
+        )""",
+        "CREATE INDEX lyric_matches ON lyric_checks(path) WHERE matches IS NOT NULL",
+    ),
 )
 
 SCHEMA_VERSION = len(_MIGRATIONS)  # the version this build expects/creates
