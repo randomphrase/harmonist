@@ -42,15 +42,24 @@ def folder(public_demo_server, reset_public_demo_server):
     return found
 
 
-def _open_section(page):
+def _open_section(page, summary):
     # The page reads its artist behind itself, and what that finds is drawn above
     # the section, which would move its heading out from under the click.
     pw.expect(page.locator("#artist-check")).to_have_count(0)
-    page.locator("#artist-image-section > summary").click()
+    summary.click()
     section = page.locator("#artist-images")
     # Once the services have been asked, which the section does by itself.
     pw.expect(section.get_by_text("just now", exact=True)).to_be_visible()
     return section
+
+
+def _open_satellites(page, base):
+    page.goto(f"{base}/artist/{SATELLITES}")
+    # The reset scan can finish before the folder fixture adds artist.png.
+    # Wait for the watcher and the page refresh before opening the picker.
+    summary = page.locator("#artist-image-section > summary")
+    pw.expect(summary).to_contain_text("artist.png", timeout=20_000)
+    return _open_section(page, summary)
 
 
 def _asked(page) -> list[str]:
@@ -77,7 +86,7 @@ def test_nothing_is_asked_until_the_section_opens_and_then_once(
     pw.expect(page.locator("#artist-check")).to_have_count(0)
     assert asked == []
 
-    section = _open_section(page)
+    section = _open_section(page, summary)
     # Neither service has any of theirs.
     pw.expect(section.get_by_text("No images", exact=True)).to_be_visible()
     pw.expect(section.get_by_role("link", name=re.compile("Add on fanart.tv"))).to_have_attribute(
@@ -100,8 +109,7 @@ def test_the_heading_lines_controls_never_cover_each_other(
     """They share the line with the section's own heading from 40rem up, where
     what the heading says and the controls are laid out separately."""
     page = browser_factory(engine).new_page(viewport={"width": 1280, "height": 900})
-    page.goto(f"{reset_public_demo_server}/artist/{SATELLITES}")
-    section = _open_section(page)
+    section = _open_satellites(page, reset_public_demo_server)
     summary = page.locator("#artist-image-section > summary")
     line = {
         "heading": summary.locator("h2"),
@@ -138,8 +146,7 @@ def test_an_image_is_looked_at_applied_and_undone(
     browser_factory, reset_public_demo_server, folder, htmx_ready, engine, width
 ):
     page = browser_factory(engine).new_page(viewport={"width": width, "height": 900})
-    page.goto(f"{reset_public_demo_server}/artist/{SATELLITES}")
-    section = _open_section(page)
+    section = _open_satellites(page, reset_public_demo_server)
     slide = section.locator(".art-pick__picker .art-pick__slide:visible")
     pw.expect(slide).to_have_count(1)
     first = slide.locator("input[name='candidate']").get_attribute("value")
@@ -195,8 +202,7 @@ def test_an_answer_leaves_the_picker_on_the_image_stepped_to_meanwhile(
     browser_factory, reset_public_demo_server, folder, htmx_ready
 ):
     page = browser_factory("chromium").new_page(viewport={"width": 1280, "height": 900})
-    page.goto(f"{reset_public_demo_server}/artist/{SATELLITES}")
-    section = _open_section(page)
+    section = _open_satellites(page, reset_public_demo_server)
     shown = section.locator(".art-pick__picker .art-pick__slide:visible input[name='candidate']")
     first = shown.get_attribute("value")
 
@@ -225,8 +231,7 @@ def test_the_section_is_drawn_again_only_when_the_image_is_another(
     same, with the choice made in it still there."""
     page = browser_factory("chromium").new_page(viewport={"width": 1280, "height": 900})
     asked = _asked(page)
-    page.goto(f"{reset_public_demo_server}/artist/{SATELLITES}")
-    section = _open_section(page)
+    section = _open_satellites(page, reset_public_demo_server)
     htmx_ready(section.get_by_role("button", name=re.compile("^Use for"))).click()
     after = section.locator(".art-row__side--after")
     pw.expect(after).to_contain_text("Wikimedia Commons")
