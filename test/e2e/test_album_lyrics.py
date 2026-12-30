@@ -4,6 +4,7 @@ import os
 import shutil
 
 import pytest
+from mutagen.flac import FLAC
 from mutagen.id3 import ID3, USLT
 from mutagen.mp4 import MP4
 from test.e2e.conftest import _reset_demo_library, _run_demo_server
@@ -224,6 +225,75 @@ def test_multiple_languages_stands_alone_in_the_lyrics_picker(browser_factory, l
     pw.expect(selected).to_have_text(["Artificial (Other)"])
     dialog.get_by_role("button", name="Done").click()
     pw.expect(language).to_have_text("Artificial (Other)")
+    page.context.close()
+
+
+def test_timing_draft_keeps_the_frame_and_can_be_declined(browser_factory, lyrics_server):
+    base, root = lyrics_server
+    path = min((root / "Stillwater" / "Fever Dog").glob("*.mp3"))
+    tags = ID3(path)
+    words = (
+        "The house lights dim\nThe bassist counts to four\n"
+        "A snare drum wakes the neighbours\nAnd the crowd calls out for more"
+    )
+    tags.add(USLT(encoding=3, lang="XXX", desc="Original", text=words))
+    tags.add(USLT(encoding=3, lang="fra", desc="", text="Des mots différents"))
+    tags.save()
+    page = browser_factory("webkit").new_page(viewport={"width": 390, "height": 850})
+    page.goto(f"{base}/album/demo-rel-fever-std")
+    finder = page.locator("#lyrics-finder")
+    search = finder.get_by_role("button", name="Find lyrics")
+    search.click()
+    copy = finder.locator("[data-target]").filter(has_text="Original")
+    draft = copy.locator("[data-next]")
+    pw.expect(draft).to_contain_text("Same words")
+    pw.expect(draft.locator("[data-lyric-language]")).to_have_text("XXX")
+    panel = finder.locator("[data-lyric-panel]:visible")
+    panel.get_by_role("checkbox").check()
+    pw.expect(draft).to_be_hidden()
+    panel.get_by_role("checkbox").uncheck()
+    pw.expect(draft).to_be_hidden()
+    finder.get_by_role("button", name="Cancel").click()
+    search.click()
+    pw.expect(draft).to_contain_text("Same words")
+    finder.get_by_role("button", name="Apply lyrics").click()
+    pw.expect(search).to_be_visible()
+    tags = ID3(path)
+    assert tags["USLT:Original:XXX"].text.startswith("[00:00]")
+    assert tags["USLT::fra"].text == "Des mots différents"
+    page.context.close()
+
+
+def test_copy_suggestions_wait_for_words_and_respect_edits(browser_factory, record_links_server):
+    base, root = record_links_server
+    _reset_demo_library(base)
+    file = next(root.glob("Dingoes*/Little*/01 Pavlov's Bell.m4a"))
+    audio = MP4(file)
+    audio["©nam"] = ["Timing test"]
+    audio["©lyr"] = ["Translation", "[00:01]Two words"]
+    audio.save()
+    page = browser_factory().new_page()
+    page.goto(f"{base}/album/demo-rel-dingoes")
+    finder = page.locator("#lyrics-finder")
+    held = []
+    page.route("**/lyrics/5", lambda route: held.append(route), times=1)
+    with page.expect_request("**/lyrics/5", timeout=10000):
+        finder.get_by_role("button", name="Find lyrics").click()
+    copies = finder.locator("[data-lyric-row]").first.locator("[data-target]")
+    first, second = copies.nth(0), copies.nth(1)
+    pw.expect(second.locator("[data-next]")).to_be_hidden()
+    picker = finder.locator("[data-lyric-panel]:visible")
+    picker.locator("[data-choose]").click()
+    pw.expect(first.locator("[data-next]")).to_contain_text("LRCLIB #1")
+    held.pop().continue_()
+    pw.expect(second.locator("[data-next]")).to_contain_text("Word-synced · LRCLIB #5")
+    pw.expect(first.locator("[data-next]")).to_contain_text("LRCLIB #1")
+    pw.expect(finder.locator("[data-counts]")).to_contain_text("1 chosen")
+    first.locator("[data-drop]").click()
+    pw.expect(second.locator("[data-next]")).to_be_visible()
+    finder.get_by_role("button", name="Apply lyrics").click()
+    pw.expect(finder.get_by_role("button", name="Find lyrics")).to_be_visible()
+    assert MP4(file)["©lyr"] == ["Translation", "[00:00]<00:00>Two <00:00.50>words"]
     page.context.close()
 
 
@@ -600,7 +670,9 @@ def test_explicit_search_previews_and_stages_the_timed_upgrade(
     first, second, _ = sorted(folder.glob("*.flac"))
     first.with_suffix(".lrc").write_text("[00:12]Local words")
     long_line = "Just words " * 18 + "at the end"
-    second.with_suffix(".lrc").write_text(f"{long_line}\nLine two\nLine three\nLast line")
+    plain = FLAC(second)
+    plain["LYRICS"] = [f"{long_line}\nLine two\nLine three\nLast line"]
+    plain.save()
     page = browser_factory(engine).new_page(viewport={"width": 375, "height": 800})
     calls = []
     page.on(
@@ -677,6 +749,7 @@ def test_explicit_search_previews_and_stages_the_timed_upgrade(
     assert "crowd" not in words.inner_text()
     next_words = row.locator("[data-next] [data-read]")
     pw.expect(next_words).to_contain_text("The house lights dim")
+    pw.expect(row.locator("[data-next]")).to_contain_text("Text differs")
     sides = (
         row.locator("[data-current]"),
         row.locator("[data-next]"),

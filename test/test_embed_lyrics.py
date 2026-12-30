@@ -865,6 +865,41 @@ def test_replace_one_copy_keep_translation_and_remove_duplicate(client, cfg):  #
     )
 
 
+def test_timing_suggestion_rechecks_the_target_and_preserves_its_tags(client, cfg):  # noqa: F811
+    path, url = _mp3_copies(cfg, second="Rain\nfalls", description="Original", language="fre")
+    audio = File(path)
+    audio.tags["USLT::eng"].text = "Different words"
+    audio.save()
+    original = formats.read_tags(path).lyric_field
+    key = _keys(client, url)[-1]
+    record = {"id": 7, "instrumental": False, "plainLyrics": None, "syncedLyrics": TIMED}
+    _provider(client, lambda request: httpx.Response(200, json=record))
+    digest = hashlib.sha256(TIMED.encode()).hexdigest()
+
+    def apply(position, seen=digest):
+        choice = {"copy": position, "pick": 7, "timing_upgrade": True}
+        return _apply(client, url, key, replacements=[choice], seen={"7": seen} if seen else {})
+
+    assert "HX-Retarget" in apply(1).headers
+    assert "HX-Retarget" in apply(2, None).headers
+    record["syncedLyrics"] = TIMED + " again"
+    assert "HX-Retarget" in apply(2).headers
+    record["syncedLyrics"] = TIMED
+    neighbour = path.with_suffix(".lrc")
+    neighbour.write_text("Added after preview")
+    assert "HX-Retarget" in apply(2).headers
+    neighbour.unlink()
+    assert formats.read_tags(path).lyric_field == original
+    assert "album-write-accepted" in apply(2).headers["HX-Trigger"]
+    after = formats.read_tags(path).lyric_field
+    assert after.copies[0] == original.copies[0]
+    upgraded = after.copies[1]
+    assert (upgraded.text, upgraded.description, upgraded.language) == (TIMED, "Original", "fre")
+    assert after.track_language == original.track_language
+    _post(client, *_undo(_html(client.get(url.removesuffix("/lyrics")))))
+    assert formats.read_tags(path).lyric_field == original
+
+
 def test_per_copy_languages_credits_and_undo_follow_positions(client, cfg):  # noqa: F811
     folder, url, _, _, _ = _choices(client, cfg, texts=(TIMED, TIMED))
     path = folder / "02 Track.m4a"

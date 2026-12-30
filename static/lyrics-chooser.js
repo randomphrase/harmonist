@@ -8,8 +8,11 @@
     const activeCopy = panel => panel.previousElementSibling.querySelector('[data-target]:has(:checked)');
     const selectedVersion = (panel, copy) => copy.dataset.replacement
         ? panel.querySelector(`[data-version="${copy.dataset.replacement}"]`) : null;
-    const languageCodes = target => Array.from(target.querySelectorAll('[data-languages] [data-code]'),
-        pill => pill.dataset.code);
+    function languageCodes(target) {
+        const group = target.querySelector('[data-languages]');
+        if (group.hasAttribute('data-preserved')) return undefined;
+        return Array.from(group.querySelectorAll('[data-code]'), pill => pill.dataset.code);
+    }
 
     // A group shares one results panel. Give the heading and each copy a grid
     // line so the picker stays aligned when a neighbour's metadata wraps.
@@ -39,14 +42,15 @@
         row.removeAttribute('data-suggested');
     }
 
-    function checkWordUpgrade(panel, row, timing) {
-        if (timing === 'Word-synced' || !row.hasAttribute('data-word-upgrade')) return;
+    function checkUpgrade(panel, row) {
+        if (!row.matches('[data-word-upgrade], [data-timed-upgrade]') || proposal(row)) return;
         // A shared preview can rule out a later candidate before we reach it.
         // Only advance a draft the listener hasn't changed.
         row.removeAttribute('data-word-upgrade');
+        row.removeAttribute('data-timed-upgrade');
         if (!row.hasAttribute('data-suggested')) return;
         clearPick(row);
-        const next = panel.querySelector('[data-word-upgrade]:not(:has(:checked))');
+        const next = panel.querySelector(':is([data-word-upgrade], [data-timed-upgrade]):not(:has(:checked))');
         if (next) {
             next.setAttribute('data-picked', '');
             next.setAttribute('data-suggested', '');
@@ -67,7 +71,8 @@
             const waiting = '.lyrics-preview:not(:has([role="alert"])) button[hx-post]:enabled';
             const active = '.art-row:has(:checked) + [data-lyric-panel] [data-version]:not([inert])';
             const button = chooser.querySelector(`${active} ${waiting}`) ||
-                chooser.querySelector(`[data-picked] ${waiting}`);
+                chooser.querySelector(`[data-picked] ${waiting}`) ||
+                chooser.querySelector(`[data-check-copies] ${waiting}`);
             button?.click();
         }, 150);
     }
@@ -129,6 +134,7 @@
         const group = chooser.querySelector(`#${dialog.dataset.group}`);
         if (!languageDefaults.has(group)) languageDefaults.set(group, group.cloneNode(true));
         const template = dialog.querySelector('[data-undetermined]').content.firstElementChild;
+        group.removeAttribute('data-preserved');
         group.replaceChildren();
         for (const chip of dialog.querySelectorAll('[data-selected-languages] [data-code]')) {
             const pill = template.cloneNode(true);
@@ -140,9 +146,45 @@
         collect(chooser);
     }
 
+    function proposal(version) {
+        const digest = version.querySelector('[data-upgrades]');
+        const key = version.closest('[data-lyric-panel]').dataset.track;
+        return digest && JSON.parse(digest.dataset.upgrades)[key];
+    }
+
+    // A shared preview can arrive out of order. Resolve candidates in picker
+    // order and stop requesting records once every possible target is settled.
+    function suggestCopies(panel, track) {
+        const free = new Map();
+        for (const copy of track.querySelectorAll('[data-target]:not([data-reviewed], [data-replacement])')) {
+            if (!copy.querySelector('[data-staged]')) free.set(copy.dataset.target, copy);
+        }
+        for (const row of panel.querySelectorAll('[data-check-copies]')) {
+            const targets = row.dataset.checkCopies.split(' ');
+            if (targets.some(id => free.has(id)) && !row.querySelector(':checked')) {
+                if (!row.querySelector('[data-digest]')) break;
+                const [position] = proposal(row) || [];
+                const copy = free.get(String(position));
+                if (copy) {
+                    copy.dataset.replacement = row.dataset.version;
+                    copy.setAttribute('data-suggested', '');
+                    free.delete(copy.dataset.target);
+                }
+            }
+            row.removeAttribute('data-check-copies');
+        }
+    }
+
+    function reviewCopy(copy) {
+        copy.setAttribute('data-reviewed', '');
+        copy.removeAttribute('data-suggested');
+        delete copy.dataset.replacement;
+    }
+
     function renderNext(panel) {
         const track = panel.previousElementSibling;
         if (track.querySelector('[data-removals]')) {
+            suggestCopies(panel, track);
             // A version can be chosen for more than one copy.
             for (const version of versions(panel)) {
                 version.toggleAttribute('data-picked', !!track.querySelector(`[data-replacement="${version.dataset.version}"]`));
@@ -163,7 +205,17 @@
             language.hidden = marked;
             // Preview responses can replace the facts while the listener edits.
             const group = language.querySelector('[data-languages]');
-            if ((!selected || marked) && languageDefaults.has(group)) {
+            // A timing suggestion keeps even a private frame language. Only an
+            // explicit edit should send a new list of codes to Apply.
+            if (track.matches('[data-target][data-suggested]') && !languageDefaults.has(group)) {
+                const pills = track.querySelectorAll(':scope > [data-lyric-credit] [data-code]');
+                if (pills.length) {
+                    languageDefaults.set(group, group.cloneNode(true));
+                    group.setAttribute('data-preserved', '');
+                    group.replaceChildren(...Array.from(pills, pill => pill.cloneNode(true)));
+                }
+            } else if ((!selected || marked || group.hasAttribute('data-preserved') &&
+                       !track.hasAttribute('data-suggested')) && languageDefaults.has(group)) {
                 group.replaceWith(languageDefaults.get(group));
                 languageDefaults.delete(group);
             }
@@ -182,6 +234,10 @@
             return;
         }
         facts.append(selected.querySelector('.art-row__facts').cloneNode(true));
+        const [, kind] = proposal(selected) || [];
+        if (kind && (track.hasAttribute('data-suggested') || selected.hasAttribute('data-suggested'))) {
+            facts.querySelector('[data-lyric-credit]').after(kind === 'Timing' ? ' · Same words' : ' · Text differs');
+        }
         const excerpt = selected.querySelector('[data-read]');
         const preview = words.querySelector('[data-next-preview]');
         preview.hidden = !!excerpt;
@@ -203,12 +259,13 @@
             const picked = panel.querySelector('[data-picked]');
             const edit = {track: panel.dataset.track, reject: [], allow: [], seen: {}};
             const copies = panel.previousElementSibling.querySelectorAll('[data-replacement]');
-            if (copies.length) choices += copies.length;
+            if (copies.length) choices += Array.from(copies).filter(c => !c.hasAttribute('data-suggested')).length;
             else if (picked && !picked.hasAttribute('data-suggested')) choices++;
             if (copies.length) {
                 edit.replacements = Array.from(copies, copy => ({
                     copy: Number(copy.dataset.target),
                     pick: Number(copy.dataset.replacement),
+                    ...(copy.hasAttribute('data-suggested') && {timing_upgrade: true}),
                     languages: languageCodes(copy),
                 }));
             } else if (picked?.hasAttribute('data-mark')) edit.pick = 'no-lyrics';
@@ -217,6 +274,7 @@
                 edit.languages = languageCodes(panel.previousElementSibling);
             }
             if (picked?.matches('[data-suggested][data-word-upgrade]')) edit.word_upgrade = true;
+            if (picked?.matches('[data-suggested][data-timed-upgrade]')) edit.require_timing = true;
             for (const row of versions(panel)) {
                 const box = row.querySelector('[data-dont-suggest]');
                 if (!box) continue;
@@ -247,12 +305,13 @@
         }
         chooser.querySelector('#lyrics-changes').value = JSON.stringify(changes);
         chooser.querySelector('[data-apply]').hidden = !changes.length;
-        const suggestions = chooser.querySelectorAll('[data-picked][data-suggested]').length;
+        const suggestions = chooser.querySelectorAll(':is([data-picked], [data-replacement])[data-suggested]').length;
         const removals = chooser.querySelectorAll('[data-remove-copy][data-staged]').length;
         chooser.querySelector('[data-counts]').textContent = [
             choices ? `${choices} chosen` : '',
             suggestions ? `${suggestions} suggested` : '',
             removals ? `${removals} removal${removals === 1 ? '' : 's'}` : '',
+            !chooser.hasAttribute('data-interrupted') && chooser.querySelector('[data-check-copies]') ? 'Checking timing…' : '',
         ].filter(Boolean).join(' · ');
     }
 
@@ -286,7 +345,11 @@
     document.addEventListener('htmx:afterRequest', event => {
         const {target, elt, failed} = event.detail;
         if (failed && target?.matches('.lyrics-preview')) {
-            target.closest('[data-lyrics-chooser]')?.setAttribute('data-interrupted', '');
+            const chooser = target.closest('[data-lyrics-chooser]');
+            if (chooser) {
+                chooser.setAttribute('data-interrupted', '');
+                collect(chooser);
+            }
         }
         // An unsuccessful Apply leaves the chooser open and re-enables previews.
         if (elt?.matches('[data-apply]')) previewNext(elt.closest('[data-lyrics-chooser]'));
@@ -311,6 +374,7 @@
             if (!chooser?.isConnected) return;
             if (target.querySelector('[role="alert"]')) {
                 chooser.setAttribute('data-interrupted', '');
+                collect(chooser);
                 return;
             }
             // One LRCLIB record may be offered on several tracks. Share the
@@ -327,8 +391,11 @@
                 row.querySelector('[data-timing]').textContent = timing;
                 const panel = row.closest('[data-lyric-panel]');
                 const picked = chosen(row);
-                checkWordUpgrade(panel, row, timing);
-                if (picked) renderNext(panel);
+                checkUpgrade(panel, row);
+                if (picked || row.hasAttribute('data-check-copies')) {
+                    renderNext(panel);
+                    show(panel);
+                }
             }
             collect(chooser);
             if (!chooser.querySelector('.lyrics-preview [role="alert"]')) {
@@ -345,11 +412,18 @@
             previewNext(input.closest('[data-lyrics-chooser]'));
         } else if (input.matches('[data-dont-suggest]')) {
             const chooser = input.closest('[data-lyrics-chooser]');
-            const suggestion = input.closest('[data-suggested]');
-            if (suggestion && input.checked) {
-                clearPick(suggestion);
-                update(chooser, input.closest('[data-lyric-panel]'));
-            } else collect(chooser);
+            const version = input.closest('[data-version]');
+            const panel = input.closest('[data-lyric-panel]');
+            if (input.checked) {
+                if (version.hasAttribute('data-suggested')) clearPick(version);
+                const track = panel.previousElementSibling;
+                for (const copy of track.querySelectorAll('[data-replacement][data-suggested]')) {
+                    if (selectedVersion(panel, copy) === version) reviewCopy(copy);
+                }
+                version.removeAttribute('data-check-copies');
+            }
+            update(chooser, panel);
+            previewNext(chooser);
         }
     });
 
@@ -381,9 +455,11 @@
         if (!chooser) return;
         if (button.matches('[data-lyric-language]')) {
             const dialog = chooser.querySelector('[data-language-picker]');
-            dialog.dataset.group = button.querySelector('[data-languages]').id;
+            const group = button.querySelector('[data-languages]');
+            const editable = group.hasAttribute('data-preserved') ? languageDefaults.get(group) : group;
+            dialog.dataset.group = group.id;
             dialog.querySelector('[data-selected-languages]').replaceChildren();
-            for (const pill of button.querySelectorAll('[data-code]')) {
+            for (const pill of editable.querySelectorAll('[data-code]')) {
                 addLanguage(dialog, pill.dataset.code, pill.textContent);
             }
             clearSearch(dialog);
@@ -412,9 +488,9 @@
             const twin = group.querySelector(`[data-suggested][data-keeper="${button.dataset.removeCopy}"]`);
             if (twin) stageRemoval(twin, false);
             stageRemoval(button, !button.hasAttribute('data-staged'));
-            const copy = button.closest('[data-replacement]');
+            const copy = button.closest('[data-target]');
             if (copy) {
-                delete copy.dataset.replacement;
+                reviewCopy(copy);
                 update(chooser, copy.closest('[data-lyric-row]').nextElementSibling);
             } else collect(chooser);
             return;
@@ -441,7 +517,7 @@
                 selected.querySelector('.lyrics-preview button').click();
                 return;
             }
-            if (copy) delete copy.dataset.replacement;
+            if (copy) reviewCopy(copy);
             else clearPick(selected);
             radio.focus();
             update(chooser, panel);
@@ -451,6 +527,7 @@
             const panel = button.closest('[data-lyric-panel]');
             const copy = activeCopy(panel);
             if (copy) {
+                reviewCopy(copy);
                 stageRemoval(copy.querySelector('[data-remove-copy]'), false);
                 copy.dataset.replacement = visibleChoice(panel).dataset.version;
             } else {

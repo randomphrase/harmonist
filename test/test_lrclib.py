@@ -384,6 +384,72 @@ def test_only_a_single_embedded_line_copy_gets_a_word_upgrade(client, cfg):  # n
     assert search(word) == []
 
 
+def test_timing_targets_require_one_complete_transcription(client, cfg):  # noqa: F811
+    from harmonist import lyrics, scanner
+    from harmonist.formats.lyrics import parse
+
+    folder, _ = _album(cfg)
+    path = folder / "02 Track.m4a"
+    intro = "A\nB\nC\n"
+    plain = intro + "One   last line!"
+    line = "[00:02]One last line!"
+    word = "[ar:Someone]\n[00:00]A B C\n[00:02]<00:02>One <00:03>last line!"
+
+    def track(*texts):
+        audio = MP4(path)
+        audio["©lyr"] = list(texts)
+        audio.save()
+        album = scanner.scan(cfg.paths.music_dir)[0]
+        return next(t for t in lyrics.read_album(album) if t.path == path)
+
+    def proposal(row, candidate):
+        return row.upgrade(parse("LRCLIB", candidate))
+
+    assert proposal(track(plain), word) == lyrics.Upgrade(1, "Timing")
+    assert proposal(track(plain), word[:-1]) == lyrics.Upgrade(1, "Replacement")
+    assert proposal(track(plain), plain) is None
+    row = track("Une traduction", intro + line)
+    assert proposal(row, word) == lyrics.Upgrade(2, "Timing")
+    assert proposal(row, intro + line) is None
+    assert proposal(row, word.replace("last", "Last")) is None
+    assert proposal(row, "[00:01]Une traduction") == lyrics.Upgrade(1, "Timing")
+    for blocked in [
+        row._replace(no_lyrics_work="work"),
+        row._replace(errors=("Unreadable",)),
+        row._replace(release_track_id=None),
+        row._replace(lyric_field=replace(row.lyric_field, track_language="zxx")),
+    ]:
+        assert proposal(blocked, word) is None
+    # Count all matches before testing timing, even a copy already upgraded.
+    assert proposal(track(plain, word), word) is None
+    assert proposal(track(plain, intro + line), word) is None
+    path.with_suffix(".elrc").write_text("[ar:Someone]")
+    assert proposal(track("Une traduction", plain), word) is None
+
+
+def test_only_eligible_versions_queue_copy_comparisons(client, cfg):  # noqa: F811
+    folder, url = _album(cfg)
+    path = folder / "02 Track.m4a"
+    audio = MP4(path)
+    audio["©lyr"] = ["[00:01]One", "[00:02]Two"]
+    audio.save()
+    line = _record(1, timed=True) | {"duration": 1}
+    word = line | {"id": 2, "hasWordSync": True}
+    records = [line, word, word | {"id": 3, "duration": 12}, word | {"id": 4, "trackName": "Live"}]
+
+    def respond(request):
+        assert request.url.path == "/api/v2/search"
+        return httpx.Response(200, json=records)
+
+    _provider(client, respond)
+    key = _keys(client, url)[1]
+    result = _html(client.post(url, data={"track": key}))
+    assert [v["data-version"] for v in result.select("[data-check-copies]")] == ["2"]
+    assert not result.select("[data-picked], [data-replacement]")
+    path.with_suffix(".lrc").write_text("Local words")
+    assert not _html(client.post(url, data={"track": key})).select("[data-check-copies]")
+
+
 def test_word_upgrade_respects_declines_and_checked_timing(client, cfg):  # noqa: F811
     folder, url = _album(cfg)
     audio = MP4(folder / "02 Track.m4a")

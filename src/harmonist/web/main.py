@@ -11521,6 +11521,7 @@ def _register_routes(app: FastAPI) -> None:
         provider: lrclib.Client = request.app.state.lrclib
         warning = ""
         preview = None
+        tracks: list[lyrics.Track] = []
         try:
             tracks = await jobs.io.run(lambda: lyrics.read_album(album, external=False))
             if not any(t.key == track and t.searchable for t in tracks):
@@ -11547,6 +11548,7 @@ def _register_routes(app: FastAPI) -> None:
                     album=album,
                     record_id=record_id,
                     track_key=track,
+                    lyric_tracks=tracks,
                     preview=preview,
                     warning=warning,
                 ),

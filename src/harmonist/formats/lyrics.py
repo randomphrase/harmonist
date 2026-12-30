@@ -26,6 +26,19 @@ class Source:
     description: str = ""
 
     @property
+    def better_timings(self) -> tuple[str, ...]:
+        if self.timing == "Plain text":
+            return ("Line-synced", "Word-synced")
+        if self.timing == "Line-synced":
+            return ("Word-synced",)
+        return ()
+
+    @property
+    def words(self) -> str:
+        """Compare the complete parsed text, preserving punctuation, case and order."""
+        return " ".join(self.text.split())
+
+    @property
     def preview(self) -> str:
         """Bound each line separately so a long verse never hides the next one."""
         lines = []

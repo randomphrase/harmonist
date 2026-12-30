@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from email.utils import parsedate_to_datetime
 
@@ -153,6 +154,14 @@ class Preview:
     version: LyricVersion
     content: str = field(repr=False)
 
+    def upgrades(self, tracks: Sequence[lyrics.Track]) -> dict[str, lyrics.Upgrade]:
+        # The browser shares a record across rows, but each file has its own copies.
+        return {
+            track.key: proposal
+            for track in tracks
+            if (proposal := track.upgrade(self.source)) is not None
+        }
+
 
 @dataclass(frozen=True)
 class Result:
@@ -167,27 +176,26 @@ class Result:
         return bool(self.candidates or self.track.can_replace)
 
     @property
-    def suggestions(self) -> list[Candidate]:
-        """Eligible drafts in picker order. A word timing claim may fall
-        through to the next match when the preview arrives."""
+    def suggestions(self) -> dict[int, list[int]]:
+        """Eligible records in picker order. Only a full preview can pick a copy."""
         track = self.track
         if not track.can_suggest:
-            return []
-        require_word_sync = track.single_line_synced_copy
-        eligible = []
+            return {}
+        targets = track.upgrade_targets()
+        addition = track.can_replace and not track.sources
+        eligible: dict[int, list[int]] = {}
         for item in self.candidates:
-            if not item.previewable or (track.sources and not item.timed):
-                continue
-            if not item.same_song(track) or not item.close_duration(track):
+            if not item.previewable or not item.same_song(track) or not item.close_duration(track):
                 continue
             preview = self.checked.get(item.id)
             if preview and preview.version in track.rejected:
                 continue
             timing = preview.source.timing if preview else item.timing
-            if require_word_sync and timing != "Word-synced":
+            positions = [i for i, source in targets.items() if timing in source.better_timings]
+            if not positions and not addition:
                 continue
-            eligible.append(item)
-            if not require_word_sync:
+            eligible[item.id] = positions
+            if addition:
                 break
         return eligible
 

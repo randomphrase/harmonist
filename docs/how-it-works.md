@@ -93,8 +93,8 @@ librettist. Instrumental performances, works marked “No lyrics” and
 inconclusive matches stay out of that list.
 
 **Can upgrade lyrics** finds plain or line-synced text on eligible tracks
-with at most one embedded copy. Tracks with several embedded copies can
-still be upgraded manually. Only a search can tell whether a word-synced
+with at most one embedded copy. The album editor can also check tracks
+with several copies. Only a search can tell whether a word-synced
 version is available. **Duplicate lyrics** finds albums with a suggested removal.
 All four filters work offline.
 
@@ -105,10 +105,10 @@ have timed lyrics. Both tags and a unique MusicBrainz release track ID on
 the matched release are required. Other tracks stay visible for comparison.
 
 After a search, **Next** can fill a gap or suggest timed lyrics in place
-of plain text. A track with just one embedded copy of line-synced lyrics
-and no neighbouring lyrics file can also get a word-synced suggestion.
-The title and artist must match and the running times must be within two
-seconds. The first eligible version in picker order goes into **Next**.
+of plain text, or word timing in place of line timing. The title and
+artist must match and the running times must be within two seconds.
+The first eligible version in picker order goes into **Next**. Tracks
+with a neighbouring lyrics file are left for manual selection.
 
 The picker and **Next** load previews automatically, one at a time. If a
 proposed upgrade from line to word timing turns out to lack word cues,
@@ -134,9 +134,11 @@ source. Other formats keep even a single lyric language in the sidecar.
 The list applies only while the embedded words and timing still match.
 
 When a track has several embedded copies, each has its own **Next**.
-The copies share one set of search results. A match for the recording
-can be in a different language from a translation, so replacements are
-manual. For example, one Apply can upgrade the English original to word
+The copies share one set of search results. Harmonist suggests better
+timing only when the full text matches exactly one copy, ignoring
+timestamps and whitespace differences. The other copies stay as they
+are. Changed words and ambiguous matches remain available through
+**Use**. For example, one Apply can upgrade the English original to word
 timing, keep a French translation and remove a duplicate. At least one
 copy must remain. Two MP3 lyrics need distinct combinations of language
 and description.

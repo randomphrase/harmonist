@@ -20,6 +20,7 @@ versions follow [semantic versioning](https://semver.org).
 
 ### Changed
 
+- **Find lyrics** suggests better timing for individual copies when the words match exactly one of them, leaving translations intact (#1406).
 - **AcoustID shows file and release track lengths** and distinguishes extra recording links from other fingerprint matches (#1391).
 - **Artists merged on MusicBrainz have their ID updated automatically**, instead
   of waiting in the Inbox (#1382).

@@ -21,6 +21,7 @@ class Replacement(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
     position: PositiveInt = Field(alias="copy")
     pick: PositiveInt
+    timing_upgrade: bool = False
     languages: list[str] | None = Field(default=None, min_length=1)
 
 
@@ -34,6 +35,7 @@ class Change(BaseModel):
     replacements: list[Replacement] = Field(default_factory=list, max_length=100)
     remove: list[PositiveInt] = Field(default_factory=list, max_length=100)
     word_upgrade: bool = False
+    require_timing: bool = False
     reject: list[PositiveInt] = Field(default_factory=list, max_length=100)
     allow: list[PositiveInt] = Field(default_factory=list, max_length=100)
     seen: dict[str, str] = Field(default_factory=dict)
@@ -83,6 +85,7 @@ def _copy_languages(row: lyrics.Track, edit: Change) -> dict[int, tuple[str, ...
         or edit.pick
         or edit.clear
         or edit.word_upgrade
+        or edit.require_timing
         or len(set(positions)) != len(positions)
         or max(positions) > len(target.copies)
         or len(edit.remove) >= len(target.copies)
@@ -111,9 +114,13 @@ async def prepare(
     jobs: background.Jobs, provider: lrclib.Client, album: Album, edits: list[Change]
 ) -> dict[str, Prepared]:
     # Validate the entire selection before the first provider request.
+    check_neighbours = any(
+        e.word_upgrade or e.require_timing or any(r.timing_upgrade for r in e.replacements)
+        for e in edits
+    )
     rows = {
         t.key: t
-        for t in await jobs.io.run(lambda: lyrics.read_album(album, external=False))
+        for t in await jobs.io.run(lambda: lyrics.read_album(album, external=check_neighbours))
         if t.release_track_id
     }
     if len({e.track for e in edits}) != len(edits) or any(
@@ -164,6 +171,21 @@ async def prepare(
             and pick.source.timing != "Word-synced"
         ):
             raise Stale("The suggested lyrics lack word timing. Review Next and try again.")
+        row = rows[edit.track]
+        if (edit.require_timing or edit.word_upgrade) and (
+            not isinstance(pick, lrclib.Preview) or not row.upgrade(pick.source)
+        ):
+            raise Stale("The suggested timing changed. Review Next and try again.")
+        for replacement in edit.replacements:
+            if not replacement.timing_upgrade:
+                continue
+            preview = previews[replacement.pick]
+            if (
+                str(replacement.pick) not in edit.seen
+                or preview.version in rejected
+                or row.upgrade(preview.source) != lyrics.Upgrade(replacement.position, "Timing")
+            ):
+                raise Stale("The suggested timing no longer matches this copy. Search again.")
         decisions[edit.track] = Prepared(
             tuple(rejected),
             pick,

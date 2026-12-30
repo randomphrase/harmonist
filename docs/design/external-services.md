@@ -397,16 +397,20 @@ tolerance and a previewable result after excluding declined versions.
 Equally ranked versions keep their picker order. The first eligible one
 is a draft the listener can change before applying. For a single embedded
 line-synced copy, only word timing is an improvement. Neighbouring lyrics
-can take precedence in a player, so they rule out this suggestion. The
+can take precedence in a player, so they rule out automatic suggestions. The
 summary can overstate the timing available in the full record. A fallback
 to line or plain text remains a manual choice even if the listener applies
 the draft before its preview loads.
 
 Several embedded copies can represent translations, alternate transcriptions
-or different kinds of timing. One search can serve all of them, but the
-recording match cannot tell which copy a result should replace. That
-decision belongs to the listener for each copy. Declining a provider
-version still applies to the release track as a whole.
+or different kinds of timing. A recording match alone cannot identify a
+translation. A timing upgrade needs the same complete transcription,
+ignoring cues and whitespace differences while preserving case, punctuation
+and word order. With several copies only a unique text match can receive
+a suggestion. Even a copy awaiting removal counts, since the listener may
+decide to keep it. With just one copy a search can also suggest a replacement
+and flag that the text differs. Declining a provider version still applies
+to the release track as a whole.
 
 MusicBrainz uses the private code `qaa` for **Artificial (Other)**.
 That meaning belongs to MusicBrainz, so only work metadata translates

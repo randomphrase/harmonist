@@ -9,7 +9,7 @@ import stat
 from collections import Counter, defaultdict
 from collections.abc import Sequence
 from pathlib import Path
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 from . import album_files, formats, lyric_coverage, lyric_languages, sidecar
 from .formats.lyrics import Cleanup, Field, Local, Source, digest, parse
@@ -18,6 +18,13 @@ from .models import Album, LyricSource, LyricVersion, Sidecar, TrackLyrics
 
 log = logging.getLogger(__name__)
 EXTENSIONS = {".lrc", ".elrc"}
+
+
+class Upgrade(NamedTuple):
+    """One-based embedded copy and the effect of using a full transcription."""
+
+    position: int
+    kind: Literal["Timing", "Replacement"]
 
 
 class CopyRow(NamedTuple):
@@ -211,12 +218,36 @@ class Track(NamedTuple):
     @property
     def can_suggest(self) -> bool:
         return (
-            self.can_replace
+            self.searchable
+            and self.lyric_field is not None
             and not self.errors
+            and not self.has_adjacent_lyrics
             and not self.no_lyrics_work
             and not self.marked_no_lyrics
-            and (self.timing in ("", "Plain text") or self.single_line_synced_copy)
         )
+
+    def upgrade_targets(self) -> dict[int, Source]:
+        """Count matches before excluding timed copies or staged duplicate removals."""
+        if not self.can_suggest or not self.lyric_field:
+            return {}
+        sources = [copy.source for copy in self.lyric_field.copies]
+        counts = Counter(source.words for source in sources)
+        return {
+            position: source
+            for position, source in enumerate(sources, 1)
+            if source.better_timings and counts[source.words] == 1
+        }
+
+    def upgrade(self, preview: Source) -> Upgrade | None:
+        """Only a single embedded copy can be offered changed words."""
+        for position, current in self.upgrade_targets().items():
+            if preview.timing not in current.better_timings:
+                continue
+            if current.words == preview.words:
+                return Upgrade(position, "Timing")
+            if self.can_replace:
+                return Upgrade(position, "Replacement")
+        return None
 
     @property
     def timing(self) -> str:
