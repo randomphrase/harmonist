@@ -616,8 +616,11 @@ def test_review_duplicate_removals_independently_of_the_lyrics_picker(
         tags.save()
 
     page = browser_factory().new_page()
+    page.add_init_script("localStorage.setItem('harmonist-album-fold-lyrics', 'folded')")
     page.goto(f"{base}/album/demo-rel-fever-std")
     finder = page.locator("#lyrics-finder")
+    # A pending change opens Lyrics just like a difference in Tags.
+    pw.expect(finder.get_by_role("button", name="Review duplicate lyrics")).to_be_visible()
     current = finder.locator("[data-current]")
     second = current.nth(1)
     credit = second.locator("[data-copy]:not([inert]) .art-row__meta-plain")
@@ -661,6 +664,11 @@ def test_review_duplicate_removals_independently_of_the_lyrics_picker(
     second.get_by_role("button", name="Remove copy 1").click()
     pw.expect(second.get_by_role("button", name="Remove copy 2")).to_be_disabled()
     finder.get_by_role("button", name="Apply lyrics").click()
+    # Once there is nothing pending, the original fold preference applies again.
+    digest = page.locator("#lyrics-digest")
+    pw.expect(digest).to_have_text("3 tracks · 1 synced")
+    pw.expect(digest).to_be_visible()
+    page.locator("#album-lyrics summary").press("Enter")
     pw.expect(search).to_be_visible()
     assert [[f.lang for f in ID3(p).getall("USLT")] for p in paths] == [["eng"], ["XXX"]]
     page.context.close()
@@ -1311,17 +1319,26 @@ def test_timing_inbox_reviews_only_the_discovered_copy(browser_factory, tmp_path
         summary = section.locator(".lyrics-summary")
         pw.expect(summary.locator(".tag-changes__after")).to_have_count(1)
         track = summary.locator("[data-title='Fever Dog']")
-        pw.expect(track.locator("[data-position]")).to_have_text("2 of 2")
-        pw.expect(track.locator("[data-copy]:not([inert])")).to_contain_text("Original")
+        # The proposal for copy 2 is visible without displacing copy 1.
+        pw.expect(track.locator("[data-position]")).to_have_text("1 of 2")
+        pw.expect(track.locator("[data-copy]:not([inert])")).to_contain_text("French")
+        pw.expect(track).to_contain_text("Copy 2")
         pw.expect(track.locator(".tag-changes__before")).to_have_text("Plain text")
-        pw.expect(track.locator(".tag-changes__after")).to_have_text("Line-synced")
+        after = track.locator(".tag-changes__after")
+        pw.expect(after).to_have_text("Line-synced")
+        assert after.evaluate("""el => {
+            const before = getComputedStyle(el.parentElement.querySelector('.tag-changes__before'));
+            const proposed = getComputedStyle(el);
+            return proposed.backgroundColor !== before.backgroundColor
+                && Number(proposed.fontWeight) > Number(before.fontWeight);
+        }""")
         pw.expect(summary.locator("[data-title='Love Thing']")).to_contain_text("No change")
         pw.expect(summary.locator("[data-title='Chelsea Hotel']")).to_contain_text(
             "No local lyrics"
         )
-        track.get_by_role("button", name="Previous local lyrics for Fever Dog").press("Enter")
-        pw.expect(track.locator("[data-copy]:not([inert])")).to_contain_text("French")
-        pw.expect(track).to_contain_text("Copy 2")
+        track.get_by_role("button", name="Next local lyrics for Fever Dog").press("Enter")
+        pw.expect(track.locator("[data-copy]:not([inert])")).to_contain_text("Original")
+        pw.expect(after).to_be_visible()
         section.locator("summary").press("Enter")
         pw.expect(section.locator("#lyrics-digest")).to_contain_text("1 timing upgrade")
         section.locator("summary").press("Enter")

@@ -2674,6 +2674,14 @@ dialog::backdrop {
   height: var(--lyric-heading-height);
   line-height: var(--lyric-heading-height);
 }
+/* Like a changed tag, highlight the proposed value while leaving the
+   current excerpt and its credit in place. */
+.lyrics-summary .tag-changes__after {
+  background: var(--color-mb-purple-soft);
+  border-radius: .2rem;
+  padding-inline: .25rem;
+  font-weight: 600;
+}
 /* Local tracks fill the same space that Current, Next and the carousel
    occupy during comparison. Keep the editor's inset and excerpt height. */
 .lyrics-summary {

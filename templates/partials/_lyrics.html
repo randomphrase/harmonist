@@ -7,7 +7,9 @@
 {% if oob %}
 {% from 'partials/_album_fold.html' import fold_digest %}
 {% from 'partials/_lyrics_digest.html' import lyrics_digest %}
-{{ fold_digest(lyrics_digest(lyric_tracks, wordless, timing, cleanup), lyric_tracks | selectattr('errors') | list, id='lyrics-digest', oob=true) }}
+{{ fold_digest(lyrics_digest(lyric_tracks, wordless, timing, cleanup),
+               timing or cleanup or lyric_tracks | selectattr('errors') | list,
+               id='lyrics-digest', oob=true) }}
 {% endif %}
 <div id="lyrics-local" class="mt-3 pt-2"{% if wordless %} data-start-folded{% endif %}{% if oob %} hx-swap-oob="true"{% endif %}>
     {% if lyrics_warning %}<p role="alert" class="text-warning">{{ lyrics_warning }}</p>{% endif %}
