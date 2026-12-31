@@ -408,10 +408,10 @@
    takes the page's `space-y` gap, doubling the space above the album panel. */
 .album-page > [id^="album-alert-"]:not(:has(> *)) { display: none; }
 
-/* An album page section, which folds to its heading and a digest (#1277). Its
-   controls sit outside the <summary>, which is a control itself, and are drawn
-   on the heading's line where there is room. Only they take the pointer there:
-   the rest of the line still folds the section. */
+/* A section of an album's page (#1277) or an artist's (#1438), which folds to
+   its heading and a digest. Its controls sit outside the <summary>, which is a
+   control itself, and are drawn on the heading's line where there is room. Only
+   they take the pointer there: the rest of the line still folds the section. */
 .album-fold__head { list-style: none; cursor: pointer; user-select: none; border-radius: .5rem; }
 .album-fold__head::-webkit-details-marker { display: none; }
 .album-fold__chevron {
@@ -428,11 +428,11 @@
   .album-fold__body--raised { top: -2rem; margin-bottom: -2rem; pointer-events: none; }
   :is(.album-fold__tools, .album-fold__body--raised) > * { pointer-events: auto; }
   /* A long digest wraps short of the date beside it… */
-  #album-tags .album-fold__head { padding-right: 14rem; }
+  .album-fold:has(+ .album-fold__aside) > .album-fold__head { padding-right: 14rem; }
 }
 @media (width < 40rem) {
   /* …or takes the line below. */
-  #album-tags .album-fold__digest { flex-basis: 100%; }
+  .album-fold:has(+ .album-fold__aside) > .album-fold__head > .album-fold__digest { flex-basis: 100%; }
 }
 
 /* Each file has one expected recording. Its lookup may return several

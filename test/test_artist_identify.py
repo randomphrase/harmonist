@@ -462,10 +462,14 @@ def test_a_history_that_cannot_be_read_says_so(identify, monkeypatch):
     async def broken(*_args, **_kwargs):
         raise activity_store.StoreUnavailableError("disk I/O error")
 
+    # Not in a section that folds, as it does otherwise (#1438): that would hide it.
+    folds = ".album-history details[data-fold]"
+    assert BeautifulSoup(client.get(f"/artist/{key}").text, "html.parser").select_one(folds)
     monkeypatch.setattr("harmonist.artist_store.ArtistStore.history", broken)
     page = client.get(f"/artist/{key}")
     assert page.status_code == 200
     assert "History unavailable." in page.text
+    assert BeautifulSoup(page.text, "html.parser").select_one(folds) is None
 
 
 # A biography from Wikipedia, through MusicBrainz's link to Wikidata (#1018).

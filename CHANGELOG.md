@@ -25,6 +25,7 @@ versions follow [semantic versioning](https://semver.org).
 
 ### Changed
 
+- **The artist page's sections fold** as the album page's do, opening by themselves when there's something to look at (#1438).
 - **Activity and album History** list the tracks and proposed lyric timing changes together for each album checked (#1434).
 - **Settings** groups personal keys and background checks under **Services**, with **Update Routing** directly below (#1416).
 - **Find lyrics** suggests better timing for individual copies when the words match exactly one of them, leaving translations intact (#1406).

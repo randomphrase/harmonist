@@ -15,12 +15,13 @@
    `subject` says whose records these are ("this album's"), and `nothing` is
    what to say when there are none.
 
-   `folds` is the album page's (#1277). A history that couldn't be read never
-   folds: that would hide the one thing it has to say. #}
+   `fold` is the name an album's page (#1277) or an artist's (#1438) remembers
+   the section by, and it folds only with one. A history that couldn't be read
+   never folds: that would hide the one thing it has to say. #}
 {% from 'partials/_album_fold.html' import fold_heading %}
-{% macro history_section(history, unavailable, subject, nothing, folds=false) -%}
+{% macro history_section(history, unavailable, subject, nothing, fold=none) -%}
 {% set plain = history | rejectattr('source', 'equalto', 'audit') | list %}
-{% set folds = folds and not unavailable %}
+{% set folds = fold and not unavailable %}
 {% set title %}
             History
             {% if not unavailable %}
@@ -32,7 +33,7 @@
 {% endset %}
 <section class="album-history border border-line rounded-lg p-4{% if not folds %} space-y-3{% endif %}">
     {% if folds %}
-    <details class="album-fold" data-fold="history">
+    <details id="{{ fold }}-fold" class="album-fold" data-fold="{{ fold }}" data-morph-keep-open>
     {{ fold_heading(title) }}
     <div class="album-fold__body space-y-3">
     {% endif %}

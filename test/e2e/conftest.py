@@ -94,7 +94,8 @@ def _browser_pool(playwright):
 
 
 _OPEN_SECTIONS = """try {
-    for (const name of ['album', 'tracks', 'lyrics', 'info', 'artwork', 'acoustid', 'history']) {
+    for (const name of ['album', 'tracks', 'lyrics', 'info', 'artwork', 'acoustid', 'history',
+                        'artist-info', 'artist-albums', 'artist-history']) {
         const key = 'harmonist-album-fold-' + name;
         if (localStorage.getItem(key) === null) localStorage.setItem(key, 'open');
     }
@@ -103,9 +104,10 @@ _OPEN_SECTIONS = """try {
 
 @pytest.fixture
 def sections_open():
-    """Whether the album page's sections (#1277) are as a reader who opens them
-    all would have left them, for the tests about what they hold. The tests
-    about folding override this, to meet the page as a new reader does."""
+    """Whether the sections of an album's page (#1277) and an artist's (#1438)
+    are as a reader who opens them all would have left them, for the tests about
+    what they hold. The tests about folding override this, to meet the page as a
+    new reader does."""
     return True
 
 

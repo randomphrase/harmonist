@@ -203,28 +203,23 @@
 
        An identified NFO's section always shows, headed by when MusicBrainz
        was last read and the ↻ that reads it again, as an album's comparison
-       is (#1022). #}
+       is (#1022), and outside the fold as there. Its digest is a finding where
+       MusicBrainz says something else, or couldn't be asked (#1438). #}
     {% if profile and (artist_about or profile.genres or profile.sound or profile.biography or profile.mbid) %}
-    <section id="artist-info" aria-labelledby="artist-info-heading" class="border border-line rounded-lg p-4 space-y-3">
-        <div class="flex items-center justify-between gap-3">
-            <h2 id="artist-info-heading" class="text-sm font-bold text-ink uppercase tracking-widest">Artist info</h2>
-            {% if profile.mbid %}{% with file_key = nfo_files[0][0] %}{% include 'partials/_artist_checked.html' %}{% endwith %}{% endif %}
-        </div>
-        {# The read behind a page drawn from an answer that's missing or past
-           the TTL (#1054), as an album's comparison has (#387). It draws this
-           section and the update above it again from what it reads, and Apply
-           is held until then, since the update shown may not be the one that
-           answers. Only those two: they're all a MusicBrainz answer changes,
-           and a finder opened meanwhile mustn't be swapped away. The element
-           leads its own `hx-disabled-elt`, so the list always matches
-           something. #}
-        {% if artist_check_url %}
-        <div id="artist-check" hx-get="{{ artist_check_url }}" hx-trigger="load"
-             hx-target="#artist-info" hx-select="#artist-info" hx-swap="outerHTML"
-             hx-select-oob="#artist-findings"
-             hx-indicator="#artist-refreshing"
-             hx-disabled-elt="#artist-check, #artist-findings button"></div>
-        {% endif %}
+    {% if artist_check_failed %}
+    {% set info_digest = "Couldn't read MusicBrainz" ~ (' again' if artist_checked else '') %}
+    {% elif update %}
+    {% set info_digest = update.changes | length ~ ' of ' ~ update.compared ~ ' fields differ' %}
+    {% else %}
+    {% set held = artist_about | length + profile.sound | length
+                  + (1 if profile.genres else 0) + (1 if profile.biography else 0) %}
+    {% set info_digest = (held or 'no') ~ (' field' if held == 1 else ' fields') %}
+    {% endif %}
+    <section id="artist-info" aria-labelledby="artist-info-heading" class="relative border border-line rounded-lg p-4">
+        <details id="artist-info-fold" class="album-fold" data-fold="artist-info" data-morph-keep-open>
+        {{ fold_heading('Artist info', info_digest, finding=artist_check_failed or update,
+                        heading_id='artist-info-heading') }}
+        <div class="album-fold__body space-y-3">
         {% if artist_check_failed %}
         <p id="artist-check-failed" class="text-2xs text-warning">
             Couldn't read MusicBrainz again just now ({{ artist_check_failed }}){% if artist_checked %} — this is the answer from {{ ago(artist_checked.fetched_at) }}{% endif %}.
@@ -275,6 +270,26 @@
         {% with change = (update.changes | selectattr('is_filled') | first) if update else none %}{% include 'partials/_artist_biography.html' %}{% endwith %}
         {% endif %}
         </div>
+        </div>
+        </details>
+        {% if profile.mbid %}
+        <div class="album-fold__aside">{% with file_key = nfo_files[0][0] %}{% include 'partials/_artist_checked.html' %}{% endwith %}</div>
+        {% endif %}
+        {# The read behind a page drawn from an answer that's missing or past
+           the TTL (#1054), as an album's comparison has (#387). It draws this
+           section and the update above it again from what it reads, and Apply
+           is held until then, since the update shown may not be the one that
+           answers. Only those two: they're all a MusicBrainz answer changes,
+           and a finder opened meanwhile mustn't be swapped away. The element
+           leads its own `hx-disabled-elt`, so the list always matches
+           something. #}
+        {% if artist_check_url %}
+        <div id="artist-check" hx-get="{{ artist_check_url }}" hx-trigger="load"
+             hx-target="#artist-info" hx-select="#artist-info" hx-swap="outerHTML"
+             hx-select-oob="#artist-findings"
+             hx-indicator="#artist-refreshing"
+             hx-disabled-elt="#artist-check, #artist-findings button"></div>
+        {% endif %}
     </section>
     {% endif %}
     {% endwith %}
@@ -306,9 +321,13 @@
     </section>
     {% endif %}
 
+    {# The one section that starts open, as Tracks does on an album's page. #}
     {% if artist.albums %}
-    <section aria-labelledby="artist-albums-heading" class="border border-line rounded-lg p-4 space-y-3">
-        <h2 id="artist-albums-heading" class="text-sm font-bold text-ink uppercase tracking-widest">Albums <span class="font-normal text-muted normal-case tracking-normal">{{ total_done }}</span></h2>
+    <section aria-labelledby="artist-albums-heading" class="border border-line rounded-lg p-4">
+        <details id="artist-albums-fold" class="album-fold" data-fold="artist-albums" data-morph-keep-open open>
+        {% set albums_title %}Albums <span class="font-normal text-muted normal-case tracking-normal">{{ total_done }}</span>{% endset %}
+        {{ fold_heading(albums_title, heading_id='artist-albums-heading') }}
+        <div class="album-fold__body space-y-3">
         <div id="library-grid" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4">
             {% for album in rows %}{% include 'partials/library_tile.html' %}{% endfor %}
         </div>
@@ -319,6 +338,8 @@
             {% if artist_next %}<a href="{{ artist_next }}" class="text-sm font-bold text-accent hover:underline">Next →</a>{% else %}<span></span>{% endif %}
         </nav>
         {% endif %}
+        </div>
+        </details>
     </section>
     {% endif %}
 
@@ -329,7 +350,8 @@
     {% if history or history_unavailable or nfo_files %}
     {% from 'partials/_history.html' import history_section %}
     {% call(e) history_section(history, history_unavailable, "this artist's",
-            "Nothing recorded for this artist yet. Entries appear here as Harmonist fills in its NFO.") %}
+            "Nothing recorded for this artist yet. Entries appear here as Harmonist fills in its NFO.",
+            fold='artist-history') %}
     {% set write = history_writes.get(e.id) %}
     {% set image_only = write and write.picture and not write.changes %}
     <div class="album-history__head">
@@ -370,4 +392,7 @@
     {% endcall %}
     {% endif %}
 </div>
+<script>
+    {% include 'partials/_folds.js' %}
+</script>
 {% endblock %}

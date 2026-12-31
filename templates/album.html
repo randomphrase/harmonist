@@ -248,7 +248,7 @@
     {% from 'partials/_history.html' import history_section %}
     {% call(e) history_section(history, history_unavailable, "this album's",
             "Nothing recorded for this album yet. Entries appear here as Harmonist tags, links, or otherwise changes it.",
-            folds=true) %}
+            fold='history') %}
                     {# The headline, with an entry's Undo at the row's right edge
                        on the same line (#261). A flex row rather than a float: a
                        float settled wherever the text it followed happened to
@@ -321,58 +321,8 @@
    The query string rides along — `from_page` / `from_filter` / `from_q` are what
    Back is built out of, and a re-tag is not a reason to lose the way home. #}
 <script>
-    // Which sections are open (#1277). A section with a finding opens itself.
-    // Otherwise each is as it was last left, on this album or another, since
-    // the page reloads after every write and must not close one being read.
-    // Folding a finding away holds for this visit: the next may bring another.
-    const foldsChosen = {};
-    function foldKey(fold) { return 'harmonist-album-fold-' + fold.dataset.fold; }
-    function hasFinding(fold) { return Boolean(fold.querySelector(':scope > summary [data-finding]')); }
-    function restoreFold(fold) {
-        if (fold.dataset.fold in foldsChosen) return;
-        let left = null;
-        try { left = localStorage.getItem(foldKey(fold)); } catch (e) {}
-        const remembered = left === 'open' || (fold.open && left !== 'folded');
-        fold.open = hasFinding(fold) || (remembered && !fold.querySelector('[data-start-folded]'));
-    }
-    document.querySelectorAll('.album-fold').forEach(restoreFold);
-    // Only the comparison knows whether every work is marked No lyrics.
-    // Fold it for this visit unless the listener has already chosen or linked in.
-    document.body.addEventListener('htmx:load', function (event) {
-        if (event.target.id === 'lyrics-local') restoreFold(event.target.closest('.album-fold'));
-    });
-    // For something elsewhere on the page that leads into a section.
-    function openFold(fold) {
-        if (!fold) return;
-        foldsChosen[fold.dataset.fold] = fold.open = true;
-    }
-    function openLinked(hash) {
-        const linked = hash.length > 1 && document.getElementById(hash.slice(1));
-        if (linked) openFold(linked.closest('.album-fold') || linked.querySelector('.album-fold'));
-    }
-    openLinked(window.location.hash);
-    // The click, not `toggle`: that also fires for the ones opened here, which
-    // nobody chose. A keyboard press is a click too.
-    document.addEventListener('click', function (event) {
-        const link = event.target.closest('a[href^="#"]');
-        if (link) openLinked(link.getAttribute('href'));
-        const fold = event.target.closest('.album-fold__head')?.parentElement;
-        if (!fold) return;
-        foldsChosen[fold.dataset.fold] = !fold.open;
-        try { localStorage.setItem(foldKey(fold), fold.open ? 'folded' : 'open'); } catch (e) {}
-    });
-    document.body.addEventListener('htmx:afterSwap', function () {
-        document.querySelectorAll('.album-fold:not([open])').forEach(fold => {
-            if (hasFinding(fold) && !(fold.dataset.fold in foldsChosen)) fold.open = true;
-        });
-    });
-    // An action in one part of the page can answer in another's section, such
-    // as a refused Apply or the assignment editor. Captured, so the section is
-    // open before the control's own handler moves focus into it.
-    document.body.addEventListener('htmx:beforeRequest', function (event) {
-        const fold = event.detail.target.closest('.album-fold');
-        if (fold && !fold.closest('section').contains(event.detail.elt)) openFold(fold);
-    }, true);
+    {% include 'partials/_folds.js' %}
+
     // All artwork controls share a stable target, including the check in the
     // header and the primary action outside the section. Their settle:0ms swaps
     // process inserted controls before another click can submit them natively.

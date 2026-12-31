@@ -53,6 +53,13 @@ def finding(page):
     return BeautifulSoup(page.text, "html.parser").select_one("#artist-findings .artist-update")
 
 
+def digest(page):
+    """What Artist info says when folded (#1438), and whether that's a finding,
+    which opens it."""
+    said = BeautifulSoup(page.text, "html.parser").select_one("#artist-info .album-fold__digest")
+    return said.get_text(), said.has_attr("data-finding")
+
+
 def info_rows(page):
     """Artist info's rows in order, as a list: a field listed twice shows."""
     info = BeautifulSoup(page.text, "html.parser").select_one("#artist-info")
@@ -127,6 +134,16 @@ def test_an_artist_never_read_is_read_behind_its_page(identify):
     assert activity_store.cached_artist(CAROL) is not None
 
 
+def test_a_failed_first_read_is_a_finding(identify):
+    client, path, _key, lookup = identify
+    path.write_text(AGREES)
+    lookup.side_effect = mb_lookup.MBError("unavailable")
+    page = client.get(f"/artist/{CAROL}")
+    # Unread is nothing to look at yet: the read behind the page is on its way.
+    assert digest(page) == ("4 fields", False)
+    assert digest(client.get(check(page)["hx-get"])) == ("Couldn't read MusicBrainz", True)
+
+
 def test_a_failed_read_keeps_the_answer_and_says_so(carol):
     client, _path, file_key, lookup = carol
     activity_store.store_artist(CAROL, {**CAROL_MB, "name": "Caroline"})
@@ -139,6 +156,7 @@ def test_a_failed_read_keeps_the_answer_and_says_so(carol):
     # It says what the page is showing, and doesn't go round again.
     note = BeautifulSoup(checked.text, "html.parser").select_one("#artist-check-failed")
     assert "Couldn't read MusicBrainz again just now" in note.get_text(" ", strip=True)
+    assert digest(checked) == ("Couldn't read MusicBrainz again", True)
     assert check(checked) is None
 
 
@@ -241,6 +259,8 @@ def test_a_file_that_says_what_musicbrainz_says_shows_no_update(carol):
     page = client.get(f"/artist/{CAROL}")
     assert page.context["nfo_updates"] == {}
     assert finding(page) is None
+    # Sort name, Type, Formed and Style: the rows it lists with a value.
+    assert digest(page) == ("4 fields", False)
 
 
 def test_the_page_shows_what_the_stored_answer_says_that_the_file_doesn_t(carol):
@@ -251,6 +271,7 @@ def test_the_page_shows_what_the_stored_answer_says_that_the_file_doesn_t(carol)
     assert update.significance is Significance.IDENTITY
     shown = finding(page)
     assert "2 of 8 fields differ" in shown.get_text(" ", strip=True)
+    assert digest(page) == ("2 of 8 fields differ", True)
     assert "Identity" in shown.select_one(".sev").get_text()
     # Each field has one row, and one that differs shows it there (#1185). The
     # name has a row only while it differs: the heading is where it's shown.
