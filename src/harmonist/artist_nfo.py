@@ -630,9 +630,13 @@ class Inventory:
     # Coverage evidence for diagnostics only; an empty directory changing does
     # not change artist metadata or need a browser refresh.
     walked_dirs: frozenset[Path] = field(default_factory=frozenset, compare=False, repr=False)
-    # Generic-art directory/MBID pairs verified against this album snapshot.
+    # Directory/MBID pairs verified against every album beneath them.
     artist_dirs: frozenset[tuple[str, str]] = frozenset()
     pictures: navidrome.Pictures = field(default_factory=navidrome.Pictures)
+
+    def credits_folder(self, resolved: Path, mbid: str) -> bool:
+        """The same ownership test for generic pictures and folder renames."""
+        return (_path_key(resolved), mbid) in self.artist_dirs
 
     @cached_property
     def image_dependencies(self) -> dict[str, tuple[Path, ...]]:

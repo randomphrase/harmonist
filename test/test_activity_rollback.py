@@ -527,3 +527,26 @@ def test_navidrome_dismissals_coexist_with_older_history_writers(db):
     assert activity_store.ignored_artist_updates()["artist"].answer_version == "answer"
     assert _rows(db, BY_VERSION) == BY_VERSION
     assert _rows(db, dismissed) == dismissed
+
+
+def test_folder_warning_and_undo_survive_older_writers(db):
+    _at_schema(db, 27)
+    _record_as_released(db, V1_35, "before")
+    activity_store.init(db)
+    with sqlite3.connect(db) as conn:
+        conn.execute("INSERT INTO artist_folder_ignores VALUES ('artist', 'spelling')")
+        conn.execute("INSERT INTO artist_folder_moves VALUES (1, 'before', 'after', '1:2')")
+    _record_as_released(db, V1_35, "after")
+    for _ in range(2):
+        activity_store.init(db)
+        assert _messages() == ["before", "after"]
+        with sqlite3.connect(db) as conn:
+            assert conn.execute("SELECT applied FROM schema_version").fetchone() == (
+                activity_store.SCHEMA_VERSION,
+            )
+            assert conn.execute("SELECT * FROM artist_folder_ignores").fetchall() == [
+                ("artist", "spelling")
+            ]
+            assert conn.execute("SELECT * FROM artist_folder_moves").fetchall() == [
+                (1, "before", "after", "1:2")
+            ]

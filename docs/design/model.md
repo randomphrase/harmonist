@@ -54,7 +54,7 @@ artists of one name can be told apart (#982). That comes from a release already
 stored for one of the albums, whatever its age, because drawing the Inbox asks
 MusicBrainz nothing; without one, the tags' credit names the artist.
 
-**Where a new NFO goes is the one question a folder's name does answer**
+**Where a new NFO goes depends on the folder's name**
 (#1181). It isn't asked who the artist is: the page that creates the file says
 that, by the MBID its albums credit. It is asked only where that artist's things
 are kept, and it answers only when it can't be mistaken: one folder, named as
@@ -72,6 +72,15 @@ that by themselves. Another spelling does. Anywhere short of that there is no
 place, and the page says why rather than offering the nearest folder. Nothing is
 stored: the place is worked out from the scan when it is shown, and again when
 the file is written.
+
+**Correcting a spelling takes stronger evidence** (#1420). Navidrome's NFO
+plugin distinguishes even two encodings of the same accent. That can explain
+a missing biography where Harmonist sees a perfectly good home for the file.
+Ignoring punctuation and accents can suggest a folder to check. Only a
+complete scan can establish that there is just one such folder, every album
+under it credits the artist, including those in the Inbox, and the credits
+give one spelling. A different display name in the NFO has no bearing on
+the lookup. The usual rules for creating an NFO stay the same.
 
 Two NFOs with the same MBID are conflicting evidence. Choosing one silently
 would hide that disagreement, so the artist's page shows both. The conflict
@@ -328,7 +337,8 @@ An album's ID is what links, history and actions hang on, so it has to be stable
   on every restart (#114).
 
 IDs change: matching replaces a temporary ID with the MBID, and a MusicBrainz
-merge replaces one MBID with another. The old ID is known only at the moment it
-changes, so an alias from old to new is recorded then, and history follows the
-chain of aliases. That's what keeps an album's history and old links intact
-through re-identification.
+merge replaces one MBID with another. Correcting an artist folder's spelling
+changes path-based IDs, as does undoing the correction. The old ID is known
+only at the moment it changes, so an alias from old to new is recorded then,
+and history follows the chain of aliases. That's what keeps an album's
+history and old links intact through re-identification.

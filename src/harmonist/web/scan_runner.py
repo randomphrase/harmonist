@@ -499,7 +499,14 @@ class ScanRunner:
         background scan is safe — worst case a redundant re-read of one album."""
         return scanner.scan(self._music_dir, album_cache=self._cache)
 
-    def refresh_now(self) -> None:
+    def scan_for_move(self) -> tuple[list[Album], artist_nfo.Inventory]:
+        """Recheck ownership from one complete walk without publishing a
+        provisional snapshot or evicting another scan's cache entries."""
+        discovery = artist_nfo.Discovery(self._music_dir, lookup=self._lookup)
+        entries = scanner.scan_dirs(self._music_dir, album_cache=self._cache.copy(), nfos=discovery)
+        return scanner.merge_by_identity(entries), discovery.finish([e.album for e in entries])
+
+    def refresh_now(self, *, notify: bool = False) -> None:
         """Synchronously publish a snapshot from a cache-warm scan,
         WITHOUT flipping status to 'scanning'. A single-album
         mutation that must show immediately pairs this with
@@ -508,17 +515,19 @@ class ScanRunner:
         dims the inbox (the #11 flicker). Safe from a worker thread: the cache is
         shared safely (see `scan_now`) and the `_albums` assignment is GIL-atomic.
 
-        Deliberately does NOT reset `live_counts` / `library_index` — a caller
-        that moved an album between states has already told `live_counts` about
-        it, and the full rescan is what re-derives them. This only patches the
-        snapshot."""
+        Ordinarily the caller has already told live_counts of any change.
+        A folder move also changes paths and sometimes album IDs, so it
+        requests a full index rebuild and notification under its reservation."""
         baseline = self._baseline()
         discovery = artist_nfo.Discovery(self._music_dir, lookup=self._lookup)
         scanned = scanner.scan_dirs(self._music_dir, album_cache=self._cache, nfos=discovery)
         inventory = discovery.finish([entry.album for entry in scanned])
-        published = self._publish_scan(scanned, baseline, inventory, notify=False)
+        published = self._publish_scan(scanned, baseline, inventory, notify=notify)
         if published is None:
             return
+        if notify:
+            with self._snapshot_lock:
+                self._status.seq = self._scan_seq
         artist_nfo.report_failures(published.failures)
         self._report_rebuilt(published.rebuilt)
         self._completed_once = True

@@ -155,6 +155,7 @@
     </section>
 
     {% include 'partials/_navidrome_artwork.html' %}
+    {% include 'partials/_artist_folder.html' %}
 
     {# The finder for one NFO, as an album's release search is a section under
        its panel. A file that isn't identified always has it. An identified
@@ -333,6 +334,11 @@
     {% set image_only = write and write.picture and not write.changes %}
     <div class="album-history__head">
         <span class="min-w-0">{{ e.message }}</span>
+        {% if folder_undo_row == e.id %}
+        <button type="button" hx-get="/artist/{{ artist.key }}/rename-folder?event_id={{ folder_rename.undo }}"
+                hx-target="#modal" hx-disabled-elt="this"
+                class="tag-changes__undo tag-changes__undo--tags">Undo folder rename</button>
+        {% endif %}
         {% if write and write.undoable %}
         <button hx-post="/artist/{{ artist.key }}/undo"
                 hx-vals='{"event_id": "{{ write.event_id }}"}'

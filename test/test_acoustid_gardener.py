@@ -243,7 +243,7 @@ def test_only_confirmed_gaps_stop_automatic_retries_for_that_file_version(
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("moved", ["artist folder", "album folder", "mount path"])
+@pytest.mark.parametrize("moved", ["artist folder", "album folder", "mount path", "Harmonist"])
 def test_a_moved_album_is_not_checked_again_and_its_warning_stays_dismissed(
     library, cfg, monkeypatch, moved
 ):
@@ -254,6 +254,23 @@ def test_a_moved_album_is_not_checked_again_and_its_warning_stays_dismissed(
     albums, decoded, sent = library
     root = cfg.paths.music_dir
     folder = albums[0].path
+    if moved == "Harmonist":
+        from fastapi.testclient import TestClient
+
+        from harmonist.formats.m4a import ATOM_ALBUM_ARTISTS, ATOM_MB_ALBUM_ARTIST_ID
+        from harmonist.web.main import create_app
+        from test.test_artist_folders import ALICE, RENAME, preview
+
+        for path in folder.glob("*.m4a"):
+            audio = MP4(path)
+            audio["aART"] = ["Ártist"]
+            audio[ATOM_ALBUM_ARTISTS] = ["Ártist".encode()]
+            audio[ATOM_MB_ALBUM_ARTIST_ID] = [ALICE.encode()]
+            audio.save()
+        cfg.paths.config_dir.mkdir(exist_ok=True)
+        client = TestClient(create_app(cfg), headers={"HX-Request": "true"})
+        _release(*([EXPECTED] * 3))
+        albums = scanner.scan(root)
     calculate = acoustid.calculate
 
     async def third_is_damaged(path):
@@ -298,6 +315,10 @@ def test_a_moved_album_is_not_checked_again_and_its_warning_stays_dismissed(
 
     if moved == "mount path":
         root = away.rename(away.with_name("elsewhere"))
+    elif moved == "Harmonist":
+        away.rename(root)
+        assert client.post(RENAME, data=preview(client)).status_code == 200
+        assert (root / "Ártist" / folder.name).is_dir()
     else:
         away.rename(root)
         source = folder.parent if moved == "artist folder" else folder

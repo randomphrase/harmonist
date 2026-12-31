@@ -1,0 +1,5 @@
+<ul class="space-y-1 font-mono text-xs text-muted break-words" aria-label="Characters that change">
+    {% for before, after in folder_changes %}
+    <li>{{ before }} → {{ after }}</li>
+    {% endfor %}
+</ul>

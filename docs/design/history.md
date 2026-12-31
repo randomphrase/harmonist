@@ -351,3 +351,11 @@ of the library unreadable, Undo isn't offered. Nor is it where the file at the
 path no longer has the MBID and another does. That is how a mistaken
 identification looks once it's put right, and the other file is then the
 artist's own, which the write never touched.
+
+**Undoing an artist folder rename** needs the two library-relative paths and
+the directory's identity on disk (#1420). A replacement at the same path
+could hold quite different files. Only the latest move of that same directory
+can go back, subject to the same ownership and destination checks. Even an
+empty folder at the old name belongs to someone. Going back also makes the
+old path-based album IDs current again, so their links reverse direction
+without forming a loop.

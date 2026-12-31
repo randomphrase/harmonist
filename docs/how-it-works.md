@@ -47,8 +47,9 @@ Harmonist writes:
 
 Harmonist never:
 
-- moves, renames or deletes your folders or files (the one exception is
-  [Re-download](#bandcamp-sync), which zips the old copy first);
+- reorganises your library. A change to an [artist folder's spelling](#artist-folder-names-in-navidrome)
+  needs your confirmation of the exact rename. [Re-download](#bandcamp-sync)
+  zips the old copy before replacing it;
 - converts between formats;
 - writes or clears genres, or overwrites comments;
 - rewrites tags you haven't reviewed. The one thing it does unasked is tag a
@@ -308,7 +309,7 @@ An artist without an NFO has **Create NFO** on their page, which writes a new
 `artist.nfo` holding what Identify would. It goes in the folder with the
 artist's name, however it's capitalised, above an album that credits them; an
 album's own folder doesn't count, so a self-titled album needs an artist folder
-around it. Harmonist doesn't create or rename folders, so with no such folder
+around it. Creating an NFO leaves folder names alone. With no such folder
 the button is disabled and its tooltip says why. It's disabled too while
 Harmonist is about to create the NFO automatically, which takes ten minutes or
 so (below). The Artists page's **Can create NFO** filter lists the
@@ -418,6 +419,28 @@ file and aren't shown: an artist's albums are the Library's. The file watcher
 updates the inventory after local changes settle;
 the hourly rescan covers missed notifications, including on network mounts.
 Open artist pages and the artist list follow those updates automatically.
+
+### Artist folder names in Navidrome
+
+Navidrome can find artist artwork and still miss the biography.
+The [artist NFO plugin](https://github.com/metalheim/navidrome-plugin-artist-nfo-metadata)
+looks for `Angélique Kidjo/artist.nfo` directly under its configured library
+root or subpath when the album artist tags say *Angélique Kidjo*. Capitalisation
+can differ. Accents and punctuation count, even when two spellings look
+identical. The `ö` in *Björk* can be a single character or an `o` followed by
+a combining mark.
+
+**Folder name mismatch** means one folder differs in this way and every
+album beneath it credits the artist. The warning applies with or without
+an NFO. Dismissing it remembers that folder and credit independently of
+artwork warnings and the choice to leave an artist without an NFO.
+
+A confirmed rename changes just that folder's name. Its contents stay
+together and the usual NFO rules apply on the next pass. Links and playlists
+outside Harmonist may still use the old path. A later Bandcamp purchase
+with different punctuation may start a second folder. Navidrome needs
+[separate scans for a move and a tag change](https://www.navidrome.org/docs/usage/configuration/persistent-ids/)
+to keep its links to the music.
 
 ### Artist artwork in Navidrome
 

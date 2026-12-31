@@ -81,6 +81,7 @@ def test_partial_facets_withhold_absence_and_total_claims(partial_library, view)
             "with": 2,
             "missing": None,
             "creatable": None,
+            "mismatch": None,
             "conflict": None,
             "unidentified": 1,
         },
@@ -96,7 +97,7 @@ def test_partial_facets_withhold_absence_and_total_claims(partial_library, view)
     }
     soup = BeautifulSoup(response.text, "html.parser")
     unavailable = soup.select('#artists-nfo-menu [aria-disabled="true"]')
-    assert len(unavailable) == 3
+    assert len(unavailable) == 4
     assert all("Unavailable" in option.get_text() for option in unavailable)
     assert "≥ 2" in soup.select_one("#artists-nfo-menu").get_text()
     # The blocked folder may hold someone waiting for an image too (#1316).

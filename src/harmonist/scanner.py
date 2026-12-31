@@ -158,6 +158,11 @@ def iter_album_dirs(
                 nfos.album_dirs.add(d.resolve())
         contents = read_dir(d, filenames)
         if contents is None:
+            # A track whose stat failed can't establish credits. Keep the
+            # directory among the album markers so it can't be silently
+            # swept along by a rename of an ancestor (#1420).
+            if nfos is not None and any(formats.is_supported(d / name) for name in filenames):
+                nfos.album_dirs.add(d.resolve())
             continue  # not an album directory
         if nfos is not None:
             nfos.album_dirs.add(d.resolve())
@@ -525,6 +530,13 @@ def merge_by_identity(scanned: list[ScannedDir]) -> list[Album]:
             copies = [replace(a, id=_copy_id(identity, a.path)) for a in copies]
         merged.extend(copies)
     return singles + merged
+
+
+def moved_id(album: Album, path: Path) -> str:
+    """The ID the next walk will see after moving the containing folder."""
+    if "~" in album.id:
+        return _copy_id(album.id.partition("~")[0], path)
+    return _album_id(path, album.sidecar)
 
 
 def _copy_id(mbid: str, album_dir: Path) -> str:

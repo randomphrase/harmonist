@@ -34,6 +34,7 @@ _MBID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE
 _PATH_KEY = re.compile(r"[0-9a-f]{32}")
 VIEWS = ("list", "cards")
 NOT_IDENTIFIED = "Not identified"
+FOLDER_MISMATCH = "Folder name mismatch"
 #: The levels an artist's update can reach, furthest first (#1054): no
 #: spelling setting reaches an NFO, and an artist has no tracklist.
 UPDATE_LEVELS = (Significance.IDENTITY, Significance.ENRICHMENT, Significance.COSMETIC)
@@ -374,7 +375,7 @@ def nfo_places(index: Sequence[Artist], inventory: Inventory, root: Path) -> dic
     Every page about artists works this out for the whole library, so folders
     are compared as the names that make up their paths below the root: with
     `Path` arithmetic, a large library took several times as long."""
-    blocked = _album_folders(inventory, root)
+    blocked = album_folders(inventory, root)
     taken = {_below(path.parent, root) for path in inventory.paths}
     albums = {
         a.key: [parts for album in a.albums for f in album.folders if (parts := _below(f, root))]
@@ -496,7 +497,7 @@ def _below(folder: Path, root: Path) -> tuple[str, ...]:
     return parts[len(top) :] if parts[: len(top)] == top else ()
 
 
-def _album_folders(inventory: Inventory, root: Path) -> set[tuple[str, ...]]:
+def album_folders(inventory: Inventory, root: Path) -> set[tuple[str, ...]]:
     """Every folder that is an album's, Library or Inbox: those holding audio,
     and those holding its discs' folders. The top of the library isn't one,
     whatever is loose in it."""
@@ -628,13 +629,17 @@ def musicbrainz_name(
     return None
 
 
-def badges(artist: Artist, finding: navidrome.Finding | None = None) -> tuple[str, ...]:
+def badges(
+    artist: Artist, finding: navidrome.Finding | None = None, *, mismatch: bool = False
+) -> tuple[str, ...]:
     """Shared warnings for the card and the artist page."""
-    labels = (
+    labels: tuple[str, ...] = (
         (finding.label,)
         if finding and finding.label != navidrome.MISSING and not finding.ignored
         else ()
     )
+    if mismatch:
+        labels = (*labels, FOLDER_MISMATCH)
     if artist.mbid is None:
         return (NOT_IDENTIFIED, *labels)
     return ("NFO conflict", *labels) if len(artist.nfo_paths) > 1 else labels
@@ -738,6 +743,7 @@ def page_vars(
     ignored_updates: frozenset[str] = frozenset(),
     ignored_artwork: Mapping[str, str] | None = None,
     queued_images: frozenset[str] | None = None,
+    mismatches: frozenset[str] | None = None,
     new: bool = False,
     now: datetime | None = None,
     view: str = "list",
@@ -765,7 +771,11 @@ def page_vars(
             )
             for a in all_artists
         ]
-    nfo = nfo if nfo in {"with", "missing", "creatable", "conflict", "unidentified"} else None
+    nfo = (
+        nfo
+        if nfo in {"with", "missing", "creatable", "conflict", "unidentified", "mismatch"}
+        else None
+    )
     creatable = (
         {k for k, place in nfo_places(all_artists, inventory, root).items() if place.folder}
         if inventory is not None and root is not None
@@ -799,6 +809,8 @@ def page_vars(
     complete_artwork = complete_inventory and inventory is not None and not inventory.image_errors
     # Preserve positive observations. An unavailable filter must not yield a
     # misleading empty result, including when it arrived via a bookmarked URL.
+    if nfo == "mismatch" and (not complete_inventory or mismatches is None):
+        nfo = None
     if nfo in {"missing", "creatable", "conflict"} and not complete_inventory:
         nfo = None
     if (
@@ -827,6 +839,7 @@ def page_vars(
                 or (nf == "with" and bool(a.nfo_paths))
                 or (nf == "missing" and not a.nfo_paths)
                 or (nf == "creatable" and a.key in creatable)
+                or (nf == "mismatch" and mismatches is not None and a.key in mismatches)
                 or (nf == "conflict" and len(a.nfo_paths) > 1)
                 or (nf == "unidentified" and a.mbid is None)
             )
@@ -875,6 +888,11 @@ def page_vars(
                 and value in {"missing", "creatable", "conflict"}
                 and not complete_inventory
             )
+            or (
+                key == "nfo"
+                and value == "mismatch"
+                and (not complete_inventory or mismatches is None)
+            )
             or (key == "artwork" and value == "missing" and not complete_artwork)
             or (key == "artwork" and value in diagnoses and not complete_inventory)
             or (key == "artwork" and value == "queued" and queued_images is None)
@@ -920,6 +938,7 @@ def page_vars(
                     ("with", "With NFO"),
                     ("missing", "Without NFO"),
                     ("creatable", "Can create NFO"),
+                    ("mismatch", FOLDER_MISMATCH),
                     ("conflict", "Conflicting NFOs"),
                     ("unidentified", NOT_IDENTIFIED),
                 ),
@@ -976,7 +995,12 @@ def page_vars(
             )
             for choice in VIEWS
         },
-        "badges": {a.key: badges(a, findings.get(a.key)) for a in all_artists},
+        "badges": {
+            a.key: badges(
+                a, findings.get(a.key), mismatch=mismatches is not None and a.key in mismatches
+            )
+            for a in all_artists
+        },
         # The update's chip on a card, as an album's tile carries one (#1054).
         "update_levels": leveled,
         "queued_images": queued,

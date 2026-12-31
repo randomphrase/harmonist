@@ -13,10 +13,12 @@ MusicBrainz doesn't carry and which come from [LRCLIB](external-services.md#lrcl
 this album". The correction belongs on MusicBrainz, and an exception can't be
 keyed stably anyway (see [principles](principles.md#musicbrainz-is-canonical)).
 
-**Moving, renaming or splitting folders.** Folder layout is the user's. A folder
-holding two albums is reported, not split, and a case-only name collision is
-logged, not fixed. Harmonist tolerates reorganised folders instead (see
-[the model](model.md#an-album-is-its-release-not-its-folder)).
+**Reorganising the library.** Folder layout is the user's. Two albums in one
+folder or two names differing only in case need a filing decision from the
+owner. Harmonist [tolerates reorganised folders](model.md#an-album-is-its-release-not-its-folder).
+The one exception is a spelling correction the owner confirms for a single
+artist folder (#1420). The albums establish whose folder it is, the owner
+chooses the exact move, and everything stays together under the same parent.
 
 **Converting formats.** Files stay in the format they arrived in. Re-download
 fetches a new copy in a new format; it never transcodes the old one.

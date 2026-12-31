@@ -35,6 +35,14 @@ _LOG_ONLY = {"_activity": True}
 
 
 @dataclass(frozen=True)
+class FolderMove:
+    event_id: int
+    before: str
+    after: str
+    identity: str
+
+
+@dataclass(frozen=True)
 class ActivityPage:
     """A complete feed read; failed reads never publish a partial page or token."""
 
@@ -612,6 +620,69 @@ class JobStore:
 
     async def unignore_artist_update(self, mbid: str) -> bool:
         return await self._bookmark_write("DELETE FROM artist_ignores WHERE mbid = ?", (mbid,)) > 0
+
+    async def folder_ignores(self) -> dict[str, str]:
+        async def read(conn: aiosqlite.Connection) -> dict[str, str]:
+            async with conn.execute("SELECT mbid, evidence FROM artist_folder_ignores") as cursor:
+                return {key: evidence for key, evidence in await cursor.fetchall()}
+
+        try:
+            return await self._db.run(read, write=False)
+        except sqlite3.Error as exc:
+            log.exception("Could not read folder warnings", extra=_LOG_ONLY)
+            raise activity_store.StoreUnavailableError("could not read folder warnings") from exc
+
+    async def ignore_folder(self, key: str, evidence: str, ignore: bool) -> None:
+        await self._bookmark_write(
+            "INSERT INTO artist_folder_ignores (mbid, evidence) VALUES (?, ?) "
+            "ON CONFLICT(mbid) DO UPDATE SET evidence=excluded.evidence "
+            "WHERE evidence!=excluded.evidence"
+            if ignore
+            else "DELETE FROM artist_folder_ignores WHERE mbid=? AND evidence=?",
+            (key, evidence),
+            what="folder warning",
+        )
+
+    async def latest_folder_move(self, key: str) -> FolderMove | None:
+        async def read(conn: aiosqlite.Connection) -> FolderMove | None:
+            async with conn.execute(
+                "SELECT m.event_id, m.old_path, m.new_path, m.identity FROM events e "
+                "JOIN artist_folder_moves m ON m.event_id=e.id WHERE e.artist_id=? "
+                "ORDER BY e.id DESC LIMIT 1",
+                (key,),
+            ) as cursor:
+                row = await cursor.fetchone()
+                return FolderMove(*row) if row else None
+
+        try:
+            return await self._db.run(read, write=False)
+        except sqlite3.Error as exc:
+            log.exception("Could not read folder rename", extra=_LOG_ONLY)
+            raise activity_store.StoreUnavailableError("could not read folder rename") from exc
+
+    async def record_folder_move(
+        self, key: str, move: FolderMove, aliases: Sequence[tuple[str, str]]
+    ) -> None:
+        """Only after a successful rename. Returning to a former ID must
+        retire its outgoing alias before reversing the link, or Undo cycles."""
+
+        async def save(conn: aiosqlite.Connection) -> None:
+            await conn.execute(
+                "INSERT INTO artist_folder_moves VALUES (?, ?, ?, ?)",
+                (move.event_id, move.before, move.after, move.identity),
+            )
+            await conn.execute("DELETE FROM artist_folder_ignores WHERE mbid=?", (key,))
+            for old, new in aliases:
+                await conn.execute("DELETE FROM album_aliases WHERE old_id=?", (new,))
+                await conn.execute(
+                    activity_store.ALIAS_INSERT, activity_store.AliasWrite(old, new).values()
+                )
+
+        try:
+            await self._write_together(save)
+        except sqlite3.Error as exc:
+            log.exception("Could not save folder rename and album links", extra=_LOG_ONLY)
+            raise activity_store.StoreUnavailableError("could not save folder rename") from exc
 
     async def artists_left(self) -> dict[str, datetime]:
         """The artists left without an NFO (#1186), by MBID, with when. Raises

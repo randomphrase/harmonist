@@ -258,6 +258,11 @@ lines at exit. Neither overflow nor shutdown discards Activity or audit rows.
   repairing a damaged frame. Keeping the times separately makes the warning
   available after AcoustID is disabled and keeps it out of unrelated copies
   of the same release. Dismissal follows only the files the owner reviewed.
+- **A dismissed artist folder warning** belongs to the artist's MBID and the
+  exact pair of library-relative path and credited name. A digest preserves
+  distinctions even between two encodings of the same accent. Changing either
+  spelling can bring the warning back. Whether the owner wants a picture
+  warning or an NFO created is a separate decision.
 - **Dismissed Navidrome artwork warnings** belong to an artist and the
   local picture search the owner reviewed. An album can change that search,
   so storing the choice on the album would split one decision across several

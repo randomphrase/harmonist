@@ -1,0 +1,33 @@
+{% from 'partials/_reread_icons.html' import reread_spinner %}
+<dialog id="folder-review" class="m-auto w-[calc(100vw-2rem)] max-w-lg rounded-lg border border-line bg-panel p-0 shadow-2xl" aria-labelledby="rename-title">
+    <div class="p-5 space-y-4 text-sm text-ink break-words">
+        <h2 id="rename-title" class="text-xl font-bold">{{ 'Undo folder rename' if move and move.undo else 'Rename folder' }}</h2>
+        {% if move %}
+        <dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2">
+            <dt class="text-muted">Current</dt><dd class="min-w-0">{{ move.source }}</dd>
+            <dt class="text-muted">Proposed</dt><dd class="min-w-0 font-semibold">{{ move.target }}</dd>
+            <dt class="text-muted">Contents</dt>
+            <dd>{{ move.albums }} {{ 'album' if move.albums == 1 else 'albums' }} · {{ move.tracks }} {{ 'track' if move.tracks == 1 else 'tracks' }}</dd>
+        </dl>
+        {% include 'partials/_folder_changes.html' %}
+        <p>Playlists and links that use the old path may break. Let Navidrome scan the move before changing tags.</p>
+        {% if move.bandcamp %}
+        <p>A later Bandcamp purchase may start a separate folder if the spelling differs by more than case or accents.</p>
+        {% endif %}
+        {% endif %}
+        <div id="folder-error" role="alert" class="empty:hidden text-warning">{{ error }}</div>
+        <form class="flex flex-wrap justify-end items-center gap-2"
+              hx-post="/artist/{{ key }}/rename-folder" hx-swap="none"
+              hx-disabled-elt="#folder-review button" hx-indicator="#folder-writing"
+              hx-on::after-request="if (event.detail.successful) harmonistCloseModal()"
+              hx-on::response-error="document.getElementById('folder-error').textContent = JSON.parse(event.detail.xhr.getResponseHeader('HX-Trigger'))?.['harmonist-status']?.details || 'Couldn’t confirm the rename. Check the folder again.'">
+            <button type="button" class="btn" onclick="harmonistCloseModal()" autofocus>{{ 'Cancel' if move else 'Close' }}</button>
+            {% if move %}
+            <input type="hidden" name="token" value="{{ move.token }}">
+            {% if move.undo %}<input type="hidden" name="event_id" value="{{ move.undo }}">{% endif %}
+            <span id="folder-writing" class="mb-refreshing w-4 h-4" role="status">{{ reread_spinner() }}<span class="sr-only">Checking folders…</span></span>
+            <button type="submit" class="btn btn-primary">{{ 'Confirm undo' if move.undo else 'Confirm rename' }}</button>
+            {% endif %}
+        </form>
+    </div>
+</dialog>

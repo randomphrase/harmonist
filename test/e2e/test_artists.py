@@ -941,3 +941,52 @@ def test_the_page_s_own_redraw_doesnt_read_the_artist_again(
         assert len(reads) == 1, reads
     finally:
         page.context.close()
+
+
+def test_folder_warning_review_and_undo(browser_factory, artists_server, artists_root, htmx_ready):
+    root = artists_root / "harmonist-demo"
+    key = "bbbbbbbb-bbbb-4bbb-8bbb-681453846149"
+    release = "aaaaaaaa-aaaa-4aaa-8aaa-681453846149"
+    old = make_album(root, "Angelique Kidjo/Celia", release, ["Angélique Kidjo"], [key])
+    page = browser_factory().new_page(viewport={"width": 390, "height": 844})
+    page.goto(artists_server + "/artists?artist_q=Kidjo")
+    card = page.locator(".artist-card")
+    pw.expect(card).to_contain_text("Folder name mismatch", timeout=20000)
+    card.click()
+    notice = page.locator("#navidrome-nfo")
+    rename = notice.get_by_role("button", name="Rename folder")
+    checkbox = notice.get_by_role("checkbox")
+    pw.expect(rename).to_be_visible()
+    label = notice.locator("label")
+    pw.expect(label).to_have_css("white-space", "nowrap")
+    assert label.evaluate(
+        "el => el.offsetHeight <= parseFloat(getComputedStyle(el).lineHeight) + 1"
+    )
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    htmx_ready(checkbox).check()
+    pw.expect(rename).to_have_count(0)
+    page.reload()
+    pw.expect(checkbox).to_be_checked()
+    pw.expect(rename).to_have_count(0)
+    htmx_ready(checkbox).uncheck()
+    htmx_ready(rename).click()
+    dialog = page.get_by_role("dialog")
+    pw.expect(dialog).to_contain_text("U+00E9")
+    assert dialog.evaluate("d => d.clientHeight <= d.firstElementChild.offsetHeight + 2")
+    dialog.get_by_role("button", name="Cancel").press("Enter")
+    pw.expect(dialog).to_have_count(0)
+    assert old.is_dir()
+    htmx_ready(rename).click()
+    with page.expect_response(
+        lambda r: r.request.method == "POST" and r.url.endswith("/rename-folder"), timeout=5000
+    ):
+        htmx_ready(dialog.get_by_role("button", name="Confirm rename")).click()
+    pw.expect(dialog).to_have_count(0)
+    undo = page.get_by_role("button", name="Undo folder rename")
+    htmx_ready(undo).click()
+    assert (root / "Angélique Kidjo" / "Celia").is_dir()
+    pw.expect(notice).to_have_count(0)
+    htmx_ready(dialog.get_by_role("button", name="Confirm undo")).click()
+    pw.expect(rename).to_be_visible()
+    assert old.is_dir()
+    page.context.close()

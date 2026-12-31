@@ -1,0 +1,22 @@
+{% if mismatch %}
+{% from 'partials/_navidrome_warning.html' import warning_heading %}
+<section id="navidrome-nfo" aria-labelledby="navidrome-nfo-heading" class="album-notice border border-line rounded-lg p-4 space-y-3 break-words">
+    {{ warning_heading(
+        "navidrome-nfo-heading", "Navidrome artist NFO",
+        "/artist/" ~ artist.key ~ "/folder-warning", mismatch.evidence if folder_preference else none, folder_muted,
+        "Hide this warning until the folder or credited name changes."
+    ) }}
+    {% if not folder_muted %}
+    <div class="navidrome-evidence space-y-2">
+        <p class="text-sm">The folder is <strong>“{{ mismatch.path }}”</strong>. Navidrome’s NFO plugin looks for <strong>“{{ mismatch.credit }}/artist.nfo”</strong>.</p>
+        {% include 'partials/_folder_changes.html' %}
+        {% if folder_rename %}
+        <button type="button" class="btn btn-tinted btn-compact" hx-get="/artist/{{ artist.key }}/rename-folder"
+                hx-target="#modal" hx-disabled-elt="this">Rename folder</button>
+        {% else %}
+        <p class="text-sm text-warning">{{ folder_refused }}</p>
+        {% endif %}
+    </div>
+    {% endif %}
+</section>
+{% endif %}

@@ -1,0 +1,18 @@
+{% macro warning_heading(heading_id, heading, url, evidence, ignored, hint) -%}
+    <div class="flex flex-wrap items-center justify-between gap-2">
+        <h2 id="{{ heading_id }}" class="text-sm font-bold text-ink uppercase tracking-widest">{{ heading }}</h2>
+        {% if evidence %}
+        <form class="whitespace-nowrap">
+            <input type="hidden" name="evidence" value="{{ evidence }}">
+            <label class="album-notice__choice" title="{{ hint }}">
+                <input type="checkbox" name="ignore" value="true" class="cursor-pointer" {% if ignored %}checked{% endif %}
+                       hx-post="{{ url }}" hx-disabled-elt="this" hx-swap="none"
+                       hx-on::after-request="if (!event.detail.successful) this.checked = !this.checked">
+                Don’t warn me about this
+            </label>
+        </form>
+        {% else %}
+        <p role="alert" class="text-xs text-warning">Couldn’t read saved warning preferences. Reload the page to try again.</p>
+        {% endif %}
+    </div>
+{%- endmacro %}

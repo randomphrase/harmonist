@@ -796,6 +796,20 @@ MusicBrainz link, says which of these happened:
   deleted, or another program made the NFO and MusicBrainz background updates
   are off. The ↻ looks one up.
 
+### Navidrome misses an artist's biography even though the NFO is there
+
+Check the NFO plugin's library root or subpath. The next folder down must
+match the [album artist's credited name](how-it-works.md#artist-folder-names-in-navidrome).
+Compare the characters in **Folder name mismatch**. A dash or an accent can
+look identical in two different spellings.
+
+Harmonist needs a complete scan, one credited spelling and one artist folder
+whose albums all credit that artist, including albums in the Inbox. Check
+for conflicting or unidentified NFOs and for anything already at the new
+name, even an empty folder. Some spellings can't be used safely on shared
+disks, including `R.E.M.` with its final dot and `Hunter/Game` with a slash.
+After a rename, let Navidrome scan the move before retagging.
+
 ### Navidrome misses artist artwork Harmonist shows
 
 Compare the [artist artwork search](how-it-works.md#artist-artwork-in-navidrome)
@@ -863,6 +877,9 @@ returns to **Needs MBID** with that release as a suggestion.
 - **No Undo NFO creation** means the file has gone or can't be told apart in the
   same way, or anything in it has changed since Harmonist created it. Delete the
   file by hand if it isn't wanted.
+- **No Undo folder rename** means Harmonist can no longer safely reverse that
+  move. Check that the same folder is still there, its albums still credit
+  the artist and the old name is free. Only the latest rename can be undone.
 
 ### Remove Harmonist completely
 

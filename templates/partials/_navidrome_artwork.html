@@ -1,4 +1,5 @@
 {% if artwork_finding %}
+{% from 'partials/_navidrome_warning.html' import warning_heading %}
 {% set f = artwork_finding %}
 {% set back = 'from_artist=' ~ artwork_artist.key if on_album_page else artist_album_query %}
 {% macro folder(path) %}{{ path if path.parts else 'Library root' }}{% endmacro %}
@@ -11,22 +12,11 @@
     {%- endfor %}
 {%- endmacro %}
 <section id="navidrome-artwork" aria-labelledby="navidrome-heading" class="album-notice border border-line rounded-lg p-4 space-y-3 break-words">
-    <div class="flex flex-wrap items-center justify-between gap-2">
-        <h2 id="navidrome-heading" class="text-sm font-bold text-ink uppercase tracking-widest">{{ DISRUPTS_ARTIST_ARTWORK if on_album_page else "Navidrome artist artwork" }}</h2>
-        {% if artwork_evidence %}
-        <form class="whitespace-nowrap">
-            <input type="hidden" name="evidence" value="{{ artwork_evidence }}">
-            <label class="album-notice__choice" title="Hide this warning for the artist and their albums until the artist artwork or search changes.">
-                <input type="checkbox" name="ignore" value="true" class="cursor-pointer" {% if f.ignored %}checked{% endif %}
-                       hx-post="/artist/{{ artwork_artist.key }}/navidrome-warning" hx-disabled-elt="this" hx-swap="none"
-                       hx-on::after-request="if (!event.detail.successful) this.checked = !this.checked">
-                Don’t warn me about this
-            </label>
-        </form>
-        {% else %}
-        <p role="alert" class="text-xs text-warning">Couldn’t read saved warning preferences. Reload the page to try again.</p>
-        {% endif %}
-    </div>
+    {{ warning_heading(
+        "navidrome-heading", DISRUPTS_ARTIST_ARTWORK if on_album_page else "Navidrome artist artwork",
+        "/artist/" ~ artwork_artist.key ~ "/navidrome-warning", artwork_evidence, f.ignored,
+        "Hide this warning for the artist and their albums until the artist artwork or search changes."
+    ) }}
     <div class="navidrome-evidence space-y-2">
         {% for move in f.placements if move.folder is not none %}
         {% set count = move.albums|length %}

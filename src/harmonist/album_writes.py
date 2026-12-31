@@ -146,6 +146,12 @@ class Reservation:
             self.owner.on_completed(self.paths)
             self._published = True
 
+    async def publish_tree(self, io: async_workers.Workers, refresh: Callable[[], None]) -> None:
+        """A directory rename needs a full walk under the reservation.
+        A targeted refresh can only replace already-known album paths."""
+        await io.run(refresh)
+        self._published = True
+
     async def publish_async(self, io: async_workers.Workers) -> None:
         """Await the inventory's database evidence without a file-worker bridge."""
         if self._published:

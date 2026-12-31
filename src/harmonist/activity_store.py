@@ -668,6 +668,21 @@ _MIGRATIONS: tuple[tuple[str, ...], ...] = (
             evidence TEXT NOT NULL
         )""",
     ),
+    # 27 -> 28. A user's choice for one exact folder/credit pair, and the two relative
+    # paths and directory identity that let History offer a safe Undo (#1420).
+    # Both are additive. Older writers can still append events without either.
+    (
+        """CREATE TABLE artist_folder_ignores (
+            mbid TEXT PRIMARY KEY,
+            evidence TEXT NOT NULL
+        )""",
+        """CREATE TABLE artist_folder_moves (
+            event_id INTEGER PRIMARY KEY REFERENCES events(id),
+            old_path TEXT NOT NULL,
+            new_path TEXT NOT NULL,
+            identity TEXT NOT NULL
+        )""",
+    ),
 )
 
 SCHEMA_VERSION = len(_MIGRATIONS)  # the version this build expects/creates
@@ -2922,6 +2937,8 @@ def clear() -> None:
         with _LOCK:
             conn = _ensure()
             conn.execute("DELETE FROM tag_changes")
+            conn.execute("DELETE FROM artist_folder_moves")
+            conn.execute("DELETE FROM artist_folder_ignores")
             conn.execute("DELETE FROM nfo_changes")
             conn.execute("DELETE FROM events")
             conn.execute("DELETE FROM album_aliases")
