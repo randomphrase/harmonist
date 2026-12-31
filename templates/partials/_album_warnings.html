@@ -1,6 +1,5 @@
 {# One warning area beneath the identity facts, within the metadata column.
-   The Library uses the same badges. Only completeness can be muted; the other
-   findings retain their own remedies and remain visible (#720). #}
+   Each badge keeps its own remedy and dismissal (#720, #1424). #}
 {% include 'partials/_completeness.html' %}
 {% if album.sidecar and album.sidecar.mb_release_id and album.unassigned_track_count %}
 <div class="album-warning">
@@ -25,5 +24,10 @@
             title="Re-tag from MusicBrainz, which writes the MusicBrainz Album Id to the {{ album.partial_tag_count[1] - album.partial_tag_count[0] }} file(s) missing it. Your artwork is left alone.">
         Write it to those files
     </button>
+</div>
+{% endif %}
+{% if artwork_finding %}
+<div class="album-warning album-warning--artist-artwork">
+    {% include 'partials/_artist_artwork_badge.html' %}
 </div>
 {% endif %}

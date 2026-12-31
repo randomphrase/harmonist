@@ -11,15 +11,12 @@
     {%- endfor %}
 {%- endmacro %}
 <section id="navidrome-artwork" aria-labelledby="navidrome-heading" class="album-notice border border-line rounded-lg p-4 space-y-3 break-words">
-    <div class="flex flex-wrap items-center gap-2">
-        <h2 id="navidrome-heading" class="text-sm font-bold text-ink uppercase tracking-widest">Navidrome artist artwork</h2>
-        {% if on_album_page %}
-        <a class="app-link text-sm" href="/artist/{{ artwork_artist.key }}#navidrome-artwork">{{ artwork_artist.label }}</a>
-        {% endif %}
+    <div class="flex flex-wrap items-center justify-between gap-2">
+        <h2 id="navidrome-heading" class="text-sm font-bold text-ink uppercase tracking-widest">{{ DISRUPTS_ARTIST_ARTWORK if on_album_page else "Navidrome artist artwork" }}</h2>
         {% if artwork_evidence %}
-        <form class="ml-auto">
+        <form class="whitespace-nowrap">
             <input type="hidden" name="evidence" value="{{ artwork_evidence }}">
-            <label class="album-notice__choice" title="Hide this warning for the artist and their albums until the picture or search changes.">
+            <label class="album-notice__choice" title="Hide this warning for the artist and their albums until the artist artwork or search changes.">
                 <input type="checkbox" name="ignore" value="true" class="cursor-pointer" {% if f.ignored %}checked{% endif %}
                        hx-post="/artist/{{ artwork_artist.key }}/navidrome-warning" hx-disabled-elt="this" hx-swap="none"
                        hx-on::after-request="if (!event.detail.successful) this.checked = !this.checked">
@@ -41,6 +38,8 @@
                 {% for item in move.albums %}<li>{{ album_link(item, item.title) }}</li>{% endfor %}
             </ul>
         </details>
+        {% elif on_album_page and count == 1 %}
+        <p class="text-sm">Navidrome can find the artist artwork when this album is in the <strong>“{{ folder(move.folder) }}”</strong> folder.</p>
         {% elif move.start is none or f.placements|length > 1 %}
         <p class="text-sm">Navidrome would find the artist artwork if {{ titles(move.albums) }} were directly in the <strong>“{{ folder(move.folder) }}”</strong> folder.</p>
         {% else %}
@@ -53,8 +52,12 @@
         <details class="text-xs space-y-2">
             <summary class="cursor-pointer w-fit text-muted hover:text-ink">Search details</summary>
             <dl class="grid gap-x-4 gap-y-1 sm:grid-cols-[auto_1fr]">
+                {% if on_album_page %}
+                <dt class="text-muted">Artist</dt>
+                <dd class="min-w-0"><a class="app-link" href="/artist/{{ artwork_artist.key }}#navidrome-artwork">{{ artwork_artist.label }}</a></dd>
+                {% endif %}
                 {% for path in f.pictures %}
-                <dt class="text-muted">{{ "Local picture" if loop.first else "Other picture" }}</dt>
+                <dt class="text-muted">{{ "Artist artwork" if loop.first else "Other artist artwork" }}</dt>
                 <dd class="min-w-0">{{ path }}</dd>
                 {% endfor %}
                 {% if f.search %}
@@ -84,7 +87,7 @@
             </dl>
             <p class="text-muted">Assumed priority · {{ cfg.navidrome.artist_art_priority | join(' → ') }}
                 {% if "image-folder" in cfg.navidrome.artist_art_priority %} · Image folder · {{ cfg.navidrome.artist_image_folder }}{% endif %}
-                <br>This check applies only to Navidrome. Uploads, cached images and external artwork can change what it shows.</p>
+                <br>Navidrome may show uploaded, cached or external artist artwork instead.</p>
         </details>
     </div>
 </section>

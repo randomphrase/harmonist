@@ -88,7 +88,7 @@
         <span class="album-warning__badge">{{ album.partial_tag_count[0] }}/{{ album.partial_tag_count[1] }} tagged</span>
         {% endif %}
         {% if album.id in disruptions %}
-        <span class="album-warning__badge" title="Without this album, Navidrome’s local search would find the artist picture">Disrupts artist artwork</span>
+        {% include 'partials/_artist_artwork_badge.html' %}
         {% endif %}
         </div>
         {% endif %}

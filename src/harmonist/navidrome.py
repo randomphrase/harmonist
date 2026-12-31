@@ -92,7 +92,7 @@ class Pictures:
             except FileNotFoundError:
                 continue  # Removed, or a dangling link whose target may turn up later.
             except OSError as exc:
-                log.warning("Could not check Navidrome artist picture %s: %s", entry, exc)
+                log.warning("Could not check Navidrome artist artwork %s: %s", entry, exc)
                 files[entry] = None
                 continue
             if S_ISREG(info.st_mode):
@@ -340,25 +340,25 @@ def _missing_reason(
     priority = lookup.artist_art_priority
     if albums and "artist.*" in priority:
         if search and search[0].parts:
-            return f"Navidrome can’t find artist.jpg or another artist picture in “{search[0]}”."
+            return f"Navidrome can’t find artist artwork such as artist.jpg in “{search[0]}”."
         if len(albums) == 1:
             return (
                 "This album has no artist folder above it in the library. "
-                "Navidrome can’t find a local artist picture."
+                "Navidrome can’t find local artist artwork."
             )
         return (
             "These albums have no shared folder below the library root. "
-            "Navidrome can’t find a local artist picture."
+            "Navidrome can’t find local artist artwork."
         )
     if "image-folder" in priority:
         return (
-            "Navidrome can’t find a picture named for this artist or their MusicBrainz ID "
+            "Navidrome can’t find artist artwork named for this artist or their MusicBrainz ID "
             f"in “{lookup.artist_image_folder}”."
         )
     if "album/artist.*" in priority or "artist.*" in priority:
         if not albums:
             return _JOINT_ONLY
-        return "Navidrome can’t find artist.jpg or another artist picture in the album folders."
+        return "Navidrome can’t find artist artwork such as artist.jpg in the album folders."
     return None  # External-only configurations have no local lookup to diagnose.
 
 
@@ -403,20 +403,23 @@ def _finding(
 
     if hit.ambiguous_name:
         return ambiguous(
-            "The image filename does not identify a unique artist in the tags.", hit.paths
+            "The artist artwork filename does not identify a unique artist in the tags.", hit.paths
         )
     if hit.paths:
         if any(pictures.files[p] is None for p in hit.paths):
             return ambiguous(
-                "A matching picture could not be verified inside the library.", hit.paths
+                "Harmonist couldn’t verify the matching artist artwork inside the library.",
+                hit.paths,
             )
-        return ambiguous("The first matching location contains different artwork.", hit.paths)
+        return ambiguous(
+            "The first matching location contains different artist artwork.", hit.paths
+        )
     # An explicit thumb chooses a picture. Without one, the order in which
     # Harmonist displays several artist.* files cannot settle the user's intent.
     if not profile.image_ref:
         beside = pictures.folders.get(profile.path.parent.relative_to(root), [])
         if len(beside) > 1 and not _Hit(tuple(beside)).matches(pictures, profile):
-            return ambiguous("Several artist pictures sit beside the NFO.", beside)
+            return ambiguous("Several artist artwork files sit beside the NFO.", beside)
     if not albums:
         return Finding(INACCESSIBLE, _JOINT_ONLY, intended, (), ())
 
@@ -424,11 +427,11 @@ def _finding(
     if "artist.*" not in priority:
         reason = "Navidrome’s configured search skips the artist folder."
     elif not intended[0].name.startswith("artist."):
-        reason = "The picture’s filename does not match artist.*."
+        reason = "The artist artwork filename does not match artist.*."
     elif len(roots) > 1:
         reason = "Navidrome can’t find the artist artwork with the albums in their current folders."
     elif not search:
         reason = "The album is at the library root. Its parent is outside the library."
     else:
-        reason = "The picture is outside the folders Navidrome checks for this album."
+        reason = "The artist artwork is outside the folders Navidrome checks for this album."
     return Finding(INACCESSIBLE, reason, intended, search, roots, placements)

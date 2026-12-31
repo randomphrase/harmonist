@@ -22,7 +22,8 @@ FIRST = "Boards of Canada/Geogaddi"
 SECOND = "Boards of Canada/Tomorrow's Harvest"
 OUTLIER = "Warp Records/Music Has the Right to Children"
 FILTER = "disrupts-artist-artwork"
-DISRUPTIVE_TILE = '.lib-tile:has(.album-warning__badge:-soup-contains("Disrupts artist artwork"))'
+DISRUPTION_BADGE = '.album-warning__badge:-soup-contains("Disrupts artist artwork")'
+DISRUPTIVE_TILE = f".lib-tile:has({DISRUPTION_BADGE})"
 
 
 def library(root, *albums, joint=(), **options):
@@ -60,7 +61,7 @@ def page(response):
 
 def warning_form(detail, *, checked=False):
     panel = detail.select_one("#navidrome-artwork")
-    assert "Navidrome" in panel.h2.get_text()
+    assert "Navidrome" in panel.get_text()
     box = panel.select_one('input[type="checkbox"]')
     assert "Don’t warn me about this" in box.parent.get_text()
     assert box.has_attr("checked") == checked
@@ -246,7 +247,7 @@ def test_unavailable_preferences_cannot_look_like_a_success(music, monkeypatch):
     assert artists(client) == [ARTIST_ID]
 
 
-def test_the_album_title_and_picture_folder_are_the_whole_recommendation(music):
+def test_the_album_repeats_the_tile_badge_and_names_the_destination_once(music):
     from mutagen.mp4 import MP4
 
     # The search without the album starts *below* the folder with artist.jpg.
@@ -257,16 +258,29 @@ def test_the_album_title_and_picture_folder_are_the_whole_recommendation(music):
     artist = page(client.get(f"/artist/{ARTIST_ID}"))
     tile = artist.select_one(DISRUPTIVE_TILE)
     album = page(client.get(tile.a["href"]))
+    badge = album.select_one("#album-identity .album-warning " + DISRUPTION_BADGE)
+    assert badge and badge.get_text(strip=True) == "Disrupts artist artwork"
+    assert badge == tile.select_one(DISRUPTION_BADGE)
+    assert "artist artwork" in badge["title"]
+    assert album.select_one("#navidrome-heading").get_text(strip=True) == badge.get_text(strip=True)
     for detail in (artist, album):
         panel = detail.select_one("#navidrome-artwork .navidrome-evidence")
         paths = panel.find("details", recursive=False)
         assert paths and not paths.has_attr("open")
+        assert paths.find("dt", string="Artist artwork")
         assert OUTLIER in paths.get_text() and "Boards of Canada/artist.jpg" in paths.get_text()
         paths.extract()
-        assert " ".join(panel.get_text().split()) == (
-            "“Music Has the Right to Children” needs to be in the “Boards of Canada” folder "
-            "for Navidrome to find the artist artwork."
-        )
+        summary = " ".join(panel.get_text().split())
+        if detail is artist:
+            assert summary == (
+                "“Music Has the Right to Children” needs to be in the “Boards of Canada” folder "
+                "for Navidrome to find the artist artwork."
+            )
+        else:
+            assert summary == (
+                "Navidrome can find the artist artwork when this album is in the "
+                "“Boards of Canada” folder."
+            )
     assert artist.select_one("#navidrome-artwork a")["href"] == tile.a["href"]
 
 
@@ -341,6 +355,8 @@ def test_all_outliers_must_be_excluded_together(music, fourth):
     artist = page(client.get(url))
     tiles = artist.select(DISRUPTIVE_TILE)
     assert len(tiles) == 2
+    for tile in tiles:
+        assert "this album’s location" in tile.select_one(DISRUPTION_BADGE)["title"].lower()
     assert {a.title for a in client.get("/library?filter=" + FILTER).context["rows"]} == {
         OUTLIER,
         fourth,

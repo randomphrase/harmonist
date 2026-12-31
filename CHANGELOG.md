@@ -8,7 +8,7 @@ versions follow [semantic versioning](https://semver.org).
 
 ### Added
 
-- **Find artist pictures Navidrome may miss**, see which albums need to be filed together and dismiss individual warnings (#1424).
+- **Find artist artwork Navidrome may miss** and see which albums belong together. The **Disrupts artist artwork** badge follows each affected album from the Library to its page, where you can dismiss the warning (#1424).
 - **Find better timing for embedded lyrics** with optional background LRCLIB checks and review the upgrades in the Inbox (#1414).
 - **Preview lyrics updates on the album page** with proposed timing and copy counts highlighted beside the current values (#1418).
 - **Find AcoustID coverage gaps** in the Library, sort albums by affected files or focus on just one gap. **Possible release mismatch** distinguishes release checks from track checks (#1393).

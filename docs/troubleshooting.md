@@ -796,21 +796,21 @@ MusicBrainz link, says which of these happened:
   deleted, or another program made the NFO and MusicBrainz background updates
   are off. The ↻ looks one up.
 
-### Navidrome misses a picture Harmonist shows
+### Navidrome misses artist artwork Harmonist shows
 
-Compare the [artist picture search](how-it-works.md#artist-pictures-in-navidrome)
+Compare the [artist artwork search](how-it-works.md#artist-artwork-in-navidrome)
 with Navidrome’s `ArtistArtPriority` and `ArtistImageFolder`. If they differ,
 set the [lookup order and image folder](configuration.md#navidrome) in Harmonist
 and restart it. Check the album-artist credits and the paths in the finding.
-For local artwork, the folder name needn’t match the artist’s spelling.
-Check for a picture such as `artist.jpg` or `artist.png` in the search path.
+For local artist artwork, the folder name needn’t match the artist’s spelling.
+Check for a file such as `artist.jpg` or `artist.png` in the search path.
 Even one album left outside the artist folder can keep the search above
-the picture. Check all albums marked **Disrupts artist artwork** together.
+the file. Check all albums marked **Disrupts artist artwork** together.
 A joint album never supplies an artist folder.
 
 For **Ambiguous artwork**, check the MusicBrainz IDs in the NFOs and which
-files the paths point to. If the local picture is in reach but Navidrome
-still shows something else, check for an uploaded picture or cached artwork.
+files the paths point to. If Navidrome can reach the file but shows
+something else, check for uploaded or cached artist artwork.
 
 ### Kodi or Jellyfin doesn't show the artist picture
 

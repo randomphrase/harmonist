@@ -115,7 +115,7 @@ release's own comment; missing or identical comments can leave titles identical.
 
 ## `[navidrome]`
 
-These settings describe [how Navidrome looks for artist pictures](how-it-works.md#artist-pictures-in-navidrome).
+These settings describe [how Navidrome looks for artist artwork](how-it-works.md#artist-artwork-in-navidrome).
 Harmonist uses them for the local check only. Changes take effect after a restart.
 
 | Key | Env | Default | |
@@ -123,8 +123,8 @@ Harmonist uses them for the local check only. Changes take effect after a restar
 | `artist_art_priority` | `HARMONIST_NAVIDROME_ARTIST_ART_PRIORITY` | `["artist.*", "album/artist.*", "external"]` | The order in Navidrome’s `ArtistArtPriority`. Accepts these three entries and `"image-folder"`. The environment variable is comma-separated. External lookups are skipped. |
 | `artist_image_folder` | `HARMONIST_NAVIDROME_ARTIST_IMAGE_FOLDER` | Unset | Navidrome’s `ArtistImageFolder`, relative to `music_dir`. Required when the priority includes `"image-folder"` and unused otherwise. |
 
-For example, a library with pictures in `ArtistImages` that take precedence over
-the pictures beside the albums has these settings.
+For example, these settings give artist artwork in `ArtistImages` priority
+over files beside the albums.
 
 ```toml
 [navidrome]

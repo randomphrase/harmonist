@@ -707,6 +707,70 @@ def _page_redraw(response):
     return f"/artist/{ALICE}" in response.url and "check=1" not in response.url and response.ok
 
 
+def test_album_artwork_warning_mutes_independently_and_keeps_its_label_together(
+    browser_factory, artists_server, artists_root, htmx_ready
+):
+    from mutagen.mp4 import MP4
+
+    root = artists_root / "harmonist-demo"
+    artist = "aaaa1111-bbbb-4ccc-8ddd-111111111111"
+    write_nfo(root, "Orbital", artist, "Orbital")
+    shutil.copy(Path(demo.ASSETS_DIR) / "wyld.png", root / "Orbital/artist.png")
+    make_album(root, "Orbital/First", "abababab-bbbb-4ccc-8ddd-000000000001", ["Orbital"], [artist])
+    folder = make_album(
+        root,
+        "Various Artists/Back to Mine",
+        "abababab-bbbb-4ccc-8ddd-000000000002",
+        ["Orbital"],
+        [artist],
+    )
+    audio = MP4(folder / "01.m4a")
+    audio["trkn"] = [(1, 2)]
+    audio.save()
+    page = browser_factory("webkit").new_page(viewport={"width": 1280, "height": 920})
+    try:
+        page.goto(artists_server + "/artists?artist_q=Orbital")
+        link = page.locator(f'.artist-card[href^="/artist/{artist}?"]')
+        pw.expect(link).to_be_visible(timeout=20000)
+        link.click()
+        tile = page.locator(".lib-tile", has_text="Disrupts artist artwork")
+        pw.expect(tile).to_be_visible(timeout=20000)
+        tile.locator('a[href^="/album/"]').click()
+        panel = page.locator("#navidrome-artwork")
+        choice = panel.get_by_role("checkbox")
+        pw.expect(choice).to_be_visible()
+        label = panel.locator("label")
+        pw.expect(label).to_have_css("white-space", "nowrap")
+        for width in (1280, 390):
+            page.set_viewport_size({"width": width, "height": 920})
+            assert label.evaluate(
+                "el => el.offsetHeight <= parseFloat(getComputedStyle(el).lineHeight) + 1"
+            )
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        badges = page.locator("#album-identity .album-warning__badge")
+        incomplete = page.locator(
+            '#album-identity [id^="album-completeness-"] .album-warning__badge'
+        )
+        artwork = badges.filter(has_text="Disrupts artist artwork")
+        pw.expect(incomplete).to_be_visible()
+        active = incomplete.evaluate("el => getComputedStyle(el).color")
+        pw.expect(artwork).to_have_css("color", active)
+        with page.expect_response("**/navidrome-warning") as saved:
+            htmx_ready(choice).check()
+        assert saved.value.ok
+        pw.expect(artwork).not_to_have_css("color", active)
+        pw.expect(incomplete).to_have_css("color", active)
+        page.reload()
+        pw.expect(choice).to_be_checked()
+        pw.expect(artwork).not_to_have_css("color", active)
+        with page.expect_response("**/navidrome-warning") as restored:
+            htmx_ready(choice).uncheck()
+        assert restored.value.ok
+        pw.expect(artwork).to_have_css("color", active)
+    finally:
+        page.context.close()
+
+
 def test_navidrome_warning_can_be_restored_after_reload(
     browser_factory, artist_identity_server, htmx_ready
 ):

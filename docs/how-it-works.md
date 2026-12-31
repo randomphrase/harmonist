@@ -419,19 +419,20 @@ updates the inventory after local changes settle;
 the hourly rescan covers missed notifications, including on network mounts.
 Open artist pages and the artist list follow those updates automatically.
 
-### Artist pictures in Navidrome
+### Artist artwork in Navidrome
 
-Harmonist can show a picture beside an identified NFO anywhere in the
-library. **Missing artwork** means Harmonist has no picture to show.
-Navidrome can still find one without an NFO. Its local search starts from
+Harmonist can show artist artwork beside an identified NFO anywhere in the
+library. **Missing artwork** means Harmonist has none to show.
+Navidrome can still find it without an NFO. Its local search starts from
 the albums, so the folder name can differ from the artist’s name and
 `artist.png` works as well as `artist.jpg`.
 
-When neither finds a picture, the artist page explains where Navidrome
+When neither finds artist artwork, the artist page explains where Navidrome
 looked or why the albums have no shared artist folder. **Inaccessible
-artwork** means its search would miss a known picture. **Ambiguous artwork**
-means the artist or picture is unclear, for example when two NFOs give
-the same artist ID or a different picture comes first in the search.
+artwork** means its search would miss a file Harmonist can show.
+**Ambiguous artwork** means the artist or file is unclear, for example
+when two NFOs give the same artist ID or a different file comes first
+in the search.
 
 Only albums with a single album artist count. Guest tracks make no
 difference, but a joint album contributes no folder to either artist.
@@ -446,21 +447,22 @@ For example, two albums under `Boards of Canada/` and two under
 `Boards of Canada/artist.jpg`. **Disrupts artist artwork** picks out both
 albums under `Warp Records/`. Filing just one under `Boards of Canada/`
 still leaves the search at the library root. Once both are there,
-Navidrome can find the picture. Searches and filters leave the calculation
+Navidrome can find the artist artwork. Searches and filters leave the calculation
 unchanged.
 
-**Don’t warn me about this** hides the Navidrome warning and its badges
-and removes it from the Navidrome filters. **Missing artwork** still
-lists artists for whom Harmonist has no picture. The artist and all
-affected albums share the choice. Any of their pages can restore the
-warning. A different picture, album layout or search priority can bring
-it back automatically.
+**Don’t warn me about this** removes the warning from the Navidrome
+filters and hides the badges on the artist and album tiles. On the
+album page the badge turns grey, just as it does for an incomplete album.
+**Missing artwork** still lists artists for whom Harmonist has no artwork.
+The artist and all affected albums share the choice. Any of their pages
+can restore the warning. A change to the artist artwork, album layout or search
+priority can bring it back automatically.
 
 The check assumes one library and [Navidrome’s default priority](configuration.md#navidrome).
 With `image-folder` configured, a file named for the MusicBrainz artist ID
 takes precedence over one named for the artist in the tags. A link to the
-same file counts as a match. Uploads, cached images and external sources
-can change what Navidrome shows. The check uses only the local scan.
+same file counts as a match. Navidrome may show uploaded, cached or
+external artist artwork instead. The check uses only the local scan.
 
 ## The Inbox
 

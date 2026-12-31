@@ -1178,6 +1178,7 @@ def create_app(
     templates = Jinja2Templates(directory=str(templates_dir))
     templates.env.globals["harmony_base"] = HARMONY_BASE
     templates.env.globals["AlbumState"] = AlbumState
+    templates.env.globals["DISRUPTS_ARTIST_ARTWORK"] = navidrome.DISRUPTS
     templates.env.globals["album_artist_parts"] = artists.credit_parts
     templates.env.globals["all_no_lyrics"] = lyrics.all_no_lyrics
     templates.env.filters["lyric_language_name"] = lyric_languages.name
@@ -10091,7 +10092,7 @@ def _register_routes(app: FastAPI) -> None:
                 )
         return await _flash_response_async(
             request,
-            "The artist picture search has changed. Reload the page and try again.",
+            "The artist artwork search has changed. Reload the page and try again.",
             level=Level.WARNING,
             status_code=409,
             tasks_changed=False,
