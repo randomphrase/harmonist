@@ -67,6 +67,83 @@ def warning_form(detail, *, checked=False):
     return box["hx-post"], panel.select_one('input[name="evidence"]')["value"]
 
 
+@pytest.mark.parametrize("with_nfo", [True, False])
+def test_missing_picture_is_explained_only_on_the_artist_page(music, with_nfo):
+    (music / ARTIST / "artist.jpg").unlink()
+    if not with_nfo:
+        (music / ARTIST / "artist.nfo").unlink()
+    client = library(music, FIRST, SECOND)
+    url = f"/artist/{ARTIST_ID}"
+    detail = page(client.get(url))
+    summary = detail.select_one("#navidrome-artwork .navidrome-evidence > p")
+    assert summary and "artist.jpg" in summary.get_text() and ARTIST in summary.get_text()
+    assert not detail.select("#artist-identity .album-warning__badge")
+    assert not page(client.get("/artists")).select(".artist-card .album-warning__badge")
+    assert artists(client, "missing") == [ARTIST_ID]
+    assert artists(client) == []
+    assert not detail.select(DISRUPTIVE_TILE)
+    assert not page(client.get(detail.select_one(".lib-tile a")["href"])).select(
+        "#navidrome-artwork"
+    )
+    post, evidence = warning_form(detail)
+    data = {"evidence": evidence, "ignore": "true"}
+    assert client.post(post, data=data).status_code == 200
+    warning_form(page(client.get(url)), checked=True)
+    assert artists(client, "missing") == [ARTIST_ID]
+    assert client.post(post, data={"evidence": evidence}).status_code == 200
+    warning_form(page(client.get(url)))
+    picture(music / ARTIST, "artist.png")
+    assert not page(client.get(url)).select("#navidrome-artwork")
+    assert client.post(post, data=data).status_code == 409
+
+
+def test_no_shared_artist_folder_is_distinct_from_a_missing_file(music):
+    (music / ARTIST / "artist.jpg").unlink()
+    (music / ARTIST / "artist.nfo").unlink()
+    client = library(music, "One/First", "Two/Second")
+    detail = page(client.get(f"/artist/{ARTIST_ID}"))
+    summary = detail.select_one("#navidrome-artwork .navidrome-evidence > p")
+    assert summary and "no shared folder" in summary.get_text()
+    assert "artist.jpg" not in summary.get_text()
+    assert not detail.select(DISRUPTIVE_TILE)
+
+
+@pytest.mark.parametrize(
+    "path", ["BoC/artist.png", "BoC/First/artist.jpg", f"Images/{ARTIST_ID}.jpg"]
+)
+def test_navidrome_can_find_art_without_an_nfo_or_matching_directory_name(music, path):
+    (music / ARTIST / "artist.jpg").unlink()
+    (music / ARTIST / "artist.nfo").unlink()
+    client = library(
+        music,
+        "BoC/First",
+        "BoC/Second",
+        artist_image_folder="Images",
+        artist_art_priority=["image-folder", "artist.*", "album/artist.*"],
+    )
+    target = music / path
+    target.parent.mkdir(exist_ok=True)
+    picture(target.parent, target.name)
+    assert not page(client.get(f"/artist/{ARTIST_ID}")).select("#navidrome-artwork")
+    assert artists(client, "missing") == [ARTIST_ID]
+
+
+@pytest.mark.parametrize("solo,joint", [((FIRST,), ()), ((), (SECOND,))])
+def test_external_only_search_does_not_report_missing_local_art(music, solo, joint):
+    (music / ARTIST / "artist.jpg").unlink()
+    client = library(music, *solo, joint=joint, artist_art_priority=["external"])
+    assert not page(client.get(f"/artist/{ARTIST_ID}")).select("#navidrome-artwork")
+
+
+def test_a_picture_below_the_search_is_explained_without_recommending_a_nested_move(music):
+    client = library(music, "Label", "Label/BoC/One", "Label/BoC/Two")
+    (music / "Label/BoC/artist.jpg").symlink_to(music / ARTIST / "artist.jpg")
+    page_artist = page(client.get(f"/artist/{ARTIST_ID}"))
+    assert page_artist.select_one(DISRUPTIVE_TILE)
+    panel = page_artist.select_one("#navidrome-artwork")
+    assert "needs to be in" not in panel.get_text()
+
+
 def test_album_and_artist_share_one_reversible_dismissal(music):
     client = library(music, FIRST, SECOND, OUTLIER)
     url = f"/artist/{ARTIST_ID}"
@@ -197,6 +274,8 @@ def test_two_possible_folders_are_alternatives(music):
     options = detail.select("#navidrome-artwork .navidrome-evidence > p")
     assert len(options) == 2
     assert all("would find" in option.get_text() for option in options)
+    # Either move works. Excluding both would leave no albums to look up.
+    assert not detail.select(DISRUPTIVE_TILE)
 
 
 def test_one_outlier_is_visible_from_either_direction_even_with_a_search(music, monkeypatch):
@@ -233,16 +312,100 @@ def test_one_outlier_is_visible_from_either_direction_even_with_a_search(music, 
     network.assert_not_called()
 
 
-def test_split_with_no_single_cause_lists_roots_without_accusing_any_album(music):
-    paths = FIRST, SECOND, OUTLIER, "Warp Records/Fourth"
-    client = library(music, *paths)
+@pytest.mark.parametrize("fourth", ["Warp Records/Fourth", "Another label/Fourth"])
+def test_all_outliers_must_be_excluded_together(music, fourth):
+    client = library(music, FIRST, SECOND, OUTLIER, fourth, joint=("Elsewhere/Joint",))
     assert artists(client) == [ARTIST_ID]
-    detail = page(client.get(f"/artist/{ARTIST_ID}"))
-    evidence = detail.select_one("#navidrome-artwork").get_text()
-    assert all(path in evidence for path in paths)
-    assert "needs to be in" not in evidence
-    assert not detail.select(DISRUPTIVE_TILE)
+    url = f"/artist/{ARTIST_ID}"
+    artist = page(client.get(url))
+    tiles = artist.select(DISRUPTIVE_TILE)
+    assert len(tiles) == 2
+    assert {a.title for a in client.get("/library?filter=" + FILTER).context["rows"]} == {
+        OUTLIER,
+        fourth,
+    }
+    (filtered,) = client.get("/library?q=Fourth&filter=" + FILTER).context["rows"]
+    assert filtered.title == fourth
+    for detail in [artist, *(page(client.get(tile.a["href"])) for tile in tiles)]:
+        (summary,) = detail.select("#navidrome-artwork .navidrome-evidence > p")
+        text = " ".join(summary.get_text().split())
+        assert OUTLIER in text and fourth in text
+        assert "both need to be in the “Boards of Canada” folder" in text
+        assert "Geogaddi" not in text and "Joint" not in text
+        assert warning_form(detail) == warning_form(artist)
+    post, evidence = warning_form(artist)
+    assert client.post(post, data={"evidence": evidence, "ignore": "true"}).status_code == 200
+    assert artists(client) == []
     assert client.get("/library?filter=" + FILTER).context["rows"] == []
+    for tile in tiles:
+        warning_form(page(client.get(tile.a["href"])), checked=True)
+
+    # A partial fix changes the evidence. The other outlier still matters.
+    (music / fourth).rename(music / ARTIST / "Fourth")
+    detail = page(client.get(url))
+    (remaining,) = detail.select(DISRUPTIVE_TILE)
+    assert OUTLIER in remaining.get_text()
+    assert "needs to be in" in detail.select_one("#navidrome-artwork").get_text()
+    (music / OUTLIER).rename(music / ARTIST / "Children")
+    assert artists(client) == []
+    assert not page(client.get(url)).select_one("#navidrome-artwork")
+
+
+def test_outliers_can_outnumber_albums_under_a_matching_link(music):
+    # A prefix of the path isn't enough. The single album kept under BoC
+    # starts the lookup two levels down from the matching link.
+    outside = ["Artists/BoC live/One", "Other/Two", "Other/Three"]
+    client = library(music, "Artists/BoC/Studio/LP/Four", *outside)
+    (music / "Artists/BoC/artist.jpg").symlink_to(music / ARTIST / "artist.jpg")
+    assert {a.title for a in client.get("/library?filter=" + FILTER).context["rows"]} == set(
+        outside
+    )
+    summary = page(client.get(f"/artist/{ARTIST_ID}")).select_one(
+        "#navidrome-artwork .navidrome-evidence > p"
+    )
+    assert "Artists/BoC” folder" in summary.get_text()
+    assert "all need" in summary.get_text()
+
+
+def test_large_group_lists_only_the_affected_albums_and_links_to_its_siblings(music):
+    outside = [f"Label/Album {n}" for n in range(4)]
+    client = library(music, FIRST, *outside)
+    artist = page(client.get(f"/artist/{ARTIST_ID}"))
+    tiles = artist.select(DISRUPTIVE_TILE)
+    assert len(tiles) == 4
+    for detail in (artist, page(client.get(tiles[0].a["href"]))):
+        panel = detail.select_one("#navidrome-artwork .navidrome-evidence")
+        assert "All 4 affected albums" in panel.p.get_text()
+        group = panel.find("details")
+        assert group.summary.get_text() == "Affected albums"
+        assert {li.get_text(strip=True) for li in group.select("li")} == set(outside)
+        links = group.select("a")
+        assert len(links) == (4 if detail is artist else 3)
+        assert all(f"from_artist={ARTIST_ID}" in link["href"] for link in links)
+
+
+def test_equally_good_groups_with_the_same_picture_do_not_pick_a_side(music):
+    client = library(music, FIRST, SECOND, OUTLIER, "Warp Records/Fourth")
+    (music / "Warp Records/artist.jpg").hardlink_to(music / ARTIST / "artist.jpg")
+    assert artists(client) == [ARTIST_ID]
+    assert client.get("/library?filter=" + FILTER).context["rows"] == []
+
+
+def test_keep_the_larger_group_when_the_picture_is_reachable_from_either_side(music):
+    client = library(music, FIRST, SECOND, OUTLIER)
+    (music / "Warp Records/artist.jpg").hardlink_to(music / ARTIST / "artist.jpg")
+    (outlier,) = client.get("/library?filter=" + FILTER).context["rows"]
+    assert outlier.title == OUTLIER
+
+
+@pytest.mark.parametrize("inside", [(), (f"{ARTIST}/A/B/C/Deep",)])
+def test_outliers_need_a_remaining_discography_that_finds_the_picture(music, inside):
+    client = library(music, *inside, OUTLIER, "Other/Two")
+    assert artists(client) == [ARTIST_ID]
+    assert client.get("/library?filter=" + FILTER).context["rows"] == []
+    detail = page(client.get(f"/artist/{ARTIST_ID}"))
+    assert not detail.select(DISRUPTIVE_TILE)
+    assert "need to be in" not in detail.select_one("#navidrome-artwork").get_text()
 
 
 def test_collaborations_neither_disrupt_nor_provide_album_fallback(music):

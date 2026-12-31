@@ -630,7 +630,11 @@ def musicbrainz_name(
 
 def badges(artist: Artist, finding: navidrome.Finding | None = None) -> tuple[str, ...]:
     """Shared warnings for the card and the artist page."""
-    labels = (finding.label,) if finding and not finding.ignored else ()
+    labels = (
+        (finding.label,)
+        if finding and finding.label != navidrome.MISSING and not finding.ignored
+        else ()
+    )
     if artist.mbid is None:
         return (NOT_IDENTIFIED, *labels)
     return ("NFO conflict", *labels) if len(artist.nfo_paths) > 1 else labels

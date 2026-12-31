@@ -422,10 +422,16 @@ Open artist pages and the artist list follow those updates automatically.
 ### Artist pictures in Navidrome
 
 Harmonist can show a picture beside an identified NFO anywhere in the
-library. Navidrome starts from the albums. **Inaccessible artwork** means
-that its local search would miss a known picture. **Ambiguous artwork**
-means that the artist or picture is unclear, for example when two NFOs
-give the same artist ID or a different picture comes first in the search.
+library. **Missing artwork** means Harmonist has no picture to show.
+Navidrome can still find one without an NFO. Its local search starts from
+the albums, so the folder name can differ from the artist’s name and
+`artist.png` works as well as `artist.jpg`.
+
+When neither finds a picture, the artist page explains where Navidrome
+looked or why the albums have no shared artist folder. **Inaccessible
+artwork** means its search would miss a known picture. **Ambiguous artwork**
+means the artist or picture is unclear, for example when two NFOs give
+the same artist ID or a different picture comes first in the search.
 
 Only albums with a single album artist count. Guest tracks make no
 difference, but a joint album contributes no folder to either artist.
@@ -435,18 +441,20 @@ level above a single distinct folder. It checks there and up to two parents
 within the library for `artist.*`, then the individual track folders for
 `album/artist.*`.
 
-For example, two albums under `Boards of Canada/` and a third under
+For example, two albums under `Boards of Canada/` and two under
 `Warp Records/` put the start of the search at the library root, above
-`Boards of Canada/artist.jpg`. **Disrupts artist artwork** picks out the
-third album because leaving it out of the calculation brings the picture
-back. Filing that album under `Boards of Canada/` would let Navidrome find
-the picture. With two albums in each folder, no one album gets the badge.
-Searches and filters leave the calculation unchanged.
+`Boards of Canada/artist.jpg`. **Disrupts artist artwork** picks out both
+albums under `Warp Records/`. Filing just one under `Boards of Canada/`
+still leaves the search at the library root. Once both are there,
+Navidrome can find the picture. Searches and filters leave the calculation
+unchanged.
 
-**Don’t warn me about this** hides the Navidrome badges and removes the
-finding from the Artists and Library filters. The artist and the affected
-album share that choice. Either page can restore the warning. A different
-picture, album layout or search priority can bring it back automatically.
+**Don’t warn me about this** hides the Navidrome warning and its badges
+and removes it from the Navidrome filters. **Missing artwork** still
+lists artists for whom Harmonist has no picture. The artist and all
+affected albums share the choice. Any of their pages can restore the
+warning. A different picture, album layout or search priority can bring
+it back automatically.
 
 The check assumes one library and [Navidrome’s default priority](configuration.md#navidrome).
 With `image-folder` configured, a file named for the MusicBrainz artist ID

@@ -802,8 +802,11 @@ Compare the [artist picture search](how-it-works.md#artist-pictures-in-navidrome
 with Navidrome’s `ArtistArtPriority` and `ArtistImageFolder`. If they differ,
 set the [lookup order and image folder](configuration.md#navidrome) in Harmonist
 and restart it. Check the album-artist credits and the paths in the finding.
-An album filed elsewhere can move the search above the picture. A joint
-album never supplies an artist folder.
+For local artwork, the folder name needn’t match the artist’s spelling.
+Check for a picture such as `artist.jpg` or `artist.png` in the search path.
+Even one album left outside the artist folder can keep the search above
+the picture. Check all albums marked **Disrupts artist artwork** together.
+A joint album never supplies an artist folder.
 
 For **Ambiguous artwork**, check the MusicBrainz IDs in the NFOs and which
 files the paths point to. If the local picture is in reach but Navidrome

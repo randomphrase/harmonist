@@ -2,7 +2,7 @@
 
 See navidrome v0.66.0 core/artwork/{resolve,folders_artist}.go. The scan
 records directory entries, including links. Only the NFO identifies the
-intended picture. Testing a search with or without an album needs no I/O.
+intended picture. Testing a search with or without a group of albums needs no I/O.
 """
 
 from __future__ import annotations
@@ -26,7 +26,12 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 INACCESSIBLE = "Inaccessible artwork"
 AMBIGUOUS = "Ambiguous artwork"
+MISSING = "Missing artwork"
 DISRUPTS = "Disrupts artist artwork"
+_JOINT_ONLY = (
+    "Navidrome skips collaborations when looking for artist artwork. "
+    "This artist has no solo albums."
+)
 Source = Literal["artist.*", "album/artist.*", "image-folder", "external"]
 IMAGE_TYPES = (".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".tif", ".tiff", ".avif")
 
@@ -112,17 +117,38 @@ class Pictures:
 
 
 @dataclass(frozen=True)
+class Placement:
+    """These albums belong together under the folder with the picture.
+
+    A search start records where the remaining albums find it. A lone album
+    can have a suggested folder but no remaining search and hence no badge.
+    """
+
+    albums: tuple[Album, ...]
+    folder: Path | None
+    start: Path | None = None
+
+
+@dataclass(frozen=True)
 class Finding:
     label: str
     reason: str
     pictures: tuple[Path, ...]
     search: tuple[Path, ...]
     albums: tuple[tuple[Album, Path], ...]
-    # Only an album whose exclusion restores the picture earns a badge.
-    restored: dict[str, Path] = field(default_factory=dict)
-    # Where Navidrome finds the picture, possibly above the search start.
-    destinations: dict[str, Path] = field(default_factory=dict)
+    placements: tuple[Placement, ...] = ()
     ignored: bool = False
+
+    @cached_property
+    def restored(self) -> dict[str, Path]:
+        """Badge one verified group. Combining alternatives would badge
+        albums that need to stay in place for the other solution to work."""
+        if len(self.placements) != 1:
+            return {}
+        (group,) = self.placements
+        if group.start is None:
+            return {}
+        return {album.id: group.start for album in group.albums}
 
     def evidence(self, key: str, inventory: Inventory) -> str:
         """Scope a dismissal to this search, independent of album sort order,
@@ -132,7 +158,7 @@ class Finding:
             key,
             pictures.lookup.artist_art_priority,
             pictures.lookup.artist_image_folder,
-            sorted((p.path, p.image_version) for p in inventory.by_key[key]),
+            sorted((p.path, p.image_version) for p in inventory.by_key.get(key, ())),
             self.label == AMBIGUOUS,
             sorted((path, pictures.files.get(path)) for path in self.pictures),
             self.search,
@@ -176,6 +202,18 @@ class _Hit:
         )
 
 
+def _artist_hit(pictures: Pictures, search: Sequence[Path]) -> _Hit:
+    for directory in search:
+        # The artist-folder glob is literal about case. The album fallback,
+        # by contrast, lowercases the scanned filenames.
+        matches = tuple(
+            p for p in pictures.folders.get(directory, ()) if p.name.startswith("artist.")
+        )
+        if matches:
+            return _Hit(matches)
+    return _Hit()
+
+
 def _hit(
     pictures: Pictures,
     artist: Artist,
@@ -187,14 +225,9 @@ def _hit(
     """First local source with evidence. Never pick between competing pictures."""
     for source in pictures.lookup.artist_art_priority:
         if source == "artist.*":
-            for directory in search:
-                # The artist-folder glob is literal about case. The album
-                # fallback, by contrast, lowercases the scanned filenames.
-                matches = tuple(
-                    p for p in pictures.folders.get(directory, ()) if p.name.startswith("artist.")
-                )
-                if matches:
-                    return _Hit(matches)
+            hit = _artist_hit(pictures, search)
+            if hit.paths:
+                return hit
         elif source == "album/artist.*":
             paths = tuple(
                 path
@@ -220,8 +253,11 @@ def findings(
     *,
     only: str | None = None,
     ignored: Mapping[str, str] | None = None,
+    include_missing: bool = False,
 ) -> dict[str, Finding]:
-    """Use the whole Library even on a page for one artist or album."""
+    """Use the whole Library even on a page for one artist or album.
+    Only the artist page explains the absence of optional local artwork.
+    """
     if not inventory.identities_complete:
         return {}
     shared: set[str] = set()
@@ -233,37 +269,126 @@ def findings(
         key = artist.key
         if only is not None and only != key:
             continue
-        if result := _finding(artist, inventory, root, shared):
+        if result := _finding(artist, inventory, root, shared, include_missing=include_missing):
             if ignored and key in ignored and ignored[key] == result.evidence(key, inventory):
                 result = replace(result, ignored=True)
             results[key] = result
     return results
 
 
-def _finding(artist: Artist, inventory: Inventory, root: Path, shared: set[str]) -> Finding | None:
+def _placements(
+    roots: tuple[tuple[Album, Path], ...],
+    pictures: Pictures,
+    profile: Profile,
+) -> tuple[Placement, ...]:
+    """Only artist.* can become a new hit by excluding albums. Keep every
+    album under each possible picture folder and test that group together.
+    This also covers links to the picture, without trying subsets of albums.
+    """
+    if "artist.*" not in pictures.lookup.artist_art_priority:
+        return ()
+    if len(roots) == 1:
+        album, source = roots[0]
+        assert profile.image_path is not None
+        target = profile.image_path.relative_to(pictures.root).parent
+        if not target.is_relative_to(source) and _artist_hit(pictures, (target,)).matches(
+            pictures, profile
+        ):
+            return (Placement((album,), target),)
+        return ()
+
+    inside: dict[Path, list[Path]] = defaultdict(list)
+    for _, path in roots:
+        for folder in (path, *path.parents):
+            if folder in pictures.folders:
+                inside[folder].append(path)
+
+    # Prefer the solution that leaves the most albums in place. In a tie
+    # between different groups there's no unique set to badge. Two albums
+    # with a link on each side can still offer either single move.
+    choices: list[Placement] = []
+    for folder, kept in sorted(inside.items(), key=lambda pair: -len(pair[1])):
+        count = len(roots) - len(kept)
+        if not count:
+            continue
+        if choices and count > len(choices[0].albums):
+            break
+        search = _search(kept)
+        retry = _artist_hit(pictures, search)
+        if not retry.matches(pictures, profile) or retry.paths[0].parent != folder:
+            continue
+        if choices and count > 1:
+            return ()
+        outside = [(a, path) for a, path in roots if not path.is_relative_to(folder)]
+        # An album folder can contain other albums. Omitting it still
+        # explains the miss, but it cannot be moved inside itself.
+        destination = None if any(folder.is_relative_to(path) for _, path in outside) else folder
+        choices.append(Placement(tuple(a for a, _ in outside), destination, search[0]))
+    return tuple(choices)
+
+
+def _missing_reason(
+    lookup: Lookup, search: tuple[Path, ...], albums: Sequence[Album]
+) -> str | None:
+    """Describe the actual lookup. A parent directory needn't be named after the artist."""
+    priority = lookup.artist_art_priority
+    if albums and "artist.*" in priority:
+        if search and search[0].parts:
+            return f"Navidrome can’t find artist.jpg or another artist picture in “{search[0]}”."
+        if len(albums) == 1:
+            return (
+                "This album has no artist folder above it in the library. "
+                "Navidrome can’t find a local artist picture."
+            )
+        return (
+            "These albums have no shared folder below the library root. "
+            "Navidrome can’t find a local artist picture."
+        )
+    if "image-folder" in priority:
+        return (
+            "Navidrome can’t find a picture named for this artist or their MusicBrainz ID "
+            f"in “{lookup.artist_image_folder}”."
+        )
+    if "album/artist.*" in priority or "artist.*" in priority:
+        if not albums:
+            return _JOINT_ONLY
+        return "Navidrome can’t find artist.jpg or another artist picture in the album folders."
+    return None  # External-only configurations have no local lookup to diagnose.
+
+
+def _finding(
+    artist: Artist, inventory: Inventory, root: Path, shared: set[str], *, include_missing: bool
+) -> Finding | None:
     profiles = inventory.by_key.get(artist.key, ())
-    if not profiles or any(p.image_error for p in profiles):
+    if any(p.image_error for p in profiles):
         return None
     pictures = inventory.pictures
     intended = tuple(
         p.image_path.relative_to(pictures.root) for p in profiles if p.image_path is not None
     )
-    if not intended:
+    if not intended and (not include_missing or not artist.mbid or len(profiles) > 1):
         return None
     if not artist.mbid:
         return Finding(AMBIGUOUS, "The NFO has no MusicBrainz artist ID.", intended, (), ())
-    if len(profiles) != 1:
+    if len(profiles) > 1:
         return Finding(
             AMBIGUOUS, "Several NFOs share this MusicBrainz artist ID.", intended, (), ()
         )
     if not artist.albums:
         return None  # No credited artist for Navidrome to look up.
-    profile = profiles[0]
     albums = [a for a in artist.albums if len(a.artist_credits) == 1]
     roots = tuple((a, Path(os.path.commonpath(a.folders)).relative_to(root)) for a in albums)
     priority = pictures.lookup.artist_art_priority
     search = _search([folder for _, folder in roots]) if "artist.*" in priority else ()
     hit = _hit(pictures, artist, albums, search, root, shared)
+    if not intended:
+        # Without an identified picture we can establish a miss, never
+        # ownership of a file or responsibility for moving the search.
+        if hit.paths:
+            return None
+        reason = _missing_reason(pictures.lookup, search, albums)
+        return Finding(MISSING, reason, (), search, roots) if reason else None
+    profile = profiles[0]
     if hit.matches(pictures, profile):
         return None
 
@@ -287,45 +412,9 @@ def _finding(artist: Artist, inventory: Inventory, root: Path, shared: set[str])
         if len(beside) > 1 and not _Hit(tuple(beside)).matches(pictures, profile):
             return ambiguous("Several artist pictures sit beside the NFO.", beside)
     if not albums:
-        return Finding(
-            INACCESSIBLE,
-            "Navidrome skips collaborations when looking for artist artwork. "
-            "This artist has no solo albums.",
-            intended,
-            (),
-            (),
-        )
+        return Finding(INACCESSIBLE, _JOINT_ONLY, intended, (), ())
 
-    # Only removing an extreme in path-component order can change the
-    # common ancestor (or leave a single distinct root). At most two retries
-    # even for a discography of thousands. With no hit, removing an album
-    # cannot add an album-folder or image-folder match.
-    restored: dict[str, Path] = {}
-    destinations: dict[str, Path] = {}
-    if len(roots) > 1 and "artist.*" in priority:
-        ordered = sorted(roots, key=lambda pair: pair[1].parts)
-        for omitted, source in (ordered[0], ordered[-1]):
-            remaining = [(a, path) for a, path in roots if a is not omitted]
-            start = _search([path for _, path in remaining])
-            if start and start != search:
-                retry = _hit(pictures, artist, [a for a, _ in remaining], start, root, shared)
-                if retry.matches(pictures, profile):
-                    restored[omitted.id] = start[0]
-                    # Only artist.* can become a new hit here. All files in
-                    # this hit are in one folder and identify the same picture.
-                    target = retry.paths[0].parent
-                    if not target.is_relative_to(source):
-                        destinations[omitted.id] = target
-    elif len(roots) == 1 and "artist.*" in priority:
-        # A lone album cannot disrupt another album's lookup. Check whether
-        # placing it directly below the picture would let Navidrome find it.
-        album, source = roots[0]
-        target = intended[0].parent
-        if not target.is_relative_to(source):
-            retry = _hit(pictures, artist, albums, (target,), root, shared)
-            if retry.matches(pictures, profile):
-                destinations[album.id] = target
-
+    placements = _placements(roots, pictures, profile)
     if "artist.*" not in priority:
         reason = "Navidrome’s configured search skips the artist folder."
     elif not intended[0].name.startswith("artist."):
@@ -336,4 +425,4 @@ def _finding(artist: Artist, inventory: Inventory, root: Path, shared: set[str])
         reason = "The album is at the library root. Its parent is outside the library."
     else:
         reason = "The picture is outside the folders Navidrome checks for this album."
-    return Finding(INACCESSIBLE, reason, intended, search, roots, restored, destinations)
+    return Finding(INACCESSIBLE, reason, intended, search, roots, placements)

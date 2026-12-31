@@ -9218,6 +9218,7 @@ def _register_routes(app: FastAPI) -> None:
             request.app.state.cfg.paths.music_dir,
             only=key,
             ignored=ignored_artwork,
+            include_missing=True,
         ).get(key)
         grid = _library_page_vars(
             list(artist.albums),
@@ -10052,7 +10053,11 @@ def _register_routes(app: FastAPI) -> None:
             albums = [a for a in _albums(request) if a.state in _TERMINAL_STATES]
             index = artists.build_index(albums, inventory)
             finding = navidrome.findings(
-                index, inventory, request.app.state.cfg.paths.music_dir, only=key
+                index,
+                inventory,
+                request.app.state.cfg.paths.music_dir,
+                only=key,
+                include_missing=True,
             ).get(key)
             return finding is not None and finding.evidence(key, inventory) == evidence
 
@@ -10067,8 +10072,13 @@ def _register_routes(app: FastAPI) -> None:
                 return True
 
             try:
-                # With conflicting NFOs, use one consistent lock but check all of them.
-                if bool(profiles) and await work.write_async(min(p.path for p in profiles), save):
+                # A missing picture can be dismissed before there's an NFO.
+                # Serialize those preferences on the library root and still
+                # recheck the artist key and evidence under the claim.
+                anchor = min(
+                    (p.path for p in profiles), default=request.app.state.cfg.paths.music_dir
+                )
+                if await work.write_async(anchor, save):
                     return _quiet_response()
             except artist_work.Stopping, activity_store.StoreUnavailableError:
                 return await _flash_response_async(

@@ -613,13 +613,24 @@ kept in a separate artist information folder, while Navidrome itself finds
 **A missed picture belongs to the artist first** (#1424). A picture
 identified through the NFO can be out of reach of
 [Navidrome’s search](https://github.com/navidrome/navidrome/blob/v0.66.0/core/artwork/resolve.go#L265-L325)
-even when every album is filed consistently. An album earns a warning only
-if leaving it out restores the same picture. A lone album can still have
-a useful place to go. The suggested folder is where Navidrome would find
-the picture, which may be above the search start or contain a link to the
-file. A folder name alone cannot establish ownership, and a picture already
-reachable through another lookup needs no warning. Counting the whole
-Library keeps the finding stable when a search hides some of the albums.
+even when every album is filed consistently. Without an identified
+picture, a failed search can explain missing artwork on the artist page,
+but cannot establish which albums disrupt it. Local pictures are optional,
+so absence alone earns no warning badge.
+
+Each album outside the picture folder can keep the search too high.
+Those albums earn the warning together when excluding the whole group
+lets Navidrome find the same picture from the remaining albums. If links
+offer several solutions, the smallest group keeps the most albums in
+place. A tie leaves the warning on the artist because neither group
+uniquely explains the problem.
+
+A lone album can still have a useful place to go. The suggested folder
+is where Navidrome would find the picture, which may be above the search
+start or contain a link to the file. A folder name alone cannot establish
+ownership, and a picture already reachable through another lookup needs
+no warning. Counting the whole Library keeps the finding stable when a
+search hides some of the albums.
 
 **Only a person replaces a picture** (#1400), by choosing another on the artist
 page. Every `artist.*` in the folder then makes way for the one chosen, since

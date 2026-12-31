@@ -1,8 +1,14 @@
 {% if artwork_finding %}
 {% set f = artwork_finding %}
+{% set back = 'from_artist=' ~ artwork_artist.key if on_album_page else artist_album_query %}
 {% macro folder(path) %}{{ path if path.parts else 'Library root' }}{% endmacro %}
 {% macro album_link(item, text) -%}
-    {% if on_album_page %}{{ text }}{% else %}<a class="app-link" href="/album/{{ item.id }}?{{ artist_album_query }}">{{ text }}</a>{% endif %}
+    {% if on_album_page and item.id == album.id %}{{ text }}{% else %}<a class="app-link" href="/album/{{ item.id }}?{{ back }}">{{ text }}</a>{% endif %}
+{%- endmacro %}
+{% macro titles(items) -%}
+    {% for item in items -%}
+        {% if not loop.first %}{{ " and " if loop.last else ", " }}{% endif %}“{{ album_link(item, item.title) }}”
+    {%- endfor %}
 {%- endmacro %}
 <section id="navidrome-artwork" aria-labelledby="navidrome-heading" class="album-notice border border-line rounded-lg p-4 space-y-3 break-words">
     <div class="flex flex-wrap items-center gap-2">
@@ -25,12 +31,21 @@
         {% endif %}
     </div>
     <div class="navidrome-evidence space-y-2">
-        {% for item, path in f.albums if item.id in f.destinations and (not on_album_page or item.id == album.id) %}
-        {% set target = f.destinations[item.id] %}
-        {% if f.restored|length != 1 %}
-        <p class="text-sm">Navidrome would find the artist artwork if “{{ album_link(item, item.title) }}” were directly in the <strong>“{{ folder(target) }}”</strong> folder.</p>
+        {% for move in f.placements if move.folder is not none %}
+        {% set count = move.albums|length %}
+        {% if count > 3 %}
+        <p class="text-sm">All {{ count }} affected albums need to be in the <strong>“{{ folder(move.folder) }}”</strong> folder for Navidrome to find the artist artwork.</p>
+        <details class="text-sm">
+            <summary class="cursor-pointer w-fit text-muted hover:text-ink">Affected albums</summary>
+            <ul class="mt-1 space-y-1">
+                {% for item in move.albums %}<li>{{ album_link(item, item.title) }}</li>{% endfor %}
+            </ul>
+        </details>
+        {% elif move.start is none or f.placements|length > 1 %}
+        <p class="text-sm">Navidrome would find the artist artwork if {{ titles(move.albums) }} were directly in the <strong>“{{ folder(move.folder) }}”</strong> folder.</p>
         {% else %}
-        <p class="text-sm">“{{ album_link(item, item.title) }}” needs to be in the <strong>“{{ folder(target) }}”</strong> folder for Navidrome to find the artist artwork.</p>
+        <p class="text-sm">{{ titles(move.albums) }}
+            {% if count == 1 %}needs{% elif count == 2 %}both need{% else %}all need{% endif %} to be in the <strong>“{{ folder(move.folder) }}”</strong> folder for Navidrome to find the artist artwork.</p>
         {% endif %}
         {% else %}
         <p class="text-sm">{{ f.reason }}</p>
