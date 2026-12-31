@@ -50,7 +50,9 @@ def test_sections_open_for_a_finding_and_otherwise_stay_as_left(
     page = browser_factory(engine).new_page(viewport={"width": 1280, "height": 900})
     expect = pw.expect
     held: list = []
-    page.route(re.compile(r"[?&]check=1"), lambda route: held.append(route))
+    # Only the first: the album page below has a read of its own, and closing
+    # the browser waits for good on one that's never let go.
+    page.route(re.compile(r"[?&]check=1"), lambda route: held.append(route), times=1)
     with page.expect_request(re.compile(r"[?&]check=1")):
         page.goto(f"{reset_public_demo_server}/artist/{BARRY}")
     info = page.locator('[data-fold="artist-info"]')
@@ -108,7 +110,7 @@ def test_a_section_put_in_anothers_place_is_as_that_one_was(
     finding this time. Folded away meanwhile, it stays so."""
     page = browser_factory("chromium").new_page(viewport={"width": 1280, "height": 900})
     held: list = []
-    page.route(re.compile(r"[?&]check=1"), lambda route: held.append(route))
+    page.route(re.compile(r"[?&]check=1"), lambda route: held.append(route), times=1)
     with page.expect_request(re.compile(r"[?&]check=1")):
         page.goto(f"{reset_public_demo_server}/artist/{BARRY}")
     info = page.locator('[data-fold="artist-info"]')
