@@ -46,6 +46,7 @@ def test_startup_publishes_each_album_but_batches_the_redraws(tmp_path, monkeypa
         elapsed += 15
 
     monkeypatch.setattr(progress.Job, "advance", record)
+    before = activity_store.recent()
 
     async def run():
         async with _initial_scan(runner):
@@ -56,6 +57,7 @@ def test_startup_publishes_each_album_but_batches_the_redraws(tmp_path, monkeypa
             assert runner.seq == initial + 2  # nothing pending at completion
             await _warm(runner)
             assert runner.seq == initial + 2  # identical findings need no refresh
+            assert activity_store.recent() == before  # restored flags aren't news
 
     asyncio.run(run())
 

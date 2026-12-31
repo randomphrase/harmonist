@@ -215,7 +215,9 @@ def test_scan_measures_the_same_first_image_as_the_review(tmp_path, suffix):
 def test_cached_addition_is_offline_and_not_a_tag_update(tmp_path, monkeypatch):
     album = _tagged(tmp_path / "music", _release(mbid=MBID))
     _archive(png_bytes(120, 120))
+    before = activity_store.recent()
     run_pass(artwork_updates.warm_async, [album])
+    assert activity_store.recent() == before
 
     def forbidden(*args, **kwargs):
         pytest.fail("Filtering read disk or used the network")

@@ -25,6 +25,7 @@ versions follow [semantic versioning](https://semver.org).
 
 ### Changed
 
+- **Activity and album History** list the tracks and proposed lyric timing changes together for each album checked (#1434).
 - **Settings** groups personal keys and background checks under **Services**, with **Update Routing** directly below (#1416).
 - **Find lyrics** suggests better timing for individual copies when the words match exactly one of them, leaving translations intact (#1406).
 - **AcoustID shows file and release track lengths** and distinguishes extra recording links from other fingerprint matches (#1391).

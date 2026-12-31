@@ -1,5 +1,6 @@
 """Timing checks use the app's shared mock LRCLIB client and real temporary tags."""
 
+import shutil
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -21,6 +22,7 @@ from harmonist import (
 from test import test_web
 from test.helpers import finish_writes
 from test.test_embed_lyrics import _post, _undo
+from test.test_formats import _tagset
 from test.test_lrclib import _html, _provider, _record
 from test.test_lyric_filters import _album
 from test.test_update_routing import _FORM
@@ -45,7 +47,11 @@ def provider(client):
                 200,
                 json=[
                     _record(key, timed=True)
-                    | {"trackName": "Title", "artistName": "Artist", "duration": 1}
+                    | {
+                        "trackName": request.url.params["track_name"],
+                        "artistName": "Artist",
+                        "duration": 1,
+                    }
                     for key in versions
                 ],
             )
@@ -347,19 +353,77 @@ def test_album_reviews_only_the_checked_versions(client, cfg, provider):
     assert not _choices(client)
 
 
+def test_timing_log_names_only_the_tracks_found_in_each_pass(client, cfg, provider):
+    path = _plain(cfg.paths.music_dir).rename(cfg.paths.music_dir / "One" / "01.m4a")
+    for number, title in enumerate(("Opening", "Two & Three", "Finale"), 1):
+        song = path.with_name(f"{number:02}.m4a")
+        if song != path:
+            shutil.copyfile(path, song)
+        tags = _tagset(
+            mb_album_id="rel-One",
+            mb_release_track_id=f"rt-{number}",
+            disc_num=1,
+            track_num=number,
+            title=title,
+        )
+        formats.write_tags(song, tags, None)
+    _enable(client)
+    _sweep(client, limit=2)
+    _sweep(client)
+    # Restoring the pending upgrades and later confirming them are both quiet.
+    activity_store.init(cfg.paths.config_dir / "activity.db")
+    assert len(_choices(client)) == 1
+    _sweep(client, now=NOW + lyrics_gardener.RECHECK)
+    assert len(_choices(client)) == 1
+    entries = [
+        e
+        for e in activity_store.album_history("rel-One")
+        if e.message.startswith("Lyrics timing available")
+    ]
+    latest, first = entries
+    assert first.action_id and latest.action_id and first.action_id != latest.action_id
+    assert "1.1 Opening" in first.message and "1.2 Two & Three" in first.message
+    assert "Finale" not in first.message
+    assert "1.3 Finale" in latest.message
+    assert "Opening" not in latest.message and "Two & Three" not in latest.message
+    history = _html(client.get("/album/rel-One")).select_one(".album-history")
+    feed = _html(client.get("/activity"))
+    for entry in entries:
+        assert entry.message.count("Plain text → Line-synced") == 1
+        assert "Early rain" not in entry.message
+        assert entry.message in history.get_text() and entry.message in feed.get_text()
+
+
+def test_rechecking_one_copy_does_not_reannounce_its_neighbour(client, cfg, provider):
+    path = _plain(cfg.paths.music_dir)
+    audio = MP4(path)
+    audio["©lyr"] = [WORDS, "Other words"]
+    audio.save()
+    _, versions = provider
+    versions[2] = "[00:01]Other words"
+    _enable(client)
+    _sweep(client)
+    versions[2] = "[00:02]Other words"
+    _sweep(client, now=NOW + lyrics_gardener.RECHECK)
+    latest, first = [e for e in _events() if e.startswith("Lyrics timing available")]
+    assert "Title (copy 1)" in first and "Title (copy 2)" in first
+    assert "Title (copy 2)" in latest and "Title (copy 1)" not in latest
+
+
 def test_inbox_and_log_are_independent(client, cfg, provider):
     _plain(cfg.paths.music_dir)
     _enable(client, lyrics_review_from="none")
     _sweep(client)
     assert not _choices(client)
-    assert "Lyrics timing available" in _events()
+    assert any(e.startswith("Lyrics timing available") for e in _events())
     _enable(client, lyrics_activity_from="none")
     assert len(_choices(client)) == 1
     _plain(cfg.paths.music_dir, "Two")
     _sweep(client)
     assert len(_choices(client)) == 2
     assert not any(
-        e.message == "Lyrics timing available" for e in activity_store.album_history("rel-Two")
+        e.message.startswith("Lyrics timing available")
+        for e in activity_store.album_history("rel-Two")
     )
 
 
@@ -445,6 +509,7 @@ def test_line_upgrade_needs_real_word_timing_and_preserves_other_copies(client, 
     _sweep(client)
     assert calls == ["/api/v2/search", "/api/get/1", "/api/get/2"]
     assert "Line-synced → Word-synced" in client.get("/tasks").text
+    assert any("Line-synced → Word-synced" in e and "Title (copy 1)" in e for e in _events())
     summary = _html(client.get("/album/rel-One/lyrics")).select_one(".lyrics-summary li")
     assert "Copy 1" in summary.text
     assert summary.select_one(".tag-changes__before").text == "Line-synced"

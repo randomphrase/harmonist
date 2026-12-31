@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -184,6 +184,23 @@ class _Pass:
         return tuple(matched)
 
 
+def _timing_message(found: list[tuple[lyrics.Track, Timing]]) -> str:
+    """Name each track as it was at discovery, sharing the timing labels across tracks."""
+    groups: dict[str, list[str]] = defaultdict(list)
+    for row, match in sorted(
+        found, key=lambda item: (item[0].disc or 1, item[0].number or 0, item[1].position)
+    ):
+        title = " ".join(match.title.split())
+        if row.number is not None:
+            disc = f"{row.disc}." if row.disc is not None else ""
+            title = f"{disc}{row.number} {title}"
+        if match.multiple:
+            title += f" (copy {match.position})"
+        groups[f"{match.before} → {match.after}"].append(title)
+    changes = " · ".join(f"{timing} for {', '.join(titles)}" for timing, titles in groups.items())
+    return f"Lyrics timing available — {changes}"
+
+
 async def sweep(
     jobs: background.Jobs,
     provider: lrclib.Client,
@@ -205,7 +222,7 @@ async def sweep(
     rows: dict[Path, lyrics.Track] = {}
     loaded: Album | None = None
     changed = False
-    announced = set()
+    discoveries: dict[tuple[str, str], list[tuple[lyrics.Track, Timing]]] = defaultdict(list)
     for target in todo:
         album = target.album
 
@@ -271,19 +288,19 @@ async def sweep(
         )
         if data != previous.matches:
             changed = True
-            if (
-                data
-                and album.id not in announced
-                and gardener.lyrics_records(Significance.TIMING, routing.lyrics_activity_from)
+            if matches and gardener.lyrics_records(
+                Significance.TIMING, routing.lyrics_activity_from
             ):
-                with activity_store.outside_action(), activity_store.action():
-                    await activity.record_async(
-                        jobs.store.events,
-                        "Lyrics timing available",
-                        album_id=album.id,
-                        album_label=album.label,
-                    )
-                announced.add(album.id)
+                prior = _MATCHES.validate_json(previous.matches) if previous.matches else ()
+                for match in matches:
+                    if match not in prior:
+                        discoveries[album.id, album.label].append((row, match))
+    # A pause or rate limit can end the pass part way through an album.
+    for (album_id, label), found in discoveries.items():
+        with activity_store.outside_action(), activity_store.action():
+            await activity.record_async(
+                jobs.store.events, _timing_message(found), album_id=album_id, album_label=label
+            )
     return changed
 
 
