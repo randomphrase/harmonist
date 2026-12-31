@@ -745,9 +745,15 @@ def test_artist_identity_panel_and_title(browser_factory, artist_identity_server
             page.evaluate("htmx.trigger(document.body, 'tasks-changed')")
         pw.expect(detail).not_to_have_attribute("data-before-refresh", "yes")
         pw.expect(biography).to_have_js_property("open", True)
+        # Her picture is in ArtistInfo, outside the sole-credit album's
+        # search. Both the warning and its evidence survive the redraw.
+        pw.expect(panel.get_by_text("Inaccessible artwork", exact=True)).to_be_visible()
+        pw.expect(page.locator("#navidrome-artwork")).to_contain_text(
+            "ArtistInfo/unrelated directory name/artist.png"
+        )
         headings = page.locator("#artist-detail > section h2")
         pw.expect(headings).to_have_text(
-            ["Artist info", "Image", "Albums 2", re.compile(r"History")]
+            ["Navidrome artist artwork", "Artist info", "Image", "Albums 2", re.compile(r"History")]
         )
         columns = info.locator("div.grid > .album-identity__fields")
         if width >= 768:

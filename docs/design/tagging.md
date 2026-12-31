@@ -599,8 +599,8 @@ is written as it comes, whatever its shape: players crop to their own, and
 Harmonist crops nothing anywhere else. Only a JPEG or a PNG is written.
 
 **The picture is `artist.jpg`, or `artist.png` for a PNG.** No one name works
-for every reader. Navidrome reads `artist.*` in the artist's folder or up to
-three folders above it, and Plex reads `artist` among others; those are
+for every reader. Navidrome reads `artist.*` in the inferred artist folder or
+up to two folders above it, and Plex reads `artist` among others. Those are
 Harmonist's destinations, and its own page reads `artist.*` too. Kodi reads
 `folder`, `cover` or `thumb`, and Jellyfin `folder`, `poster` or `cover`, so
 their users can copy the file under one of those names, which then counts as
@@ -609,6 +609,15 @@ local file lets every player show the picture offline. Navidrome's artist-NFO
 plugin reads only an address in `<thumb>`, so it shows no picture from an NFO
 kept in a separate artist information folder, while Navidrome itself finds
 `artist.jpg` in an artist's own folder.
+
+**A missed picture belongs to the artist first** (#1424). A picture
+identified through the NFO can be out of reach of
+[Navidrome’s search](https://github.com/navidrome/navidrome/blob/v0.66.0/core/artwork/resolve.go#L265-L325)
+even when every album is filed consistently. An album is singled out only
+if leaving it out restores the same picture. A folder name cannot establish
+ownership, and a picture already reachable through another lookup needs no
+warning. Counting the whole Library keeps the finding stable when a search
+hides some of the albums.
 
 **Only a person replaces a picture** (#1400), by choosing another on the artist
 page. Every `artist.*` in the folder then makes way for the one chosen, since

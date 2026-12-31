@@ -419,6 +419,35 @@ updates the inventory after local changes settle;
 the hourly rescan covers missed notifications, including on network mounts.
 Open artist pages and the artist list follow those updates automatically.
 
+### Artist pictures in Navidrome
+
+Harmonist can show a picture beside an identified NFO anywhere in the
+library. Navidrome starts from the albums. **Inaccessible artwork** means
+that its local search would miss a known picture. **Ambiguous artwork**
+means that the artist or picture is unclear, for example when two NFOs
+give the same artist ID or a different picture comes first in the search.
+
+Only albums with a single album artist count. Guest tracks make no
+difference, but a joint album contributes no folder to either artist.
+Each album contributes one folder, the nearest common parent of its tracks.
+Navidrome starts in the folder common to all those album folders, or one
+level above a single distinct folder. It checks there and up to two parents
+within the library for `artist.*`, then the individual track folders for
+`album/artist.*`.
+
+For example, two albums under `Boards of Canada/` and a third under
+`Warp Records/` put the start of the search at the library root, above
+`Boards of Canada/artist.jpg`. **Disrupts artist artwork** picks out the
+third album because leaving it out of the calculation brings the picture
+back. With two albums in each folder, no one album gets the badge.
+Searches and filters leave the calculation unchanged.
+
+The check assumes one library and [Navidrome’s default priority](configuration.md#navidrome).
+With `image-folder` configured, a file named for the MusicBrainz artist ID
+takes precedence over one named for the artist in the tags. A link to the
+same file counts as a match. Uploads, cached images and external sources
+can change what Navidrome shows. The check uses only the local scan.
+
 ## The Inbox
 
 Harmonist works out each album's state from its files and sidecar every time it

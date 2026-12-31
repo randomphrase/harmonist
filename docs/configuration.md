@@ -113,6 +113,25 @@ release's own comment; missing or identical comments can leave titles identical.
 | `create_nfos` | `HARMONIST_ARTISTS_CREATE_NFOS` | `false` | Creates those artists' NFOs without asking, whether or not background checks are on. Artists left out are skipped. One whose NFO Harmonist created before and has since been undone or deleted waits in the Inbox instead, as does one whose NFO can't be written. Wins over `inbox_without_nfo`. On the Settings page as the **Apply** column of **When an artist has no NFO**. |
 | `log_without_nfo` | `HARMONIST_ARTISTS_LOG_WITHOUT_NFO` | `false` | Adds an artist newly found without an NFO, after the initial scan, to Activity Log. Independent of `inbox_without_nfo`. A created NFO is always logged. On the Settings page as the **Log** column of **When an artist has no NFO**. |
 
+## `[navidrome]`
+
+These settings describe [how Navidrome looks for artist pictures](how-it-works.md#artist-pictures-in-navidrome).
+Harmonist uses them for the local check only. Changes take effect after a restart.
+
+| Key | Env | Default | |
+|---|---|---|---|
+| `artist_art_priority` | `HARMONIST_NAVIDROME_ARTIST_ART_PRIORITY` | `["artist.*", "album/artist.*", "external"]` | The order in Navidrome’s `ArtistArtPriority`. Accepts these three entries and `"image-folder"`. The environment variable is comma-separated. External lookups are skipped. |
+| `artist_image_folder` | `HARMONIST_NAVIDROME_ARTIST_IMAGE_FOLDER` | Unset | Navidrome’s `ArtistImageFolder`, relative to `music_dir`. Required when the priority includes `"image-folder"` and unused otherwise. |
+
+For example, a library with pictures in `ArtistImages` that take precedence over
+the pictures beside the albums has these settings.
+
+```toml
+[navidrome]
+artist_image_folder = "ArtistImages"
+artist_art_priority = ["image-folder", "artist.*", "album/artist.*", "external"]
+```
+
 ## `[acoustid]`
 
 [Audio inspection](how-it-works.md#checking-audio-with-acoustid) is optional.

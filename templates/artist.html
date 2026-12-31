@@ -39,10 +39,10 @@
        top right. Only identity here; what the NFO says about the artist is
        the Artist info section below. #}
     <section id="artist-identity" class="overflow-hidden bg-surface border border-line rounded-lg" aria-label="Artist metadata">
-        <div class="flex items-center justify-between gap-3 px-4 py-2.5 bg-line/50 border-b border-line">
+        <div class="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 bg-line/50 border-b border-line">
             <h1 class="text-lg font-bold text-ink break-words min-w-0">{{ release_name(artist.name, artist.disambiguation) }}</h1>
             {% if artist_badges %}
-            <p class="flex flex-wrap gap-1 shrink-0">{% for label in artist_badges %}<span class="album-warning__badge">{{ label }}</span>{% endfor %}</p>
+            <p class="flex flex-wrap gap-1">{% for label in artist_badges %}<span class="album-warning__badge">{{ label }}</span>{% endfor %}</p>
             {% endif %}
         </div>
         <div class="p-4 flex flex-col md:flex-row gap-4">
@@ -153,6 +153,8 @@
             </div>
         </div>
     </section>
+
+    {% include 'partials/_navidrome_artwork.html' %}
 
     {# The finder for one NFO, as an album's release search is a section under
        its panel. A file that isn't identified always has it. An identified

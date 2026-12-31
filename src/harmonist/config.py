@@ -16,6 +16,7 @@ from . import config_file
 from .artwork import FolderCoverPolicy, Operation
 from .formats.owned import Significance
 from .lyric_coverage import Significance as LyricsSignificance
+from .navidrome import Lookup
 from .transforms import ArtistNames, TaggingChoices, TagTransform
 
 log = logging.getLogger(__name__)
@@ -495,6 +496,7 @@ class Config(BaseModel):
     artwork_store: ArtworkStoreConfig = Field(default_factory=ArtworkStoreConfig)
     library: LibraryConfig = Field(default_factory=LibraryConfig)
     artists: ArtistsConfig = Field(default_factory=ArtistsConfig)
+    navidrome: Lookup = Field(default_factory=Lookup)
     acoustid: AcoustIDConfig = Field(default_factory=AcoustIDConfig)
     gardener: GardenerConfig = Field(default_factory=GardenerConfig)
     tagging: TaggingConfig = Field(default_factory=TaggingConfig)
@@ -657,6 +659,12 @@ def _apply_env_overrides(data: dict[str, Any]) -> dict[str, Any]:
     if v := env.get("HARMONIST_ARTISTS_BIOGRAPHY_LANGUAGES"):
         # Comma-separated, like HARMONIST_ALLOWED_HOSTS; validated with the rest.
         artists["biography_languages"] = [c.strip() for c in v.split(",") if c.strip()]
+    if v := env.get("HARMONIST_NAVIDROME_ARTIST_IMAGE_FOLDER"):
+        data.setdefault("navidrome", {})["artist_image_folder"] = v
+    if v := env.get("HARMONIST_NAVIDROME_ARTIST_ART_PRIORITY"):
+        data.setdefault("navidrome", {})["artist_art_priority"] = [
+            source.strip().lower() for source in v.split(",")
+        ]
     if v := env.get("HARMONIST_ARTISTS_FANART_TV_PERSONAL_KEY"):
         # A secret, so an environment variable is often where it's kept.
         artists["fanart_tv_personal_key"] = v

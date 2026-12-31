@@ -112,6 +112,7 @@ from harmonist import (
     mb_lookup,
     mb_search,
     mb_tracks,
+    navidrome,
     nfo_history,
     nfo_records,
     nfo_writer,
@@ -366,6 +367,7 @@ _LIBRARY_ARTWORK = {
     "artwork-missing-tracks": "Tracks missing artwork",
     "artwork-different-tracks": "Different artwork across tracks",
     "artwork-oversize": "Oversize artwork",
+    "disrupts-artist-artwork": navidrome.DISRUPTS,
 }
 
 _LIBRARY_LYRICS = {
@@ -450,6 +452,7 @@ def _library_facet(slug: str) -> str:
 def _library_filters(
     ignored: Mapping[str, activity_store.IgnoredUpdate],
     audio: _LibraryAudio = _LibraryAudio(),
+    disruptions: Container[str] | None = (),
 ) -> dict[str, tuple[str, Callable[[Album], bool]]]:
     """The filter chips, in the order the control offers them.
 
@@ -527,6 +530,11 @@ def _library_filters(
         "artwork-oversize": (
             "Oversize artwork",
             lambda a: a.artwork_local is not None and a.artwork_local.oversize,
+        ),
+        **(
+            {"disrupts-artist-artwork": (navidrome.DISRUPTS, lambda a: a.id in disruptions)}
+            if disruptions is not None
+            else {}
         ),
         **{
             finding.value: (label, has_lyrics_finding(finding))
@@ -884,7 +892,7 @@ def create_app(
     # Both stores are idle here; the audit store and log mirroring are ready.
     storage_paths.migrate_artwork_cache(cfg.artwork_dir / "caa", cfg.artwork_cache_dir)
 
-    scan_runner = ScanRunner(cfg.paths.music_dir)
+    scan_runner = ScanRunner(cfg.paths.music_dir, lookup=cfg.navidrome)
 
     async def not_configured() -> None:
         raise RuntimeError("Sync runner has not been configured")
@@ -2472,6 +2480,7 @@ def _library_page_vars(
     ignored: Mapping[str, activity_store.IgnoredUpdate],
     audio: _LibraryAudio = _LibraryAudio(),
     timing: Container[str] = (),
+    disruptions: Container[str] | None = (),
 ) -> dict[str, Any]:
     """Everything `partials/library_page.html` needs to render one page of the
     Library grid (#139).
@@ -2507,7 +2516,7 @@ def _library_page_vars(
         done = _search_matches(done, q)
     # After search, before any filters.
     total_matched = len(done)
-    library_filters = _library_filters(ignored, audio)
+    library_filters = _library_filters(ignored, audio, disruptions)
     # A bookmark may outlive the personal key. Drop only unavailable choices.
     filter_ = _library_filter(filter_, available=library_filters)
     tokens = set(filter_.split(",")) if filter_ else set()
@@ -2634,6 +2643,7 @@ def _library_page_vars(
         "coverage_controls": coverage_controls,
         "affected_files": affected,
         "new_album_ids": new_album_ids,
+        "disruptions": disruptions or (),
         "lyrics_updates": lyrics_updates,
         "timing_updates": timing,
         "artwork_operations": artwork_operations,
@@ -4119,12 +4129,30 @@ def _artist_for(request: Request, key: str, inventory: artist_nfo.Inventory) -> 
     return found
 
 
-def _artist_index(request: Request, inventory: artist_nfo.Inventory) -> dict[str, artists.Artist]:
-    eligible = [a for a in _albums(request) if a.state in _TERMINAL_STATES]
+def _artist_index(
+    request: Request, inventory: artist_nfo.Inventory, albums: list[Album] | None = None
+) -> dict[str, artists.Artist]:
+    if albums is None:
+        albums = _albums(request)
+    eligible = [a for a in albums if a.state in _TERMINAL_STATES]
     index = artists.build_index(eligible, inventory)
     return {
         a.key: a for a in artists.disambiguate(index, partial(_page_release, request), inventory)
     }
+
+
+def _grid_artists(
+    request: Request, albums: list[Album], inventory: artist_nfo.Inventory
+) -> tuple[dict[str, str], set[str] | None]:
+    """Use the same unfiltered Library for the tiles' credits and their warnings."""
+    listed = _artist_index(request, inventory, albums)
+    disruptions = None
+    if inventory.identities_complete:
+        findings = navidrome.findings(
+            listed.values(), inventory, request.app.state.cfg.paths.music_dir
+        )
+        disruptions = {album_id for f in findings.values() for album_id in f.restored}
+    return _album_artists(listed), disruptions
 
 
 async def _prepare_page_releases(request: Request, mbids: Iterable[str]) -> None:
@@ -8848,6 +8876,7 @@ def _register_routes(app: FastAPI) -> None:
                 if exc.status_code != status.HTTP_404_NOT_FOUND:
                     raise
                 deep_link_missing = True
+        names, disruptions = _grid_artists(request, albums, artist_listing.inventory)
         ctx = _ctx(
             request,
             albums=_inbox_albums(albums, joined=routing.joined),
@@ -8879,8 +8908,9 @@ def _register_routes(app: FastAPI) -> None:
                 ignored=ignored,
                 audio=audio,
                 timing=routing.timing,
+                disruptions=disruptions,
             ),
-            album_artists=_album_artists(_artist_index(request, _nfo_inventory(request))),
+            album_artists=names,
         )
         response = _templates(request).TemplateResponse(request, "index.html", ctx)
         _remember_library_limit(response, limit)
@@ -9154,8 +9184,15 @@ def _register_routes(app: FastAPI) -> None:
         # the page's own redraws. A `find` naming no file here opens nothing.
         finding = next(((k, p) for k, p in files if p.mbid is None or k == find), None)
         opened = finding[0] if finding and finding[1].mbid else None
+        artwork_finding = navidrome.findings(
+            listed.values(), inventory, request.app.state.cfg.paths.music_dir, only=key
+        ).get(key)
         grid = _library_page_vars(
-            list(artist.albums), page, _library_limit(request, None), ignored=ignored
+            list(artist.albums),
+            page,
+            _library_limit(request, None),
+            ignored=ignored,
+            disruptions=artwork_finding.restored if artwork_finding else (),
         )
         layout = _artists_layout(request, artist_view)
         # The same tiles retain the return context for this artist and album page.
@@ -9247,7 +9284,8 @@ def _register_routes(app: FastAPI) -> None:
                     checked.payload if checked is not None else None,
                 )
                 or artist,
-                artist_badges=artists.badges(artist),
+                artist_badges=artists.badges(artist, artwork_finding),
+                artwork_finding=artwork_finding,
                 nfo=result,
                 nfo_files=files,
                 nfo_place=place,
@@ -11493,6 +11531,7 @@ def _register_routes(app: FastAPI) -> None:
         than replacing it, and is remembered exactly as little — for the same
         reason.
         """
+        names, disruptions = _grid_artists(request, albums, _nfo_inventory(request))
         vars_ = _library_page_vars(
             albums,
             page,
@@ -11503,6 +11542,7 @@ def _register_routes(app: FastAPI) -> None:
             ignored=ignored,
             audio=audio,
             timing=timing,
+            disruptions=disruptions,
         )
         response = _templates(request).TemplateResponse(
             request,
@@ -11510,7 +11550,7 @@ def _register_routes(app: FastAPI) -> None:
             _ctx(
                 request,
                 **vars_,
-                album_artists=_album_artists(_artist_index(request, _nfo_inventory(request))),
+                album_artists=names,
             ),
         )
         _remember_library_limit(response, limit)
@@ -12095,6 +12135,18 @@ def _register_routes(app: FastAPI) -> None:
             else None
         )
         albums = _albums(request)
+        inventory = _nfo_inventory(request)
+        listed = _artist_index(request, inventory, albums)
+        sole = (
+            listed.get(album.artist_credits[0].mbid or "")
+            if len(album.artist_credits) == 1
+            else None
+        )
+        diagnosis = None
+        if sole:
+            diagnosis = navidrome.findings(
+                listed.values(), inventory, request.app.state.cfg.paths.music_dir, only=sole.key
+            ).get(sole.key)
         ctx = _ctx(
             request,
             album=album,
@@ -12139,7 +12191,9 @@ def _register_routes(app: FastAPI) -> None:
                 pending_downloads.all_pending(),
                 request.app.state.cfg.paths.music_dir,
             )[1],
-            album_artists=_album_artists(_artist_index(request, _nfo_inventory(request))),
+            album_artists=_album_artists(listed),
+            artwork_finding=diagnosis if diagnosis and album.id in diagnosis.restored else None,
+            artwork_artist=sole,
             **back_to,
         )
         ctx["edit_assignments"] = edit_assignments

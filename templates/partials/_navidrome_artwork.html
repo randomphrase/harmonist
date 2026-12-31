@@ -1,0 +1,55 @@
+{% if artwork_finding %}
+{% set f = artwork_finding %}
+{% macro folder(path) %}{{ path if path.parts else 'Library root' }}{% endmacro %}
+<section id="navidrome-artwork" aria-labelledby="navidrome-heading" class="album-notice border border-line rounded-lg p-4 space-y-3 break-words">
+    <div class="flex flex-wrap items-center gap-2">
+        <h2 id="navidrome-heading" class="text-sm font-bold text-ink uppercase tracking-widest">Navidrome artist artwork</h2>
+        {% if on_album_page %}
+        <span class="album-warning__badge">Disrupts artist artwork</span>
+        <a class="app-link text-sm" href="/artist/{{ artwork_artist.key }}#navidrome-artwork">{{ artwork_artist.label }}</a>
+        {% endif %}
+    </div>
+    <p class="text-sm">{{ f.reason }}</p>
+    <dl class="grid gap-x-4 gap-y-1 text-sm sm:grid-cols-[auto_1fr]">
+        {% for path in f.pictures %}
+        <dt class="text-muted">{{ "Local picture" if loop.first else "Other picture" }}</dt>
+        <dd class="min-w-0">{{ path }}</dd>
+        {% endfor %}
+        {% if f.search %}
+        <dt class="text-muted">Search starts in</dt>
+        <dd class="min-w-0">{{ folder(f.search[0]) }}</dd>
+        {% if f.search | length > 1 %}
+        <dt class="text-muted">Also checks</dt>
+        <dd class="min-w-0">{% for path in f.search[1:] %}{{ folder(path) }}{% if not loop.last %} · {% endif %}{% endfor %}</dd>
+        {% endif %}
+        {% endif %}
+        {% for item, path in f.albums if item.id in f.restored and (not on_album_page or item.id == album.id) %}
+        <dt class="text-muted">Album folder</dt>
+        <dd class="min-w-0">
+            {% if on_album_page %}{{ folder(path) }}{% else %}<a class="app-link" href="/album/{{ item.id }}?{{ artist_album_query }}">{{ folder(path) }}</a>{% endif %}
+        </dd>
+        <dt class="text-muted">Without this album</dt>
+        <dd class="min-w-0">Search starts in <strong>{{ folder(f.restored[item.id]) }}</strong> and finds the picture.</dd>
+        {% endfor %}
+    </dl>
+    {% if f.albums and not on_album_page %}
+    <details class="text-xs" {% if not f.restored and f.albums|length <= 6 %}open{% endif %}>
+        <summary class="cursor-pointer w-fit text-muted hover:text-ink">Album folders in the search ({{ f.albums | length }})</summary>
+        <ul class="mt-1 space-y-1">
+            {% for item, path in f.albums %}
+            <li><a class="app-link" href="/album/{{ item.id }}?{{ artist_album_query }}">{{ folder(path) }}</a>
+                {% if item.folders|length > 1 %}
+                <ul class="ml-4 text-muted">
+                    {% for disc in item.folders %}<li>{{ rel_path(disc, cfg.paths.music_dir) }}</li>{% endfor %}
+                </ul>
+                {% endif %}
+            </li>
+            {% endfor %}
+        </ul>
+    </details>
+    {% endif %}
+    <p class="text-xs text-muted">Assumed priority · {{ cfg.navidrome.artist_art_priority | join(' → ') }}
+        {% if "image-folder" in cfg.navidrome.artist_art_priority %} · Image folder · {{ cfg.navidrome.artist_image_folder }}{% endif %}
+        <br>Uploads, cached images and external artwork can change what Navidrome shows.</p>
+</section>
+{% endif %}

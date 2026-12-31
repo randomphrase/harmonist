@@ -149,6 +149,10 @@ def iter_album_dirs(
         d = Path(dirpath)
         if nfos is not None:
             nfos.walked_dirs.add(d)
+            relative = d.relative_to(root)
+            nfos.picture_paths.update(
+                relative / name for name in filenames if nfos.lookup.candidate(relative, name)
+            )
             nfos.paths.extend(d / name for name in filenames if name.lower() == "artist.nfo")
             if any(name.lower() in {"album.nfo", ".harmonist.json"} for name in filenames):
                 nfos.album_dirs.add(d.resolve())

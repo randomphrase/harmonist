@@ -49,6 +49,7 @@ from harmonist import (
     library_index,
     library_titles,
     live_counts,
+    navidrome,
     nfo_writer,
     progress,
     scanner,
@@ -138,8 +139,9 @@ class _Publication:
 class ScanRunner:
     """Owns the background scan task + the album snapshot it produces."""
 
-    def __init__(self, music_dir: Path) -> None:
+    def __init__(self, music_dir: Path, *, lookup: navidrome.Lookup = navidrome.DEFAULT) -> None:
         self._music_dir = music_dir
+        self._lookup = lookup
         self._cache: scanner.AlbumCache = {}
         self._albums: list[Album] = []
         self._positions: dict[tuple[str, tuple[Path, ...]], int] = {}
@@ -456,7 +458,9 @@ class ScanRunner:
 
     def scan_nfos_now(self) -> artist_nfo.Inventory:
         """Unengaged request fallback shares this scanner's diagnostic scope."""
-        return artist_nfo.scan(self._music_dir, diagnostics=self._nfo_diagnostics)
+        return artist_nfo.scan(
+            self._music_dir, diagnostics=self._nfo_diagnostics, lookup=self._lookup
+        )
 
     def artist_inventory(self, identity: str | None) -> artist_nfo.Inventory | None:
         """Membership and enrichment from the same publication, with no I/O.
@@ -509,7 +513,7 @@ class ScanRunner:
         it, and the full rescan is what re-derives them. This only patches the
         snapshot."""
         baseline = self._baseline()
-        discovery = artist_nfo.Discovery(self._music_dir)
+        discovery = artist_nfo.Discovery(self._music_dir, lookup=self._lookup)
         scanned = scanner.scan_dirs(self._music_dir, album_cache=self._cache, nfos=discovery)
         inventory = discovery.finish([entry.album for entry in scanned])
         published = self._publish_scan(scanned, baseline, inventory, notify=False)
@@ -707,10 +711,10 @@ class ScanRunner:
         nfo_paths = {p for p in paths if p.name.lower() == "artist.nfo"}
         if any(p.is_dir() for p in paths):
             return None  # New directory layout needs the collector's full walk.
-        images = {p for p in paths if p.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"}}
+        images = {p for p in paths if p.suffix.lower() in navidrome.IMAGE_TYPES}
         known = {entry.album.path for entry in self._scanned}
         if (nfo_paths or images) and self._completed_once and not self._nfos.walk_errors:
-            self._refresh_nfos(nfo_paths, images=None if nfo_paths else images)
+            self._refresh_nfos(nfo_paths, images=images)
             paths = paths - nfo_paths
             # Images in known non-album directories have been accounted for by
             # the dependency index. Unseen directories still need a full walk.
@@ -742,6 +746,7 @@ class ScanRunner:
             baseline = current.inventory
             if (
                 images is not None
+                and not paths
                 and not baseline.errors
                 and not any(p.image_error and not p.image_candidates for p in baseline.profiles)
             ):
@@ -749,7 +754,7 @@ class ScanRunner:
                 if inventory is baseline:
                     return
             else:
-                inventory = self._read_nfos(baseline, paths, current.scanned)
+                inventory = self._read_nfos(baseline, paths, current.scanned, images=images)
             with self._snapshot_lock:
                 if self._nfos is not baseline or self._scanned is not current.scanned:
                     continue
@@ -769,10 +774,29 @@ class ScanRunner:
             )
 
     def _read_nfos(
-        self, known: artist_nfo.Inventory, paths: Iterable[Path], entries: list[scanner.ScannedDir]
+        self,
+        known: artist_nfo.Inventory,
+        paths: Iterable[Path],
+        entries: list[scanner.ScannedDir],
+        *,
+        images: set[Path] | None = None,
     ) -> artist_nfo.Inventory:
         """`known` with `paths` in it too, each file as it is now. What its walk
         found and couldn't read still stands, since only a walk can tell."""
+        paths = set(paths)
+        changed = {
+            p.relative_to(self._music_dir)
+            for p in images or ()
+            if p.is_relative_to(self._music_dir)
+        }
+        # A local write or Undo may also replace the picture beside the NFO.
+        if images is None:
+            for path in paths:
+                if path.is_relative_to(self._music_dir):
+                    changed.update(
+                        path.parent.relative_to(self._music_dir) / ("artist" + ext)
+                        for ext in navidrome.IMAGE_TYPES
+                    )
         return artist_nfo.Discovery(
             self._music_dir,
             [*known.paths, *paths],
@@ -780,6 +804,8 @@ class ScanRunner:
             album_dirs=set(known.album_dirs),
             walked_dirs=set(known.walked_dirs),
             failures=[f for f in known.failures if f.operation == "walk"],
+            known_pictures=known.pictures,
+            picture_paths=changed,
         ).finish([entry.album for entry in entries])
 
     def _report_rebuilt(self, albums: list[Album]) -> None:
@@ -826,7 +852,16 @@ class ScanRunner:
             if current.inventory is not baseline.inventory:
                 # Written during the walk, or since. Neither list has every file:
                 # the walk had passed some by, and has found others (#1389).
-                inventory = self._read_nfos(inventory, current.inventory.paths, entries)
+                pictures = current.inventory.pictures
+                inventory = self._read_nfos(
+                    inventory,
+                    current.inventory.paths,
+                    entries,
+                    images={
+                        self._music_dir / p
+                        for p in pictures.files.keys() | inventory.pictures.files.keys()
+                    },
+                )
                 baseline = replace(baseline, inventory=current.inventory)
             published = self._try_publish(current, entries, inventory=inventory, notify=notify)
             if published is not None:
@@ -1164,7 +1199,7 @@ class ScanRunner:
 
         # The walk generator does blocking scandir/stat; it is advanced ONLY on
         # the worker thread (one step at a time, awaited), never concurrently.
-        discovery = artist_nfo.Discovery(self._music_dir)
+        discovery = artist_nfo.Discovery(self._music_dir, lookup=self._lookup)
         walk = scanner.iter_album_dirs(self._music_dir, nfos=discovery)
         while True:
             if self._stopping and not finishing:

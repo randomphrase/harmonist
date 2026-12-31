@@ -24,7 +24,7 @@ from threading import Lock
 from typing import Literal
 from xml.etree import ElementTree as ET
 
-from . import id_registry, images, nfo_writer
+from . import id_registry, images, navidrome, nfo_writer
 from .artists import mbid
 from .models import Album
 
@@ -176,6 +176,11 @@ class Profile:
         """The scan found nothing any player would show as the artist, which is
         the only case a picture is filled in. One it couldn't read isn't that."""
         return self.image_path is None and not self.image_error and not self.other_picture
+
+    @property
+    def image_identity(self) -> tuple[int, int]:
+        """Device and inode of the chosen local picture, including through a link."""
+        return self.image_stamp[-2], self.image_stamp[-1]
 
     @property
     def image_version(self) -> str:
@@ -585,7 +590,13 @@ def _resolve_image(
             profile = replace(
                 profile,
                 image_path=image,
-                image_stamp=(info.st_mtime_ns, info.st_size, info.st_ctime_ns, info.st_ino),
+                image_stamp=(
+                    info.st_mtime_ns,
+                    info.st_size,
+                    info.st_ctime_ns,
+                    info.st_dev,
+                    info.st_ino,
+                ),
             )
         else:
             candidates.add(_path_key(base))
@@ -621,6 +632,7 @@ class Inventory:
     walked_dirs: frozenset[Path] = field(default_factory=frozenset, compare=False, repr=False)
     # Generic-art directory/MBID pairs verified against this album snapshot.
     artist_dirs: frozenset[tuple[str, str]] = frozenset()
+    pictures: navidrome.Pictures = field(default_factory=navidrome.Pictures)
 
     @cached_property
     def image_dependencies(self) -> dict[str, tuple[Path, ...]]:
@@ -640,8 +652,11 @@ class Inventory:
             affected.update(self.image_dependencies.get(_path_key(actual), ()))
             if _names_picture(actual):
                 affected.update(self.image_dependencies.get(_path_key(actual.parent), ()))
+        pictures = self.pictures.refresh(
+            p.relative_to(root) for p in paths if p.is_relative_to(root)
+        )
         if not affected:
-            return self
+            return self if pictures is self.pictures else replace(self, pictures=pictures)
         failures = [f for f in self.failures if f.operation != "image" or f.path not in affected]
         profiles = tuple(
             _resolve_image(p, resolved_root, self.artist_dirs, failures)
@@ -649,7 +664,7 @@ class Inventory:
             else p
             for p in self.profiles
         )
-        return replace(self, profiles=profiles, failures=tuple(failures))
+        return replace(self, profiles=profiles, failures=tuple(failures), pictures=pictures)
 
     @property
     def identities_complete(self) -> bool:
@@ -712,6 +727,9 @@ class Discovery:
     album_dirs: set[Path] = field(default_factory=set)
     walked_dirs: set[Path] = field(default_factory=set)
     failures: list[Failure] = field(default_factory=list)
+    lookup: navidrome.Lookup = navidrome.DEFAULT
+    picture_paths: set[Path] = field(default_factory=set)
+    known_pictures: navidrome.Pictures | None = None
 
     def on_error(self, error: OSError) -> None:
         self.walk_errors.append(str(error))
@@ -783,16 +801,24 @@ class Discovery:
             failures=tuple(failures),
             walked_dirs=frozenset(self.walked_dirs),
             artist_dirs=artist_dirs,
+            pictures=(self.known_pictures or navidrome.Pictures(self.lookup, root)).refresh(
+                self.picture_paths
+            ),
         )
 
 
-def scan(root: Path, *, diagnostics: Diagnostics | None = None) -> Inventory:
+def scan(
+    root: Path,
+    *,
+    diagnostics: Diagnostics | None = None,
+    lookup: navidrome.Lookup = navidrome.DEFAULT,
+) -> Inventory:
     """Synchronous fallback when no background scanner is engaged (TestClient)."""
     # The scanner imports the NFO collector, so this fallback imports it only
     # at call time. Production supplies the already-read albums to finish().
     from . import scanner
 
-    discovery = Discovery(root)
+    discovery = Discovery(root, lookup=lookup)
     entries = scanner.scan_dirs(root, nfos=discovery)
     inventory = discovery.finish([entry.album for entry in entries])
     report_failures((diagnostics or Diagnostics()).changes(inventory))

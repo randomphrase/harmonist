@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode
 
+from . import navidrome
 from .formats.owned import Significance
 from .formats.types import ScanFields
 from .models import Album, AlbumArtist, AlbumState
@@ -627,12 +628,12 @@ def musicbrainz_name(
     return None
 
 
-def badges(artist: Artist) -> tuple[str, ...]:
-    """What the card and the page say about an artist's NFOs. A path-keyed
-    artist has exactly one file, so the two never meet."""
+def badges(artist: Artist, finding: navidrome.Finding | None = None) -> tuple[str, ...]:
+    """Shared warnings for the card and the artist page."""
+    labels = (finding.label,) if finding else ()
     if artist.mbid is None:
-        return (NOT_IDENTIFIED,)
-    return ("NFO conflict",) if len(artist.nfo_paths) > 1 else ()
+        return (NOT_IDENTIFIED, *labels)
+    return ("NFO conflict", *labels) if len(artist.nfo_paths) > 1 else labels
 
 
 def library_count(albums: Sequence[Album], inventory: Inventory | None = None) -> int:
@@ -765,7 +766,13 @@ def page_vars(
         if inventory is not None and root is not None
         else set()
     )
-    artwork = artwork if artwork in {"with", "missing", "queued"} else None
+    diagnoses = {"inaccessible": navidrome.INACCESSIBLE, "ambiguous": navidrome.AMBIGUOUS}
+    artwork = artwork if artwork in {"with", "missing", "queued", *diagnoses} else None
+    findings = (
+        navidrome.findings(all_artists, inventory, root)
+        if inventory is not None and root is not None
+        else {}
+    )
     queued = frozenset() if queued_images is None else queued_images
     album_filter = album_filter if album_filter in {"with", "none"} else None
     leveled = {} if update_levels is None else update_levels
@@ -789,8 +796,10 @@ def page_vars(
     # misleading empty result, including when it arrived via a bookmarked URL.
     if nfo in {"missing", "creatable", "conflict"} and not complete_inventory:
         nfo = None
-    if (artwork == "missing" and not complete_artwork) or (
-        artwork == "queued" and queued_images is None
+    if (
+        (artwork == "missing" and not complete_artwork)
+        or (artwork in diagnoses and not complete_inventory)
+        or (artwork == "queued" and queued_images is None)
     ):
         artwork = None
     selected = {"nfo": nfo, "artwork": artwork, "albums": album_filter, "updates": updates}
@@ -819,8 +828,13 @@ def page_vars(
             and (
                 not art
                 or (art == "with" and a.artwork_path is not None)
-                or (art == "missing" and a.artwork_path is None)
+                or (art == "missing" and a.artwork_path is None and a.key not in findings)
                 or (art == "queued" and a.key in queued)
+                or (
+                    art in diagnoses
+                    and a.key in findings
+                    and findings[a.key].label == diagnoses[art]
+                )
             )
             and (not owned or bool(a.albums) == (owned == "with"))
             and (not fresh or a.key in recent)
@@ -856,6 +870,7 @@ def page_vars(
                 and not complete_inventory
             )
             or (key == "artwork" and value == "missing" and not complete_artwork)
+            or (key == "artwork" and value in diagnoses and not complete_inventory)
             or (key == "artwork" and value == "queued" and queued_images is None)
             or (key == "updates" and update_levels is None)
         )
@@ -912,6 +927,7 @@ def page_vars(
                     ("missing", "Missing artwork"),
                     # As the label on their tiles says (#1303).
                     ("queued", "Image queued"),
+                    *diagnoses.items(),
                 ),
             ),
             (
@@ -954,7 +970,7 @@ def page_vars(
             )
             for choice in VIEWS
         },
-        "badges": {artist.key: badges(artist) for artist in all_artists},
+        "badges": {a.key: badges(a, findings.get(a.key)) for a in all_artists},
         # The update's chip on a card, as an album's tile carries one (#1054).
         "update_levels": leveled,
         "queued_images": queued,

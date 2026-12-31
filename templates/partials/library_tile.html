@@ -67,7 +67,7 @@
         </div>
         {% endif %}
         {% set _warn_incomplete = album.state == AlbumState.INCOMPLETE and not (sc and sc.tracks_unavailable) %}
-        {% if _warn_incomplete or album.unassigned_track_count or album.partial_tag_count %}
+        {% if _warn_incomplete or album.unassigned_track_count or album.partial_tag_count or album.id in disruptions %}
         <div class="absolute bottom-1.5 left-1.5 right-1.5 flex flex-wrap items-start gap-1">
         {% if _warn_incomplete %}
         {# The count comes from the files' own tags (#195), and is absent when a
@@ -86,6 +86,9 @@
         {% endif %}
         {% if album.partial_tag_count %}
         <span class="album-warning__badge">{{ album.partial_tag_count[0] }}/{{ album.partial_tag_count[1] }} tagged</span>
+        {% endif %}
+        {% if album.id in disruptions %}
+        <span class="album-warning__badge" title="Without this album, Navidrome’s local search would find the artist picture">Disrupts artist artwork</span>
         {% endif %}
         </div>
         {% endif %}
