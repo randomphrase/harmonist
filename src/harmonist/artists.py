@@ -633,11 +633,7 @@ def badges(
     artist: Artist, finding: navidrome.Finding | None = None, *, mismatch: bool = False
 ) -> tuple[str, ...]:
     """Shared warnings for the card and the artist page."""
-    labels: tuple[str, ...] = (
-        (finding.label,)
-        if finding and finding.label != navidrome.MISSING and not finding.ignored
-        else ()
-    )
+    labels: tuple[str, ...] = (finding.label,) if finding and not finding.ignored else ()
     if mismatch:
         labels = (*labels, FOLDER_MISMATCH)
     if artist.mbid is None:

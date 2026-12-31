@@ -613,10 +613,9 @@ kept in a separate artist information folder, while Navidrome itself finds
 **A missed picture belongs to the artist first** (#1424). A picture
 identified through the NFO can be out of reach of
 [Navidrome’s search](https://github.com/navidrome/navidrome/blob/v0.66.0/core/artwork/resolve.go#L265-L325)
-even when every album is filed consistently. Without an identified
-picture, a failed search can explain missing artwork on the artist page,
-but cannot establish which albums disrupt it. Local pictures are optional,
-so absence alone earns no warning badge.
+even when every album is filed consistently. Local pictures are optional.
+Without a picture, a failed search says nothing about which albums
+disrupt discovery. A warning needs an existing picture Navidrome may miss.
 
 Each album outside the picture folder can keep the search too high.
 Those albums earn the warning together when excluding the whole group

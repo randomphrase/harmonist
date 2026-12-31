@@ -150,6 +150,7 @@ def test_an_unreadable_album_below_the_artist_disqualifies_the_folder(library, m
 @pytest.mark.parametrize(
     "folder,name",
     [
+        ("AR", "*AR"),
         ("R.E.M_", "R.E.M."),
         ("Hunter_Game", "Hunter/Game"),
         ("C-O-N", "CON"),
@@ -160,7 +161,9 @@ def test_an_unreadable_album_below_the_artist_disqualifies_the_folder(library, m
 def test_unsafe_spelling_is_explained_without_a_rename(library, folder, name):
     client, root = library
     album(root, folder, name)
-    finding = soup(client.get(PAGE)).select_one("#navidrome-nfo")
+    detail = soup(client.get(PAGE))
+    assert not detail.select("#navidrome-artwork")
+    finding = detail.select_one("#navidrome-nfo")
     assert "safe" in finding.text
     assert not finding.select_one("button")
     assert warning_count(client) == 1

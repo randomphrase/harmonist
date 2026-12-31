@@ -9270,12 +9270,7 @@ def _register_routes(app: FastAPI) -> None:
         finding = next(((k, p) for k, p in files if p.mbid is None or k == find), None)
         opened = finding[0] if finding and finding[1].mbid else None
         artwork_finding = navidrome.findings(
-            listed.values(),
-            inventory,
-            root,
-            only=key,
-            ignored=ignored_artwork,
-            include_missing=True,
+            listed.values(), inventory, root, only=key, ignored=ignored_artwork
         ).get(key)
         grid = _library_page_vars(
             list(artist.albums),
@@ -10265,13 +10260,7 @@ def _register_routes(app: FastAPI) -> None:
             inventory = _nfo_inventory(request)
             albums = [a for a in _albums(request) if a.state in _TERMINAL_STATES]
             index = artists.build_index(albums, inventory)
-            finding = navidrome.findings(
-                index,
-                inventory,
-                root,
-                only=key,
-                include_missing=True,
-            ).get(key)
+            finding = navidrome.findings(index, inventory, root, only=key).get(key)
             return finding is not None and finding.evidence(key, inventory, root) == evidence
 
         async with _artist_runtime(request) as work:
@@ -10285,11 +10274,8 @@ def _register_routes(app: FastAPI) -> None:
                 return True
 
             try:
-                # A missing picture can be dismissed before there's an NFO.
-                # Serialize those preferences on the library root and still
-                # recheck the artist key and evidence under the claim.
-                anchor = min((p.path for p in profiles), default=root)
-                if await work.write_async(anchor, save):
+                anchor = min((p.path for p in profiles), default=None)
+                if anchor is not None and await work.write_async(anchor, save):
                     return _quiet_response()
             except artist_work.Stopping, activity_store.StoreUnavailableError:
                 return await _flash_response_async(

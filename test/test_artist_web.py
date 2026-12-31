@@ -281,7 +281,7 @@ def test_the_panel_holds_identity_and_artist_info_holds_what_the_nfo_says(artist
     # All but the update's section, which hides itself with nothing in it (#1185).
     sections = soup.select("#artist-detail > section:not(#artist-findings)")
     names = [s.find(["h1", "h2"]).get_text(" ", strip=True) for s in sections]
-    assert names[:-1] == ["Alice", "Navidrome artist artwork", "Artist info", "Image", "Albums 3"]
+    assert names[:-1] == ["Alice", "Artist info", "Image", "Albums 3"]
     assert names[-1].startswith("History")
     for section in sections:
         assert "border" in section["class"]

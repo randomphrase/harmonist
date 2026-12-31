@@ -446,14 +446,14 @@ to keep its links to the music.
 ### Artist artwork in Navidrome
 
 Harmonist can show artist artwork beside an identified NFO anywhere in the
-library. **Missing artwork** means Harmonist has none to show.
-Navidrome can still find it without an NFO. Its local search starts from
+library. **Missing artwork** lists artists for whom Harmonist has no
+picture to show. A missing picture alone triggers no Navidrome warning.
+Navidrome can find a picture without an NFO. Its local search starts from
 the albums, so the folder name can differ from the artist’s name and
 `artist.png` works as well as `artist.jpg`.
 
-When neither finds artist artwork, the artist page explains where Navidrome
-looked or why the albums have no shared artist folder. **Inaccessible
-artwork** means its search would miss a file Harmonist can show.
+**Inaccessible artwork** means Navidrome’s search would miss a file
+Harmonist can show.
 **Ambiguous artwork** means the artist or file is unclear, for example
 when two NFOs give the same artist ID or a different file comes first
 in the search.
@@ -489,7 +489,6 @@ folders back while the same albums occupy them and the original paths are free.
 **Don’t warn me about this** removes the warning from the Navidrome
 filters and hides the badges on the artist and album tiles. On the
 album page the badge turns grey, just as it does for an incomplete album.
-**Missing artwork** still lists artists for whom Harmonist has no artwork.
 The artist and all affected albums share the choice. Any of their pages
 can restore the warning. A change to the artist artwork, album layout or search
 priority can bring it back automatically.

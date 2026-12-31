@@ -26,7 +26,6 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 INACCESSIBLE = "Inaccessible artwork"
 AMBIGUOUS = "Ambiguous artwork"
-MISSING = "Missing artwork"
 DISRUPTS = "Disrupts artist artwork"
 _JOINT_ONLY = (
     "Navidrome skips collaborations when looking for artist artwork. "
@@ -259,11 +258,8 @@ def findings(
     *,
     only: str | None = None,
     ignored: Mapping[str, str] | None = None,
-    include_missing: bool = False,
 ) -> dict[str, Finding]:
-    """Use the whole Library even on a page for one artist or album.
-    Only the artist page explains the absence of optional local artwork.
-    """
+    """Check existing pictures against the whole Library, even on one artist or album page."""
     if not inventory.identities_complete:
         return {}
     shared: set[str] = set()
@@ -275,7 +271,7 @@ def findings(
         key = artist.key
         if only is not None and only != key:
             continue
-        if result := _finding(artist, inventory, root, shared, include_missing=include_missing):
+        if result := _finding(artist, inventory, root, shared):
             if ignored and key in ignored and ignored[key] == result.evidence(key, inventory, root):
                 result = replace(result, ignored=True)
             results[key] = result
@@ -333,38 +329,7 @@ def _placements(
     return tuple(choices)
 
 
-def _missing_reason(
-    lookup: Lookup, search: tuple[Path, ...], albums: Sequence[Album]
-) -> str | None:
-    """Describe the actual lookup. A parent directory needn't be named after the artist."""
-    priority = lookup.artist_art_priority
-    if albums and "artist.*" in priority:
-        if search and search[0].parts:
-            return f"Navidrome can’t find artist artwork such as artist.jpg in “{search[0]}”."
-        if len(albums) == 1:
-            return (
-                "This album has no artist folder above it in the library. "
-                "Navidrome can’t find local artist artwork."
-            )
-        return (
-            "These albums have no shared folder below the library root. "
-            "Navidrome can’t find local artist artwork."
-        )
-    if "image-folder" in priority:
-        return (
-            "Navidrome can’t find artist artwork named for this artist or their MusicBrainz ID "
-            f"in “{lookup.artist_image_folder}”."
-        )
-    if "album/artist.*" in priority or "artist.*" in priority:
-        if not albums:
-            return _JOINT_ONLY
-        return "Navidrome can’t find artist artwork such as artist.jpg in the album folders."
-    return None  # External-only configurations have no local lookup to diagnose.
-
-
-def _finding(
-    artist: Artist, inventory: Inventory, root: Path, shared: set[str], *, include_missing: bool
-) -> Finding | None:
+def _finding(artist: Artist, inventory: Inventory, root: Path, shared: set[str]) -> Finding | None:
     profiles = inventory.by_key.get(artist.key, ())
     if any(p.image_error for p in profiles):
         return None
@@ -372,7 +337,7 @@ def _finding(
     intended = tuple(
         p.image_path.relative_to(pictures.root) for p in profiles if p.image_path is not None
     )
-    if not intended and (not include_missing or not artist.mbid or len(profiles) > 1):
+    if not intended:
         return None
     if not artist.mbid:
         return Finding(AMBIGUOUS, "The NFO has no MusicBrainz artist ID.", intended, (), ())
@@ -387,13 +352,6 @@ def _finding(
     priority = pictures.lookup.artist_art_priority
     search = _search([folder for _, folder in roots]) if "artist.*" in priority else ()
     hit = _hit(pictures, artist, albums, search, root, shared)
-    if not intended:
-        # Without an identified picture we can establish a miss, never
-        # ownership of a file or responsibility for moving the search.
-        if hit.paths:
-            return None
-        reason = _missing_reason(pictures.lookup, search, albums)
-        return Finding(MISSING, reason, (), search, roots) if reason else None
     profile = profiles[0]
     if hit.matches(pictures, profile):
         return None

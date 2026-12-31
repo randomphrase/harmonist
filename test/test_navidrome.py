@@ -69,15 +69,19 @@ def warning_form(detail, *, checked=False):
 
 
 @pytest.mark.parametrize("with_nfo", [True, False])
-def test_missing_picture_is_explained_only_on_the_artist_page(music, with_nfo):
+def test_a_missing_picture_belongs_only_in_the_filter(music, with_nfo):
+    client = library(music, FIRST, OUTLIER)
+    url = f"/artist/{ARTIST_ID}"
+    post, evidence = warning_form(page(client.get(url)))
+    assert artists(client) == [ARTIST_ID]
+
+    # The layout still puts the search above the artist folder, but there's
+    # no longer a picture for Navidrome to miss.
     (music / ARTIST / "artist.jpg").unlink()
     if not with_nfo:
         (music / ARTIST / "artist.nfo").unlink()
-    client = library(music, FIRST, SECOND)
-    url = f"/artist/{ARTIST_ID}"
     detail = page(client.get(url))
-    summary = detail.select_one("#navidrome-artwork .navidrome-evidence > p")
-    assert summary and "artist.jpg" in summary.get_text() and ARTIST in summary.get_text()
+    assert not detail.select("#navidrome-artwork")
     assert not detail.select("#artist-identity .album-warning__badge")
     assert not page(client.get("/artists")).select(".artist-card .album-warning__badge")
     assert artists(client, "missing") == [ARTIST_ID]
@@ -86,33 +90,13 @@ def test_missing_picture_is_explained_only_on_the_artist_page(music, with_nfo):
     assert not page(client.get(detail.select_one(".lib-tile a")["href"])).select(
         "#navidrome-artwork"
     )
-    post, evidence = warning_form(detail)
-    data = {"evidence": evidence, "ignore": "true"}
-    assert client.post(post, data=data).status_code == 200
-    warning_form(page(client.get(url)), checked=True)
-    assert artists(client, "missing") == [ARTIST_ID]
-    assert client.post(post, data={"evidence": evidence}).status_code == 200
-    warning_form(page(client.get(url)))
-    picture(music / ARTIST, "artist.png")
-    assert not page(client.get(url)).select("#navidrome-artwork")
-    assert client.post(post, data=data).status_code == 409
-
-
-def test_no_shared_artist_folder_is_distinct_from_a_missing_file(music):
-    (music / ARTIST / "artist.jpg").unlink()
-    (music / ARTIST / "artist.nfo").unlink()
-    client = library(music, "One/First", "Two/Second")
-    detail = page(client.get(f"/artist/{ARTIST_ID}"))
-    summary = detail.select_one("#navidrome-artwork .navidrome-evidence > p")
-    assert summary and "no shared folder" in summary.get_text()
-    assert "artist.jpg" not in summary.get_text()
-    assert not detail.select(DISRUPTIVE_TILE)
+    assert client.post(post, data={"evidence": evidence, "ignore": "true"}).status_code == 409
 
 
 @pytest.mark.parametrize(
     "path", ["BoC/artist.png", "BoC/First/artist.jpg", f"Images/{ARTIST_ID}.jpg"]
 )
-def test_navidrome_can_find_art_without_an_nfo_or_matching_directory_name(music, path):
+def test_artwork_without_an_nfo_still_counts_as_missing_in_harmonist(music, path):
     (music / ARTIST / "artist.jpg").unlink()
     (music / ARTIST / "artist.nfo").unlink()
     client = library(
