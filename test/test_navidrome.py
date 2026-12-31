@@ -251,8 +251,17 @@ def test_the_album_repeats_the_tile_badge_and_names_the_destination_once(music):
         panel = detail.select_one("#navidrome-artwork .navidrome-evidence")
         paths = panel.find("details", recursive=False)
         assert paths and not paths.has_attr("open")
-        assert paths.find("dt", string="Artist artwork")
-        assert OUTLIER in paths.get_text() and "Boards of Canada/artist.jpg" in paths.get_text()
+        assert paths.summary.text == "Why moving this album helps"
+        explanation = " ".join(paths.get_text().split())
+        assert "“Music Has the Right to Children” is under “Warp Records”" in explanation
+        assert "the other albums are under “Boards of Canada”" in explanation
+        assert "the top of your library" in explanation
+        assert "Navidrome misses “Boards of Canada/artist.jpg”" in explanation
+        assert [dt.text for dt in paths.select("dt")] == ["Current folder", "Proposed folder"]
+        assert [dd.get_text(strip=True) for dd in paths.select("dd")] == [
+            OUTLIER,
+            "Boards of Canada/Music Has the Right to Children",
+        ]
         paths.extract()
         summary = " ".join(panel.find("p", recursive=False).get_text().split())
         if detail is artist:
@@ -269,11 +278,17 @@ def test_the_album_repeats_the_tile_badge_and_names_the_destination_once(music):
 
 
 def test_suggest_the_folder_with_the_matching_link_even_when_the_nfo_is_elsewhere(music):
-    client = library(music, "Artists/BoC/First", "Artists/BoC/Second", OUTLIER)
+    client = library(music, "Artists/BoC/First", "Artists/BoC/Second", "Artists/Warp/Third")
     (music / "Artists/BoC/artist.jpg").symlink_to(music / ARTIST / "artist.jpg")
     detail = page(client.get(f"/artist/{ARTIST_ID}"))
     summary = detail.select_one("#navidrome-artwork .navidrome-evidence p")
     assert "in the “Artists/BoC” folder" in summary.get_text()
+    paths = detail.select_one("#navidrome-artwork details")
+    assert "closest folder they share is “Artists”" in paths.get_text()
+    assert "the artwork in “Artists/BoC”" in paths.get_text()
+    assert "the same picture as “Boards of Canada/artist.jpg”" in paths.get_text()
+    assert "Artists/BoC/Third" in paths.get_text()
+    assert "the top of your library" not in paths.get_text()
 
 
 def test_one_album_can_have_a_folder_suggestion_without_a_disruption_badge(music):
@@ -281,6 +296,10 @@ def test_one_album_can_have_a_folder_suggestion_without_a_disruption_badge(music
     detail = page(client.get(f"/artist/{ARTIST_ID}"))
     summary = detail.select_one("#navidrome-artwork .navidrome-evidence p")
     assert "“Geogaddi”" in summary.get_text() and "“Boards of Canada”" in summary.get_text()
+    paths = detail.select_one("#navidrome-artwork details")
+    assert "one folder above the album" in paths.get_text()
+    assert "Boards of Canada/Geogaddi" in paths.get_text()
+    assert "other albums" not in paths.get_text()
     assert not detail.select(DISRUPTIVE_TILE)
     (music / "Geogaddi").rename(music / FIRST)
     assert artists(client) == []
@@ -313,16 +332,16 @@ def test_one_outlier_is_visible_from_either_direction_even_with_a_search(music, 
     finding = detail.select_one("#navidrome-artwork")
     assert "Boards of Canada/artist.jpg" in finding.get_text()
     assert OUTLIER in finding.get_text()
-    assert "Library root" in finding.get_text()
-    assert "artist.*" in finding.get_text() and "album/artist.*" in finding.get_text()
     assert "Joint" not in finding.get_text()
     (tile,) = detail.select(DISRUPTIVE_TILE)
     assert OUTLIER in tile.get_text() and "Disrupts artist artwork" in tile.get_text()
     album = page(client.get(tile.a["href"])).select_one("#navidrome-artwork")
     assert OUTLIER in album.get_text() and "Boards of Canada/artist.jpg" in album.get_text()
-    assert "Library root" in album.get_text() and album.select_one(
-        f'a[href^="/artist/{ARTIST_ID}"]'
-    )
+    assert album.select_one(f'a[href^="/artist/{ARTIST_ID}"]')
+    for panel in (finding, album):
+        assert "the top of your library" in panel.get_text()
+        for diagnostic in ("First checks", "Also checks", "Assumed priority", "artist.*", "cached"):
+            assert diagnostic not in panel.get_text()
     for url in ("/?tab=library&", "/library?q=Children&"):
         grid = page(client.get(url + "filter=" + FILTER))
         (tile,) = grid.select(".lib-tile")
@@ -493,6 +512,9 @@ def test_competing_artwork_is_separate_and_the_first_success_ends_the_search(mus
     assert artists(client, "ambiguous") == [ARTIST_ID]
     assert artists(client) == []
     assert client.get("/library?filter=" + FILTER).context["rows"] == []
+    panel = page(client.get(f"/artist/{ARTIST_ID}")).select_one("#navidrome-artwork")
+    assert "Why moving" not in panel.text and "Proposed folder" not in panel.text
+    assert "Image folder" not in panel.text and "image-folder" not in panel.text
     (music / "artist.jpg").unlink()
     assert artists(client, "ambiguous") == []
     assert artists(client) == []
@@ -556,7 +578,7 @@ def test_explicit_thumb_overrides_the_choice_of_intended_picture(music):
     assert artists(client) == [ARTIST_ID]
     assert client.get("/library?filter=" + FILTER).context["rows"] == []
     evidence = page(client.get(f"/artist/{ARTIST_ID}")).select_one("#navidrome-artwork").get_text()
-    assert "portrait.jpg" in evidence and "artist.*" in evidence
+    assert "portrait.jpg" in evidence and "artist.jpg" in evidence and "artist.*" not in evidence
     assert "filename" in evidence.lower()
     assert "needs to be in" not in evidence
 

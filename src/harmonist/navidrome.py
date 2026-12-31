@@ -385,7 +385,7 @@ def _finding(artist: Artist, inventory: Inventory, root: Path, shared: set[str])
     if "artist.*" not in priority:
         reason = "Navidrome’s configured search skips the artist folder."
     elif not intended[0].name.startswith("artist."):
-        reason = "The artist artwork filename does not match artist.*."
+        reason = "Navidrome expects a filename like “artist.jpg” or “artist.png”."
     elif len(roots) > 1:
         reason = "Navidrome can’t find the artist artwork with the albums in their current folders."
     elif not search:

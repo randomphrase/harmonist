@@ -461,10 +461,8 @@ in the search.
 Only albums with a single album artist count. Guest tracks make no
 difference, but a joint album contributes no folder to either artist.
 Each album contributes one folder, the nearest common parent of its tracks.
-Navidrome starts in the folder common to all those album folders, or one
-level above a single distinct folder. It checks there and up to two parents
-within the library for `artist.*`, then the individual track folders for
-`album/artist.*`.
+Navidrome starts in the closest folder those albums share, or one level
+above a single distinct album folder.
 
 For example, two albums under `Boards of Canada/` and two under
 `Warp Records/` put the start of the search at the library root, above
@@ -493,11 +491,16 @@ The artist and all affected albums share the choice. Any of their pages
 can restore the warning. A change to the artist artwork, album layout or search
 priority can bring it back automatically.
 
-The check assumes one library and [Navidrome’s default priority](configuration.md#navidrome).
-With `image-folder` configured, a file named for the MusicBrainz artist ID
-takes precedence over one named for the artist in the tags. A link to the
-same file counts as a match. Navidrome may show uploaded, cached or
-external artist artwork instead. The check uses only the local scan.
+Harmonist assumes one library and [Navidrome’s default search order](configuration.md#navidrome).
+Navidrome first checks the shared folder and up to two folders above it
+within the library (`artist.*`), then the individual track folders
+(`album/artist.*`), then external sources (`external`).
+If the search includes a separate image folder (`image-folder`), a file
+named for the MusicBrainz artist ID takes precedence there over one named
+for the artist in the tags. A link to the same file counts as a match.
+
+Harmonist checks only files in the local scan. Navidrome may show
+uploaded, cached or external artwork instead.
 
 ## The Inbox
 

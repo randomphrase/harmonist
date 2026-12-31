@@ -786,7 +786,7 @@ def test_navidrome_warning_can_be_restored_after_reload(
         pw.expect(reason).to_be_visible()
         paths = panel.locator("dl")
         pw.expect(paths).to_be_hidden()
-        panel.get_by_text("Where Navidrome looks", exact=True).press("Enter")
+        panel.get_by_text("Why moving this album helps", exact=True).press("Enter")
         pw.expect(paths).to_be_visible()
         with page.expect_response(_page_redraw):
             htmx_ready(choice).check()
@@ -1041,8 +1041,11 @@ def test_move_immediately_from_either_page_and_undo_from_history(
         finding = page.locator("#navidrome-artwork")
         action = finding.get_by_role("button", name="Move album")
         pw.expect(action).to_be_visible()
-        disclosure = finding.get_by_text("Where Navidrome looks", exact=True)
+        disclosure = finding.get_by_text("Why moving this album helps", exact=True)
         disclosure.click()
+        pw.expect(finding.locator("dd")).to_have_text(
+            ["Various Artists/Away", "The Travellers/Away"]
+        )
         pw.expect(finding.locator("dl")).to_be_visible()
         assert action.bounding_box()["y"] > finding.locator("dl").bounding_box()["y"]
         assert not action.get_attribute("hx-confirm")

@@ -61,17 +61,24 @@ def test_move_together_from_either_page_and_undo(music):
     before = {p: {f.name: f.read_bytes() for f in (music / p).iterdir()} for p in paths}
     evidence = original.select_one("#navidrome-artwork .navidrome-evidence")
     details = evidence.select("details")[-1]
-    assert details.summary.text == "Where Navidrome looks"
+    assert details.summary.text == "Why moving these albums helps"
+    assert "the top of your library" in details.text
     button = evidence.select_one("button")
     assert details.find_next_sibling() and details.find_next_sibling().find("button") == button
-    assert all(str(p) in details.text for p in paths)
+
+    def preview(panel):
+        return {
+            tuple(dd.get_text(strip=True) for dd in pair.select("dd"))
+            for pair in panel.select("dl")
+        }
+
+    expected = {(str(p), str(Path(ARTIST) / p.name)) for p in paths}
+    assert preview(details) == expected
     data = action(button)
     for url in links:
         album_page = page(client.get(url))
         assert action(album_page.select_one(MOVE_BUTTON)) == data
-        assert all(
-            str(p) in album_page.select_one("#navidrome-artwork details").text for p in paths
-        )
+        assert preview(album_page.select_one("#navidrome-artwork details")) == expected
     assert all((music / p).exists() for p in paths)
     assert client.post(MOVE, data=data).status_code == 200
     for path in paths:
@@ -182,6 +189,7 @@ def test_a_shared_target_is_not_an_artist_folder(music):
     make_album(music, ARTIST + "/Other", "mixed", ["Other"], [], confirmed=False)
     panel = page(client.get(ARTIST_PAGE)).select_one("#navidrome-artwork")
     assert panel and "another artist" in panel.text and not panel.select_one("button")
+    assert "Why moving" not in panel.text and "Proposed folder" not in panel.text
     assert client.post(MOVE, data={"token": "stale"}).status_code == 409
 
 

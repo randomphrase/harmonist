@@ -1,8 +1,12 @@
 {% if artwork_finding %}
 {% from 'partials/_navidrome_warning.html' import warning_heading %}
 {% set f = artwork_finding %}
+{% set plan = move_offer.move %}
 {% set back = 'from_artist=' ~ artwork_artist.key if on_album_page else artist_album_query %}
 {% macro folder(path) %}{{ path if path.parts else 'Library root' }}{% endmacro %}
+{% macro artist_link() -%}
+    <a class="app-link" href="/artist/{{ artwork_artist.key }}#navidrome-artwork">{{ artwork_artist.label }}</a>
+{%- endmacro %}
 {% macro album_link(item, text) -%}
     {% if on_album_page and item.id == album.id %}{{ text }}{% else %}<a class="app-link" href="/album/{{ item.id }}?{{ back }}">{{ text }}</a>{% endif %}
 {%- endmacro %}
@@ -40,24 +44,55 @@
         <p class="text-sm">{{ f.reason }}</p>
         {% endfor %}
         <details class="text-xs space-y-2">
-            <summary class="cursor-pointer w-fit text-muted hover:text-ink">Where Navidrome looks</summary>
+            {% if plan %}
+            {% set n = plan.folders|length %}
+            {% set move = f.placements[0] %}
+            {% set picture = f.pictures[0] %}
+            <summary class="cursor-pointer w-fit text-muted hover:text-ink">Why moving {{ "this album" if n == 1 else "these albums" }} helps</summary>
+            {% if move.start is none %}
+            <p>Navidrome looks for artist artwork one folder above the album. After the move, it can find <strong>“{{ picture }}”</strong> there.</p>
+            {% else %}
+            <p>To find artwork for {{ artist_link() if on_album_page else artwork_artist.label }}, Navidrome starts in the folder the albums share.</p>
+            <p>
+                {% if n == 1 %}
+                {% set parent = plan.folders[0].source.parent %}
+                “{{ move.albums[0].title }}” is {% if parent.parts %}under “{{ parent }}”{% else %}at the top of your library{% endif %},
+                while the other {{ "album is" if f.albums|length == 2 else "albums are" }} under “{{ move.folder }}”.
+                {% else %}
+                The {{ n }} albums outside “{{ move.folder }}” need to move together.
+                {% endif %}
+                {% set subject = "they" if n == 1 else "all the albums" %}
+                {% if f.search[0].parts %}
+                The closest folder {{ subject }} share is “{{ f.search[0] }}”,
+                {% else %}
+                The only folder {{ subject }} share is the top of your library,
+                {% endif %}
+                {% if picture.parent == move.folder %}
+                so Navidrome misses <strong>“{{ picture }}”</strong>.
+                {% else %}
+                so Navidrome misses the artwork in “{{ move.folder }}”. It’s the same picture as <strong>“{{ picture }}”</strong>.
+                {% endif %}
+            </p>
+            {% endif %}
+            {% for pair in plan.folders %}
+            <dl class="grid gap-x-4 gap-y-1 sm:grid-cols-[auto_1fr]">
+                <dt class="text-muted">Current folder</dt>
+                <dd class="min-w-0">{{ pair.source }}</dd>
+                <dt class="text-muted">Proposed folder</dt>
+                <dd class="min-w-0">{{ pair.target }}</dd>
+            </dl>
+            {% endfor %}
+            {% else %}
+            <summary class="cursor-pointer w-fit text-muted hover:text-ink">{{ "Artwork and folders" if f.albums else "Artwork files" }}</summary>
             <dl class="grid gap-x-4 gap-y-1 sm:grid-cols-[auto_1fr]">
                 {% if on_album_page %}
                 <dt class="text-muted">Artist</dt>
-                <dd class="min-w-0"><a class="app-link" href="/artist/{{ artwork_artist.key }}#navidrome-artwork">{{ artwork_artist.label }}</a></dd>
+                <dd class="min-w-0">{{ artist_link() }}</dd>
                 {% endif %}
                 {% for path in f.pictures %}
                 <dt class="text-muted">{{ "Artist artwork" if loop.first else "Other artist artwork" }}</dt>
                 <dd class="min-w-0">{{ path }}</dd>
                 {% endfor %}
-                {% if f.search %}
-                <dt class="text-muted">First checks</dt>
-                <dd class="min-w-0">{{ folder(f.search[0]) }}</dd>
-                {% if f.search | length > 1 %}
-                <dt class="text-muted">Also checks</dt>
-                <dd class="min-w-0">{% for path in f.search[1:] %}{{ folder(path) }}{% if not loop.last %} · {% endif %}{% endfor %}</dd>
-                {% endif %}
-                {% endif %}
                 {% if f.albums %}
                 {% set count = f.restored|length if on_album_page else f.albums|length %}
                 <dt class="text-muted">{{ "Album folder" if count == 1 else "Album folders" }}</dt>
@@ -76,19 +111,16 @@
                 </dd>
                 {% endif %}
             </dl>
-            <p class="text-muted">Assumed priority · {{ cfg.navidrome.artist_art_priority | join(' → ') }}
-                {% if "image-folder" in cfg.navidrome.artist_art_priority %} · Image folder · {{ cfg.navidrome.artist_image_folder }}{% endif %}
-                <br>Navidrome may show uploaded, cached or external artist artwork instead.</p>
+            {% endif %}
         </details>
         {% if move_offer.reason %}
         <div class="text-sm text-warning">{{ move_offer.reason }}</div>
-        {% elif move_offer.move %}
+        {% elif plan %}
         {% from 'partials/_reread_icons.html' import reread_spinner %}
-        {% set n = move_offer.move.folders|length %}
         <div class="flex flex-wrap items-center gap-2">
             <button type="button" class="btn btn-tinted btn-compact"
                     hx-post="/artist/{{ artwork_artist.key }}/move-albums"
-                    hx-vals='{"token":"{{ move_offer.move.token }}"}' hx-swap="none"
+                    hx-vals='{"token":"{{ plan.token }}"}' hx-swap="none"
                     hx-disabled-elt="this" hx-indicator="#album-moving"
                     title="Move {{ 'the whole album folder' if n == 1 else 'all ' ~ n ~ ' album folders together' }}. Undo is available in History.">{{ "Move album" if n == 1 else "Move " ~ n ~ " albums" }}</button>
             <span id="album-moving" class="mb-refreshing w-4 h-4" role="status">{{ reread_spinner() }}<span class="sr-only">Checking folders…</span></span>
