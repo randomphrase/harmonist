@@ -214,7 +214,6 @@ async def inspect(path: Path) -> Diagnosis:
 
 @dataclass(frozen=True)
 class Track:
-    path: Path
     signature: str
     filename: str
     gaps: list[Gap]
@@ -233,12 +232,11 @@ class Finding:
     @property
     def evidence(self) -> str:
         # Only the file versions shown can be dismissed, even from an old tab.
-        return hashlib.sha256(
-            repr([(str(t.path), t.signature) for t in self.tracks]).encode()
-        ).hexdigest()
+        return hashlib.sha256(repr([t.signature for t in self.tracks]).encode()).hexdigest()
 
 
-type Observations = Mapping[Path, tuple[str, str, bool]]
+#: The gaps in each version of a file, as JSON, and whether they are dismissed.
+type Observations = Mapping[str, tuple[str, bool]]
 
 
 def finding(album: Album, observations: Observations) -> Finding | None:
@@ -246,12 +244,11 @@ def finding(album: Album, observations: Observations) -> Finding | None:
         return None
     tracks = []
     for path, signature, _ in album.scanned_audio:
-        row = observations.get(path)
-        if row and row[0] == signature:
+        if row := observations.get(signature):
             name = os.path.relpath(path, os.path.commonpath(album.folders))
-            spans = SPANS.validate_json(row[1])
+            spans = SPANS.validate_json(row[0])
             if spans:
-                tracks.append(Track(path, signature, name, spans, row[2]))
+                tracks.append(Track(signature, name, spans, row[1]))
     return Finding(album, tracks) if tracks else None
 
 

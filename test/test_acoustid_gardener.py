@@ -3,6 +3,7 @@
 import asyncio
 import gzip
 import shutil
+import sqlite3
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -14,6 +15,7 @@ from mutagen.mp4 import MP4
 
 from harmonist import acoustid, activity, activity_store, background, config, scanner, tagger
 from harmonist import acoustid_gardener as gardener
+from harmonist.job_store import AudioObservation
 from harmonist.models import AlbumState
 from test.test_acoustid import EXPECTED, OTHER, _release, _result
 from test.test_web import _make_tagged_album, _release_for_match, cfg
@@ -241,6 +243,225 @@ def test_only_confirmed_gaps_stop_automatic_retries_for_that_file_version(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("moved", ["artist folder", "album folder", "mount path"])
+def test_a_moved_album_is_not_checked_again_and_its_warning_stays_dismissed(
+    library, cfg, monkeypatch, moved
+):
+    """#1425: the same files under another folder name or mount path are the same
+    audio, however long the library was out of reach in between."""
+    from harmonist import audio_damage
+
+    albums, decoded, sent = library
+    root = cfg.paths.music_dir
+    folder = albums[0].path
+    calculate = acoustid.calculate
+
+    async def third_is_damaged(path):
+        audio = await calculate(path)
+        if path.name.startswith("03"):
+            raise acoustid.DecodeError("Invalid audio data")
+        return audio
+
+    async def diagnose(path):
+        return audio_damage.intervals([(10.5, 0.02322)])
+
+    monkeypatch.setattr(acoustid, "calculate", third_is_damaged)
+    monkeypatch.setattr(audio_damage, "inspect", diagnose)
+
+    async def check(albums):
+        """One pass by a newly started app, and what it makes of the library."""
+        jobs = background.Jobs()
+        inspector = acoustid.Inspector()
+        try:
+            await gardener.sweep(jobs, inspector, albums, KEYS)
+            findings = [audio_damage.finding(a, await jobs.store.audio_gaps()) for a in albums]
+            for finding in findings:
+                assert finding and [t.filename for t in finding.tracks] == ["03 Track.m4a"]
+                if not finding.muted:
+                    assert await jobs.store.mute_audio_gaps(finding, True)
+            return await inspector.library(jobs, albums), [f.muted for f in findings if f]
+        finally:
+            await jobs.close()
+
+    known, muted = asyncio.run(check(albums))
+    assert muted == [False]
+    assert (decoded, sent) == (["01", "02", "03"], ["01", "02"])
+
+    # Unmounted, then an empty folder where the library was mounted.
+    away = root.rename(root.with_name("away"))
+    for mounted in (False, True):
+        if mounted:
+            root.mkdir()
+        assert scanner.scan(root) == []
+        asyncio.run(check([]))
+    root.rmdir()
+
+    if moved == "mount path":
+        root = away.rename(away.with_name("elsewhere"))
+    else:
+        away.rename(root)
+        source = folder.parent if moved == "artist folder" else folder
+        source.rename(source.with_name("Renamed"))
+    [album] = scanner.scan(root)
+    assert folder not in album.paths
+    again, muted = asyncio.run(check([album]))
+    assert (decoded, sent) == (["01", "02", "03"], ["01", "02"])
+    assert again == known
+    assert muted == [True]
+
+
+def _scan_and_check(cfg):
+    """One pass over the library as it is now. The version of every file in it."""
+    albums = scanner.scan(cfg.paths.music_dir)
+
+    async def run():
+        jobs = background.Jobs()
+        try:
+            await gardener.sweep(jobs, acoustid.Inspector(), albums, KEYS)
+        finally:
+            await jobs.close()
+
+    asyncio.run(run())
+    return {signature for album in albums for _, signature, _ in album.scanned_audio}
+
+
+def _recorded(cfg):
+    """The versions each table holds a record of."""
+    with sqlite3.connect(cfg.paths.music_dir.parent / "audio.db") as conn:
+        return {
+            table: {row[0] for row in conn.execute(f"SELECT signature FROM {table}")}
+            for table in ("audio_fingerprints", "fingerprint_failures", "decoding_gaps")
+        }
+
+
+@pytest.mark.parametrize("missing", ["album", "file"])
+def test_files_missing_from_a_scan_keep_their_records(library, cfg, missing):
+    """#1425: a scan that couldn't see a file, as on a disk that isn't mounted,
+    looks the same as one of a library it has gone from. So it clears nothing."""
+    albums, decoded, sent = library
+    _make_tagged_album(cfg, "Another", mbid="rel-another", tagged_at=datetime.now(UTC))
+    everything = _scan_and_check(cfg)
+    assert _recorded(cfg)["audio_fingerprints"] == everything
+    checked = len(decoded), len(sent)
+
+    path = albums[0].path if missing == "album" else albums[0].path / "01 Track.m4a"
+    away = path.rename(cfg.paths.music_dir.parent / "away")
+    assert _scan_and_check(cfg) < everything
+    assert _recorded(cfg)["audio_fingerprints"] == everything
+    away.rename(path)
+    # Renaming a file itself gives it a new version, which is checked again.
+    _scan_and_check(cfg)
+    assert len(decoded) - checked[0] == len(sent) - checked[1] == (missing == "file")
+
+
+def test_a_changed_file_leaves_no_record_of_its_older_versions(library, cfg, monkeypatch):
+    """#1425: a new version of a file replaces the old one's record, and a
+    second copy of the release keeps its own."""
+    from harmonist import audio_damage
+
+    albums, decoded, _ = library
+    folder = albums[0].path
+    shutil.copytree(folder, folder.with_name("Second copy"))
+    path = folder / "01 Track.m4a"
+
+    async def damaged(path):
+        decoded.append(path)
+        raise acoustid.DecodeError("Invalid audio data")
+
+    async def diagnose(path):
+        return audio_damage.intervals([(10.5, 0.02322)])
+
+    for _ in range(2):
+        versions = _scan_and_check(cfg)
+        assert _recorded(cfg) == {
+            "audio_fingerprints": versions,
+            "fingerprint_failures": set(),
+            "decoding_gaps": set(),
+        }
+        path.touch()
+
+    # From here only the first file's audio is damaged, and its fingerprint is
+    # of the version before.
+    monkeypatch.setattr(acoustid, "calculate", damaged)
+    monkeypatch.setattr(audio_damage, "inspect", diagnose)
+    for _ in range(2):
+        path.touch()
+        versions = _scan_and_check(cfg)
+        records = _recorded(cfg)
+        (current,) = versions - records["audio_fingerprints"]
+        assert records["fingerprint_failures"] == records["decoding_gaps"] == {current}
+    assert decoded[-2:] == [path, path]
+
+
+def test_a_filesystem_without_file_numbers_keeps_every_files_record(tmp_path):
+    """Some network and FUSE filesystems number every file 0, which says
+    nothing about which of them is a new version of another (#1425)."""
+    activity_store.init(tmp_path / "audio.db")
+
+    async def run():
+        jobs = background.Jobs()
+        try:
+            for size in (1, 2):
+                signature = f"7:0:{size}:0:0"
+                await jobs.store.remember_audio(
+                    AudioObservation(signature, "AQAB", 100, "{}", "2026-12-30T00:00:00+00:00")
+                )
+                await jobs.store.remember_audio_failure(signature, "offline")
+                await jobs.store.remember_gaps(signature, [])
+            found = await jobs.store.audio_observations(["7:0:1:0:0", "7:0:2:0:0"])
+            assert len(found.saved) == len(found.failures) == 2
+            assert len(await jobs.store.audio_gaps()) == 2
+        finally:
+            await jobs.close()
+
+    asyncio.run(run())
+    activity_store.init_memory()
+
+
+def test_recording_a_version_again_keeps_its_dismissal(tmp_path):
+    """Nothing about the file has changed since the owner dismissed it."""
+    activity_store.init(tmp_path / "audio.db")
+
+    async def run():
+        jobs = background.Jobs()
+        try:
+            await jobs.store.remember_gaps("7:12:1:0:0", [])
+            with sqlite3.connect(tmp_path / "audio.db") as conn:
+                conn.execute("UPDATE decoding_gaps SET muted = 1")
+            await jobs.store.remember_gaps("7:12:1:0:0", [])
+            assert await jobs.store.audio_gaps() == {"7:12:1:0:0": ("[]", True)}
+        finally:
+            await jobs.close()
+
+    asyncio.run(run())
+    activity_store.init_memory()
+
+
+def test_a_record_stands_until_its_replacement_is_written(tmp_path):
+    activity_store.init(tmp_path / "audio.db")
+    before = AudioObservation("7:12:1:0:0", "AQAB", 100, "{}", "2026-12-30T00:00:00+00:00")
+
+    async def run():
+        jobs = background.Jobs()
+        try:
+            await jobs.store.remember_audio(before)
+            with sqlite3.connect(tmp_path / "audio.db") as conn:
+                conn.execute(
+                    "CREATE TRIGGER full BEFORE INSERT ON audio_fingerprints "
+                    "BEGIN SELECT RAISE(ABORT, 'disk full'); END"
+                )
+            after = replace(before, signature="7:12:2:0:0")
+            with pytest.raises(sqlite3.Error):
+                await jobs.store.remember_audio(after)
+            found = await jobs.store.audio_observations([before.signature, after.signature])
+            assert found.saved == {before.signature: before}
+        finally:
+            await jobs.close()
+
+    asyncio.run(run())
+    activity_store.init_memory()
+
+
 def test_saved_gaps_survive_retag_even_if_the_check_stopped_before_saving_failure(library, cfg):
     from harmonist import audio_damage
 
@@ -252,8 +473,8 @@ def test_saved_gaps_survive_retag_even_if_the_check_stopped_before_saving_failur
         try:
             # Diagnosis is saved before the AcoustID failure. Only the first
             # file has a confirmed interval, regardless of any failure record.
-            await jobs.store.remember_gaps(first[0], first[1], audio_damage.intervals([(1, 0.1)]))
-            await jobs.store.remember_gaps(second[0], second[1], [])
+            await jobs.store.remember_gaps(first[1], audio_damage.intervals([(1, 0.1)]))
+            await jobs.store.remember_gaps(second[1], [])
             release = _release_for_match("rel-inspect", n_tracks=3)
             release["title"] = "Updated title"
             await asyncio.to_thread(tagger.tag_album, albums[0].path, release)

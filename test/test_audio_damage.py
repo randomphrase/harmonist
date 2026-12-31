@@ -3,6 +3,7 @@
 import asyncio
 import gzip
 import shutil
+import sqlite3
 import struct
 from datetime import UTC, datetime
 from pathlib import Path
@@ -75,7 +76,7 @@ def test_alac_trailer_uses_the_complete_fingerprint_for_lookup(client, album, mo
     audio.save()
     store = client.app.state.scan_runner.jobs.store
     client.portal.call(
-        store.remember_audio_failure, str(path), album_files.signature(path.stat()), "Old failure"
+        store.remember_audio_failure, album_files.signature(path.stat()), "Old failure"
     )
     assert "Old failure" in client.get(URL).text
     requests = []
@@ -387,6 +388,31 @@ def test_audio_panel_and_inbox_follow_evidence_independently_of_the_key(client, 
     assert client.post(MUTE, data={"evidence": token, "mute": "true"}).status_code == 409
     assert "Audio decoding errors" not in panel().text
     assert "Audio decoding errors" not in client.get("/tasks").text
+
+
+def test_a_dismissal_survives_a_check_that_records_the_new_version_first(tmp_path):
+    """A background check can reach a file between Harmonist's write to it and
+    the evidence following that write (#1425)."""
+    from harmonist import background
+
+    activity_store.init(tmp_path / "activity.db")
+    gaps = {"before": '[{"start_ms":1,"duration_ms":1}]', "after": "[]"}
+    with sqlite3.connect(tmp_path / "activity.db") as conn:
+        for version, spans in gaps.items():
+            conn.execute(
+                "INSERT INTO decoding_gaps VALUES (?, ?, ?)", (version, spans, version == "before")
+            )
+    activity_store.retag_audio(tmp_path / "01 Track.m4a", "before", "after")
+
+    async def read():
+        jobs = background.Jobs()
+        try:
+            return await jobs.store.audio_gaps()
+        finally:
+            await jobs.close()
+
+    assert asyncio.run(read()) == {"after": (gaps["before"], True)}
+    activity_store.init_memory()
 
 
 @pytest.mark.skipif(not shutil.which("fpcalc"), reason="requires Chromaprint")

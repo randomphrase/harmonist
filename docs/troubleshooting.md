@@ -840,9 +840,13 @@ returns to **Needs MBID** with that release as a suggestion.
   [configuration](configuration.md#artwork_store).
 - **No Undo NFO changes** on an artist's History entry means the file has gone,
   every field that write changed has changed again or is back already, or the
-  file [can't be written](#an-artist-nfo-cant-be-filled-in) as it stands.
-- **No Undo NFO creation** means the file has gone, or anything in it has
-  changed since Harmonist created it. Delete the file by hand if it isn't wanted.
+  file [can't be written](#an-artist-nfo-cant-be-filled-in) as it stands. After
+  its folder is renamed, Harmonist finds the file by the artist's MusicBrainz ID,
+  so it can also mean that several NFOs have that ID, or that part of the library
+  couldn't be read.
+- **No Undo NFO creation** means the file has gone or can't be told apart in the
+  same way, or anything in it has changed since Harmonist created it. Delete the
+  file by hand if it isn't wanted.
 
 ### Remove Harmonist completely
 

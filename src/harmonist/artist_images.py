@@ -15,6 +15,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from . import activity_store, artist_nfo
+from .nfo_records import Recorded
 
 #: The most artists one ten-minute pass looks up, which is 288 a day. A cap
 #: rather than a share of the queue: a large batch should take longer, not go
@@ -51,17 +52,6 @@ def paused() -> bool:
 def reset() -> None:
     global _paused_until
     _paused_until = _NEVER
-
-
-@dataclass(frozen=True)
-class Recorded:
-    """What History says of one NFO since it was last created."""
-
-    #: The write that created it, or None for a file Harmonist didn't create.
-    created: int | None = None
-    #: Harmonist has put an image beside it. With none there now, someone took
-    #: it away, and it isn't to be brought back without asking.
-    had_image: bool = False
 
 
 @dataclass(frozen=True)

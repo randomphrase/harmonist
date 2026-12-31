@@ -15,7 +15,15 @@ import httpx
 import pytest
 from mutagen.mp4 import MP4
 
-from harmonist import acoustid, activity_store, config, fingerprint_preview, mb_cache, mb_lookup
+from harmonist import (
+    acoustid,
+    activity_store,
+    album_files,
+    config,
+    fingerprint_preview,
+    mb_cache,
+    mb_lookup,
+)
 from test.test_web import (
     _make_tagged_album,
     _post_settings,
@@ -426,7 +434,8 @@ def test_async_fingerprint_yields_to_health_and_reaps_child_on_cancel(client, al
             try:
                 await asyncio.wait_for(entered.wait(), 3)
                 assert (await asyncio.wait_for(browser.get("/healthz"), 2)).status_code == 200
-                assert "Another audio check" in (await asyncio.wait_for(browser.post(URL), 2)).text
+                refused = (await asyncio.wait_for(browser.post(URL), 2)).text
+                assert "Another audio check" in refused and "File changed" not in refused
             finally:
                 pending.cancel()
                 await asyncio.gather(pending, return_exceptions=True)
@@ -504,6 +513,48 @@ def test_replaced_file_during_decode_is_not_sent(client, album, calls, monkeypat
     monkeypatch.setattr(acoustid, "calculate", replaced)
     assert "File changed during the check" in client.post(URL).text
     assert not calls[1]
+
+
+def test_a_file_replaced_after_its_answer_is_not_shown_as_answered(
+    client, album, calls, monkeypatch
+):
+    _enable(client)
+    read = mb_cache.stored_release_async
+
+    async def replaced(*args):
+        (album / "01 Track.m4a").touch()
+        return await read(*args)
+
+    monkeypatch.setattr(mb_cache, "stored_release_async", replaced)
+    page = client.post(URL).text
+    assert len(calls[1]) == 1
+    assert "File changed during the check" in page and AID not in page
+
+
+def test_a_file_that_cannot_be_opened_does_not_stop_the_others(client, album, calls):
+    """The page can't be drawn around it, but what the others answered is kept."""
+    _enable(client)
+    missing = album / "02 Track.m4a"
+    missing.symlink_to(album / "gone.m4a")
+    assert "read the audio files" in client.post(URL).text
+    assert calls[0] == ["01 Track.m4a"] and len(calls[1]) == 1
+    missing.unlink()
+    assert AID in client.get(URL).text
+
+
+def test_an_answer_replaces_the_failure_of_an_older_version_of_the_file(client, album, calls):
+    """#1425: the failure was of a file that is no longer there."""
+    _enable(client)
+    calls[2][:] = [httpx.ReadTimeout("offline"), _result(EXPECTED)]
+    path = album / "01 Track.m4a"
+    before = path.stat()
+    assert "Lookup failed" in client.post(URL).text
+    path.touch()
+    assert client.post(URL).status_code == 200
+    # Going by the versions alone, so whatever puts the old one back sees none.
+    store = client.app.state.scan_runner.jobs.store
+    known = client.portal.call(store.audio_observations, [album_files.signature(before)])
+    assert not known.saved and not known.failures
 
 
 def test_unknown_release_distinct_from_unassigned_file(client, album, calls, monkeypatch):
@@ -976,3 +1027,18 @@ def test_harmonist_retags_preserve_answer_but_external_edit_does_not(client, cfg
     tagger.tag_album(album, release)
     assert _counts(client) == {"Not checked": 1}
     assert len(calls[0]) == len(calls[1]) == 1
+
+
+def test_a_failed_check_stands_after_harmonist_writes_the_tags(client, album, calls):
+    """Its date is what keeps a background check from trying again at once."""
+    from harmonist import tagger
+
+    _enable(client)
+    calls[2][:] = [httpx.ReadTimeout("offline")]
+    assert "Lookup failed" in client.post(URL).text
+    release = _release_for_match("rel-inspect", n_tracks=1)
+    release["title"] = "Retagged"
+    tagger.tag_album(album, release)
+    assert MP4(album / "01 Track.m4a")["©alb"] == ["Retagged"]
+    assert "Lookup failed" in client.get(URL).text
+    assert _counts(client) == {"Check failed": 1}

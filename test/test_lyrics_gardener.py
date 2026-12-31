@@ -1,5 +1,6 @@
 """Timing checks use the app's shared mock LRCLIB client and real temporary tags."""
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
 
@@ -8,7 +9,15 @@ import pytest
 from mutagen.id3 import ID3, USLT
 from mutagen.mp4 import MP4
 
-from harmonist import activity_store, config, formats, sidecar
+from harmonist import (
+    activity_store,
+    album_files,
+    config,
+    formats,
+    lyrics_gardener,
+    scanner,
+    sidecar,
+)
 from test import test_web
 from test.helpers import finish_writes
 from test.test_embed_lyrics import _post, _undo
@@ -71,8 +80,6 @@ def _enable(client, **settings):
 
 
 def _sweep(client, **kwargs):
-    from harmonist import lyrics_gardener
-
     state = client.app.state
     runner = state.scan_runner
     runner.refresh_now()
@@ -165,6 +172,84 @@ def test_same_words_review_bulk_write_provenance_and_undo(client, cfg, provider)
     _post(client, *_undo(_html(client.get("/album/rel-One"))))
     assert MP4(path)["©lyr"] == [WORDS]
     assert MP4(other)["©lyr"] == [TIMED]
+
+
+@pytest.mark.parametrize("moved", ["artist folder", "album folder", "mount path"])
+def test_a_moved_album_keeps_its_timing_answer(client, cfg, provider, moved):
+    """#1425: the same file under another name is the one LRCLIB was asked about,
+    so what it answered still applies to it."""
+    artist = cfg.paths.music_dir / "Artist"
+    artist.mkdir()
+    path = _plain(artist)
+    calls, _ = provider
+    _enable(client)
+    root = cfg.paths.music_dir
+    state = client.app.state
+    jobs = state.scan_runner.jobs
+
+    def check():
+        """A pass over the library, and the proposals the Inbox would list."""
+        albums = scanner.scan(root)
+        client.portal.call(
+            partial(lyrics_gardener.sweep, jobs, state.lrclib, albums, state.cfg.gardener, now=NOW)
+        )
+        checks = client.portal.call(partial(jobs.store.lyric_checks, matches_only=True))
+        return {key: p.fingerprint for key, p in lyrics_gardener.plans(albums, checks).items()}
+
+    proposed = check()
+    assert list(proposed) == ["rel-One"]
+    asked = list(calls)
+    assert asked
+
+    if moved == "mount path":
+        root = root.rename(root.with_name("elsewhere"))
+    else:
+        source = artist if moved == "artist folder" else path.parent
+        source.rename(source.with_name("Renamed"))
+    assert not path.exists()
+    assert check() == proposed
+    assert calls == asked
+
+    [album] = scanner.scan(root)
+    [(moved_path, _, _)] = album.scanned_audio
+    apply = partial(
+        lyrics_gardener.review,
+        jobs,
+        state.lrclib,
+        album,
+        proposed[album.id],
+        current=lambda: album,
+        decline=False,
+    )
+    assert client.portal.call(apply), _events()
+    assert MP4(moved_path)["©lyr"] == [TIMED]
+
+
+def test_a_changed_file_replaces_its_own_timing_answer_and_no_other(client, cfg, provider):
+    """#1425: two paths can name one file, and different choices for each of
+    them are different questions. A new version of the file ends both."""
+    path = _plain(cfg.paths.music_dir)
+    linked = cfg.paths.music_dir / "Linked"
+    linked.mkdir()
+    (linked / path.name).hardlink_to(path)
+    choices = sidecar.read(path.parent)
+    assert choices
+    sidecar.write(linked, replace(choices, kept_lyric_copies={"rt-001": "a" * 64}))
+    _enable(client)
+    store = client.app.state.scan_runner.jobs.store
+
+    def files():
+        return [check.file for check in client.portal.call(store.lyric_checks).values()]
+
+    before = album_files.signature(path.stat())
+    _sweep(client)
+    _sweep(client)
+    calls, _ = provider
+    assert files() == [before] * 2
+    assert calls == ["/api/v2/search", "/api/get/1"]
+    path.touch()
+    _sweep(client)
+    assert files() == [album_files.signature(path.stat())] * 2
 
 
 def test_one_copy_only_and_stale_local_or_remote_prevents_apply(client, cfg, provider):
@@ -279,13 +364,13 @@ def test_inbox_and_log_are_independent(client, cfg, provider):
 
 
 def test_rate_limit_keeps_last_good_answer_and_stops_the_pass(client, cfg, provider, caplog):
-    path = _plain(cfg.paths.music_dir)
+    _plain(cfg.paths.music_dir)
     _enable(client)
     _sweep(client)
     cards = _choices(client)
     assert len(cards) == 1
     store = client.app.state.scan_runner.jobs.store
-    check = client.portal.call(store.lyric_checks)[path]
+    [check] = client.portal.call(store.lyric_checks).values()
     assert check.checked_at == NOW.isoformat()
     assert "Early rain" not in check.matches
     attempts = []
@@ -297,7 +382,7 @@ def test_rate_limit_keeps_last_good_answer_and_stops_the_pass(client, cfg, provi
     _provider(client, busy)
     _sweep(client, now=NOW + timedelta(days=31))
     assert _choices(client) == cards
-    failed = client.portal.call(store.lyric_checks)[path]
+    [failed] = client.portal.call(store.lyric_checks).values()
     assert failed.failed_at and failed.checked_at == check.checked_at
     assert "request limit" in caplog.text
     assert client.app.state.lrclib.retry_in > 0

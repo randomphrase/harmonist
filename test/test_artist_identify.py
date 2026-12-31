@@ -4,6 +4,7 @@ and Undo (#981, #917)."""
 from __future__ import annotations
 
 import json
+import shutil
 from unittest.mock import ANY, AsyncMock, Mock
 
 import pytest
@@ -968,6 +969,170 @@ def test_undo_takes_the_picture_away_with_the_identification(fanart):
     _page, events, writes = history(client, key)
     undo = writes[next(e.id for e in events if e.message.startswith("NFO fields put back"))]
     assert undo.picture == nfo_history.PictureChange("artist.jpg", images.digest(JPEG), False)
+
+
+def identification(client, key=CAROL):
+    """The History entry of the file's identification, as its page draws it."""
+    _page, events, writes = history(client, key)
+    return writes[next(e.id for e in events if e.message.startswith("Identified"))]
+
+
+def test_undo_follows_the_artists_nfo_to_a_renamed_folder(fanart):
+    """#1425: the artist's MusicBrainz ID says which file it is, so the folder's
+    name no longer has to. The picture is the one beside that file."""
+    client, path, key, _thumb = fanart
+    identify_as(client, key, key)
+    folder = path.parent.rename(path.parent.with_name("Carol, The"))
+    write = identification(client)
+    assert write.undoable
+
+    response = client.post(f"/artist/{CAROL}/undo", data={"event_id": write.event_id})
+    assert flash(response)["details"] == "Carol, The/artist.nfo; removed artist.jpg"
+    assert "<musicbrainzartistid>" not in (folder / "artist.nfo").read_text()
+    assert [p.name for p in folder.iterdir()] == ["artist.nfo"]
+    assert not path.parent.exists()
+
+
+def test_undo_of_a_later_write_follows_the_nfo_by_the_id_it_already_had(fanart):
+    """Only an identification records an ID among its changes."""
+    client, path, key, thumb = fanart
+    thumb.return_value = None
+    identify_as(client, key, key)
+    thumb.return_value = THUMB
+    refresh(client, CAROL, key)
+    folder = path.parent.rename(path.parent.with_name("Carol, The"))
+    _page, events, writes = history(client, CAROL)
+    write = writes[next(e.id for e in events if e.message.startswith("Filled in"))]
+    assert write.changes == () and write.undoable
+
+    client.post(f"/artist/{CAROL}/undo", data={"event_id": write.event_id})
+    assert [p.name for p in folder.iterdir()] == ["artist.nfo"]
+    assert f"<musicbrainzartistid>{CAROL}<" in (folder / "artist.nfo").read_text()
+
+
+def test_undo_chooses_the_recorded_nfo_where_several_have_the_id(fanart):
+    client, path, key, _thumb = fanart
+    identify_as(client, key, key)
+    copy = path.parent.with_name("A second Carol") / "artist.nfo"
+    copy.parent.mkdir()
+    copy.write_bytes(path.read_bytes())
+    write = identification(client)
+    assert write.undoable
+
+    client.post(f"/artist/{CAROL}/undo", data={"event_id": write.event_id})
+    assert "<musicbrainzartistid>" not in path.read_text()
+    assert f"<musicbrainzartistid>{CAROL}<" in copy.read_text()
+
+
+def refused(client, write, *files, key=CAROL):
+    """Why Undo isn't available for `write`, having changed none of `files`."""
+    held = {file: file.read_bytes() for file in files}
+    response = client.post(f"/artist/{key}/undo", data={"event_id": write.event_id})
+    status = flash(response)
+    assert status["verb"] == "Couldn't undo"
+    assert {file: file.read_bytes() for file in files} == held
+    return status["details"]
+
+
+def test_undo_is_unavailable_when_several_nfos_could_be_the_one(fanart):
+    client, path, key, _thumb = fanart
+    identify_as(client, key, key)
+    folder = path.parent.rename(path.parent.with_name("Carol, The"))
+    copy = path.parent.with_name("A second Carol")
+    shutil.copytree(folder, copy)
+    write = identification(client)
+    assert not write.undoable
+    reason = refused(client, write, *folder.iterdir(), *copy.iterdir())
+    assert "Carol/artist.nfo isn't there any more" in reason
+    assert "more than one NFO has this artist's MusicBrainz ID" in reason
+
+
+def test_undo_is_unavailable_while_an_unreadable_nfo_could_be_the_one(fanart):
+    """One match among the files that could be read isn't known to be the only one."""
+    client, path, key, _thumb = fanart
+    identify_as(client, key, key)
+    folder = path.parent.rename(path.parent.with_name("Carol, The"))
+    broken = path.parent.with_name("Damaged") / "artist.nfo"
+    broken.parent.mkdir()
+    broken.write_text("<artist><name>Carol</name")
+    write = identification(client)
+    assert not write.undoable
+    reason = refused(client, write, *folder.iterdir())
+    assert "Carol/artist.nfo isn't there any more" in reason
+    assert "couldn't be read" in reason
+
+
+def test_undo_finds_a_file_without_an_id_only_where_it_was(identify):
+    """Nothing in such a file says whose it is, so a renamed folder loses it."""
+    client, path, key, _lookup = identify
+    identify_as(client, key, key)
+    client.post(f"/artist/{CAROL}/undo", data={"event_id": identification(client).event_id})
+    _page, events, writes = history(client, key)
+    put_back = writes[next(e.id for e in events if e.message.startswith("NFO fields put back"))]
+    assert put_back.undoable
+    folder = path.parent.rename(path.parent.with_name("Carol, The"))
+    reason = refused(client, put_back, folder / "artist.nfo", key=key)
+    assert reason == "Carol/artist.nfo isn't there any more"
+
+    folder.rename(path.parent)
+    client.post(f"/artist/{key}/undo", data={"event_id": put_back.event_id})
+    assert f"<musicbrainzartistid>{CAROL}<" in path.read_text()
+
+
+def test_undoing_a_wrong_identification_never_reaches_the_artists_own_nfo(fanart):
+    """The file at the recorded path no longer claims to be the artist, and the
+    only one that does was never written by this change."""
+    client, path, key, _thumb = fanart
+    identify_as(client, key, key)
+    write = identification(client)
+    own = path.parent.with_name("Carol herself") / "artist.nfo"
+    own.parent.mkdir()
+    own.write_bytes(path.read_bytes())
+    (own.parent / "artist.jpg").write_bytes(JPEG)
+    path.write_text(path.read_text().replace(CAROL, ALICE))
+    assert not identification(client).undoable
+    reason = refused(client, write, path, own, own.parent / "artist.jpg")
+    assert "Carol/artist.nfo no longer has this artist's MusicBrainz ID" in reason
+    assert "Carol herself/artist.nfo has" in reason
+
+
+@pytest.mark.parametrize("name", ["Carol", "Carol again"])
+def test_undo_writes_nothing_to_a_file_that_moves_while_it_waits(fanart, monkeypatch, name):
+    """Only the path it was found at is reserved: a move back to where the write
+    recorded it is a move all the same."""
+    client, path, key, _thumb = fanart
+    identify_as(client, key, key)
+    folder = path.parent.rename(path.parent.with_name("Carol, The"))
+    write = identification(client)
+    moved = path.parent.with_name(name)
+    find = nfo_history.undo_path
+
+    def then_moved(record, *, root, inventory):
+        found = find(record, root=root, inventory=inventory)
+        folder.rename(moved)
+        return found
+
+    monkeypatch.setattr(nfo_history, "undo_path", then_moved)
+    response = client.post(f"/artist/{CAROL}/undo", data={"event_id": write.event_id})
+    assert flash(response)["verb"] == "Couldn't undo"
+    assert f"<musicbrainzartistid>{CAROL}<" in (moved / "artist.nfo").read_text()
+    assert (moved / "artist.jpg").read_bytes() == JPEG
+
+
+def test_undo_reads_whose_the_file_is_again(fanart, monkeypatch):
+    """The scan that found the renamed folder's NFO can be some time ago."""
+    from harmonist.web import main
+
+    client, path, key, _thumb = fanart
+    identify_as(client, key, key)
+    write = identification(client)
+    folder = path.parent.rename(path.parent.with_name("Carol, The"))
+    inventory = client.app.state.scan_runner.scan_nfos_now()
+    monkeypatch.setattr(main.ScanRunner, "scan_nfos_now", lambda self: inventory)
+    found = folder / "artist.nfo"
+    found.write_text(found.read_text().replace(CAROL, ALICE))
+    reason = refused(client, write, *folder.iterdir())
+    assert reason == "Carol/artist.nfo isn't there any more"
 
 
 def test_undo_leaves_a_picture_replaced_since(fanart):

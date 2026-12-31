@@ -89,6 +89,49 @@ _database = f"file:/harmonist-{uuid.uuid4().hex}?vfs=memdb"
 # Bumped by each init, for connections that outlive one (#1054).
 _generation = 0
 
+# Tables keyed by a file's path until the 25->26 migration. Releases up to 1.39.0
+# still fill the first three in, and nothing here reads them but the move below.
+_KEYED_BY_PATH = ("acoustid_cache", "acoustid_failures", "audio_gaps", "lyric_checks")
+
+# Moves what those tables hold to the ones keyed by the version of the file. Part
+# of the 25->26 migration, so as fixed as that is, and run again by `_migrate` on
+# rows an older build wrote after someone went back to it.
+#
+# Several paths can have recorded the same version of a file, as when a folder
+# was renamed and its album checked again. The newest answer stands, a failure
+# only until something later answered, and a warning dismissed under any of them
+# is dismissed.
+_MOVE_FROM_PATHS = (
+    """INSERT INTO audio_fingerprints (signature, fingerprint, duration, response, fetched_at)
+        SELECT signature, fingerprint, duration, response, fetched_at
+        FROM acoustid_cache WHERE true
+        ON CONFLICT(signature) DO UPDATE SET
+            fingerprint = excluded.fingerprint, duration = excluded.duration,
+            response = excluded.response, fetched_at = excluded.fetched_at
+        WHERE excluded.fetched_at > coalesce(audio_fingerprints.fetched_at, '')""",
+    """INSERT INTO fingerprint_failures (signature, message, failed_at)
+        SELECT signature, message, failed_at FROM acoustid_failures WHERE true
+        ON CONFLICT(signature) DO UPDATE SET
+            message = excluded.message, failed_at = excluded.failed_at
+        WHERE excluded.failed_at > coalesce(fingerprint_failures.failed_at, '')""",
+    """DELETE FROM fingerprint_failures WHERE failed_at < (
+        SELECT fetched_at FROM audio_fingerprints
+        WHERE audio_fingerprints.signature = fingerprint_failures.signature
+    )""",
+    """INSERT INTO decoding_gaps (signature, spans, muted)
+        SELECT signature, spans, muted FROM audio_gaps WHERE true
+        ON CONFLICT(signature) DO UPDATE SET muted = max(decoding_gaps.muted, excluded.muted)""",
+    # A proposal held here names its track by a key that includes the folder, so
+    # it couldn't be applied once that is renamed. LRCLIB is asked again instead.
+    """INSERT INTO timing_checks (signature, checked_at, failed_at)
+        SELECT signature, checked_at, failed_at FROM lyric_checks WHERE matches IS NULL
+        ON CONFLICT(signature) DO UPDATE SET
+            checked_at = excluded.checked_at, matches = NULL, failed_at = excluded.failed_at
+        WHERE coalesce(excluded.failed_at, excluded.checked_at)
+            > coalesce(timing_checks.failed_at, timing_checks.checked_at, '')""",
+    *(f"DELETE FROM {table}" for table in _KEYED_BY_PATH),
+)
+
 # Forward-only schema migrations. Entry i takes the DB from version i to i+1. On
 # open, every migration the file hasn't had is applied in order, so an
 # `activity.db` created by an older Harmonist upgrades in place. RULES: never edit
@@ -579,6 +622,43 @@ _MIGRATIONS: tuple[tuple[str, ...], ...] = (
         )""",
         "CREATE INDEX lyric_matches ON lyric_checks(path) WHERE matches IS NOT NULL",
     ),
+    # 25 -> 26: what is known about a file's audio and lyrics, by the version of
+    # the file rather than by its path, which renaming a folder changes (#1425).
+    # SQLite can't change a primary key in place, and 1.39.0 reads and writes the
+    # tables this replaces, so they stay, emptied, for a build gone back to.
+    #
+    # `timing_checks.signature` also covers the release, track and choices the
+    # answer depends on, so `file` holds the file's own version beside it. It is
+    # NULL for a moved row, which never recorded it, until it is checked again.
+    (
+        """CREATE TABLE audio_fingerprints (
+            signature TEXT PRIMARY KEY,
+            fingerprint TEXT NOT NULL,
+            duration INTEGER NOT NULL,
+            response TEXT,
+            fetched_at TEXT
+        )""",
+        """CREATE TABLE fingerprint_failures (
+            signature TEXT PRIMARY KEY,
+            message TEXT NOT NULL,
+            failed_at TEXT
+        )""",
+        """CREATE TABLE decoding_gaps (
+            signature TEXT PRIMARY KEY,
+            spans TEXT NOT NULL,
+            muted INTEGER NOT NULL DEFAULT 0
+        )""",
+        """CREATE TABLE timing_checks (
+            signature TEXT PRIMARY KEY,
+            file TEXT,
+            checked_at TEXT,
+            matches TEXT,
+            failed_at TEXT
+        )""",
+        "CREATE INDEX timing_files ON timing_checks(file)",
+        "CREATE INDEX timing_matches ON timing_checks(signature) WHERE matches IS NOT NULL",
+        *_MOVE_FROM_PATHS,
+    ),
 )
 
 SCHEMA_VERSION = len(_MIGRATIONS)  # the version this build expects/creates
@@ -759,6 +839,12 @@ def _migrate(conn: sqlite3.Connection) -> None:
             for stmt in _MIGRATIONS[target]:
                 conn.execute(stmt)
             _stamp(conn, target + 1, min(target + 1, OLDEST_USABLE))
+    # A build gone back to since the 25->26 migration records checks, and
+    # warnings dismissed, by path again (#1425).
+    if any(conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() for table in _KEYED_BY_PATH):
+        with _transaction(conn):
+            for stmt in _MOVE_FROM_PATHS:
+                conn.execute(stmt)
 
 
 def _recorded_version(conn: sqlite3.Connection) -> int | None:
@@ -956,20 +1042,22 @@ class EventWrite:
         )
 
 
-# Only the metadata writer knows it preserved the audio. Never rebind a
-# different version's fingerprint, even when the path is unchanged.
+# Only the metadata writer knows it preserved the audio, so it alone names the
+# version whose evidence this is. OR REPLACE: a check can have recorded the file
+# as just written before its evidence got here, which knows of no dismissal.
 AUDIO_RETAG = (
-    "UPDATE acoustid_cache SET signature = ? WHERE path = ? AND signature = ?",
-    "UPDATE acoustid_failures SET signature = ? WHERE path = ? AND signature = ?",
-    "UPDATE audio_gaps SET signature = ? WHERE path = ? AND signature = ?",
+    "UPDATE OR REPLACE audio_fingerprints SET signature = ? WHERE signature = ?",
+    "UPDATE OR REPLACE fingerprint_failures SET signature = ? WHERE signature = ?",
+    "UPDATE OR REPLACE decoding_gaps SET signature = ? WHERE signature = ?",
 )
 
 
 def retag_audio(path: Path, before: str, after: str) -> None:
-    """Carry the evidence and its retry date together across an in-place write."""
+    """Carry the evidence and its retry date together across an in-place write
+    of `path`, which only a failure here needs to name."""
     from . import background
 
-    values = (after, str(path), before)
+    values = (after, before)
     try:
         if jobs := background.current():
             jobs.sync(lambda: jobs.store.retag_audio(values), completing=True)

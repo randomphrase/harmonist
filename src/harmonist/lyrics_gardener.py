@@ -30,7 +30,7 @@ from . import (
 )
 from .config import GardenerConfig
 from .formats.lyrics import Local
-from .job_store import LyricCheck
+from .job_store import JobStore, LyricCheck
 from .lyric_coverage import LyricsPlan, Significance, Timing
 from .models import Album, AlbumState
 
@@ -50,11 +50,8 @@ class Target:
     signature: str
     track_id: str
 
-    def current(self, checks: dict[Path, LyricCheck]) -> LyricCheck:
-        saved = checks.get(self.path)
-        if saved and saved.signature == self.signature:
-            return saved
-        return LyricCheck(self.signature, None, None)
+    def current(self, checks: dict[str, LyricCheck]) -> LyricCheck:
+        return checks.get(self.signature) or LyricCheck(self.signature, self.stamp, None, None)
 
 
 def _targets(album: Album) -> Iterator[Target]:
@@ -87,13 +84,19 @@ def _targets(album: Album) -> Iterator[Target]:
         yield Target(album, path, stamp, signature, tid)
 
 
-def plans(albums: Sequence[Album], checks: dict[Path, LyricCheck]) -> dict[str, LyricsPlan]:
+async def album_checks(store: JobStore, album: Album) -> dict[str, LyricCheck]:
+    """The answers `plans` needs for one album, without loading the library's."""
+    return await store.lyric_checks(
+        matches_only=True, signatures=[target.signature for target in _targets(album)]
+    )
+
+
+def plans(albums: Sequence[Album], checks: dict[str, LyricCheck]) -> dict[str, LyricsPlan]:
     """Rebuild only current proposals. Rechecking an identical version keeps its selection."""
     result: dict[str, LyricsPlan] = {}
-    if not checks:
-        return result
+    files = {check.file for check in checks.values() if check.matches}
     for album in albums:
-        if not any(path in checks for path, _, _ in album.scanned_audio):
+        if not any(stamp in files for _, stamp, _ in album.scanned_audio):
             continue
         matches: list[Timing] = []
         dates = []
@@ -117,7 +120,7 @@ def plans(albums: Sequence[Album], checks: dict[Path, LyricCheck]) -> dict[str, 
 
 
 def _batch(
-    albums: list[Album], checks: dict[Path, LyricCheck], now: datetime, limit: int
+    albums: list[Album], checks: dict[str, LyricCheck], now: datetime, limit: int
 ) -> list[Target]:
     def due() -> Iterator[tuple[datetime, Target]]:
         for album in albums:
@@ -168,7 +171,7 @@ class _Pass:
             matched.append(
                 Timing(
                     row.release_track_id,
-                    row.key,
+                    row.content_key,
                     row.title,
                     upgrade.position,
                     row.can_edit_copies,
@@ -247,7 +250,7 @@ async def sweep(
                     album_label=album.label,
                 )
             await jobs.store.remember_lyric_check(
-                target.path, replace(previous, failed_at=now.isoformat())
+                replace(previous, file=target.stamp, failed_at=now.isoformat())
             )
             break
         except OSError, sidecar.InvalidSidecarError, sidecar.UnsupportedSchemaVersionError:
@@ -255,7 +258,7 @@ async def sweep(
                 "Cannot read album for lyric timing check %s", album.id, extra={"_activity": True}
             )
             await jobs.store.remember_lyric_check(
-                target.path, replace(previous, failed_at=now.isoformat())
+                replace(previous, file=target.stamp, failed_at=now.isoformat())
             )
             continue
         finally:
@@ -264,7 +267,7 @@ async def sweep(
             log.info("LRCLIB timing check recovered for %s", target.track_id)
         data = _MATCHES.dump_json(matches, by_alias=True).decode() if matches else None
         await jobs.store.remember_lyric_check(
-            target.path, LyricCheck(target.signature, now.isoformat(), data)
+            LyricCheck(target.signature, target.stamp, now.isoformat(), data)
         )
         if data != previous.matches:
             changed = True
@@ -291,8 +294,7 @@ async def reviewed_versions(
     fingerprint: str,
 ) -> tuple[LyricsPlan, dict[int, lrclib.Preview]]:
     """Re-read just the versions the user saw. A changed answer needs fresh discovery."""
-    paths = {tags.release_track_id: path for path, _, tags in album.scanned_audio}
-    checks = await jobs.store.lyric_checks(matches_only=True, paths=list(paths.values()))
+    checks = await album_checks(jobs.store, album)
     plan = plans([album], checks).get(album.id)
     if not plan or plan.fingerprint != fingerprint:
         raise lyric_choices.Stale("The timing suggestions changed. Review them again.")
@@ -301,8 +303,8 @@ async def reviewed_versions(
         if match.record not in previews:
             previews[match.record] = await provider.preview(jobs, match.record)
         if previews[match.record].version.digest != match.digest:
-            path = paths[match.track_id]
-            await jobs.store.forget_lyric_check(path, checks[path])
+            (asked,) = (t for t in _targets(album) if t.track_id == match.track_id)
+            await jobs.store.forget_lyric_check(checks[asked.signature])
             raise lyric_choices.Stale("The timing suggestion changed. Check the album again.")
     return plan, previews
 

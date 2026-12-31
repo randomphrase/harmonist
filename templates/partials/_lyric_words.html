@@ -224,11 +224,11 @@
 
 {% macro summary_grid(tracks, album_id=none, results=none, timing=none, cleanup=none) %}
 {# A timing check belongs to the exact local tag snapshot, including the copy order. #}
-{% set upgrades = dict(timing.timing | groupby('key')) if timing else {} %}
+{% set upgrades = dict(timing.timing | groupby('content_key')) if timing else {} %}
 <ol class="lyrics-summary">
     {% for track in tracks %}
     <li class="min-w-0 space-y-2 wrap-anywhere" data-title="{{ track.title or track.filename }}">
-        {% set matches = upgrades.get(track.key, []) if upgrades else [] %}
+        {% set matches = upgrades.get(track.content_key, []) if upgrades else [] %}
         {% set removal = track.cleanup if cleanup else none %}
         {{ current(track, results) }}
         {% for match in matches %}

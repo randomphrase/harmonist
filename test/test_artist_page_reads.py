@@ -189,7 +189,7 @@ def test_each_page_reuses_its_answer_and_exact_biography_history(biography, monk
     assert sum("FROM events WHERE artist_id =" in sql for sql in statements) == 1
     assert sum("FROM nfo_changes WHERE event_id" in sql for sql in statements) == 1
     # What History says of the artist's image (#1303), where a page shows one.
-    assert sum("FROM nfo_changes WHERE file" in sql for sql in statements) == (url != "/")
+    assert sum("WHERE n.key_before IN (" in sql for sql in statements) == (url != "/")
     lookup.assert_not_called()
     forbidden.assert_not_called()
 

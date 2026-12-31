@@ -296,8 +296,12 @@ class HistoryWrite:
 
 def page_key(path: Path, data: bytes) -> str:
     """The artist page a file holding `data` belongs to, as `Profile.key` says."""
+    return _artist_id(data) or id_registry.get_or_mint(path)
+
+
+def _artist_id(data: bytes) -> str | None:
     found = nfo_writer.values(data, {"musicbrainzartistid": None})["musicbrainzartistid"]
-    return artists.mbid(found or "") or id_registry.get_or_mint(path)
+    return artists.mbid(found or "")
 
 
 def label(path: Path, data: bytes) -> str:
@@ -768,28 +772,104 @@ def _standing_in(folder: Path, target: Path, back: Sequence[KeptPicture]) -> str
     )
 
 
-def undo_plan(record: activity_store.NfoChanges, *, root: Path) -> UndoPlan:
+def undo_path(
+    record: activity_store.NfoChanges, *, root: Path, inventory: artist_nfo.Inventory
+) -> Path:
+    """The file `undo_plan` would work from, to reserve before planning. Raises
+    as that does."""
+    return _find(record, root, inventory, Path.read_bytes)[0]
+
+
+def undo_plan(
+    record: activity_store.NfoChanges, *, root: Path, inventory: artist_nfo.Inventory
+) -> UndoPlan:
     """What undoing the write `record` describes would put back, from the file
     as it is now. Raises `UndoUnavailableError` when the file has gone or can't
     be read, and `nfo_writer.NfoWriteError` when it can't be written safely."""
-    return _plan(record, root, Path.read_bytes)
+    return _plan(record, root, inventory, Path.read_bytes)
+
+
+def _find(
+    record: activity_store.NfoChanges,
+    root: Path,
+    inventory: artist_nfo.Inventory,
+    read_bytes: Callable[[Path], bytes],
+) -> tuple[Path, bytes]:
+    """The file `record` is about, and what it holds now (#1425).
+
+    The file at the recorded path, while it carries the artist ID the write left
+    it with. Once that path is empty, as when the folder was renamed, the one
+    NFO in the library with that ID. A write that left the file without an ID
+    has only the path to go by, and that includes one that removed the file.
+
+    Where another NFO has the ID and the file at the recorded path doesn't,
+    neither can be told from the other: the recorded one may have been
+    identified again since, as after a mistake, or be another artist's in a
+    folder that took the name. So Undo touches neither."""
+    path = _within(root, record.file)
+    wanted = _left_with(record)
+    profiles = inventory.by_key.get(wanted, ()) if wanted else ()
+    others = [_relative(p.path, root) for p in profiles if p.path != path]
+
+    data = _read(path, root, read_bytes)
+    if data is not None:
+        if others and _artist_id(data) != wanted:
+            raise UndoUnavailableError(
+                f"{record.file} no longer has this artist's MusicBrainz ID, and {others[0]} has"
+            )
+        return path, data
+
+    gone = f"{record.file} isn't there any more"
+    if len(others) > 1:
+        raise UndoUnavailableError(
+            f"{gone}, and more than one NFO has this artist's MusicBrainz ID"
+        )
+    if others and not inventory.identities_complete:
+        raise UndoUnavailableError(
+            f"{gone}, and an NFO or folder that couldn't be read may have it instead"
+        )
+    if others:
+        path = _within(root, others[0])
+        data = _read(path, root, read_bytes)
+        # The scan that found it there may be some time ago.
+        if data is not None and _artist_id(data) == wanted:
+            return path, data
+    raise UndoUnavailableError(gone)
+
+
+def _left_with(record: activity_store.NfoChanges) -> str | None:
+    """The artist ID the write left its file with: what it put there, or else
+    what the file already had, which its page was named after."""
+    if "musicbrainzartistid" in record.changes:
+        _, after = record.changes["musicbrainzartistid"]
+        return artists.mbid(after or "")
+    return artists.mbid(record.key_before)
+
+
+def _read(path: Path, root: Path, read_bytes: Callable[[Path], bytes]) -> bytes | None:
+    """What the NFO at `path` holds, or None when there isn't one."""
+    try:
+        return read_bytes(path)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise UndoUnavailableError(
+            f"Could not read {_relative(path, root)}: {exc.strerror}"
+        ) from exc
 
 
 def _plan(
-    record: activity_store.NfoChanges, root: Path, read_bytes: Callable[[Path], bytes]
+    record: activity_store.NfoChanges,
+    root: Path,
+    inventory: artist_nfo.Inventory,
+    read_bytes: Callable[[Path], bytes],
 ) -> UndoPlan:
-    path = _within(root, record.file)
-    try:
-        data = read_bytes(path)
-    except FileNotFoundError as exc:
-        raise UndoUnavailableError(f"{record.file} isn't there any more") from exc
-    except OSError as exc:
-        raise UndoUnavailableError(f"Could not read {record.file}: {exc.strerror}") from exc
+    path, data = _find(record, root, inventory, read_bytes)
     revert: dict[str, str | None] = {}
     kept: list[str] = []
     if record.created is not None:
         if images.digest(data) != record.created:
-            raise UndoUnavailableError(f"{record.file} has changed since it was created")
+            raise UndoUnavailableError(f"{_relative(path, root)} has changed since it was created")
         # The whole file goes, with what its creation wrote as well where this
         # write filled it in (#1186).
         held = nfo_writer.values(data, dict.fromkeys(nfo_writer.ELEMENTS))
@@ -864,6 +944,7 @@ def history_writes(
     detail: Mapping[int, activity_store.NfoChanges],
     *,
     root: Path,
+    inventory: artist_nfo.Inventory,
     read_bytes: Callable[[Path], bytes] = Path.read_bytes,
 ) -> dict[int, HistoryWrite]:
     """Present already-read history, checking Undo availability on disk.
@@ -887,7 +968,7 @@ def history_writes(
                 names=_names(record.changes, entry.artist_label if entry else None),
                 credits=_credits(record),
             ),
-            undoable=_undoable(record, root, read_bytes),
+            undoable=_undoable(record, root, inventory, read_bytes),
             picture=(
                 PictureChange(
                     str(record.picture["file"]),
@@ -1070,13 +1151,16 @@ def changes_of(
 
 
 def _undoable(
-    record: activity_store.NfoChanges, root: Path, read_bytes: Callable[[Path], bytes]
+    record: activity_store.NfoChanges,
+    root: Path,
+    inventory: artist_nfo.Inventory,
+    read_bytes: Callable[[Path], bytes],
 ) -> bool:
     """Whether Undo would put anything back. A file that has gone or can't be
     written safely offers none: a button that would only fail is worse than
     no button."""
     try:
-        plan = _plan(record, root, read_bytes)
+        plan = _plan(record, root, inventory, read_bytes)
     except UndoUnavailableError, nfo_writer.NfoWriteError, artist_nfo.NfoError:
         return False
     return bool(plan.revert or plan.picture)

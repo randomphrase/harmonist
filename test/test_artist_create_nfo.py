@@ -361,6 +361,39 @@ def test_undo_removes_the_file_and_its_picture_and_offers_create_again(carol):
     assert (folder / "artist.nfo").exists()
 
 
+def test_undo_removes_the_created_file_from_a_renamed_folder(carol):
+    """#1425: what was created is still known by its artist's MusicBrainz ID."""
+    client, folder, _lookup = carol
+    create(client)
+    write = creation(client)
+    folder = folder.rename(folder.with_name("Carol, The"))
+    assert creation(client).undoable
+    response = undo(client, write.event_id)
+    assert flash(response)["details"] == "Carol, The/artist.nfo; removed artist.jpg"
+    assert [p.name for p in folder.iterdir()] == ["First"]
+
+
+def test_undo_of_a_removed_file_leaves_the_artists_other_nfo_alone(carol):
+    """Neither entry is about it: one made a file that has gone, and the other
+    took that file away."""
+    client, folder, _lookup = carol
+    create(client)
+    written = (folder / "artist.nfo").read_text()
+    undo(client, creation(client).event_id)
+    other = folder.with_name("Carol, The") / "artist.nfo"
+    other.parent.mkdir()
+    other.write_text(written.replace("<name>Carol</name>", "<name>Mine</name>"))
+    (other.parent / "artist.jpg").write_bytes(JPEG)
+    before = other.read_bytes()
+    writes = client.get(f"/artist/{CAROL}").context["history_writes"].values()
+    assert len(writes) == 2
+    assert not any(write.undoable for write in writes)
+    for write in writes:
+        assert flash(undo(client, write.event_id))["verb"] == "Couldn't undo"
+    assert other.read_bytes() == before
+    assert (other.parent / "artist.jpg").read_bytes() == JPEG
+
+
 def test_undo_leaves_a_file_changed_since(carol):
     """Any change: a media server adding a field of its own is enough, though
     every field Harmonist wrote still holds what it wrote."""
@@ -385,8 +418,8 @@ def test_undo_leaves_a_file_changed_after_the_undo_was_planned(carol, monkeypatc
     path = folder / "artist.nfo"
     plan = nfo_history.undo_plan
 
-    def then_edited(record, *, root):
-        planned = plan(record, root=root)
+    def then_edited(record, *, root, inventory):
+        planned = plan(record, root=root, inventory=inventory)
         path.write_bytes(b"<artist/>")
         return planned
 

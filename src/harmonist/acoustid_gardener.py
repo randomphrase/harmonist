@@ -44,7 +44,7 @@ class Plan:
 def _plan(
     albums: list[Album],
     assessed: dict[str, acoustid.Assessment],
-    gap_signatures: dict[Path, str],
+    gap_signatures: set[str],
     now: datetime,
     limit: int,
 ) -> Plan:
@@ -69,7 +69,7 @@ def _plan(
                     due = datetime.min.replace(tzinfo=UTC)
                 # Count failures as usual. Only a new file version or a manual
                 # refresh warrants another attempt after confirmed audio damage.
-                if due <= now and gap_signatures.get(path) != signature:
+                if due <= now and signature not in gap_signatures:
                     yield Candidate(album, path, signature, due)
 
     batch = nsmallest(limit, candidates(), key=lambda item: item.due)

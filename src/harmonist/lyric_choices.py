@@ -66,10 +66,10 @@ def timing_results(
     previews: dict[int, lrclib.Preview],
 ) -> list[lrclib.Result]:
     """Use the same local and remote evidence for the chooser and bulk Apply."""
-    rows = {t.key: t for t in tracks if t.release_track_id}
+    rows = {t.content_key: t for t in tracks if t.release_track_id}
     results: dict[str, lrclib.Result] = {}
     for match in plan.timing:
-        row = rows.get(match.key)
+        row = rows.get(match.content_key)
         preview = previews[match.record]
         if (
             not row

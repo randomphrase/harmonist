@@ -337,3 +337,17 @@ Harmonist wrote.
 As for albums, a request names a History entry and never a file: the file and
 the values are worked out from the stored record, and only from an entry in
 that artist page's own History.
+
+**The file is the artist's, wherever its folder is now** (#1425). The record
+keeps the path the write was made at, but a renamed folder takes its NFO with
+it, and the MBID the write left in the file is what still says whose it is. So
+once nothing is at that path, Undo works from the one NFO in the library with
+that MBID. The path still decides between several, and is all there is to go by
+for a file with no MBID. The background pass finds what was written to an
+artist's NFO in the same way, before filling it in or looking up its image.
+
+It isn't guessed at. With several to choose from and none at the path, or part
+of the library unreadable, Undo isn't offered. Nor is it where the file at the
+path no longer has the MBID and another does. That is how a mistaken
+identification looks once it's put right, and the other file is then the
+artist's own, which the write never touched.

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -111,13 +111,13 @@ def test_upgrading_from_1_37_keeps_history_and_the_new_audio_cache(db):
             activity_store.SCHEMA_VERSION,
         )
         conn.execute(
-            "INSERT INTO acoustid_cache (path, signature, fingerprint, duration) VALUES ('a','s','AQAB',182)"
+            "INSERT INTO audio_fingerprints (signature, fingerprint, duration) VALUES ('s','AQAB',182)"
         )
     _record_as_released(db, V1_35, "older reader")
     activity_store.init(db)
     assert _messages() == ["before", "older reader"]
     with sqlite3.connect(db) as conn:
-        assert conn.execute("SELECT fingerprint, response FROM acoustid_cache").fetchone() == (
+        assert conn.execute("SELECT fingerprint, response FROM audio_fingerprints").fetchone() == (
             "AQAB",
             None,
         )
@@ -317,15 +317,13 @@ def test_acoustid_failures_preserve_preexisting_answers(db):
         assert conn.execute("SELECT applied FROM schema_version").fetchone() == (
             activity_store.SCHEMA_VERSION,
         )
-        conn.execute(
-            "INSERT INTO acoustid_failures(path, signature, message) VALUES ('a','s','offline')"
-        )
+        conn.execute("INSERT INTO fingerprint_failures(signature, message) VALUES ('s','offline')")
     _record_as_released(db, V1_35, "older reader")
     activity_store.init(db)
     assert _messages() == ["older reader"]
     with sqlite3.connect(db) as conn:
-        assert conn.execute("SELECT response FROM acoustid_cache").fetchone() == ("{}",)
-        assert conn.execute("SELECT message FROM acoustid_failures").fetchone() == ("offline",)
+        assert conn.execute("SELECT response FROM audio_fingerprints").fetchone() == ("{}",)
+        assert conn.execute("SELECT message FROM fingerprint_failures").fetchone() == ("offline",)
 
 
 def test_audio_gaps_coexist_with_older_fingerprint_failures(db):
@@ -339,13 +337,13 @@ def test_audio_gaps_coexist_with_older_fingerprint_failures(db):
         conn.execute("INSERT INTO acoustid_failures VALUES ('a', 's', 'offline', NULL)")
     activity_store.init(db)
     with sqlite3.connect(db) as conn:
-        assert not conn.execute("SELECT * FROM audio_gaps").fetchall()
-        conn.execute("INSERT INTO audio_gaps(path, signature, spans) VALUES ('b', 'v', '[]')")
-        conn.execute("INSERT INTO acoustid_failures VALUES ('c', 's', 'old', NULL)")
+        assert not conn.execute("SELECT * FROM decoding_gaps").fetchall()
+        conn.execute("INSERT INTO decoding_gaps(signature, spans) VALUES ('v', '[]')")
+        conn.execute("INSERT INTO fingerprint_failures VALUES ('t', 'old', NULL)")
     activity_store.init(db)
     with sqlite3.connect(db) as conn:
-        assert conn.execute("SELECT muted FROM audio_gaps").fetchone() == (0,)
-        assert conn.execute("SELECT count(*) FROM acoustid_failures").fetchone() == (2,)
+        assert conn.execute("SELECT muted FROM decoding_gaps").fetchone() == (0,)
+        assert conn.execute("SELECT count(*) FROM fingerprint_failures").fetchone() == (2,)
 
 
 def test_acoustid_retry_time_accepts_failures_without_dates(db):
@@ -362,20 +360,17 @@ def test_acoustid_retry_time_accepts_failures_without_dates(db):
         assert conn.execute("SELECT applied FROM schema_version").fetchone() == (
             activity_store.SCHEMA_VERSION,
         )
-        assert conn.execute("SELECT message, failed_at FROM acoustid_failures").fetchone() == (
+        assert conn.execute("SELECT message, failed_at FROM fingerprint_failures").fetchone() == (
             "offline",
             None,
         )
-        conn.execute("UPDATE acoustid_failures SET failed_at='2026-12-20T00:00:00+00:00'")
-        conn.execute(
-            "INSERT INTO acoustid_failures(path, signature, message) VALUES ('b','s','old')"
-        )
+        conn.execute("UPDATE fingerprint_failures SET failed_at='2026-12-20T00:00:00+00:00'")
+        conn.execute("INSERT INTO fingerprint_failures(signature, message) VALUES ('t','old')")
     activity_store.init(db)
     with sqlite3.connect(db) as conn:
-        assert conn.execute("SELECT failed_at FROM acoustid_failures ORDER BY path").fetchall() == [
-            ("2026-12-20T00:00:00+00:00",),
-            (None,),
-        ]
+        assert conn.execute(
+            "SELECT failed_at FROM fingerprint_failures ORDER BY signature"
+        ).fetchall() == [("2026-12-20T00:00:00+00:00",), (None,)]
 
 
 def test_lyrics_checks_survive_earlier_history_writers(db):
@@ -389,9 +384,131 @@ def test_lyrics_checks_survive_earlier_history_writers(db):
     _record_as_released(db, V1_35, "before")
     activity_store.init(db)
     with sqlite3.connect(db) as conn:
-        conn.execute("INSERT INTO lyric_checks(path, signature) VALUES ('file', 'stamp')")
+        conn.execute("INSERT INTO timing_checks(signature, file) VALUES ('stamp', 'file')")
     _record_as_released(db, V1_35, "after")
     activity_store.init(db)
     assert _messages() == ["before", "after"]
     with sqlite3.connect(db) as conn:
-        assert conn.execute("SELECT signature FROM lyric_checks").fetchall() == [("stamp",)]
+        assert conn.execute("SELECT signature FROM timing_checks").fetchall() == [("stamp",)]
+
+
+type Tables = dict[str, list[tuple[object, ...]]]
+
+
+def _day(day: int) -> str:
+    return f"2026-12-{day:02}T00:00:00+00:00"
+
+
+#: Rows a build that keys these by path writes. Each number is one version of a
+#: file, recorded under two paths, as after a folder was renamed.
+BY_PATH: Tables = {
+    "acoustid_cache": [
+        ("old/1", "1", "earlier", 100, "{}", _day(1)),
+        ("new/1", "1", "later", 100, "{}", _day(20)),
+        ("old/2", "2", "later", 100, "{}", _day(20)),
+        ("new/2", "2", "unanswered", 100, None, None),
+    ],
+    "acoustid_failures": [
+        ("old/1", "1", "answered since", _day(10)),
+        ("old/2", "2", "after the answer", _day(25)),
+        ("old/3", "3", "later", _day(25)),
+        ("new/3", "3", "undated", None),
+    ],
+    "audio_gaps": [
+        ("old/4", "4", "[]", 1),
+        ("new/4", "4", "[]", 0),
+        ("old/5", "5", "[]", 0),
+        ("new/5", "5", "[]", 1),
+        ("old/6", "6", "[]", 0),
+        ("new/6", "6", "[]", 0),
+    ],
+}
+BY_VERSION: Tables = {
+    "audio_fingerprints": [
+        ("1", "later", 100, "{}", _day(20)),
+        ("2", "later", 100, "{}", _day(20)),
+    ],
+    "fingerprint_failures": [("2", "after the answer", _day(25)), ("3", "later", _day(25))],
+    "decoding_gaps": [("4", "[]", 1), ("5", "[]", 1), ("6", "[]", 0)],
+}
+
+
+def _insert(db: Path, tables: Tables) -> None:
+    with sqlite3.connect(db) as conn:
+        for table, rows in tables.items():
+            for row in rows:
+                conn.execute(f"INSERT INTO {table} VALUES ({','.join('?' * len(row))})", row)
+
+
+def _rows(db: Path, tables: Iterable[str]) -> Tables:
+    with sqlite3.connect(db) as conn:
+        return {t: conn.execute(f"SELECT * FROM {t} ORDER BY 1").fetchall() for t in tables}
+
+
+def _at_schema(db: Path, schema: int) -> None:
+    """A database as a release with `schema` that keeps both numbers left it."""
+    with sqlite3.connect(db) as conn:
+        for step in activity_store._MIGRATIONS[:schema]:
+            for statement in step:
+                conn.execute(statement)
+        conn.execute("CREATE TABLE schema_version (applied INTEGER NOT NULL)")
+        conn.execute("INSERT INTO schema_version VALUES (?)", (schema,))
+        conn.execute("PRAGMA user_version = 15")
+
+
+def test_records_kept_by_path_move_to_the_version_of_the_file(db):
+    """#1425: the newest answer about a file stands, and a warning dismissed
+    under either of its paths is dismissed."""
+    _at_schema(db, 24)  # 1.39.0
+    _insert(db, BY_PATH)
+    for _ in range(2):  # The second finds nothing to move.
+        activity_store.init(db)
+        assert _rows(db, BY_VERSION) == BY_VERSION
+        assert _rows(db, BY_PATH) == {table: [] for table in BY_PATH}
+
+
+def test_what_a_build_gone_back_to_records_moves_at_the_next_upgrade(db):
+    """It writes by path again, after the migration that moved the rows."""
+    _at_schema(db, 24)
+    activity_store.init(db)
+    known: Tables = {
+        "audio_fingerprints": [
+            ("1", "before going back", 100, "{}", _day(5)),
+            ("2", "since", 100, "{}", _day(30)),
+        ],
+        "fingerprint_failures": [("1", "before going back", _day(6))],
+        "decoding_gaps": [("6", "[]", 1), ("7", "[]", 1)],
+    }
+    _insert(db, known)
+    _insert(db, BY_PATH)
+    activity_store.init(db)
+    assert _rows(db, BY_VERSION) == {
+        "audio_fingerprints": [
+            ("1", "later", 100, "{}", _day(20)),
+            ("2", "since", 100, "{}", _day(30)),
+        ],
+        "fingerprint_failures": [("3", "later", _day(25))],
+        "decoding_gaps": [("4", "[]", 1), ("5", "[]", 1), ("6", "[]", 1), ("7", "[]", 1)],
+    }
+    assert _rows(db, BY_PATH) == {table: [] for table in BY_PATH}
+
+
+def test_a_stored_timing_proposal_is_asked_for_again(db):
+    """#1425: it names its track by a key that includes the folder. A check that
+    found nothing, or failed, says nothing about where the file is."""
+    _at_schema(db, 25)
+    _insert(
+        db,
+        {
+            "lyric_checks": [
+                ("old/1", "1", _day(1), None, _day(20)),
+                ("new/1", "1", _day(10), None, None),
+                ("a/2", "2", _day(1), "[]", None),
+            ]
+        },
+    )
+    activity_store.init(db)
+    assert _rows(db, ["timing_checks", "lyric_checks"]) == {
+        "timing_checks": [("1", None, _day(1), None, _day(20))],
+        "lyric_checks": [],
+    }

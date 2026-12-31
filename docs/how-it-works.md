@@ -671,8 +671,9 @@ Background checks skip that file until a scan detects a change, whether
 the warning is visible or muted. A manual check can still retry it.
 
 Harmonist keeps the fingerprint and result when it edits tags, embedded
-artwork or lyrics in place. A rename, replacement or external edit counts as **Not
-checked** once the library scan picks it up. Even an external tag edit can
+artwork or lyrics in place, and when a folder is renamed or moved within the same
+disk. Renaming, replacing or editing the file itself outside Harmonist counts as
+**Not checked** once the library scan picks it up. Even an external tag edit can
 look like a change to the audio. Searching and filtering use saved results only.
 
 ## Audio integrity

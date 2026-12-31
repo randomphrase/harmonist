@@ -107,9 +107,14 @@ class Track(NamedTuple):
     def key(self) -> str:
         # Reordering files or editing tags between opening the chooser and
         # submitting it must never send another track's details.
+        fields = (self.folder, self.filename, self.content_key)
+        return hashlib.sha256(repr(fields).encode()).hexdigest()
+
+    @property
+    def content_key(self) -> str:
+        """What `key` holds a request to, without saying where the file is: for
+        an answer that is kept, and outlives its folder's name (#1425)."""
         fields = (
-            self.folder,
-            self.filename,
             self.title,
             self.artist,
             self.album,

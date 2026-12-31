@@ -113,6 +113,7 @@ from harmonist import (
     mb_search,
     mb_tracks,
     nfo_history,
+    nfo_records,
     nfo_writer,
     pending_downloads,
     pregaps,
@@ -4578,13 +4579,15 @@ def _artist_inputs(
 def _artist_page_files(
     result: artist_nfo.Result,
     root: Path,
+    inventory: artist_nfo.Inventory,
     history: Sequence[activity_store.StoredEvent],
     detail: Mapping[int, activity_store.NfoChanges],
 ) -> tuple[artist_nfo.Result, dict[int, nfo_history.HistoryWrite]]:
     """Share one document for this render's biography and Undo checks.
     Undo itself always reads the file afresh."""
+    writes_of = partial(nfo_history.history_writes, history, detail, root=root, inventory=inventory)
     if result.profile is None or result.profile.biography_digest is None:
-        return result, nfo_history.history_writes(history, detail, root=root)
+        return result, writes_of()
 
     read_bytes = lru_cache(maxsize=1)(artist_nfo.read_document)
     try:
@@ -4593,8 +4596,7 @@ def _artist_page_files(
     except artist_nfo.NfoError as exc:
         log.warning("Biography unavailable: %s", exc, exc_info=True, extra=_LOG_ONLY)
         result = replace(result, errors=(*result.errors, f"Biography unavailable: {exc}"))
-    writes = nfo_history.history_writes(history, detail, root=root, read_bytes=read_bytes)
-    return result, writes
+    return result, writes_of(read_bytes=read_bytes)
 
 
 def _file_updates(
@@ -5072,22 +5074,26 @@ async def _new_nfos(
     nothing can then be said to be waiting, nor not to be."""
     groups = inventory.by_key.values() if mbid is None else [inventory.by_key.get(mbid, ())]
     bare = {
-        _relative_path(profiles[0].path, root): profiles[0]
+        profiles[0].mbid: profiles[0]
         for profiles in groups
         if len(profiles) == 1
+        and profiles[0].mbid is not None
         and nfo_history.bare(profiles[0])
         and profiles[0].path not in work.unfillable
     }
     if not bare:
         return []
+    newest = await work.store.newest_nfo_writes(
+        {artist: _relative_path(p.path, root) for artist, p in bare.items()}
+    )
     created: list[tuple[artist_nfo.Profile, str, datetime]] = []
-    for file, (written, at) in (await work.store.newest_nfo_writes(bare)).items():
-        profile = bare[file]
-        if profile.mbid is None or not nfo_history.unfilled(profile, written):
+    for artist, (written, at) in newest.items():
+        profile = bare[artist]
+        if not nfo_history.unfilled(profile, written):
             continue
-        bookmark = ignored.get(profile.mbid)
+        bookmark = ignored.get(artist)
         if bookmark is None or bookmark.ignored_at < at:
-            created.append((profile, profile.mbid, at))
+            created.append((profile, artist, at))
     if not created:
         return []
     stored = await work.store.cached_artists(artist for _profile, artist, _at in created)
@@ -5259,12 +5265,12 @@ async def _wanted_images(
     if stored is None:
         stored = await work.store.cached_artists(profiles)
     recorded = await work.store.recorded_images(
-        _relative_path(p.path, root) for p in profiles.values()
+        {artist: _relative_path(p.path, root) for artist, p in profiles.items()}
     )
     found = {}
     for artist, profile in profiles.items():
         answer = stored.get(artist)
-        history = recorded.get(_relative_path(profile.path, root), artist_images.Recorded())
+        history = recorded.get(artist, nfo_records.Recorded())
         found[artist] = artist_images.Wanted(
             profile,
             artist,
@@ -8712,12 +8718,10 @@ def _register_routes(app: FastAPI) -> None:
             observations = await jobs.store.audio_gaps()
             if not observations:
                 return {}
-            folders = {path.parent for path in observations}
             return await jobs.io.run(
                 lambda: {
                     album.id: finding
                     for album in albums
-                    if not folders.isdisjoint(album.folders)
                     if (finding := audio_damage.finding(album, observations))
                 }
             )
@@ -8732,8 +8736,10 @@ def _register_routes(app: FastAPI) -> None:
             return {}
         jobs: background.Jobs = request.app.state.scan_runner.jobs
         try:
-            paths = [p for p, _, _ in albums[0].scanned_audio] if len(albums) == 1 else None
-            checks = await jobs.store.lyric_checks(matches_only=True, paths=paths)
+            if len(albums) == 1:
+                checks = await lyrics_gardener.album_checks(jobs.store, albums[0])
+            else:
+                checks = await jobs.store.lyric_checks(matches_only=True)
             return await jobs.local_io.run(partial(lyrics_gardener.plans, albums, checks))
         except sqlite3.Error, activity_store.StoreUnavailableError, PydanticValidationError:
             log.exception("Cannot read LRCLIB timing observations", extra={"_activity": True})
@@ -9191,7 +9197,7 @@ def _register_routes(app: FastAPI) -> None:
         history_unavailable = history_read is None
         history, detail = history_read if history_read is not None else ([], {})
         result, history_writes = _artist_page_files(
-            result, request.app.state.cfg.paths.music_dir, history, detail
+            result, request.app.state.cfg.paths.music_dir, inventory, history, detail
         )
 
         # When MusicBrainz was last read for the NFO's artist, and why the file
@@ -10225,9 +10231,27 @@ def _register_routes(app: FastAPI) -> None:
                     raise HTTPException(
                         status.HTTP_404_NOT_FOUND, "no NFO change on that history entry"
                     )
-                path = request.app.state.cfg.paths.music_dir / record.file
+                runner: ScanRunner = request.app.state.scan_runner
+                inventory = await runner.nfo_inventory_async(work.io)
+                find = partial(
+                    nfo_history.undo_path,
+                    record,
+                    root=request.app.state.cfg.paths.music_dir,
+                    inventory=inventory,
+                )
+                try:
+                    path = await work.io.run(find)
+                except (nfo_history.UndoUnavailableError, nfo_writer.NfoWriteError) as exc:
+                    refused = partial(
+                        _flash_response,
+                        "Couldn't undo",
+                        str(exc),
+                        level=Level.ERROR,
+                        tasks_changed=False,
+                    )
+                    return await work.io.run(refused)
                 return await work.write_async(
-                    path, lambda: _undo_complete(request, work, record, path)
+                    path, lambda: _undo_complete(request, work, record, path, inventory)
                 )
             except artist_work.Stopping:
                 return _flash_response(
@@ -10252,12 +10276,13 @@ def _register_routes(app: FastAPI) -> None:
         work: artist_work.ArtistWork,
         record: activity_store.NfoChanges,
         path: Path,
+        inventory: artist_nfo.Inventory,
     ) -> Response:
         """Undo one write, then ignore the update it took back (#1382), all
-        under the admission of one write, so that no pass can come between and
-        write it again."""
+        under the admission of one write to `path`, so that no pass can come
+        between and write it again."""
         done = await work.write_io.run(
-            lambda: _serialized_artist(path, lambda: _undo_write(request, record))
+            lambda: _serialized_artist(path, lambda: _undo_write(request, record, path, inventory))
         )
         if isinstance(done, Response):
             return done
@@ -10279,7 +10304,10 @@ def _register_routes(app: FastAPI) -> None:
         )
 
     def _undo_write(
-        request: Request, record: activity_store.NfoChanges
+        request: Request,
+        record: activity_store.NfoChanges,
+        path: Path,
+        inventory: artist_nfo.Inventory,
     ) -> Response | tuple[nfo_history.UndoPlan, nfo_history.Written]:
         """Put back the NFO fields one write changed (#981), and remove a
         picture it put beside the file (#1020). The answer where there was
@@ -10299,7 +10327,11 @@ def _register_routes(app: FastAPI) -> None:
             restores = activity_store.replaced_pictures(record.picture)
             done = "the image is already back" if restores else "the image is already gone"
         try:
-            plan = nfo_history.undo_plan(record, root=root)
+            plan = nfo_history.undo_plan(record, root=root, inventory=inventory)
+            if plan.path != path:
+                raise nfo_history.UndoUnavailableError(
+                    "the file has just moved, so nothing was written"
+                )
             if not plan.revert and plan.picture is None:
                 return _flash_response(
                     "Nothing to undo",

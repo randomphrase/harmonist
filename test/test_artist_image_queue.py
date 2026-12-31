@@ -4,10 +4,12 @@ wait for one, how many a pass looks up, and what the pages say meanwhile."""
 from __future__ import annotations
 
 import asyncio
+import shutil
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
+import aiosqlite
 import httpx
 import pytest
 from bs4 import BeautifulSoup
@@ -35,6 +37,7 @@ from test.test_artist_fill_new import (
     artist_client,
     library,
     outcomes,
+    rename_folder,
     tick,
 )
 from test.test_artist_web import ALICE
@@ -277,18 +280,29 @@ def test_a_service_that_says_when_to_come_back_is_left_until_then(library, servi
     assert asked == [[CAROL], [CAROL], [CAROL, CAROL]]
 
 
-@pytest.mark.parametrize("how", ["undone", "deleted"])
-def test_an_image_taken_away_isnt_brought_back(library, services, clock, how):
-    thumb, _commons = services
-    thumb.return_value = THUMB
-    path = library.create()
-    library.run()
+def take_away(library, path: Path, how: str = "deleted") -> None:
+    """The user removes the image Harmonist put beside Carol's NFO."""
     if how == "undone":
         write = next(w for m, w in library.writes().items() if "added artist.jpg" in m)
         undo(library.client, write.event_id)
     else:
         (path.parent / "artist.jpg").unlink()
     assert images_in(path) == []
+
+
+@pytest.mark.parametrize("renamed", ["never", "before", "since"])
+@pytest.mark.parametrize("how", ["undone", "deleted"])
+def test_an_image_taken_away_isnt_brought_back(library, services, clock, how, renamed):
+    """Nor when the artist's folder is renamed, before that or since (#1425)."""
+    thumb, _commons = services
+    thumb.return_value = THUMB
+    path = library.create()
+    library.run()
+    if renamed == "before":
+        path = rename_folder(path, "Carol, The")
+    take_away(library, path, how)
+    if renamed == "since":
+        path = rename_folder(path, "Carol, The")
 
     clock.now += timedelta(days=30)
     library.run(ticks=2, level="review")
@@ -309,6 +323,250 @@ def test_creating_the_nfo_again_asks_for_its_image_again(library, services):
     thumb.return_value = THUMB
     library.create()
     library.run()
+    assert images_in(path) == ["artist.jpg"]
+
+
+# --- Whose image was taken away (#1425) ---------------------------------------
+
+
+def by_another_program(library, folder: str, name: str, mbid: str | None) -> Path:
+    """An NFO Harmonist didn't create, for an artist it has already read."""
+    path = library.root / folder / "artist.nfo"
+    path.parent.mkdir()
+    held = f"<musicbrainzartistid>{mbid}</musicbrainzartistid>" if mbid else ""
+    path.write_text(f"<artist><name>{name}</name>{held}</artist>")
+    return path
+
+
+def identified(library, path: Path, mbid: str) -> None:
+    """The file is given the artist's ID, or another in place of the one it had."""
+    with activity_store.action():
+        assert nfo_history.write(
+            path,
+            root=library.root,
+            expected=path.read_bytes(),
+            wanted={"musicbrainzartistid": mbid},
+        )
+
+
+@pytest.fixture
+def without_image(library, services, clock):
+    """Carol's NFO, whose image Harmonist added and the user removed. What is
+    looked up from here on is all that `services` has been asked."""
+    thumb, _commons = services
+    thumb.return_value = THUMB
+    for mbid, name in ((CAROL, "Carol"), (DAVE, "Dave"), (ERIN, "Erin")):
+        activity_store.store_artist(mbid, answer(mbid, name))
+    path = library.create()
+    library.run()
+    take_away(library, path)
+    clock.now += timedelta(days=30)
+    thumb.reset_mock()
+    return path
+
+
+@pytest.mark.parametrize("renamed", [False, True])
+def test_an_image_taken_away_stays_away_under_the_artists_new_id(
+    library, services, without_image, renamed
+):
+    """As after a merge on MusicBrainz, twice over here, or a wrong artist put
+    right. The file is the same one."""
+    thumb, _commons = services
+    path = without_image
+    identified(library, path, DAVE)
+    if renamed:
+        path = rename_folder(path, "Dave")
+    identified(library, path, ERIN)
+    library.run(ticks=2, level="review")
+    assert looked_up(thumb) == []
+    assert images_in(path) == []
+
+
+def test_an_nfo_in_a_folder_named_as_anothers_was_has_its_own_history(
+    library, services, without_image
+):
+    """Dave's has never had an image, and Carol's is no less removed for the
+    folder it was removed from being Dave's now."""
+    thumb, _commons = services
+    carol = rename_folder(without_image, "Carol, The")
+    dave = by_another_program(library, "Carol", "Dave", DAVE)
+    library.run(ticks=2, level="review")
+    assert looked_up(thumb) == [DAVE]
+    assert (images_in(dave), images_in(carol)) == (["artist.jpg"], [])
+
+
+@pytest.mark.parametrize("renamed", [False, True])
+def test_a_file_mistaken_for_the_artists_takes_none_of_their_history(
+    library, services, without_image, renamed
+):
+    """Dave's NFO was identified as Carol's, and then put right."""
+    thumb, _commons = services
+    carol = rename_folder(without_image, "Carol, The") if renamed else without_image
+    dave = by_another_program(library, "Dave", "Dave", None)
+    identified(library, dave, CAROL)
+    identified(library, dave, DAVE)
+    library.run(ticks=2, level="review")
+    assert looked_up(thumb) == [DAVE]
+    assert (images_in(dave), images_in(carol)) == (["artist.jpg"], [])
+
+
+def updated(library, path: Path) -> None:
+    """Harmonist writes something else into the file."""
+    with activity_store.action():
+        assert nfo_history.write(
+            path, root=library.root, expected=path.read_bytes(), wanted={"sortname": "Someone"}
+        )
+
+
+@pytest.mark.parametrize("before", [None, updated], ids=["never written to", "updated"])
+@pytest.mark.parametrize("renamed", [False, True])
+def test_neither_gets_an_image_where_either_could_be_the_one_it_was_removed_from(
+    library, services, without_image, renamed, before
+):
+    """Another program gave Dave's NFO Carol's ID, and Harmonist only saw it put
+    right. Had Carol's folder been renamed instead, and then identified as
+    Dave's, History would say the same."""
+    thumb, _commons = services
+    dave = by_another_program(library, "Dave", "Dave", CAROL)
+    if before:
+        before(library, dave)
+    identified(library, dave, DAVE)
+    carol = rename_folder(without_image, "Carol, The") if renamed else without_image
+    library.run(ticks=2, level="review")
+    assert looked_up(thumb) == []
+    assert images_in(dave) == images_in(carol) == []
+
+
+@pytest.mark.parametrize("folder", ["Carol", "Carol again"])
+def test_an_nfo_created_once_the_artists_has_gone_gets_its_own_image(
+    library, services, without_image, folder
+):
+    thumb, _commons = services
+    shutil.rmtree(without_image.parent)
+    created = library.create(folder=folder)
+    library.run(ticks=2, level="review")
+    assert looked_up(thumb) == [CAROL]
+    assert images_in(created) == ["artist.jpg"]
+
+
+def test_an_image_taken_away_stays_away_though_another_nfo_was_created(
+    library, services, without_image
+):
+    """The artist's NFO was only out of sight, as when its disk isn't mounted."""
+    thumb, _commons = services
+    away = without_image.parent.rename(library.root.parent / "unmounted")
+    created = library.create(folder="Carol again")
+    shutil.rmtree(created.parent)
+    away.rename(without_image.parent)
+    library.run(ticks=2, level="review")
+    assert looked_up(thumb) == []
+    assert images_in(without_image) == []
+
+
+def test_an_image_taken_away_stays_away_when_anothers_mistaken_id_is_undone(
+    library, services, without_image
+):
+    """In a renamed folder, and with the artist's own NFO out of sight, so that
+    the write undone could have been to either."""
+    thumb, _commons = services
+    dave = by_another_program(library, "Dave", "Dave", None)
+    identified(library, dave, CAROL)
+    mistake = max(w.event_id for w in library.writes().values())
+    away = without_image.parent.rename(library.root.parent / "unmounted")
+    dave = rename_folder(dave, "Dave, The")
+    undo(library.client, mistake)
+    assert artist_nfo.read(dave).mbid is None
+
+    away.rename(without_image.parent)
+    library.run(ticks=2, level="review")
+    assert looked_up(thumb) == []
+    assert images_in(without_image) == []
+
+
+def test_a_file_that_was_the_artists_for_a_while_leaves_them_no_history(
+    library, services, without_image
+):
+    """Dave's has never had an image. Carol's did, was mistaken for his, and
+    has gone since."""
+    thumb, _commons = services
+    dave = by_another_program(library, "Dave", "Dave", None)
+    identified(library, dave, DAVE)
+    identified(library, without_image, DAVE)
+    without_image.unlink()
+    library.run(ticks=2, level="review")
+    assert looked_up(thumb) == [DAVE]
+    assert images_in(dave) == ["artist.jpg"]
+
+
+def test_an_artist_whose_nfo_became_anothers_starts_afresh(library, services, without_image):
+    """What was removed was beside a file that is Dave's now."""
+    thumb, _commons = services
+    identified(library, without_image, DAVE)
+    carol = by_another_program(library, "Carol herself", "Carol", CAROL)
+    library.run(ticks=2, level="review")
+    assert looked_up(thumb) == [CAROL]
+    assert (images_in(carol), images_in(without_image)) == (["artist.jpg"], [])
+
+
+def test_undoing_the_identification_in_a_renamed_folder_forgets_its_image(library, services):
+    """Though Harmonist has written to it there, and so under both names."""
+    thumb, _commons = services
+    thumb.return_value = THUMB
+    activity_store.store_artist(CAROL, answer(CAROL, "Carol"))
+    path = by_another_program(library, "Someone", "Someone", None)
+    identified(library, path, CAROL)
+    [identification] = [w.event_id for w in library.writes().values()]
+    library.run(level="review")
+    assert images_in(path) == ["artist.jpg"]
+
+    path = rename_folder(path, "Someone else")
+    updated(library, path)
+    undo(library.client, identification)
+    assert artist_nfo.read(path).mbid is None
+    carol = by_another_program(library, "Carol herself", "Carol", CAROL)
+    library.run(ticks=2, level="review")
+    assert images_in(carol) == ["artist.jpg"]
+
+
+def test_an_image_undone_once_the_file_is_identified_again_isnt_brought_back(
+    library, services, clock
+):
+    """It was added before that, which is no longer the file's history, so only
+    its Undo says there was one."""
+    thumb, _commons = services
+    thumb.return_value = THUMB
+    activity_store.store_artist(CAROL, answer(CAROL, "Carol"))
+    path = by_another_program(library, "Someone", "Someone", None)
+    identified(library, path, CAROL)
+    [identification] = [w.event_id for w in library.writes().values()]
+    library.run(level="review")
+    undo(library.client, identification)
+    identified(library, path, CAROL)
+    take_away(library, path, "undone")
+
+    clock.now += timedelta(days=30)
+    library.run(ticks=2, level="review")
+    assert looked_up(thumb) == [CAROL]
+    assert images_in(path) == []
+
+
+@pytest.mark.parametrize("again", ["Harmonist", "another program"])
+def test_undoing_the_creation_in_a_renamed_folder_forgets_its_image(library, services, again):
+    thumb, _commons = services
+    path = library.create(
+        picture=nfo_history.NewPicture(JPEG, nfo_history.PictureCredit("fanart.tv", THUMB.page))
+    )
+    created = library.writes()["Created NFO"].event_id
+    path = rename_folder(path, "Carol, The")
+    undo(library.client, created)
+    assert not path.exists()
+    activity_store.store_artist(CAROL, answer(CAROL, "Carol"))
+    thumb.return_value = THUMB
+    if again == "Harmonist":
+        path = library.create()
+    else:
+        path = by_another_program(library, "Carol", "Carol", CAROL)
+    library.run(level="review")
     assert images_in(path) == ["artist.jpg"]
 
 
@@ -388,6 +646,28 @@ def test_a_queue_that_cant_be_read_is_unavailable_rather_than_empty(library, mon
     # Nor does a bookmarked filter list nobody.
     assert filtered(library, "queued") == (everyone, None)
     assert queued(library) == []
+
+
+def test_the_page_asks_history_once_however_many_artists_there_are(library, services, monkeypatch):
+    asked = []
+    execute = aiosqlite.Connection.execute
+
+    def counted(conn, sql, *args):
+        if "nfo_changes" in sql:
+            asked.append(sql)
+        return execute(conn, sql, *args)
+
+    monkeypatch.setattr(aiosqlite.Connection, "execute", counted)
+    costs = []
+    # Whole, so that they wait only for an image, and not to be filled in too.
+    for name, mbid in (("Carol", CAROL), ("Dave", DAVE), ("Erin", ERIN)):
+        library.create(name, mbid, sortname=name)
+        activity_store.store_artist(mbid, answer(mbid, name))
+        asked.clear()
+        queued(library)
+        costs.append(len(asked))
+    assert queued(library) == ["Carol", "Dave", "Erin"]
+    assert costs == [1, 1, 1]
 
 
 def test_drawing_the_page_leaves_the_folders_to_the_scan(library, monkeypatch):

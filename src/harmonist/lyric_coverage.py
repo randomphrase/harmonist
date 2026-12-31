@@ -32,7 +32,8 @@ class Timing:
     """One reviewed copy. No transcriptions are retained outside the file."""
 
     track_id: str
-    key: str
+    # `lyrics.Track.content_key`: this is stored, and a folder can be renamed.
+    content_key: str
     title: str
     position: int
     multiple: bool

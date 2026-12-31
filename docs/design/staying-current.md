@@ -286,6 +286,14 @@ filled in without asking.
 wanting it, so only the ↻ fetches it again. History says that Harmonist had put
 one there.
 
+That has to hold when the artist's folder is renamed or MusicBrainz merges their
+ID, so what History says is found by the artist, following each change of ID it
+recorded, and not by where the file was
+([history](history.md#undoing-an-nfo-write)). An artist who has had more than one
+NFO is where that can fall short. Where nothing says which of them an image was
+removed from, none is looked up for any: ↻ gets one that was wrongly held back,
+while one brought back undoes what someone chose.
+
 **A failure isn't a miss.** The artist stays in the queue, behind those not yet
 looked up, so one a service always fails on holds up nobody. It also ends the
 pass, since the next artist would most likely meet the same failure.

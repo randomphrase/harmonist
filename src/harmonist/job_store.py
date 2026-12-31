@@ -16,16 +16,15 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from itertools import batched
-from pathlib import Path
 from typing import Any
 
 import aiosqlite
 
-from . import activity_store, async_store, audio_damage, event_store
+from . import activity_store, album_files, async_store, audio_damage, event_store
 from .async_shared import Shared
 from .async_shutdown import Shutdown
 from .models import Release
@@ -71,16 +70,32 @@ class AudioFailure:
 
 @dataclass(frozen=True)
 class AudioCache:
+    """What is known about each version of a file, by `album_files.signature`:
+    a folder's name says nothing about the audio in it (#1425)."""
+
     saved: dict[str, AudioObservation]
-    failures: dict[tuple[str, str], AudioFailure]
+    failures: dict[str, AudioFailure]
 
 
 @dataclass(frozen=True)
 class LyricCheck:
+    """`signature` is of everything the answer depends on. `file` is the version
+    of the file alone, or None on a check from before it was recorded."""
+
     signature: str
+    file: str | None
     checked_at: str | None
     matches: str | None
     failed_at: str | None = None
+
+
+async def _forget_older(conn: aiosqlite.Connection, table: str, signature: str) -> None:
+    """A new version of a file replaces the record of the last (#1425)."""
+    async with conn.execute(
+        f"DELETE FROM {table} WHERE signature >= ? AND signature < ? AND signature != ?",
+        (*album_files.versions(signature), signature),
+    ):
+        pass
 
 
 class JobStore:
@@ -116,91 +131,108 @@ class JobStore:
                 await self._db.close()
 
     async def lyric_checks(
-        self, *, matches_only: bool = False, paths: list[Path] | None = None
-    ) -> dict[Path, LyricCheck]:
-        """Only a discovery pass needs misses and retry dates."""
+        self, *, matches_only: bool = False, signatures: list[str] | None = None
+    ) -> dict[str, LyricCheck]:
+        """By `LyricCheck.signature`. Only a discovery pass needs misses and
+        retry dates."""
 
-        async def read(conn: aiosqlite.Connection) -> dict[Path, LyricCheck]:
-            sql = "SELECT path,signature,checked_at,matches,failed_at FROM lyric_checks"
+        async def read(conn: aiosqlite.Connection) -> dict[str, LyricCheck]:
+            sql = "SELECT signature,file,checked_at,matches,failed_at FROM timing_checks"
             if matches_only:
                 sql += " WHERE matches IS NOT NULL"
-            params = []
-            if paths is not None:
-                params = [str(p) for p in paths]
+            if signatures is not None:
                 sql += (
                     (" AND " if matches_only else " WHERE ")
-                    + "path IN ("
-                    + ",".join("?" for _ in paths)
+                    + "signature IN ("
+                    + ",".join("?" for _ in signatures)
                     + ")"
                 )
-            async with conn.execute(sql, params) as cursor:
-                return {Path(path): LyricCheck(*fields) async for path, *fields in cursor}
+            async with conn.execute(sql, signatures or []) as cursor:
+                return {row[0]: LyricCheck(*row) async for row in cursor}
 
         return await self._db.run(read, write=False)
 
-    async def forget_lyric_check(self, path: Path, check: LyricCheck) -> None:
+    async def forget_lyric_check(self, check: LyricCheck) -> None:
         async def forget(conn: aiosqlite.Connection) -> None:
             async with conn.execute(
-                "DELETE FROM lyric_checks WHERE path=? AND signature=? AND matches=?",
-                (str(path), check.signature, check.matches),
+                "DELETE FROM timing_checks WHERE signature=? AND matches=?",
+                (check.signature, check.matches),
             ):
                 pass
 
         await self._db.run(forget, write=True)
 
-    async def remember_lyric_check(self, path: Path, check: LyricCheck) -> None:
+    async def remember_lyric_check(self, check: LyricCheck) -> None:
         async def save(conn: aiosqlite.Connection) -> None:
+            assert check.file is not None
+            # Only an older version of the file is replaced. The same one can be
+            # in two folders with different choices, each a question of its own.
             async with conn.execute(
-                "INSERT OR REPLACE INTO lyric_checks(path,signature,checked_at,matches,failed_at) "
+                "DELETE FROM timing_checks WHERE file >= ? AND file < ? AND file != ?",
+                (*album_files.versions(check.file), check.file),
+            ):
+                pass
+            async with conn.execute(
+                "INSERT OR REPLACE INTO timing_checks(signature,file,checked_at,matches,failed_at) "
                 "VALUES (?,?,?,?,?)",
-                (str(path), check.signature, check.checked_at, check.matches, check.failed_at),
+                (check.signature, check.file, check.checked_at, check.matches, check.failed_at),
             ):
                 pass
 
-        await self._db.run(save, write=True)
+        await self._write_together(save)
+
+    async def _write_together(
+        self, save: Callable[[aiosqlite.Connection], Awaitable[None]]
+    ) -> None:
+        """Every statement of `save`, or none of them."""
+
+        async def write(conn: aiosqlite.Connection) -> None:
+            await conn.execute("BEGIN")
+            try:
+                await save(conn)
+                await conn.execute("COMMIT")
+            except BaseException:
+                await conn.execute("ROLLBACK")
+                raise
+
+        await self._db.run(write, write=True)
 
     async def audio_gaps(self) -> audio_damage.Observations:
         async def read(conn: aiosqlite.Connection) -> audio_damage.Observations:
-            async with conn.execute(
-                "SELECT path, signature, spans, muted FROM audio_gaps"
-            ) as cursor:
-                return {
-                    Path(path): (signature, spans, bool(muted))
-                    async for path, signature, spans, muted in cursor
-                }
+            async with conn.execute("SELECT signature, spans, muted FROM decoding_gaps") as cursor:
+                return {signature: (spans, bool(muted)) async for signature, spans, muted in cursor}
 
         return await self._db.run(read, write=False)
 
-    async def audio_gap_signatures(self) -> dict[Path, str]:
+    async def audio_gap_signatures(self) -> set[str]:
         """File versions with confirmed gaps, without loading playback times or mute settings."""
 
-        async def read(conn: aiosqlite.Connection) -> dict[Path, str]:
+        async def read(conn: aiosqlite.Connection) -> set[str]:
             async with conn.execute(
-                "SELECT path, signature FROM audio_gaps WHERE json_array_length(spans) > 0"
+                "SELECT signature FROM decoding_gaps WHERE json_array_length(spans) > 0"
             ) as cursor:
-                return {Path(path): signature async for path, signature in cursor}
+                return {signature async for (signature,) in cursor}
 
         return await self._db.run(read, write=False)
 
-    async def remember_gaps(self, path: Path, signature: str, gaps: list[audio_damage.Gap]) -> None:
+    async def remember_gaps(self, signature: str, gaps: list[audio_damage.Gap]) -> None:
         async def save(conn: aiosqlite.Connection) -> None:
+            await _forget_older(conn, "decoding_gaps", signature)
             async with conn.execute(
-                "INSERT INTO audio_gaps(path,signature,spans) VALUES (?,?,?) "
-                "ON CONFLICT(path) DO UPDATE SET signature=excluded.signature, "
-                "spans=excluded.spans, muted=0 WHERE signature != excluded.signature",
-                (str(path), signature, audio_damage.SPANS.dump_json(gaps).decode()),
+                "INSERT INTO decoding_gaps(signature,spans) VALUES (?,?) ON CONFLICT DO NOTHING",
+                (signature, audio_damage.SPANS.dump_json(gaps).decode()),
             ):
                 pass
 
-        await self._db.run(save, write=True)
+        await self._write_together(save)
 
     async def mute_audio_gaps(self, finding: audio_damage.Finding, mute: bool) -> bool:
         async def update(conn: aiosqlite.Connection) -> bool:
             await conn.execute("BEGIN")
             try:
                 async with conn.executemany(
-                    "UPDATE audio_gaps SET muted = ? WHERE path = ? AND signature = ?",
-                    [(mute, str(t.path), t.signature) for t in finding.tracks],
+                    "UPDATE decoding_gaps SET muted = ? WHERE signature = ?",
+                    [(mute, t.signature) for t in finding.tracks],
                 ) as cursor:
                     matched = cursor.rowcount == len(finding.tracks)
                 await conn.execute("COMMIT" if matched else "ROLLBACK")
@@ -211,49 +243,50 @@ class JobStore:
 
         return await self._db.run(update, write=True)
 
-    async def audio_observations(self, paths: list[str]) -> AudioCache:
+    async def audio_observations(self, signatures: list[str]) -> AudioCache:
         async def read(conn: aiosqlite.Connection) -> AudioCache:
             found: dict[str, AudioObservation] = {}
-            failures: dict[tuple[str, str], AudioFailure] = {}
-            for start in range(0, len(paths), 500):
-                chunk = paths[start : start + 500]
+            failures: dict[str, AudioFailure] = {}
+            for start in range(0, len(signatures), 500):
+                chunk = signatures[start : start + 500]
                 async with conn.execute(
-                    "SELECT path, signature, fingerprint, duration, response, fetched_at "
-                    f"FROM acoustid_cache WHERE path IN ({','.join('?' * len(chunk))})",
+                    "SELECT signature, fingerprint, duration, response, fetched_at "
+                    f"FROM audio_fingerprints WHERE signature IN ({','.join('?' * len(chunk))})",
                     chunk,
                 ) as cursor:
-                    async for path, *row in cursor:
-                        found[path] = AudioObservation(*row)
+                    async for row in cursor:
+                        found[row[0]] = AudioObservation(*row)
                 async with conn.execute(
-                    "SELECT path, signature, message, failed_at FROM acoustid_failures "
-                    f"WHERE path IN ({','.join('?' * len(chunk))})",
+                    "SELECT signature, message, failed_at FROM fingerprint_failures "
+                    f"WHERE signature IN ({','.join('?' * len(chunk))})",
                     chunk,
                 ) as cursor:
-                    async for path, signature, message, failed_at in cursor:
-                        failures[path, signature] = AudioFailure(message, failed_at)
+                    async for signature, message, failed_at in cursor:
+                        failures[signature] = AudioFailure(message, failed_at)
             return AudioCache(found, failures)
 
         return await self._db.run(read, write=False)
 
-    async def remember_audio_failure(self, path: str, signature: str, message: str) -> None:
+    async def remember_audio_failure(self, signature: str, message: str) -> None:
         async def save(conn: aiosqlite.Connection) -> None:
+            await _forget_older(conn, "fingerprint_failures", signature)
             async with conn.execute(
-                "INSERT OR REPLACE INTO acoustid_failures (path, signature, message, failed_at) "
-                "VALUES (?, ?, ?, ?)",
-                (path, signature, message, datetime.now(UTC).isoformat()),
+                "INSERT OR REPLACE INTO fingerprint_failures (signature, message, failed_at) "
+                "VALUES (?, ?, ?)",
+                (signature, message, datetime.now(UTC).isoformat()),
             ):
                 pass
 
-        await self._db.run(save, write=True)
+        await self._write_together(save)
 
-    async def remember_audio(self, path: str, value: AudioObservation) -> None:
-        async def insert(conn: aiosqlite.Connection) -> None:
+    async def remember_audio(self, value: AudioObservation) -> None:
+        async def save(conn: aiosqlite.Connection) -> None:
+            await _forget_older(conn, "audio_fingerprints", value.signature)
             async with conn.execute(
-                "INSERT OR REPLACE INTO acoustid_cache "
-                "(path, signature, fingerprint, duration, response, fetched_at) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
+                "INSERT OR REPLACE INTO audio_fingerprints "
+                "(signature, fingerprint, duration, response, fetched_at) "
+                "VALUES (?, ?, ?, ?, ?)",
                 (
-                    path,
                     value.signature,
                     value.fingerprint,
                     value.duration,
@@ -262,35 +295,22 @@ class JobStore:
                 ),
             ):
                 pass
+            if value.response is not None:
+                # Publish a successful retry and clear its error as a single change.
+                async with conn.execute(
+                    "DELETE FROM fingerprint_failures WHERE signature >= ? AND signature < ?",
+                    album_files.versions(value.signature),
+                ):
+                    pass
 
+        await self._write_together(save)
+
+    async def retag_audio(self, values: tuple[str, str]) -> None:
         async def save(conn: aiosqlite.Connection) -> None:
-            if value.response is None:
-                await insert(conn)
-                return
-            # Publish a successful retry and clear its error as a single change.
-            await conn.execute("BEGIN")
-            try:
-                await insert(conn)
-                await conn.execute("DELETE FROM acoustid_failures WHERE path = ?", (path,))
-                await conn.execute("COMMIT")
-            except BaseException:
-                await conn.execute("ROLLBACK")
-                raise
+            for statement in activity_store.AUDIO_RETAG:
+                await conn.execute(statement, values)
 
-        await self._db.run(save, write=True)
-
-    async def retag_audio(self, values: tuple[str, str, str]) -> None:
-        async def update(conn: aiosqlite.Connection) -> None:
-            await conn.execute("BEGIN")
-            try:
-                for statement in activity_store.AUDIO_RETAG:
-                    await conn.execute(statement, values)
-                await conn.execute("COMMIT")
-            except BaseException:
-                await conn.execute("ROLLBACK")
-                raise
-
-        await self._db.run(update, write=True)
+        await self._write_together(save)
 
     async def derived_images(self) -> dict[str, str]:
         """Read copy/original pairs; a failure is distinct from an empty cache."""

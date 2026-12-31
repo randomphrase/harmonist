@@ -137,6 +137,11 @@ class Library:
         return {e.message: found[e.id] for e in page.context["history"] if e.id in found}
 
 
+def rename_folder(path: Path, name: str) -> Path:
+    """Where the NFO at `path` is once its folder is renamed."""
+    return path.parent.rename(path.parent.with_name(name)) / path.name
+
+
 async def tick(app) -> None:
     """One tick, once startup has settled, through to the end of the pass it
     starts. The stand-ins are for the sync and the reconcile, which it would
@@ -228,6 +233,16 @@ def test_a_new_nfo_is_filled_in_with_the_check_off_and_nothing_else_is_asked(lib
     assert outcomes() == [("Created NFO", CAROL), (FILLED, CAROL)]
     # Its image is looked up once too (test_artist_image_queue.py): none here.
     assert [p.name for p in path.parent.iterdir() if p.is_file()] == ["artist.nfo"]
+
+
+def test_a_new_nfo_is_filled_in_once_its_folder_is_renamed(library):
+    """#1425: it's the artist's NFO wherever the folder is."""
+    path = rename_folder(library.create(), "Carol, The")
+    library.run(ticks=2)
+    assert artist_nfo.read(path).sort_name == "Carol, The"
+    assert library.asked == [CAROL]
+    filled = library.writes()["Filled in — Carol, The/artist.nfo"]
+    assert filled.undoable and filled.created
 
 
 def test_both_writes_are_in_history_with_where_the_biography_came_from(library):
@@ -400,15 +415,20 @@ def test_one_just_filled_in_has_no_update_before_it_is_read_again(library, monke
     assert listed_updates(library.client) == ([], [])
 
 
-def test_one_put_back_as_it_was_created_is_an_ordinary_update(library, monkeypatch):
+@pytest.mark.parametrize("renamed", [False, True])
+def test_one_put_back_as_it_was_created_is_an_ordinary_update(library, monkeypatch, renamed):
     """By hand, so History's last write isn't what the file holds, and the
     list is right about it."""
     path = library.create()
     created = path.read_bytes()
     library.run()
     path.write_bytes(created)
+    if renamed:
+        path = rename_folder(path, "Carol, The")
     before_the_nfos_are_read_again(library.client, monkeypatch, lambda: None)
     assert listed_updates(library.client) == (["Carol"], ["Carol"])
+    library.run()
+    assert path.read_bytes() == created
 
 
 def test_undoing_an_apply_is_not_filled_in_again(library):
@@ -532,7 +552,7 @@ def lookups(monkeypatch) -> list[list[str]]:
     read = ArtistStore.newest_nfo_writes
 
     async def counted(store, files):
-        asked.append(sorted(files))
+        asked.append(sorted(files.values()))
         return await read(store, files)
 
     monkeypatch.setattr(ArtistStore, "newest_nfo_writes", counted)
@@ -543,7 +563,6 @@ LISTINGS = ["/artists", "/tasks", "/status"]
 
 
 def test_listing_a_library_with_no_new_nfo_asks_history_nothing(library, lookups):
-    """There's no index on the file, so each ask reads every NFO write."""
     path = library.create(sortname="Carol, The")
     edited(path)
     activity_store.store_artist(CAROL, library.answers[CAROL])

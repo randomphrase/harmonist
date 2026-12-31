@@ -36,6 +36,19 @@ def signature(s: os.stat_result) -> str:
     return f"{s.st_dev}:{s.st_ino}:{s.st_size}:{s.st_mtime_ns}:{s.st_ctime_ns}"
 
 
+def versions(signature: str) -> tuple[str, str]:
+    """The first signature any version of this file could have, and the first
+    after them all: what to compare stored ones with (#1425).
+
+    Only the version itself where the filesystem numbers every file 0, since
+    there nothing says which files are the same one."""
+    device, number, _ = signature.split(":", 2)
+    if number == "0":
+        return signature, f"{signature}\0"
+    # ";" is the character after ":".
+    return f"{device}:{number}:", f"{device}:{number};"
+
+
 def audio_files(album_dir: Path) -> list[Path]:
     """The audio files IN this directory, in track order.
 

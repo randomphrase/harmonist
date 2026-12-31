@@ -14,11 +14,12 @@ import sqlite3
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from itertools import batched
 from typing import Any
 
 import aiosqlite
 
-from . import activity_store, artist_images, artist_nfo, async_store, event_store, nfo_history
+from . import activity_store, artist_nfo, async_store, event_store, nfo_history, nfo_records
 
 log = logging.getLogger(__name__)
 # A cache-write failure must not make the log mirror re-enter the same store.
@@ -45,6 +46,53 @@ class ArtistRead:
             and stored.fetched_at == self.fetched_at
             and stored.payload == self.payload
         )
+
+
+# Every write to a file that has been one of these artists', from the MBIDs as a
+# JSON array. `pages` adds each page a file came to one of them from, however
+# many IDs ago, so every write that left a file at one also found it at one.
+#
+# One query for any number of artists, since the Artists page asks about all
+# those without an image, and only the ID is read from the changes, which can
+# hold a whole biography.
+_NFO_WRITES_SELECT = """
+    WITH RECURSIVE pages (key) AS (
+        SELECT value FROM json_each(?)
+        UNION
+        SELECT n.key_before FROM pages
+        JOIN events e ON e.artist_id = pages.key
+        JOIN nfo_changes n ON n.event_id = e.id
+    )
+    SELECT n.event_id, e.ts, n.file, n.key_before, e.artist_id,
+        n.picture IS NOT NULL, n.created IS NOT NULL,
+        json_extract(CASE WHEN json_valid(n.changes) THEN n.changes END, '$.musicbrainzartistid')
+    FROM nfo_changes n JOIN events e ON e.id = n.event_id
+    WHERE n.key_before IN (SELECT key FROM pages)
+    ORDER BY n.event_id
+"""
+
+
+async def _recorded(
+    conn: aiosqlite.Connection, files: Mapping[str, str]
+) -> dict[str, nfo_records.Recorded]:
+    async with conn.execute(_NFO_WRITES_SELECT, (json.dumps(list(files)),)) as cursor:
+        rows = await cursor.fetchall()
+    return nfo_records.of(
+        files,
+        (
+            nfo_records.Write(
+                event_id=event_id,
+                at=at,
+                file=file,
+                key_before=key_before,
+                key=key,
+                pictured=bool(pictured),
+                whole=bool(whole),
+                ids=tuple(json.loads(ids)) if ids else None,
+            )
+            for event_id, at, file, key_before, key, pictured, whole, ids in rows
+        ),
+    )
 
 
 class ArtistStore:
@@ -145,81 +193,48 @@ class ArtistStore:
             ) from exc
 
     async def newest_nfo_writes(
-        self, files: Iterable[str]
+        self, files: Mapping[str, str]
     ) -> dict[str, tuple[activity_store.NfoChanges, datetime]]:
-        """The newest write recorded for each of `files`, relative to the
-        library root, and when it was made."""
-        wanted = sorted(set(files))
-        if not wanted:
-            return {}
+        """The newest write recorded for each artist's NFO and when it was
+        made, by MBID, as `recorded_images` finds them."""
 
         async def read(
             conn: aiosqlite.Connection,
         ) -> dict[str, tuple[activity_store.NfoChanges, datetime]]:
+            newest = {
+                recorded.newest.event_id: (mbid, recorded.newest.at)
+                for mbid, recorded in (await _recorded(conn, files)).items()
+                if recorded.newest is not None
+            }
             found: dict[str, tuple[activity_store.NfoChanges, datetime]] = {}
-            for start in range(0, len(wanted), 500):
-                chunk = wanted[start : start + 500]
-                async with conn.execute(
-                    "SELECT id, ts FROM events WHERE id IN (SELECT MAX(event_id) FROM nfo_changes "
-                    f"WHERE file IN ({', '.join('?' * len(chunk))}) GROUP BY file)",
-                    chunk,
-                ) as cursor:
-                    made = {int(id_): ts for id_, ts in await cursor.fetchall()}
-                if not made:
-                    continue
-                async with conn.execute(
-                    activity_store.nfo_changes_query(list(made)), list(made)
-                ) as cursor:
+            for chunk in batched(newest, 500):
+                async with conn.execute(activity_store.nfo_changes_query(chunk), chunk) as cursor:
                     detail = activity_store.nfo_changes_from_rows(await cursor.fetchall())
                 for event_id, record in detail.items():
-                    found[record.file] = record, datetime.fromisoformat(made[event_id])
+                    mbid, at = newest[event_id]
+                    found[mbid] = record, datetime.fromisoformat(at)
             return found
 
+        if not files:
+            return {}
         try:
             return await self._db.run(read, write=False)
         except sqlite3.Error as exc:
             log.exception("artist_store newest_nfo_writes failed", extra=_LOG_ONLY)
             raise activity_store.StoreUnavailableError("could not read the NFO writes") from exc
 
-    async def recorded_images(self, files: Iterable[str]) -> dict[str, artist_images.Recorded]:
-        """What History says of each of `files` since it was last created
-        (#1303): which write created it, and whether Harmonist has put an image
-        beside it. Files it says nothing of are left out.
+    async def recorded_images(self, files: Mapping[str, str]) -> dict[str, nfo_records.Recorded]:
+        """What History says of each artist's NFO since it was last created
+        (#1303), by MBID: which write created it, and whether Harmonist has put
+        an image beside it. `files` has the path of each, relative to the
+        library root, which only chooses between several (`nfo_records`). An
+        artist it says nothing of is left out."""
 
-        Reads only the ID from each write's changes, which can hold a whole
-        biography, since the Artists page asks about every file without an
-        image."""
-        wanted = sorted(set(files))
-        if not wanted:
+        async def read(conn: aiosqlite.Connection) -> dict[str, nfo_records.Recorded]:
+            return await _recorded(conn, files)
+
+        if not files:
             return {}
-
-        async def read(conn: aiosqlite.Connection) -> dict[str, artist_images.Recorded]:
-            found: dict[str, artist_images.Recorded] = {}
-            for start in range(0, len(wanted), 500):
-                chunk = wanted[start : start + 500]
-                async with conn.execute(
-                    "SELECT event_id, file, picture, created IS NOT NULL, json_extract("
-                    "CASE WHEN json_valid(changes) THEN changes END, '$.musicbrainzartistid') "
-                    f"FROM nfo_changes WHERE file IN ({', '.join('?' * len(chunk))}) "
-                    "ORDER BY event_id",
-                    chunk,
-                ) as cursor:
-                    async for event_id, file, picture, whole, ids in cursor:
-                        before, after = json.loads(ids) if ids else ("", "")
-                        if whole and before is None:
-                            found[file] = artist_images.Recorded(created=event_id)
-                        elif after is None:
-                            # Undoing the creation removed the file: whatever
-                            # is there now isn't what these writes were made to.
-                            found.pop(file, None)
-                            continue
-                        if picture is not None:
-                            # Added or, by an Undo, taken away: one was there.
-                            found[file] = replace(
-                                found.get(file, artist_images.Recorded()), had_image=True
-                            )
-            return found
-
         try:
             return await self._db.run(read, write=False)
         except sqlite3.Error as exc:

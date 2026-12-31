@@ -228,23 +228,31 @@ lines at exit. Neither overflow nor shutdown discards Activity or audit rows.
   [history](history.md#undoing-an-nfo-write)).
 - **Album aliases**: old ID to new ID, recorded when an album is re-identified
   (see [the model](model.md#identity)).
-- **LRCLIB timing checks** keep the last successful check against the local
-  file and its release track and preferences. A dated miss saves another
-  search after restart. A separate failure date leaves the last good answer
-  intact. Candidate summaries, copy positions and digests identify the
-  versions offered for review without storing the provider’s transcriptions.
+- **LRCLIB timing checks** keep the last successful check against the version
+  of the local file (below) and its release track and preferences. A dated miss
+  saves another search after restart. A separate failure date leaves the last
+  good answer intact. Candidate summaries, copy positions and digests identify
+  the versions offered for review without storing the provider’s transcriptions.
   These observations can be rebuilt. The listener’s choices belong in the
   album’s sidecar.
 - **Audio fingerprints, dated AcoustID answers and outstanding failures** for
-  [audio inspection](external-services.md#acoustid). Keeping these against the
-  local path lets two copies of a release give different answers. Device,
-  inode, size and modification and change times distinguish versions at
-  that path. Only Harmonist's own successful in-place metadata writes can
-  carry forward an observation that matched just before the write. An
-  outside edit might have replaced the audio. A failure can precede a
-  fingerprint or follow a good answer. Keeping its date separately preserves
-  the answer and prevents repeated retries after a restart. Agreement with
-  the current assignment is always derived.
+  [audio inspection](external-services.md#acoustid). Each is an observation of
+  one version of one file, so that is its key: device, inode, size and
+  modification and change times. A path would lose it whenever a folder above
+  the file was renamed or the library was mounted elsewhere, and every file
+  would be decoded and looked up again (#1425). A release track's MBID would
+  give two copies of a release one answer between them. Only Harmonist's own
+  successful in-place metadata writes can carry forward an observation that
+  matched just before the write. An outside edit might have replaced the audio.
+  A failure can precede a fingerprint or follow a good answer. Keeping its date
+  separately preserves the answer and prevents repeated retries after a restart.
+  Agreement with the current assignment is always derived.
+
+  A new version of a file replaces the record of the last. The record of a file
+  that has gone is kept, since a scan of a disk that isn't mounted finds the
+  same as one of a library the files have left. Clearing it would lose every
+  answer and dismissal to a restart with the disk unplugged. What is kept is
+  small, and can only ever match that file again.
 - **Audio decoding gaps and their dismissal** belong to the same local file
   versions. A recording link can change or a lookup can succeed without
   repairing a damaged frame. Keeping the times separately makes the warning
