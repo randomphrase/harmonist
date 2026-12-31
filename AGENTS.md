@@ -34,10 +34,12 @@ then follow the conventions below.
 Reach for `docs/design/` before answering anything about states, the sidecar,
 matching/linking, or tagging — don't reconstruct it from memory or code alone.
 
-Twelve further skills are situational rather than always-on, each written up from
-a bug this repo actually paid for — consult them when you're in their territory:
+Consult these skills when the work calls for them.
+
 `testing` (writing or changing a test, reproducing a bug, or proving a change
 works — which rung can see the bug, red-first, mutation checks),
+`gardener` (planning or changing a Library finding, its filter and resolution,
+background discovery, or Apply, Inbox and Log routing),
 `source-control` (before anything leaves this machine — `git push`, `gh pr`,
 `gh release` — and before `git add` or rewriting history),
 `screenshots` (adding or re-cropping any image under `docs/`),

@@ -179,31 +179,24 @@ def apply_timing(
     album: Album,
     plan: lyric_coverage.LyricsPlan,
     previews: dict[int, lrclib.Preview],
-    *,
-    decline: bool,
 ) -> int:
-    """Recheck all copies after the network wait, before any write or rejection."""
+    """Recheck all copies after the network wait, before any write."""
     batch = []
     for result in lyric_choices.timing_results(lyrics.read_album(album), plan, previews):
         row = result.track
-        rejected = list(row.rejected)
         replacements = {}
         pick = None
         for match in plan.timing:
             if match.track_id != row.release_track_id:
                 continue
             preview = previews[match.record]
-            if decline:
-                rejected.append(preview.version)
-            elif row.can_edit_copies:
+            if row.can_edit_copies:
                 replacements[match.position] = lyric_choices.Selection(
                     preview, row.languages_for(match.position) or ("und",)
                 )
             else:
                 pick = preview
-        batch.append(
-            (row, lyric_choices.Prepared(tuple(rejected), pick, replacements=replacements))
-        )
+        batch.append((row, lyric_choices.Prepared(row.rejected, pick, replacements=replacements)))
     _apply_batch(album, batch)
     return len(batch)
 

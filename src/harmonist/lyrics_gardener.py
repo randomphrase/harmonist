@@ -333,7 +333,6 @@ async def review(
     fingerprint: str,
     *,
     current: Callable[[], Album | None],
-    decline: bool,
 ) -> bool:
     """Run under the same album reservation and per-album action as cleanup."""
     level = activity_store.Level.INFO
@@ -346,10 +345,9 @@ async def review(
         if not refreshed:
             raise lyric_choices.Stale("The album changed. Review it again.")
         count = await jobs.write_io.run(
-            partial(lyric_writes.apply_timing, refreshed, plan, previews, decline=decline)
+            partial(lyric_writes.apply_timing, refreshed, plan, previews)
         )
-        outcome = "Declined lyric timing" if decline else "Updated lyrics tags"
-        message = f"{outcome} — {count} track{'s' if count != 1 else ''}"
+        message = f"Updated lyrics tags — {count} track{'s' if count != 1 else ''}"
     except (lyric_choices.Stale, lrclib.Unavailable) as error:
         level = activity_store.Level.WARNING
         message = f"Lyric timing skipped — {error}"

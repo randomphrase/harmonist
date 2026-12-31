@@ -1071,7 +1071,7 @@ async def write_claimed_lyrics(
 
     label = "Keeping duplicate lyrics" if keep else "Removing duplicate lyrics"
     if timing is not None:
-        label = "Declining lyric timing" if keep else "Updating lyric timing"
+        label = "Updating lyric timing"
     return await _write_selection(
         todo,
         label,

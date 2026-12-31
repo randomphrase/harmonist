@@ -6731,7 +6731,7 @@ def _start_lyrics_review(
             return runner.current(album)
 
         return await lyrics_gardener.review(
-            jobs, state.lrclib, album, chosen[album.id], current=current, decline=keep
+            jobs, state.lrclib, album, chosen[album.id], current=current
         )
 
     async def run() -> None:
@@ -16362,7 +16362,7 @@ def _register_routes(app: FastAPI) -> None:
     @app.post("/lyrics-updates/{action}", response_class=HTMLResponse)
     async def review_lyrics_updates(
         request: Request,
-        action: Literal["apply", "keep", "timing", "decline"],
+        action: Literal["apply", "keep", "timing"],
         album: list[str] = Form(default=[]),
     ) -> Response:
         request.state.skip_rescan = True
@@ -16381,8 +16381,8 @@ def _register_routes(app: FastAPI) -> None:
                 tasks_changed=False,
             )
         jobs: background.Jobs = request.app.state.scan_runner.jobs
-        keep = action in {"keep", "decline"}
-        timing = action in {"timing", "decline"}
+        keep = action == "keep"
+        timing = action == "timing"
         refused = await jobs.io.run(
             partial(_start_lyrics_review, request.app, chosen, keep=keep, timing=timing)
         )
@@ -16393,7 +16393,7 @@ def _register_routes(app: FastAPI) -> None:
         count = len(chosen)
         return await _flash_response_async(
             request,
-            ("Declining lyric timing" if keep else "Updating lyric timing")
+            "Updating lyric timing"
             if timing
             else ("Keeping duplicate lyrics" if keep else "Removing duplicate lyrics"),
             f"{count} album{'s' if count != 1 else ''} selected",

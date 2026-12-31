@@ -23,7 +23,7 @@ from test import test_web
 from test.helpers import finish_writes
 from test.test_embed_lyrics import _post, _undo
 from test.test_formats import _tagset
-from test.test_lrclib import _html, _provider, _record
+from test.test_lrclib import _apply, _html, _keys, _provider, _record
 from test.test_lyric_filters import _album
 from test.test_update_routing import _FORM
 
@@ -107,8 +107,8 @@ def _choices(client):
     return [c["value"] for c in page.select("#inbox-lyrics-timing .update-pick")]
 
 
-def _act(client, action, choices):
-    response = client.post(f"/lyrics-updates/{action}", data={"album": choices})
+def _apply_timing(client, choices):
+    response = client.post("/lyrics-updates/timing", data={"album": choices})
     assert response.status_code == 200
     finish_writes(client.app)
     client.app.state.scan_runner.refresh_now()
@@ -171,7 +171,10 @@ def test_same_words_review_bulk_write_provenance_and_undo(client, cfg, provider)
     assert "Title" in card.text and "Plain text → Line-synced" in card.text
     assert card.select_one('a[href*="lrclib.net"]')
     assert "Early rain" not in card.text
-    _act(client, "timing", cards)
+    assert "Checked " not in card.text
+    buttons = page.select("#inbox-lyrics-timing .update-group__apply")
+    assert [b["hx-post"] for b in buttons] == ["/lyrics-updates/timing"]
+    _apply_timing(client, cards)
     assert MP4(path)["©lyr"] == MP4(other)["©lyr"] == [TIMED]
     assert sidecar.read(path.parent).lrclib["rt-001"].source.record_id == 2
     assert not _choices(client)
@@ -225,7 +228,6 @@ def test_a_moved_album_keeps_its_timing_answer(client, cfg, provider, moved):
         album,
         proposed[album.id],
         current=lambda: album,
-        decline=False,
     )
     assert client.portal.call(apply), _events()
     assert MP4(moved_path)["©lyr"] == [TIMED]
@@ -270,29 +272,33 @@ def test_one_copy_only_and_stale_local_or_remote_prevents_apply(client, cfg, pro
     [card] = _choices(client)
     _, versions = provider
     versions[1] = TIMED.replace("00:01", "00:02")
-    _act(client, "timing", [card])
+    _apply_timing(client, [card])
     assert formats.read_tags(path).lyric_field == original
     assert any("changed" in e.lower() for e in _events())
     _sweep(client, now=NOW + timedelta(days=45))
     [fresh] = _choices(client)
     assert fresh != card
     path.with_suffix(".elrc").write_text("Neighbour")
-    _act(client, "timing", [fresh])
+    _apply_timing(client, [fresh])
     assert formats.read_tags(path).lyric_field == original
     assert not _choices(client)
     path.with_suffix(".elrc").unlink()
     _sweep(client, now=NOW + timedelta(days=90))
-    _act(client, "timing", _choices(client))
+    _apply_timing(client, _choices(client))
     assert ID3(path)["USLT:Verse:XXX"].text == versions[1]
     assert ID3(path)["USLT:Verse:fra"].text == "Autre texte"
 
 
-def test_decline_is_scoped_to_the_exact_version(client, cfg, provider):
+def test_only_the_album_editor_can_decline_a_specific_version(client, cfg, provider):
     path = _plain(cfg.paths.music_dir)
     before = path.read_bytes()
     _enable(client)
     _sweep(client)
-    _act(client, "decline", _choices(client))
+    [card] = _choices(client)
+    assert client.post("/lyrics-updates/decline", data={"album": [card]}).status_code == 422
+    url = "/album/rel-One/lyrics"
+    [key] = _keys(client, url)
+    _html(_apply(client, url, key, reject=[1]))
     assert path.read_bytes() == before
     assert sidecar.read(path.parent).lrclib["rt-001"].rejected[0].record_id == 1
     _sweep(client)
@@ -337,6 +343,7 @@ def test_album_reviews_only_the_checked_versions(client, cfg, provider):
     page = _html(client.get(album + "/lyrics"))
     button = page.select_one('#lyrics-local [hx-post*="?timing="]')
     assert "Review timing" in button.text
+    assert "Checked " in page.select_one("#lyrics-local").text
     track = page.select_one(".lyrics-summary [data-title='Title']")
     assert track.select_one(".tag-changes__before").text == "Plain text"
     assert track.select_one(".tag-changes__after").text == "Line-synced"
@@ -515,7 +522,7 @@ def test_line_upgrade_needs_real_word_timing_and_preserves_other_copies(client, 
     assert summary.select_one(".tag-changes__before").text == "Line-synced"
     assert summary.select_one(".tag-changes__after").text == "Word-synced"
     assert calls == ["/api/v2/search", "/api/get/1", "/api/get/2"]
-    _act(client, "timing", _choices(client))
+    _apply_timing(client, _choices(client))
     assert MP4(path)["©lyr"] == [enhanced, "Another language"]
 
 

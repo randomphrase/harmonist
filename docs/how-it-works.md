@@ -114,7 +114,8 @@ stay out of these suggestions.
 
 Timing upgrades always need approval. They appear in the Inbox and
 Activity Log by default. They can be reviewed on the album or applied
-across selected albums. **Don’t suggest** declines the listed versions.
+across selected albums. In the album editor, **Don’t suggest this version**
+declines an individual transcription.
 A changed file or a revised transcription can require a fresh review.
 History and Undo cover each album separately.
 

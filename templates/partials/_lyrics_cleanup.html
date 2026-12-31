@@ -6,7 +6,7 @@
 {% set page = inbox_pages.of(section, group|length) %}
 <section id="inbox-{{ section }}" class="mt-6 update-group" data-count-noun="album">
     {% set buttons %}
-    {% set actions = [('Apply', 'timing'), ('Don’t suggest', 'decline')] if timing else [('Apply', 'apply'), ('Keep both', 'keep')] %}
+    {% set actions = [('Apply', 'timing')] if timing else [('Apply', 'apply'), ('Keep both', 'keep')] %}
     {% for verb, action in actions %}
     <button type="button" class="album-finding__act update-group__apply btn btn-tinted" disabled
             hx-post="/lyrics-updates/{{ action }}" hx-swap="none" hx-include="#inbox-{{ section }} .update-pick"
@@ -17,7 +17,7 @@
     {% endset %}
     {% set title %}Lyrics updates {{ severity_chip(level) }}{% endset %}
     {% if timing %}
-    {% set line %}Apply adds better timing to the same words. Don’t suggest skips these versions until they change.{% endset %}
+    {% set line %}Apply adds better timing to the same words.{% endset %}
     {% else %}
     {% set line %}Apply removes an XXX copy only when it matches exactly one language-specific copy. Keep both hides these suggestions until the lyrics change.{% endset %}
     {% endif %}
@@ -29,9 +29,6 @@
         {% set selection = album.id ~ ':' ~ proposal.fingerprint %}
         {% call album_card(album, 'task-' ~ section ~ '-' ~ album.id, lyrics_queued(album), busy,
                            selection, section ~ ':' ~ selection, '#album-lyrics') %}
-            {% if timing %}
-            <span class="text-xs text-muted">Checked {{ ago(proposal.checked_at) }}</span>
-            {% endif %}
             {% set why = lyrics_held_reason(album, proposal) if not timing else none %}
             {% if why %}
             <p class="text-xs text-warning">Not applied automatically: {{ why }}</p>
