@@ -523,8 +523,9 @@ value is removed.
 An `artist.nfo` gets the owned-set promise too (#981). Its **mapped fields** are
 the ones MusicBrainz decides: the artist ID, name, sort name, type, gender,
 disambiguation, and the dates the type uses. Everything else, the genres, style,
-mood, `<thumb>` and discography, is the file's, and a write leaves it alone, as
-it does a biography the file already has, or a picture beside it. A mapped field MusicBrainz has no
+mood and discography, is the file's, and a write leaves it alone, as
+it does a biography the file already has, or a picture beside it. `<thumb>` goes
+with the picture, below. A mapped field MusicBrainz has no
 value for is removed, as an owned tag is. There is no choosing fields one by
 one: MusicBrainz is canonical, so a value that's wrong there is corrected there.
 
@@ -604,11 +605,36 @@ up to two folders above it, and Plex reads `artist` among others. Those are
 Harmonist's destinations, and its own page reads `artist.*` too. Kodi reads
 `folder`, `cover` or `thumb`, and Jellyfin `folder`, `poster` or `cover`, so
 their users can copy the file under one of those names, which then counts as
-the folder's picture. `<thumb>` isn't written: the element is the file's, and a
-local file lets every player show the picture offline. Navidrome's artist-NFO
-plugin reads only an address in `<thumb>`, so it shows no picture from an NFO
-kept in a separate artist information folder, while Navidrome itself finds
-`artist.jpg` in an artist's own folder.
+the folder's picture.
+
+**A fanart.tv picture's address goes in `<thumb>` as well** (#1433). The local
+file is what lets every player show the picture offline, but Navidrome's two
+artist-NFO plugins read only an address, so they show nothing from an NFO kept
+in a separate artist information folder. The file and the address have to name
+one picture, or two players would show two, so whatever writes the one writes
+the other:
+
+- **A picture filled in brings its address only where the NFO has none.** One
+  that is there is someone else's choice, by the rule a picture itself is filled
+  in by, even though a player reading it then shows another picture than the
+  folder's. A person's choice replaces both.
+- **Only fanart.tv's.** Its addresses are made for players to fetch and name one
+  upload each. A file on Commons can be replaced under the same address, so
+  choosing one takes the old address out and writes none.
+- **One plain `<thumb>`, after any other.** The plugins disagree on which to
+  take: one the last, whatever it's of, and the other the first that isn't a
+  banner or the like. A portrait's `<thumb>`, with an `aspect` of `thumb` or
+  none, makes way for ours. A banner, a logo or fan art stays.
+- **A local file named in `<thumb>` is never replaced.** It has already made
+  the choice, as below.
+
+**What a person chose stands or falls whole**: if either can't be written, the
+other goes back. The NFO goes first, because it can be refused, by a file that
+changed or that can't be edited safely, before the folder is touched. A picture
+filled in goes first instead and stays if its address can't follow, since it's
+what every player reads, and withholding it would leave it to be fetched again
+for good. The address is then left to a person, in the **Image** section, which
+offers the picture the artist already has where its address is missing.
 
 **A missed picture belongs to the artist first** (#1424). A picture
 identified through the NFO can be out of reach of

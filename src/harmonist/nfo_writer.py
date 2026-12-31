@@ -25,7 +25,7 @@ import logging
 import os
 import re
 import stat
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -61,7 +61,8 @@ ELEMENTS: tuple[str, ...] = (
 #: links (#1074). Whether a file has something is `lacks`.
 FILLED: tuple[str, ...] = ("biography",)
 
-#: How each element a write may change is named on a page.
+#: How each element a write may change is named on a page, and the address of
+#: the artist's image (`Portrait`), which isn't one of `ELEMENTS`.
 LABELS: dict[str, str] = {
     "name": "Name",
     "musicbrainzartistid": "MusicBrainz ID",
@@ -74,6 +75,7 @@ LABELS: dict[str, str] = {
     "biography": "Biography",
     "died": "Died",
     "disbanded": "Disbanded",
+    "thumb": "Image URL",
 }
 
 # Kodi's own MusicBrainz scraper puts a person's life span in born and died, and
@@ -180,10 +182,73 @@ def lacks(data: bytes, field: str) -> bool:
     )
 
 
-def apply(data: bytes, wanted: Mapping[str, str | None]) -> bytes:
-    """`data` with each of `wanted`'s elements holding its value, and nothing
-    else changed. Checked before it is returned, so the bytes are safe to write.
-    """
+@dataclass(frozen=True)
+class Portrait:
+    """A `<thumb>` for the artist's portrait, as it sits in a file (#1433),
+    with enough to put it back exactly there. Not one of `ELEMENTS`: a file
+    may have several, each with attributes, and MusicBrainz decides none."""
+
+    #: How many of the artist's other elements, comments and instructions
+    #: come before it. A count survives an edit elsewhere in the file.
+    after: int
+    #: Its text as written, and the whitespace before it.
+    xml: str
+    #: What it holds: an address, the name of a file beside the NFO, or "".
+    address: str
+
+
+def is_portrait(element: ET.Element) -> bool:
+    """Whether an element is a `<thumb>` for the artist's portrait, as
+    Navidrome's plugins judge it. Kodi's other kinds, such as a banner, aren't."""
+    return element.tag == "thumb" and element.get("aspect", "") in ("", "thumb")
+
+
+def portraits(data: bytes) -> tuple[Portrait, ...]:
+    """The portraits the file `data` has, in order. Raises `NfoWriteError` for
+    a file that can't be read."""
+    return _portraits(_parse(data))
+
+
+def only_portrait(data: bytes, address: str) -> tuple[Portrait, ...]:
+    """The portraits `data` should have for `address` to be its image's, or
+    with none, for it to give no address.
+
+    One plain `<thumb>` in place of them all: of Navidrome's two plugins one
+    reads the last `<thumb>` in the file whatever it's for, and the other the
+    first for a portrait. So it goes after any that stays."""
+    document = _parse(data)
+    here = _portraits(document)
+    if not address:
+        return () if any(p.address for p in here) else here
+    if document.root is None:
+        raise NfoWriteError("the file has no artist in it")
+    # The last `<thumb>` of either kind is where it goes.
+    others, place, stays = 0, None, False
+    for node, element in document.nodes:
+        others += not is_portrait(element)
+        if element.tag == "thumb":
+            place = others, _space_before(document.text, node.start)
+            stays = not is_portrait(element)
+    if not stays and [p.address for p in here] == [address]:
+        return here
+    after, space = place or (_after_fields(document), _indent(document))
+    return (Portrait(after, f"{space}<thumb>{escape(address)}</thumb>", address),)
+
+
+def apply(
+    data: bytes,
+    wanted: Mapping[str, str | None],
+    *,
+    portraits: Sequence[Portrait] | None = None,
+) -> bytes:
+    """`data` with each of `wanted`'s elements holding its value, `portraits`
+    in place of the ones it has where given, and nothing else changed. Checked
+    before it is returned, so the bytes are safe to write.
+
+    The portraits go first, since an Undo does this and a write adds its image
+    last: their places are counted in the file the fields were already in."""
+    if portraits is not None:
+        data = _with_portraits(data, portraits)
     document = _parse(data)
     changes = {
         field: value
@@ -200,11 +265,13 @@ def apply(data: bytes, wanted: Mapping[str, str | None]) -> bytes:
         )
         result = _NEW_DOCUMENT.format(body).encode("utf-8") if body else data
     else:
-        result = document.mark + _edit(document, changes).encode(
-            document.codec, errors="xmlcharrefreplace"
-        )
+        result = _encode(document, _edit(document, changes))
     _check(data, result, changes)
     return result
+
+
+def _encode(document: _Document, text: str) -> bytes:
+    return document.mark + text.encode(document.codec, errors="xmlcharrefreplace")
 
 
 def check_expected(path: Path, expected: bytes) -> None:
@@ -213,15 +280,22 @@ def check_expected(path: Path, expected: bytes) -> None:
         raise NfoChangedError(f"{path} changed since its changes were worked out")
 
 
-def write(path: Path, *, expected: bytes, wanted: Mapping[str, str | None]) -> bytes:
-    """Put `wanted` into the NFO at `path`, which must still hold `expected`.
+def write(
+    path: Path,
+    *,
+    expected: bytes,
+    wanted: Mapping[str, str | None],
+    portraits: Sequence[Portrait] | None = None,
+) -> bytes:
+    """Put `wanted`, and `portraits` where given, into the NFO at `path`, which
+    must still hold `expected`.
 
     Returns what the file holds now. The file is replaced whole, through a
     temporary file beside it, so it is never half written, and read back after;
     a read-back that doesn't match puts `expected` back and raises. Raises
     `NfoChangedError` without writing when the file no longer holds `expected`.
     """
-    result = apply(expected, wanted)
+    result = apply(expected, wanted, portraits=portraits)
     if result == expected:
         return expected
     check_expected(path, expected)
@@ -230,6 +304,14 @@ def write(path: Path, *, expected: bytes, wanted: Mapping[str, str | None]) -> b
         _replace(path, expected)
         raise NfoWriteError(f"{path} read back differently after writing; the original is back")
     return result
+
+
+def put_back(path: Path, *, expected: bytes, original: bytes) -> None:
+    """Undo a `write` that left the NFO at `path` holding `expected`, because
+    the image it went with couldn't be written (#1433). Raises
+    `NfoChangedError` when the file has changed since."""
+    check_expected(path, expected)
+    _replace(path, original)
 
 
 def create(path: Path, wanted: Mapping[str, str | None]) -> bytes:
@@ -289,8 +371,14 @@ class _Document:
     codec: str
     text: str
     root: _Element | None
-    children: tuple[_Element, ...]
+    #: Everything directly inside the root, comments and instructions too:
+    #: where each sits, and what it parsed as.
+    nodes: tuple[tuple[_Element, ET.Element], ...]
     tree: ET.Element | None
+
+    @property
+    def children(self) -> tuple[_Element, ...]:
+        return tuple(node for node, _element in self.nodes if node.tag)
 
 
 def _parse(data: bytes) -> _Document:
@@ -301,7 +389,7 @@ def _parse(data: bytes) -> _Document:
         raise NfoWriteError("DTD and entity declarations are not supported")
     encoded = text.encode("utf-8")
     try:
-        root, children = _locate(encoded)
+        root, nodes = _locate(encoded)
         tree = ET.fromstring(
             encoded,
             parser=ET.XMLParser(
@@ -318,7 +406,9 @@ def _parse(data: bytes) -> _Document:
         codec,
         text,
         _rebase(root, position),
-        tuple(_rebase(child, position) for child in children),
+        tuple(
+            (_rebase(node, position), element) for node, element in zip(nodes, tree, strict=True)
+        ),
         tree,
     )
 
@@ -347,11 +437,18 @@ def _decode(data: bytes) -> tuple[bytes, str, str]:
 
 
 def _locate(encoded: bytes) -> tuple[_Element, list[_Element]]:
-    """Where the root and each element directly inside it sit, in bytes."""
+    """Where the root and everything directly inside it sit, in bytes. A comment
+    or an instruction has no tag."""
     parser = expat.ParserCreate(encoding="UTF-8")
     stack: list[tuple[str, int]] = []
     found: list[_Element] = []
-    children: list[_Element] = []
+    nodes: list[_Element] = []
+
+    def untagged(close: bytes) -> None:
+        if len(stack) == 1:
+            begin = parser.CurrentByteIndex
+            end = encoded.index(close, begin) + len(close)
+            nodes.append(_Element("", begin, end, end, None))
 
     def start(name: str, _attributes: object) -> None:
         stack.append((name, parser.CurrentByteIndex))
@@ -367,12 +464,14 @@ def _locate(encoded: bytes) -> tuple[_Element, list[_Element]]:
         if not stack:
             found.append(element)
         elif len(stack) == 1:
-            children.append(element)
+            nodes.append(element)
 
     parser.StartElementHandler = start
     parser.EndElementHandler = end
+    parser.CommentHandler = lambda _text: untagged(b"-->")
+    parser.ProcessingInstructionHandler = lambda _target, _text: untagged(b"?>")
     parser.Parse(encoded, True)
-    return found[0], children
+    return found[0], nodes
 
 
 def _tag_end(encoded: bytes, begin: int) -> int:
@@ -422,6 +521,73 @@ def _values(document: _Document, fields: Mapping[str, object]) -> dict[str, str 
             raise NfoWriteError(f"<{field}> holds other elements")
         out[field] = ("".join(found[0].itertext()).strip() or None) if found else None
     return out
+
+
+def _portraits(document: _Document) -> tuple[Portrait, ...]:
+    found: list[Portrait] = []
+    for index, (node, element) in enumerate(document.nodes):
+        if is_portrait(element):
+            space = _space_before(document.text, node.start)
+            xml = document.text[node.start - len(space) : node.end]
+            address = "".join(element.itertext()).strip()
+            found.append(Portrait(index - len(found), xml, address))
+    return tuple(found)
+
+
+def _space_before(text: str, start: int) -> str:
+    before = text[:start]
+    return before[len(before.rstrip(" \t\r\n")) :]
+
+
+def _after_fields(document: _Document) -> int:
+    """How many nodes come before a `<thumb>` in a file without one: Kodi
+    writes it after every field Harmonist does, so it follows the last of those
+    the file has in that order."""
+    places = {node.tag: count for count, (node, _) in enumerate(document.nodes, 1) if node.tag}
+    return next((places[field] for field in reversed(ELEMENTS) if field in places), 0)
+
+
+def _with_portraits(data: bytes, wanted: Sequence[Portrait]) -> bytes:
+    """`data` with `wanted` as its portraits, and nothing else changed. Refused
+    where what makes way couldn't be put back exactly, as with text beside it:
+    an Undo would then lose something."""
+    document = _parse(data)
+    here = _portraits(document)
+    if list(wanted) == list(here):
+        return data
+    if document.root is None or document.root.content is None:
+        raise NfoWriteError("the file has no artist in it")
+    result = _encode(document, _swap_portraits(document, here, wanted))
+    now = _parse(result)
+    if (
+        now.root is None
+        or [p.xml.strip() for p in _portraits(now)] != [p.xml.strip() for p in wanted]
+        or _swap_portraits(now, _portraits(now), here) != document.text
+    ):
+        raise NfoWriteError("the file's <thumb> couldn't be changed and put back as it is")
+    _check(data, result, {}, portraits=True)
+    return result
+
+
+def _swap_portraits(
+    document: _Document, here: Sequence[Portrait], wanted: Sequence[Portrait]
+) -> str:
+    """The text with its portraits, `here`, cut out and `wanted` put in."""
+    assert document.root is not None
+    thumbs = [node for node, element in document.nodes if is_portrait(element)]
+    edits = [
+        (node.end - len(portrait.xml), node.end, "")
+        for node, portrait in zip(thumbs, here, strict=True)
+    ]
+    # Each goes right after the node it followed, or the last there is now.
+    ends = [document.root.open_end]
+    ends += [node.end for node, element in document.nodes if not is_portrait(element)]
+    edits += [
+        (at, at, portrait.xml)
+        for portrait in wanted
+        for at in (ends[min(portrait.after, len(ends) - 1)],)
+    ]
+    return _splice(document.text, edits)
 
 
 def _edit(document: _Document, changes: Mapping[str, str | None]) -> str:
@@ -477,6 +643,11 @@ def _edit(document: _Document, changes: Mapping[str, str | None]) -> str:
         else:
             edits.append((root.open_end, root.open_end, added))
     edits.extend((at, at, "".join(lines)) for at, lines in additions.items())
+    return _splice(text, edits)
+
+
+def _splice(text: str, edits: Sequence[tuple[int, int, str]]) -> str:
+    """`text` with each (start, end, replacement) of `edits` made."""
     pieces: list[str] = []
     position = 0
     for start, end, replacement in sorted(edits, key=lambda edit: (edit[0], edit[1])):
@@ -497,10 +668,13 @@ def _indent(document: _Document) -> str:
     return before if before.strip() == "" and "\n" in before else _INDENT
 
 
-def _check(before: bytes, after: bytes, changes: Mapping[str, str | None]) -> None:
+def _check(
+    before: bytes, after: bytes, changes: Mapping[str, str | None], *, portraits: bool = False
+) -> None:
     """Refuse `after` unless it differs from `before` only in the changed
     elements: every other element, comment and attribute as it was, nothing
-    outside the root moved, and each change holding what it should.
+    outside the root moved, and each change holding what it should. With
+    `portraits`, those are what the write was given.
 
     "Every other" includes elements a write may change but this one wasn't
     given: a biography the file already has is the file's (#1018), and a mapped
@@ -514,18 +688,24 @@ def _check(before: bytes, after: bytes, changes: Mapping[str, str | None]) -> No
             old.text[: old.root.start] != new.text[: new.root.start]
             or old.text[old.root.end :] != new.text[new.root.end :]
             or old.tree.attrib != new.tree.attrib
-            or _kept(old.tree, changes) != _kept(new.tree, changes)
+            or _kept(old.tree, changes, portraits) != _kept(new.tree, changes, portraits)
         ):
             raise NfoWriteError("the write would have changed fields it wasn't given")
     if _values(new, changes) != dict(changes):
         raise NfoWriteError("the write would not have held the values it was meant to")
 
 
-def _kept(root: ET.Element, changes: Mapping[str, object]) -> tuple[object, ...]:
+def _kept(
+    root: ET.Element, changes: Mapping[str, object], portraits: bool = False
+) -> tuple[object, ...]:
     """Everything in the file a write given `changes` must leave as it was."""
     return (
         (root.text or "").strip(),
-        tuple(_signature(child) for child in root if child.tag not in changes),
+        tuple(
+            _signature(child)
+            for child in root
+            if child.tag not in changes and not (portraits and is_portrait(child))
+        ),
     )
 
 

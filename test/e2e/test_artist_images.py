@@ -23,6 +23,8 @@ pw = pytest.importorskip("playwright.sync_api")
 STILLWATER = demo.MB_RELEASES["demo-rel-fever-std"]["artist-credit"][0]["artist"]["id"]
 #: Wikimedia Commons has two images of theirs, and their folder none.
 SATELLITES = demo._demo_mbid("art", "demo-unplayed-satellites")
+#: fanart.tv has three images of theirs.
+(WYLD,) = (mbid for mbid, name in demo._known_artists().items() if name == "Wyld Stallion")
 MINE = (demo.ASSETS_DIR / "barry.png").read_bytes()
 
 
@@ -195,6 +197,64 @@ def test_an_image_is_looked_at_applied_and_undone(
     pw.expect(history).to_contain_text("Image put back")
     assert (folder / "artist.png").read_bytes() == MINE
     assert not (folder / "artist.jpg").exists()
+    page.context.close()
+
+
+@pytest.fixture
+def wyld(public_demo_server, reset_public_demo_server):
+    """Wyld Stallion's folder, once identified by a Harmonist that wrote no
+    address: fanart.tv's first image of them, which their NFO doesn't mention."""
+    _base, root = public_demo_server
+    folder = root / "Wyld Stallion"
+    (folder / "artist.png").write_bytes((demo.ASSETS_DIR / "wyld.png").read_bytes())
+    (folder / "artist.nfo").write_text(
+        f"<artist>\n  <name>Wyld Stallion</name>\n"
+        f"  <musicbrainzartistid>{WYLD}</musicbrainzartistid>\n</artist>\n"
+    )
+    return folder
+
+
+@pytest.mark.parametrize("engine,width", [("chromium", 1280), ("webkit", 390)])
+def test_the_image_an_artist_has_is_applied_for_its_address(
+    browser_factory, reset_public_demo_server, wyld, htmx_ready, engine, width
+):
+    """What says an image is the artist's already hides its Use button, by a
+    style that only a browser applies (#1433)."""
+    page = browser_factory(engine).new_page(viewport={"width": width, "height": 900})
+    page.goto(f"{reset_public_demo_server}/artist/{WYLD}")
+    summary = page.locator("#artist-image-section > summary")
+    pw.expect(summary).to_contain_text("artist.png", timeout=20_000)
+    section = _open_section(page, summary)
+    slide = section.locator(".art-pick__picker .art-pick__slide:visible")
+    first = f"{demo._DEMO_FANART_ASSETS}wyld.png"
+    # What it is, and whether it's the artist's, is asked once it's on screen.
+    slide.locator(".art-row__facts").scroll_into_view_if_needed()
+    pw.expect(slide.locator(".art-row__meta")).to_contain_text("PNG")
+    htmx_ready(section.get_by_role("button", name=re.compile("^Use for"))).click()
+    after = section.locator(".art-row__side--after")
+    pw.expect(after).to_contain_text("adds image URL")
+    section.get_by_role("button", name="Apply the chosen image").click()
+
+    history = page.locator(".album-history")
+    pw.expect(history).to_contain_text("Image URL added")
+    assert f"<thumb>{first}</thumb>" in (wyld / "artist.nfo").read_text()
+    # There's nothing more to add, so it can't be used again.
+    pw.expect(after).to_have_text("Unchanged")
+    pw.expect(section.get_by_role("button", name=re.compile("^Use for"))).to_have_count(0)
+
+    if not history.locator(".tag-changes").first.is_visible():
+        history.locator("summary").first.click()
+    shown = history.locator(".tag-changes dd").first
+    pw.expect(shown).to_have_text(first)
+    # An address has no spaces to wrap at.
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    assert shown.evaluate("e => e.scrollWidth <= e.clientWidth")
+
+    page.once("dialog", lambda prompt: prompt.accept())
+    history.get_by_role("button", name=re.compile("^Undo")).click()
+    pw.expect(history).to_contain_text("Image URL removed")
+    assert "<thumb>" not in (wyld / "artist.nfo").read_text()
+    assert (wyld / "artist.png").exists()
     page.context.close()
 
 

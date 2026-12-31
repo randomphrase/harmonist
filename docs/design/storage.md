@@ -223,7 +223,8 @@ lines at exit. Neither overflow nor shutdown discards Activity or audit rows.
 - **NFO changes**: the same for every write into an artist NFO, with the artist
   page each write moved the file away from, the article and Wikidata item a
   biography it filled in came from, and the picture it put beside the file, by
-  name and digest, with its source and any it took the place of, and the digest
+  name and digest, with its source and any it took the place of, the `<thumb>`
+  addresses it changed, and the digest
   of a file it created or filled in as new (see
   [history](history.md#undoing-an-nfo-write)).
 - **Album aliases**: old ID to new ID, recorded when an album is re-identified

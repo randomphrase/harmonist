@@ -288,6 +288,15 @@ the other. The artist page credits the picture's source under it while the file
 is still the one written, by digest, as the biography's credit lasts while the
 text does.
 
+**Its address in `<thumb>` is recorded apart from the fields** (#1433). The
+fields are what MusicBrainz decides, and what an ignored update is judged by; an
+address is neither. What the write took out is kept as it was written, with its
+attributes and its place in the file, because a person or a scraper put them
+there and Undo owes them back. It has a column of its own rather than a place in
+the picture's record: a write can add an address to a picture that was there
+already, and 1.39.0 would take such a record for a picture the write added, and
+remove it.
+
 ## Undoing an NFO write
 
 **An accepted write belongs to the application, not its HTTP request** (#1040).
@@ -326,6 +335,13 @@ picture that went, by the name it had and its digest. A name read back from it i
 used only if it's one an artist's picture has, so a damaged record can't point a
 write anywhere else.
 
+**The picture's address goes back with it** (#1433), while the NFO still holds
+the one the write put there. It's compared by the address and not the element,
+since a media server that rewrites the file may write the same one differently.
+One that has changed is left alone and named. An address the write took out,
+leaving none, comes back only as the write's own picture goes: over a picture
+put there since, it would name another.
+
 **Undoing a creation removes the file, and only while it is untouched** (#1181).
 Putting back the fields would empty it and leave it behind, as a Not identified
 NFO nobody asked for. But deleting is the one undo that could lose something
@@ -344,8 +360,15 @@ undoing only the second would leave one waiting to be filled in again
 ([staying current](staying-current.md#filling-in-a-new-artist-nfo)). So the
 second write records the digest of the file it left, as the creation did, and
 undoing it removes the file. The creation's own digest no longer matches by
-then, so its entry offers nothing, and the Undo is always on the last thing
-Harmonist wrote.
+then, so its entry offers nothing, and the Undo is on the write that finished
+the file.
+
+**An address written since doesn't end that Undo** (#1433). The picture can
+arrive a day after the file was filled in, and its address changes the file, so
+the Undo would otherwise go with nobody having touched anything. A write that
+changes only the address records the file's digest before and after, and Undo
+follows those back from the file as it is to the one that was made. Anything
+else written in between leaves a gap, and the file is left whole as before.
 
 As for albums, a request names a History entry and never a file: the file and
 the values are worked out from the stored record, and only from an entry in

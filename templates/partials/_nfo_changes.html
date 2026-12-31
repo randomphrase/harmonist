@@ -15,6 +15,7 @@
    row of its own after the fields, by its file's name, with its source's
    credit under it as a biography's is. One that took the place of another
    (#1400) names that too, or says "replaced" where both had the one name.
+   Its address in the file (#1433) is a row after it.
 
    An Inbox card draws a waiting update through these rows too (#1078), so it
    reads as its History entry will. Ticking the card agrees to the text the
@@ -23,8 +24,8 @@
    its first lines, enough to recognise what goes.
 
    Expects `write` (nfo_history.HistoryWrite, or anything with its
-   `changes`, `picture` and `file`), `several_files`, and optionally
-   `whole`. #}
+   `changes`, `picture` and `file`, and `address` if it has one),
+   `several_files`, and optionally `whole`. #}
 {% from 'partials/_change_pair.html' import pair, value_of %}
 {% set clamp = 'artist-update__whole' if whole|default(false) else 'line-clamp-3' %}
 <dl class="tag-changes">
@@ -51,6 +52,10 @@
             {%- else %}{{ pair(p, was if p.added else p.file, p.file if p.added else none, none, none, removed_by='this write') }}{% endif -%}
         </div>
         {% if p.credit %}<p class="mt-1 text-xs">{% with credit = p.credit %}{% include 'partials/_picture_credit.html' %}{% endwith %}</p>{% endif %}</dd>
+    {% endif %}{% endwith %}
+    {% with a = write.address %}{% if a %}
+    <dt>{{ a.label }}</dt>
+    <dd>{{ pair(a, a.before, a.after, none, none, removed_by='this write') }}</dd>
     {% endif %}{% endwith %}
 </dl>
 {% if several_files %}<p class="text-2xs text-muted break-all">{{ write.file }}</p>{% endif %}

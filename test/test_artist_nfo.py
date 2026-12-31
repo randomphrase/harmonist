@@ -119,6 +119,28 @@ def test_parser_encoding_and_safe_local_art(tmp_path):
     assert artist_nfo.local_image(artist_nfo.read(path)) is None
 
 
+@pytest.mark.parametrize(
+    ("thumbs", "expected"),
+    [
+        ("<thumb>https://a/1.jpg</thumb><thumb>me.jpg</thumb>", "me.jpg"),
+        (
+            '<thumb aspect="banner">wide.jpg</thumb><thumb>https://a/1.jpg</thumb>',
+            "https://a/1.jpg",
+        ),
+        ('<thumb /><thumb aspect="thumb">https://a/1.jpg</thumb>', "https://a/1.jpg"),
+        ('<thumb aspect="banner">wide.jpg</thumb>', ""),
+    ],
+    ids=["a file over an address", "a banner first", "a blank one first", "only a banner"],
+)
+def test_the_image_an_nfo_names_is_the_artists_portrait(tmp_path, thumbs, expected):
+    """As a write to it judges the same bytes (#1433), so the page can't offer
+    a choice that's then refused."""
+    path = tmp_path / "artist.nfo"
+    path.write_text(f"<artist><name>Alice</name>{thumbs}</artist>")
+    assert artist_nfo.read(path).image_ref == expected
+    assert artist_nfo.image_ref(path.read_bytes()) == expected
+
+
 def test_only_the_lowercase_id_element_names_the_artist(tmp_path):
     """Kodi's spelling is just another element Harmonist doesn't map (#971)."""
     kodi = tmp_path / "kodi.nfo"

@@ -4624,12 +4624,12 @@ def _artist_inputs(
         data = profile.path.read_bytes()
         if nfo_history.page_key(profile.path, data) != profile.key:
             raise nfo_writer.NfoChangedError("The file has just changed, so nothing was written.")
-        thumb = nfo_writer.values(data, {"thumb": None})["thumb"] or ""
+        named = artist_nfo.image_ref(data)
         return (
             profile,
             data,
             nfo_writer.lacks(data, "biography"),
-            artist_nfo.picture_in(profile.path.parent, thumb) is None,
+            artist_nfo.picture_in(profile.path.parent, named) is None,
         )
 
 
@@ -5623,13 +5623,14 @@ async def _stored_answer(work: artist_work.ArtistWork, mbid: str) -> Mapping[str
 
 async def _image_candidate(
     request: Request, work: artist_work.ArtistWork, artist_key: str, image_id: str
-) -> artist_choices.Candidate:
-    """One image listed for this artist, by the ID its page names it by."""
+) -> tuple[artist_nfo.Profile, artist_choices.Candidate]:
+    """One image listed for this artist, by the ID its page names it by, and
+    the artist's NFO."""
     profile = await _choosing_profile(request, work, artist_key)
     found = (await _image_listing(request, work, profile)).get(image_id)
     if found is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "no such image")
-    return found
+    return profile, found
 
 
 async def _fetch_choice(
@@ -5707,23 +5708,27 @@ async def _artist_image_section(
     except OSError:
         log.warning("could not read %s", profile.image_path, exc_info=True, extra=_LOG_ONLY)
         unreadable = True
-    if incoming and current and incoming.art.digest == current.art.digest:
-        chosen, incoming = None, None  # It's what the artist has already.
+    lacks_address = not profile.image_ref
+
+    def has_already(listed: artist_choices.Candidate, art: formats.EmbeddedArt) -> bool:
+        return current is not None and artist_choices.has_already(
+            listed, art, current.art.digest, lacks_address=lacks_address
+        )
+
+    if chosen and incoming and has_already(chosen, incoming.art):
+        chosen, incoming = None, None
     listed = listing.candidates if listing else ()
     facts = {c.id: held.art for c in listed if (held := work.choices.held(c)) is not None}
     section = artist_choices.Section(
         listing=listing,
         current=current,
+        lacks_address=lacks_address,
         chosen=chosen,
         incoming=incoming.art if incoming else None,
         shown=(listing.get(candidate) if listing else None)
         or chosen
         or next(
-            (
-                c
-                for c in listed
-                if not (current and c.id in facts and facts[c.id].digest == current.art.digest)
-            ),
+            (c for c in listed if not (c.id in facts and has_already(c, facts[c.id]))),
             listed[0] if listed else None,
         ),
         facts=facts,
@@ -5753,10 +5758,10 @@ def _replace_artist_image(
     image: artist_choices.Fetched,
     showing: str,
 ) -> dict[str, str]:
-    """Put the image someone chose beside an artist's NFO (#1400) and record
-    it, and return the headers that tell the page: none where the artist had
-    it already. Raises `nfo_writer.NfoWriteError` or `OSError`, and then
-    nothing was written."""
+    """Put the image someone chose beside an artist's NFO (#1400), and its
+    address in it (#1433), and record it, and return the headers that tell the
+    page: none where the artist had both already. Raises
+    `nfo_writer.NfoWriteError` or `OSError`, and then nothing was written."""
     data = profile.path.read_bytes()
     if nfo_history.page_key(profile.path, data) != profile.key:
         raise nfo_writer.NfoChangedError("the NFO has just changed")
@@ -5765,22 +5770,36 @@ def _replace_artist_image(
         root=request.app.state.cfg.paths.music_dir,
         expected=data,
         wanted={},
-        picture=nfo_history.NewPicture(image.data, chosen.credit),
+        picture=nfo_history.NewPicture(image.data, chosen.credit, chosen.address),
         replacing=nfo_history.Shown(profile.image_path, showing),
     )
+    runner: ScanRunner = request.app.state.scan_runner
     if written is None:
+        # Someone added the address since the scan, which the page went by.
+        runner.refresh_nfo(profile.path)
         return {}
-    verb = "Image replaced" if showing else "Image added"
+    if written.picture is None:
+        # Its address alone: the image was there, or couldn't be written.
+        verb = f"Image URL {_address_changed(written)}"
+        shown = profile.image_path.name if profile.image_path else artist_choices.NO_IMAGE_NAME
+    else:
+        verb, shown = "Image replaced" if showing else "Image added", written.picture
     problems = [p for p in (written.picture_error, written.history_error) if p]
-    details = "; ".join([f"{written.picture} from {chosen.credit.source}", *problems])
+    details = "; ".join([f"{shown} from {chosen.credit.source}", *problems])
     level = Level.WARNING if problems else Level.INFO
-    _record_artist_written(
-        request.app.state.scan_runner, written, profile.path, verb, details, level
-    )
+    _record_artist_written(runner, written, profile.path, verb, details, level)
     told = _flash_response(
         verb, details, level=level, artist=(written.key, written.label), record_activity=False
     )
     return {"HX-Trigger": told.headers["HX-Trigger"]}
+
+
+def _address_changed(written: nfo_history.Written) -> str:
+    """What a write did to the address of the artist's image, in a word."""
+    change = written.address
+    if change is None or (change.before and change.after):
+        return "replaced"
+    return "added" if change.after else "removed"
 
 
 async def _gather_artist(
@@ -9568,7 +9587,7 @@ def _register_routes(app: FastAPI) -> None:
         Asked about again each time it's drawn, unlike an album's candidates:
         an address on Commons can come to serve another image."""
         async with _artist_runtime(request) as work:
-            listed = await _image_candidate(request, work, artist_key, image_id)
+            _profile, listed = await _image_candidate(request, work, artist_key, image_id)
             image = await _fetch_choice(request, work, listed)
         if image is None:
             raise HTTPException(status.HTTP_502_BAD_GATEWAY, "image unavailable")
@@ -9585,8 +9604,11 @@ def _register_routes(app: FastAPI) -> None:
         time it's shown, as an album's candidates' are (#659), and whether it's
         the one the artist has, whose digest is `showing`."""
         async with _artist_runtime(request) as work:
-            listed = await _image_candidate(request, work, artist_key, image_id)
+            profile, listed = await _image_candidate(request, work, artist_key, image_id)
             image = await _fetch_choice(request, work, listed)
+            current = image is not None and artist_choices.has_already(
+                listed, image.art, showing, lacks_address=not profile.image_ref
+            )
             return await work.io.run(
                 lambda: _templates(request).TemplateResponse(
                     request,
@@ -9594,7 +9616,7 @@ def _register_routes(app: FastAPI) -> None:
                     {
                         "facts": artwork.describe(image.art) if image else "couldn't be fetched",
                         "oversize": False,
-                        "current": image is not None and image.art.digest == showing,
+                        "current": current,
                     },
                 )
             )
@@ -10766,8 +10788,12 @@ def _register_routes(app: FastAPI) -> None:
                         tasks_changed=False,
                     )
                     return await work.io.run(refused)
+                since: list[activity_store.NfoChanges] = []
+                if record.created is not None:
+                    _events, detail = await work.store.history(key)
+                    since = nfo_history.later_writes(detail, event_id)
                 return await work.write_async(
-                    path, lambda: _undo_complete(request, work, record, path, inventory)
+                    path, lambda: _undo_complete(request, work, record, since, path, inventory)
                 )
             except artist_work.Stopping:
                 return _flash_response(
@@ -10791,6 +10817,7 @@ def _register_routes(app: FastAPI) -> None:
         request: Request,
         work: artist_work.ArtistWork,
         record: activity_store.NfoChanges,
+        since: Sequence[activity_store.NfoChanges],
         path: Path,
         inventory: artist_nfo.Inventory,
     ) -> Response:
@@ -10798,7 +10825,9 @@ def _register_routes(app: FastAPI) -> None:
         under the admission of one write to `path`, so that no pass can come
         between and write it again."""
         done = await work.write_io.run(
-            lambda: _serialized_artist(path, lambda: _undo_write(request, record, path, inventory))
+            lambda: _serialized_artist(
+                path, lambda: _undo_write(request, record, since, path, inventory)
+            )
         )
         if isinstance(done, Response):
             return done
@@ -10822,12 +10851,13 @@ def _register_routes(app: FastAPI) -> None:
     def _undo_write(
         request: Request,
         record: activity_store.NfoChanges,
+        since: Sequence[activity_store.NfoChanges],
         path: Path,
         inventory: artist_nfo.Inventory,
     ) -> Response | tuple[nfo_history.UndoPlan, nfo_history.Written]:
         """Put back the NFO fields one write changed (#981), and remove a
-        picture it put beside the file (#1020). The answer where there was
-        nothing to put back, or it couldn't be.
+        picture it put beside the file (#1020) with its address (#1433). The
+        answer where there was nothing to put back, or it couldn't be.
 
         `event_id` names a write in this page's own History, and the change is
         worked out again from the stored record and the file as it is now, as
@@ -10838,17 +10868,19 @@ def _register_routes(app: FastAPI) -> None:
         # A write of a picture alone (#1020, #1400) has no fields to speak of.
         if record.changes:
             moved, done = "these fields have changed", "these fields are already back"
-        else:
+        elif record.picture:
             moved = "the image has changed"
             restores = activity_store.replaced_pictures(record.picture)
             done = "the image is already back" if restores else "the image is already gone"
+        else:
+            moved, done = "the image URL has changed", "the image URL is already as it was"
         try:
-            plan = nfo_history.undo_plan(record, root=root, inventory=inventory)
+            plan = nfo_history.undo_plan(record, root=root, inventory=inventory, since=since)
             if plan.path != path:
                 raise nfo_history.UndoUnavailableError(
                     "the file has just moved, so nothing was written"
                 )
-            if not plan.revert and plan.picture is None:
+            if plan.empty:
                 return _flash_response(
                     "Nothing to undo",
                     f"{moved} since that write" if plan.kept else done,
@@ -10866,6 +10898,7 @@ def _register_routes(app: FastAPI) -> None:
                     wanted=plan.revert,
                     remove_picture=plan.picture,
                     restore=plan.restore,
+                    portraits=plan.portraits,
                 )
             )
         except (nfo_history.UndoUnavailableError, nfo_writer.NfoWriteError) as exc:
@@ -10905,8 +10938,11 @@ def _register_routes(app: FastAPI) -> None:
             verb = "Removed NFO"
         elif written.changes:
             verb = "NFO fields put back"
-        else:
+        elif written.picture:
             verb = "Image put back" if plan.restore else f"Removed {written.picture}"
+        else:
+            removed = _address_changed(written) == "removed"
+            verb = "Image URL removed" if removed else "Image URL put back"
         return _artist_written(
             request,
             written,

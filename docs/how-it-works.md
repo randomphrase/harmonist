@@ -300,12 +300,21 @@ Jellyfin `folder.jpg` or `poster.jpg` instead, so their users can copy the file
 to one of those names. A [personal fanart.tv key](configuration.md#artists)
 gets newer pictures.
 
+Navidrome's artist NFO plugins read an image's address from the NFO rather than
+the file beside it. So an image from fanart.tv has its address written to the
+NFO's `<thumb>` too, unless one is there already. An image from Wikimedia
+Commons has none written, since the file at that address can be replaced by
+another. Where an image from fanart.tv is beside the NFO but its address isn't in
+it, applying the same image again in the **Image** section adds the address.
+
 Both services often have several images of an artist, and the first isn't always
 the one you'd pick. The **Image** section of an identified artist's page offers
 all of them, and works as the album page's Artwork section does. The one you
 apply takes the place of any `artist.*` in the folder, while an image under
-another name, such as `folder.jpg`, is left there. A better image belongs on
-[fanart.tv](https://fanart.tv), where every player that uses it can find it.
+another name, such as `folder.jpg`, is left there. Its address takes the place of
+the one in the NFO, which is taken out if the new image is from Commons. A better
+image belongs on [fanart.tv](https://fanart.tv), where every player that uses it
+can find it.
 
 **Create NFO** writes a new `artist.nfo` holding what Identify would. It
 goes in the folder with the artist's name, however it's capitalised, above
@@ -386,7 +395,7 @@ Harmonist only fills in files that exist: an empty `artist.nfo` is how to ask
 for an artist to be filled in. Each write is listed in the artist's
 **History**, field by field, with **Undo NFO changes**, which also removes a
 picture the write added while it is still that file. An image you replaced has
-its own **Undo image change**, which puts the old one back.
+its own **Undo image change**, which puts the old one and its address back.
 
 An incomplete NFO scan keeps readable profiles, biographies and local pictures
 available, with the affected paths and a warning that other matching files may

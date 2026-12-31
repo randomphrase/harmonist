@@ -328,6 +328,7 @@ def test_create_writes_what_identify_would_and_records_it(carol):
     assert artist_nfo.with_biography(profile, folder).biography == "Carol are a band."
     assert ("Formed", "1999") in profile.facts
     assert (folder / "artist.jpg").read_bytes() == JPEG
+    assert profile.image_ref == "https://assets.fanart.tv/fanart/carol.jpg"
 
     write = creation(client)
     assert write.undoable and write.created
@@ -418,8 +419,8 @@ def test_undo_leaves_a_file_changed_after_the_undo_was_planned(carol, monkeypatc
     path = folder / "artist.nfo"
     plan = nfo_history.undo_plan
 
-    def then_edited(record, *, root, inventory):
-        planned = plan(record, root=root, inventory=inventory)
+    def then_edited(record, **found):
+        planned = plan(record, **found)
         path.write_bytes(b"<artist/>")
         return planned
 

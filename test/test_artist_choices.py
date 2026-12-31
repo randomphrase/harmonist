@@ -5,11 +5,13 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import httpx
 import pytest
 
 from harmonist import artist_choices, artist_fill, artist_images, demo, fanart_tv, wikimedia
+from harmonist.formats import EmbeddedArt
 
 MBID = "77777777-7777-4777-8777-777777777777"
 UNLINKED = {"id": MBID, "name": "Carol"}
@@ -274,6 +276,24 @@ def test_the_images_held_are_bounded_by_their_size_the_last_shown_kept(services,
         assert [page.choices.held(c) is not None for c in (one, two, three)] == [True, False, True]
 
     look(use)
+
+
+@pytest.mark.parametrize("lacks_address", [True, False])
+def test_the_image_an_artist_has_can_be_used_for_the_address_their_nfo_lacks(
+    services, lacks_address
+):
+    """fanart.tv's address is written beside its image and Commons' isn't (#1433)."""
+    listing = look(lambda page: page.listing())
+    on_fanart, _second, commons = listing.candidates
+    art = EmbeddedArt.of(JPEG, "image/jpeg")
+    section = artist_choices.Section(
+        listing=listing,
+        current=artist_choices.Current(Path("artist.jpg"), art),
+        lacks_address=lacks_address,
+        facts={on_fanart.id: art, commons.id: art},
+    )
+    assert section.unchanged(on_fanart) is not lacks_address
+    assert section.unchanged(commons)
 
 
 def test_something_that_isnt_a_picture_is_a_failure_and_isnt_held(services, monkeypatch):

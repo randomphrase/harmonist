@@ -360,7 +360,14 @@ def test_an_image_that_cant_be_fetched_is_an_error_and_its_facts_say_so(carol):
     assert text(BeautifulSoup(facts.text, "html.parser")) == "couldn't be fetched"
 
 
+#: Her NFO once it gives an address for her image (#1433). Until then the image
+#: she has can be used again, for its address (test_artist_image_address.py).
+ADDRESSED = NFO.replace("</artist>", "<thumb>https://a/1.jpg</thumb></artist>")
+
+
 def test_an_images_facts_say_whether_the_artist_has_it(carol):
+    (carol.folder / "artist.nfo").write_text(ADDRESSED)
+
     def facts(showing):
         response = carol.client.get(
             f"{URL}/{id_of('first.jpg')}/facts", params={"showing": showing}
@@ -395,6 +402,7 @@ def test_use_shows_what_applying_would_do_and_writes_nothing(carol):
 
 
 def test_the_image_the_artist_has_cant_be_used_again(carol):
+    (carol.folder / "artist.nfo").write_text(ADDRESSED)
     (carol.folder / "artist.jpg").write_bytes(FIRST)
     section = carol.pick("first.jpg")
     assert section.select_one(".artwork-apply") is None
@@ -432,7 +440,10 @@ def test_apply_puts_the_image_in_a_folder_without_one(carol):
     # And the page credits it as one filled in is.
     page = BeautifulSoup(carol.page().text, "html.parser")
     assert text(page.select_one("#artist-picture-credit")) == "From fanart.tv ↗"
-    assert (carol.folder / "artist.nfo").read_text() == NFO
+    # The NFO gives its address, and is otherwise as it was.
+    nfo = (carol.folder / "artist.nfo").read_text()
+    added = f"\n    <thumb>{address('second.jpg')}</thumb>"
+    assert nfo == NFO.replace("</artist>", f"{added}</artist>")
 
 
 def test_undo_puts_back_the_image_apply_replaced_and_can_itself_be_undone(carol):
@@ -681,7 +692,11 @@ def test_undo_never_writes_where_a_damaged_record_points(carol):
 
 
 def test_undo_leaves_an_image_changed_since_alone(carol):
-    replaced(carol)
+    """One from Commons, which has no address in the NFO to put back."""
+    carol.pictures = [STAGE]
+    carol.serves[STAGE.url] = FIRST
+    (carol.folder / "artist.jpg").write_bytes(MINE)
+    carol.apply(carol.pick("stage"))
     (carol.folder / "artist.jpg").write_bytes(SECOND)
     status = carol.undo()
     assert (status["verb"], status["details"]) == (

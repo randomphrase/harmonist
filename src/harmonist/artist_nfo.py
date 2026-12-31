@@ -14,7 +14,7 @@ import html
 import logging
 import os
 import re
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from functools import cached_property, lru_cache
 from html.parser import HTMLParser
@@ -195,12 +195,18 @@ class Profile:
         return hashlib.sha256(repr((self.image_path, self.image_stamp)).encode()).hexdigest()[:16]
 
     @property
+    def names_own_image(self) -> bool:
+        """Whether a `<thumb>` names a local file, the NFO's own choice of
+        image. An address doesn't: it says nothing of the files beside it."""
+        return names_local(self.image_ref)
+
+    @property
     def offers_pictures(self) -> bool:
         """Whether its page offers pictures to choose from (#1400): it says who
-        the artist is, and one put there as `artist.*` would be shown. That
-        isn't so where a `<thumb>` names a local file, the NFO's own choice.
-        Nor is one replaced that the scan couldn't read, which the page says."""
-        return self.mbid is not None and not names_local(self.image_ref) and not self.image_error
+        the artist is, and one put there as `artist.*` would be shown, which
+        isn't so where it names its own. Nor is one replaced that the scan
+        couldn't read, which the page says."""
+        return self.mbid is not None and not self.names_own_image and not self.image_error
 
     @property
     def disambiguation(self) -> str:
@@ -440,7 +446,11 @@ def _read(path: Path, modified_ns: int, size: int, _ctime_ns: int, _inode: int) 
         text("sortname"),
         biography_digest(biography) if biography else None,
         facts,
-        next(iter(_values(root, "thumb")), ""),
+        _image_ref(
+            "".join(node.itertext()).strip()
+            for node in root.findall("thumb")
+            if nfo_writer.is_portrait(node)
+        ),
         modified_ns,
         genres=_values(root, "genre"),
         held=_held(data),
@@ -543,6 +553,20 @@ def picture_in(folder: Path, image_ref: str = "") -> str | None:
 def names_local(image_ref: str) -> bool:
     """Whether a `<thumb>` names a file rather than an address."""
     return bool(image_ref) and ":" not in image_ref and not image_ref.startswith("\\")
+
+
+def image_ref(data: bytes) -> str:
+    """`Profile.image_ref` of the NFO `data`, for a write to judge by the bytes
+    it's about to change. Raises `nfo_writer.NfoWriteError` as a write does."""
+    return _image_ref(p.address for p in nfo_writer.portraits(data))
+
+
+def _image_ref(portraits: Iterable[str]) -> str:
+    """What an NFO with these portrait `<thumb>`s says the artist's image is,
+    or "" for nothing. A file beside it comes before any address, since that's
+    the one Harmonist shows."""
+    held = [text for text in portraits if text]
+    return next(filter(names_local, held), held[0] if held else "")
 
 
 def names_artist(path: Path) -> bool:

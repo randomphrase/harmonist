@@ -8,6 +8,7 @@ versions follow [semantic versioning](https://semver.org).
 
 ### Added
 
+- **Navidrome's artist NFO plugins show the fanart.tv image** Harmonist puts beside an NFO, from its address in `<thumb>` (#1433).
 - **Find and correct artist folder names** that can hide a biography from Navidrome’s NFO plugin, with a preview and Undo (#1420).
 - **Move albums so Navidrome can find artist artwork** from the artist or album page, with a preview of each folder’s destination and Undo in History (#1430).
 - **Find artist artwork Navidrome may miss** and see which albums belong together. The **Disrupts artist artwork** badge follows each affected album from the Library to its page, where you can dismiss the warning (#1424).

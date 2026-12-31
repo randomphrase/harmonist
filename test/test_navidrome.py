@@ -560,8 +560,12 @@ def test_multi_disc_root_counts_once_and_only_two_parents_are_searched(music):
     assert not detail.select(DISRUPTIVE_TILE)
 
 
-def test_conflicting_pictures_do_not_make_an_album_responsible(music):
+@pytest.mark.parametrize("address", ["", "<thumb>https://a/1.jpg</thumb>"])
+def test_conflicting_pictures_do_not_make_an_album_responsible(music, address):
+    """Nor does an address, which chooses none of the files (#1433)."""
     client = library(music, FIRST, SECOND, OUTLIER)
+    nfo = music / ARTIST / "artist.nfo"
+    nfo.write_text(nfo.read_text().replace("</artist>", f"{address}</artist>"))
     picture(music / ARTIST, "artist.png")
     assert artists(client, "ambiguous") == [ARTIST_ID]
     assert artists(client) == []

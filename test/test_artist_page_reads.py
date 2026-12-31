@@ -278,7 +278,14 @@ def test_batched_answers_deduplicate_chunk_and_follow_a_reset(tmp_path):
 
 @pytest.mark.parametrize(
     ("column", "value"),
-    [("changes", "{"), ("sources", "{"), ("picture", "{"), ("picture", "{}")],
+    [
+        ("changes", "{"),
+        ("sources", "{"),
+        ("picture", "{"),
+        ("picture", "{}"),
+        ("thumb", "{"),
+        ("thumb", "{}"),
+    ],
 )
 def test_malformed_history_logs_without_reentering_sqlite(
     biography, monkeypatch, caplog, column, value

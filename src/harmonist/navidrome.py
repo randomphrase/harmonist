@@ -372,9 +372,9 @@ def _finding(artist: Artist, inventory: Inventory, root: Path, shared: set[str])
         return ambiguous(
             "The first matching location contains different artist artwork.", hit.paths
         )
-    # An explicit thumb chooses a picture. Without one, the order in which
+    # A thumb that names a file chooses a picture. Without one, the order in which
     # Harmonist displays several artist.* files cannot settle the user's intent.
-    if not profile.image_ref:
+    if not profile.names_own_image:
         beside = pictures.folders.get(profile.path.parent.relative_to(root), [])
         if len(beside) > 1 and not _Hit(tuple(beside)).matches(pictures, profile):
             return ambiguous("Several artist artwork files sit beside the NFO.", beside)

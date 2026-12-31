@@ -17,6 +17,7 @@ from harmonist import activity, activity_store, audit, background, derived, nfo_
 from harmonist.models import Sidecar
 from harmonist.web.artist_work import ArtistWork
 from test.helpers import start_file_write
+from test.test_activity_store import THUMB
 from test.test_async_shutdown import checkpoint
 
 
@@ -50,6 +51,10 @@ def _record(kind, row):
             },
             picture={"file": "folder.jpg", "digest": "image", "added": True},
         )
+    if kind == "address":
+        return activity_store.record_nfo_changes(
+            row, file="Artist/artist.nfo", key_before="art-1", changes={}, thumb=THUMB
+        )
     return activity_store.record_alias("old", "new")
 
 
@@ -76,12 +81,15 @@ def _assert_recorded(kind, row):
             "biography": {"url": "https://example.org/article", "revision": "7", "item": "Q1"}
         }
         assert nfo.picture == {"file": "folder.jpg", "digest": "image", "added": True}
+    elif kind == "address":
+        nfo = activity_store.nfo_changes_for([row])[row]
+        assert (nfo.changes, nfo.picture, nfo.thumb) == ({}, None, THUMB)
     else:
         assert activity_store.resolve_alias("old") == "new"
         assert [event.id for event in activity_store.album_history("new")] == [row]
 
 
-@pytest.mark.parametrize("kind", ["tag", "nfo", "alias", "derived"])
+@pytest.mark.parametrize("kind", ["tag", "nfo", "address", "alias", "derived"])
 @pytest.mark.parametrize("memory", [False, True])
 def test_application_history_writers_use_owned_sql_and_keep_exact_evidence(
     tmp_path, monkeypatch, kind, memory
@@ -109,7 +117,7 @@ def test_application_history_writers_use_owned_sql_and_keep_exact_evidence(
                     result = await jobs.write_io.run(partial(_record, kind, row))
                     if kind == "derived":
                         await jobs.write_io.run(partial(_record, kind, row))
-                assert result is (True if kind in ("nfo", "tag") else None)
+                assert result is (True if kind in ("nfo", "address", "tag") else None)
             _assert_recorded(kind, row)
             assert activity_store.recent(1)[0].action_id == action
         finally:

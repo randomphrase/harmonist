@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import logging
 import sqlite3
 from datetime import UTC, datetime
@@ -1618,6 +1619,82 @@ def test_a_write_that_only_put_a_picture_beside_the_file_is_recorded():
     record = activity_store.nfo_changes_for([event])[event]
     assert record.changes == {}
     assert record.picture == picture
+
+
+#: What the NFO's `<thumb>` held around a write that gave it an address (#1433).
+THUMB = {
+    "before": [],
+    "after": [{"after": 2, "xml": "\n  <thumb>https://a/1</thumb>", "address": "https://a/1"}],
+    "nfo": ["digest-before", "digest-after"],
+}
+
+
+def test_a_write_that_only_changed_the_images_address_is_recorded():
+    """Nothing else says it happened: no field or picture changed with it."""
+    event = audit.record("nfo.write", artist_id="art-1", file="Carol/artist.nfo")
+    assert event is not None
+    assert activity_store.record_nfo_changes(
+        event, file="Carol/artist.nfo", key_before="art-1", changes={}, thumb=THUMB
+    )
+    record = activity_store.nfo_changes_for([event])[event]
+    assert (record.changes, record.picture, record.thumb) == ({}, None, THUMB)
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [
+        "{",
+        "[]",
+        '{"before": []}',
+        '{"before": [], "after": ["https://a/1"]}',
+        '{"before": [], "after": [{"after": "2", "xml": "<thumb/>", "address": ""}]}',
+        '{"before": [], "after": [], "nfo": ["only one"]}',
+    ],
+)
+def test_an_address_that_wont_read_costs_only_itself(caplog, stored):
+    event = _nfo_write("path-hash", "art-1", {"name": [None, "Carol"]})
+    store = activity_store._ensure()
+    store.execute("UPDATE nfo_changes SET thumb = ? WHERE event_id = ?", (stored, event))
+    store.commit()
+    record = activity_store.nfo_changes_for([event])[event]
+    assert (record.changes, record.thumb) == ({"name": [None, "Carol"]}, None)
+    (said,) = [r for r in caplog.records if r.name == "harmonist.activity_store"]
+    assert said.levelno == logging.WARNING and said._activity  # Not in the Activity feed.
+
+
+def test_upgrades_in_place_to_keep_an_images_address(tmp_path):
+    """A row without the column is a write that left the address alone: one from
+    before the upgrade, or by an older build gone back to since."""
+    steps = activity_store._MIGRATIONS
+    before = next(i for i, step in enumerate(steps) if any("COLUMN thumb" in sql for sql in step))
+    db = tmp_path / "before.db"
+    older = (
+        "INSERT INTO nfo_changes (event_id, file, key_before, changes, sources, picture, created) "
+        "VALUES (?, 'Carol/artist.nfo', 'art-1', '{\"name\": [null, \"Carol\"]}', NULL, NULL, 'd')"
+    )
+    with sqlite3.connect(db) as conn:
+        for sql in itertools.chain.from_iterable(steps[:before]):
+            conn.execute(sql)
+        conn.execute("CREATE TABLE schema_version (applied INTEGER NOT NULL)")
+        conn.execute("INSERT INTO schema_version VALUES (?)", (before,))
+        conn.execute(f"PRAGMA user_version = {activity_store.OLDEST_USABLE}")
+        conn.executemany(
+            "INSERT INTO events (ts, level, source, message, artist_id) "
+            "VALUES ('2026-12-30T00:00:00+00:00', 'info', 'audit', ?, 'art-1')",
+            [("before the upgrade",), ("by an older build since",)],
+        )
+        conn.execute(older, (1,))
+
+    for _ in ("upgrade", "open again"):
+        activity_store.init(db)
+        assert _applied(db) == activity_store.SCHEMA_VERSION
+    with sqlite3.connect(db) as conn:
+        conn.execute(older, (2,))
+
+    for record in activity_store.nfo_changes_for([1, 2]).values():
+        assert (record.changes, record.created) == ({"name": [None, "Carol"]}, "d")
+        assert record.thumb is None
+    assert len(activity_store.artist_history("art-1")) == 2
 
 
 def test_an_artist_is_stored_with_when_it_was_read_and_what_its_biography_lookup_found():

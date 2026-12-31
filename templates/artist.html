@@ -354,6 +354,7 @@
             fold='artist-history') %}
     {% set write = history_writes.get(e.id) %}
     {% set image_only = write and write.picture and not write.changes %}
+    {% set url_only = write and not write.picture and not write.changes %}
     <div class="album-history__head">
         <span class="min-w-0">{{ e.message }}</span>
         {% include 'partials/_album_move_undo.html' %}
@@ -378,12 +379,20 @@
                 hx-confirm="Remove {{ write.picture.file }}?"
                 title="Remove the image this write added"
                 aria-label="Undo adding the artist's image"
+                {% elif url_only and write.address and not write.address.before %}
+                hx-confirm="Remove the image URL this write added?"
+                title="Remove the image URL this write added"
+                aria-label="Undo adding the artist's image URL"
+                {% elif url_only %}
+                hx-confirm="Put back the image URL this write changed? The undo is itself recorded, so it can be undone in turn."
+                title="Put back the image URL this artist NFO held before this write"
+                aria-label="Undo changing the artist's image URL"
                 {% else %}
                 hx-confirm="Put back the NFO fields this write changed? Fields changed since are left alone, and the undo is itself recorded, so it can be undone in turn."
                 title="Restore the values this artist NFO held before this write"
                 aria-label="Undo this write's NFO changes"
                 {% endif %}
-                class="tag-changes__undo tag-changes__undo--tags">{{ "Undo NFO creation" if write.created else "Undo image change" if image_only else "Undo NFO changes" }}</button>
+                class="tag-changes__undo tag-changes__undo--tags">{{ "Undo NFO creation" if write.created else "Undo image change" if image_only else "Undo image URL" if url_only else "Undo NFO changes" }}</button>
         {% endif %}
     </div>
     {% if write %}

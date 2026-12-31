@@ -41,6 +41,9 @@ COMMONS: Final = "Wikimedia Commons"
 #: What says which Wikidata item is the artist's, and so has to be read first.
 MUSICBRAINZ: Final = "MusicBrainz"
 
+#: What the image of an artist without one is called.
+NO_IMAGE_NAME: Final = "artist.jpg"
+
 #: How long a listing is used before opening the section asks again: as long
 #: as an artist without an image waits to be looked up again (#1303).
 FRESH_FOR = artist_images.RECHECK_AFTER
@@ -68,6 +71,11 @@ class Candidate:
     def id(self) -> str:
         """What a request names it by."""
         return hashlib.sha256(self.url.encode()).hexdigest()[:16]
+
+    @property
+    def address(self) -> str:
+        """What the artist's NFO gives for it (`NewPicture.address`)."""
+        return self.url if self.credit.source == FANART else ""
 
 
 @dataclass(frozen=True)
@@ -119,6 +127,9 @@ class Section:
     #: What the services listed, or None before they've been asked.
     listing: Listing | None
     current: Current | None
+    #: The NFO gives no address for the image (#1433), which one from fanart.tv
+    #: has, so that applying the image the artist has already adds it.
+    lacks_address: bool = False
     #: The image chosen, and its bytes' facts, until it's applied or dropped.
     chosen: Candidate | None = None
     incoming: EmbeddedArt | None = None
@@ -139,7 +150,15 @@ class Section:
         """Whether using it would change nothing: the artist has it, or it's
         the one chosen. Not known until it has been fetched."""
         art = self.facts.get(candidate.id)
-        return candidate == self.chosen or (art is not None and art.digest == self.showing)
+        return candidate == self.chosen or (
+            art is not None
+            and has_already(candidate, art, self.showing, lacks_address=self.lacks_address)
+        )
+
+    @property
+    def adds_address(self) -> bool:
+        """Whether applying the chosen image adds its address and nothing else."""
+        return self.incoming is not None and self.incoming.digest == self.showing
 
     @property
     def written_name(self) -> str:
@@ -152,7 +171,16 @@ class Section:
 
     @property
     def name(self) -> str:
-        return self.current.path.name if self.current else "artist.jpg"
+        return self.current.path.name if self.current else NO_IMAGE_NAME
+
+
+def has_already(
+    candidate: Candidate, art: EmbeddedArt, showing: str, *, lacks_address: bool
+) -> bool:
+    """Whether the artist, whose image has the digest `showing`, has nothing to
+    gain from this one, fetched as `art`: it's the same image, and there's no
+    address of it to add to an NFO that `lacks_address` (#1433)."""
+    return art.digest == showing and not (lacks_address and candidate.address)
 
 
 class Choices:

@@ -698,6 +698,20 @@ _MIGRATIONS: tuple[tuple[str, ...], ...] = (
         )""",
         "CREATE INDEX album_move_undo ON album_folder_moves(undo_of)",
     ),
+    # 29 -> 30: the address of the artist's image a write put in the NFO or
+    # took out (#1433), as JSON {"before", "after", and "nfo" where nothing
+    # else in the file changed}. The first two are its portrait `<thumb>`s, as
+    # `nfo_writer.Portrait` has them; "nfo" is the file's digest before and after.
+    #
+    # History shows it, and Undo puts back what was there. Undo of an NFO that
+    # Harmonist created also reads "nfo", to tell an address it added since
+    # from someone else's edit. It isn't in `changes`, whose keys are all
+    # taken for MusicBrainz's fields, nor in `picture`, which every reader
+    # takes for a file put in the folder. An address can change without one.
+    #
+    # NULL for a write that left the address alone, and for every write by an
+    # older build, which never reads this and can still use the database.
+    ("ALTER TABLE nfo_changes ADD COLUMN thumb TEXT",),
 )
 
 SCHEMA_VERSION = len(_MIGRATIONS)  # the version this build expects/creates
@@ -1325,11 +1339,15 @@ class NfoChanges:
     #: filling in one Harmonist had only just created (#1186): either way the
     #: whole file is Harmonist's. None for a write into any other.
     created: str | None = None
+    #: The change of the image's address in the file (#1433), as the 29->30
+    #: migration describes it, or None.
+    thumb: dict[str, Any] | None = None
 
 
 NFO_CHANGE_INSERT = (
-    "INSERT INTO nfo_changes (event_id, file, key_before, changes, sources, picture, created) "
-    "VALUES (?, ?, ?, ?, ?, ?, ?)"
+    "INSERT INTO nfo_changes "
+    "(event_id, file, key_before, changes, sources, picture, created, thumb) "
+    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
 )
 
 
@@ -1344,6 +1362,7 @@ class NfoChangeWrite:
     sources: str | None
     picture: str | None
     created: str | None = None
+    thumb: str | None = None
 
     def values(self) -> tuple[int | str | None, ...]:
         return (
@@ -1354,6 +1373,7 @@ class NfoChangeWrite:
             self.sources,
             self.picture,
             self.created,
+            self.thumb,
         )
 
 
@@ -1366,16 +1386,17 @@ def record_nfo_changes(
     sources: Mapping[str, Mapping[str, str]] | None = None,
     picture: Mapping[str, Any] | None = None,
     created: str | None = None,
+    thumb: Mapping[str, Any] | None = None,
 ) -> bool:
     """Attach one NFO write's per-field before/after to its `nfo.write` audit
     row `event_id` (#981), with where any field came from (#1018), the
-    picture it put beside the file or took away (#1020), and the digest of a
-    file it created (#1181).
+    picture it put beside the file or took away (#1020), the digest of a
+    file it created (#1181), and the change of its image's address (#1433).
 
     The file has already changed. Return whether its Undo detail was saved,
     so the write can report a partial outcome instead of claiming success.
     """
-    if not changes and not picture:
+    if not changes and not picture and not thumb:
         return True
     detail = NfoChangeWrite(
         event_id,
@@ -1395,6 +1416,7 @@ def record_nfo_changes(
         else None,
         json.dumps(dict(picture), ensure_ascii=False, sort_keys=True) if picture else None,
         created,
+        json.dumps(dict(thumb), ensure_ascii=False, sort_keys=True) if thumb else None,
     )
     from . import background
 
@@ -1414,7 +1436,7 @@ def record_nfo_changes(
 def nfo_changes_query(event_ids: Sequence[int]) -> str:
     placeholders = ",".join("?" * len(event_ids))
     return (
-        "SELECT event_id, file, key_before, changes, sources, picture, created "
+        "SELECT event_id, file, key_before, changes, sources, picture, created, thumb "
         f"FROM nfo_changes WHERE event_id IN ({placeholders})"
     )
 
@@ -1445,7 +1467,7 @@ def nfo_changes_for(event_ids: Sequence[int]) -> dict[int, NfoChanges]:
 def nfo_changes_from_rows(rows: Iterable[Sequence[Any]]) -> dict[int, NfoChanges]:
     """One representation for synchronous history and async provenance reads."""
     out: dict[int, NfoChanges] = {}
-    for event_id, file, key_before, payload, sourced, pictured, created in rows:
+    for event_id, file, key_before, payload, sourced, pictured, created, thumb in rows:
         try:
             parsed = json.loads(payload)
         except TypeError, ValueError:
@@ -1463,8 +1485,39 @@ def nfo_changes_from_rows(rows: Iterable[Sequence[Any]]) -> dict[int, NfoChanges
                 sources=_nfo_sources(event_id, sourced),
                 picture=_nfo_picture(event_id, pictured),
                 created=str(created) if created else None,
+                thumb=_nfo_thumb(event_id, thumb),
             )
     return out
+
+
+def _nfo_thumb(event_id: int, stored: str | None) -> dict[str, Any] | None:
+    """A write's change of address as stored (#1433). One that won't read costs
+    that address's History line and Undo and nothing else, so it is skipped
+    and said."""
+    if stored is None:
+        return None
+    try:
+        parsed = json.loads(stored)
+        for side in ("before", "after"):
+            for portrait in parsed[side]:
+                if not (
+                    isinstance(portrait["after"], int)
+                    and isinstance(portrait["xml"], str)
+                    and isinstance(portrait["address"], str)
+                ):
+                    raise TypeError(side)
+        if "nfo" in parsed:
+            before, after = parsed["nfo"]
+            if not (isinstance(before, str) and isinstance(after, str)):
+                raise TypeError("nfo")
+    except KeyError, TypeError, ValueError:
+        log.warning(
+            "nfo_changes row %s has an unreadable image address — skipping it",
+            event_id,
+            extra=_QUIET_MIRROR,
+        )
+        return None
+    return dict(parsed)
 
 
 def _nfo_picture(event_id: int, pictured: str | None) -> dict[str, Any] | None:

@@ -281,6 +281,130 @@ def test_lacks_refuses_a_file_it_cannot_read():
         nfo_writer.lacks(b"<artist>", "biography")
 
 
+# --- The address of the artist's image (#1433) --------------------------------
+
+ADDRESS = "https://assets.fanart.tv/fanart/music/ada/artistthumb/ada.jpg"
+OURS = f"<thumb>{ADDRESS}</thumb>"
+THEIRS = '<thumb aspect="thumb" preview="https://a/p.jpg">https://a/1.jpg</thumb>'
+BANNER = '<thumb aspect="banner">https://a/banner.jpg</thumb>'
+
+#: A file, and the same file once ADDRESS is its image's.
+ADDRESSED = {
+    "none": (
+        "<artist>\n  <born>1815</born>\n  <genre>Pop</genre>\n</artist>\n",
+        f"<artist>\n  <born>1815</born>\n  {OURS}\n  <genre>Pop</genre>\n</artist>\n",
+    ),
+    "none of what Harmonist writes": (
+        "<artist>\n\t<genre>Pop</genre>\n</artist>",
+        f"<artist>\n\t{OURS}\n\t<genre>Pop</genre>\n</artist>",
+    ),
+    "on one line": (
+        "<artist><name>Ada</name><thumb>https://a/1.jpg</thumb><genre>Pop</genre></artist>",
+        f"<artist><name>Ada</name>{OURS}<genre>Pop</genre></artist>",
+    ),
+    "plain": (
+        "<artist>\n  <thumb>https://a/1.jpg</thumb>\n\n  <name>Ada</name>\n</artist>",
+        f"<artist>\n  {OURS}\n\n  <name>Ada</name>\n</artist>",
+    ),
+    "with attributes": (
+        f"<artist>\r\n    <name>Ada</name>\r\n\r\n    {THEIRS}\r\n</artist>\r\n",
+        f"<artist>\r\n    <name>Ada</name>\r\n\r\n    {OURS}\r\n</artist>\r\n",
+    ),
+    "empty": (
+        "<artist>\n  <thumb />\n  <name>Ada</name>\n</artist>",
+        f"<artist>\n  {OURS}\n  <name>Ada</name>\n</artist>",
+    ),
+    # Navidrome's plugins take the last, or the first that is a portrait.
+    "several, and others that stay": (
+        f"<artist>\n  <!--1-->\n  {THEIRS}\n  <!--2-->\n  {THEIRS}\n  {BANNER}\n  <?keep?>\n</artist>",
+        f"<artist>\n  <!--1-->\n  <!--2-->\n  {BANNER}\n  {OURS}\n  <?keep?>\n</artist>",
+    ),
+    "with an attribute from elsewhere": (
+        '<artist xmlns:x="urn:x"><thumb x:id="1">https://a/1.jpg</thumb></artist>',
+        f'<artist xmlns:x="urn:x">{OURS}</artist>',
+    ),
+    "another kind alone": (
+        f"<artist><name>Ada</name><genre>Pop</genre>{BANNER}</artist>",
+        f"<artist><name>Ada</name><genre>Pop</genre>{BANNER}{OURS}</artist>",
+    ),
+}
+
+
+def readdressed(data: bytes, address: str) -> bytes:
+    return nfo_writer.apply(data, {}, portraits=nfo_writer.only_portrait(data, address))
+
+
+@pytest.mark.parametrize(("before", "after"), ADDRESSED.values(), ids=ADDRESSED)
+def test_an_images_address_takes_the_place_of_any_other_and_can_be_taken_back(before, after):
+    """One plain `<thumb>`, after any that stays; and what made way comes back
+    byte for byte, attributes and spacing included."""
+    data = before.encode()
+    was = nfo_writer.portraits(data)
+    result = readdressed(data, ADDRESS)
+    assert result.decode() == after
+    assert [p.address for p in nfo_writer.portraits(result)] == [ADDRESS]
+    assert readdressed(result, ADDRESS) == result
+    assert nfo_writer.apply(result, {}, portraits=was) == data
+
+
+@pytest.mark.parametrize(("before", "after"), ADDRESSED.values(), ids=ADDRESSED)
+def test_what_made_way_goes_back_into_a_file_changed_elsewhere_since(before, after):
+    was = nfo_writer.portraits(before.encode())
+    edit = ("<genre>Pop</genre>", "<genre>Rock &amp; Roll</genre>\n<style>New</style>")
+    result = nfo_writer.apply(after.replace(*edit).encode(), {}, portraits=was)
+    assert result.decode() == before.replace(*edit)
+
+
+def test_no_address_takes_out_the_one_there_and_leaves_the_rest():
+    data = f"<artist>\n  <name>Ada</name>\n  {THEIRS}\n  {BANNER}\n</artist>".encode()
+    result = readdressed(data, "")
+    assert result.decode() == f"<artist>\n  <name>Ada</name>\n  {BANNER}\n</artist>"
+    assert nfo_writer.apply(result, {}, portraits=nfo_writer.portraits(data)) == data
+    # An empty one points nowhere, so it can't be wrong.
+    empty = b"<artist><thumb/><name>Ada</name></artist>"
+    assert readdressed(empty, "") == empty
+
+
+def test_an_address_is_escaped_and_keeps_the_files_encoding():
+    text = '<?xml version="1.0" encoding="UTF-16"?>\n<artist>\n  <name>Björk</name>\n</artist>\n'
+    data = codecs.BOM_UTF16_LE + text.encode("utf-16-le")
+    result = readdressed(data, "https://a/1.jpg?a=1&b=2")
+    assert result[2:].decode("utf-16-le") == text.replace(
+        "</name>", "</name>\n  <thumb>https://a/1.jpg?a=1&amp;b=2</thumb>"
+    )
+    assert [p.address for p in nfo_writer.portraits(result)] == ["https://a/1.jpg?a=1&b=2"]
+
+
+def test_an_address_and_fields_go_back_in_one_write():
+    data = ADDRESSED["with attributes"][0].encode()
+    filled = nfo_writer.apply(data, {"name": "Ada Lovelace", "type": "Person"})
+    result = readdressed(filled, ADDRESS)
+    back = nfo_writer.apply(
+        result, {"name": "Ada", "type": None}, portraits=nfo_writer.portraits(filled)
+    )
+    assert back == data
+
+
+@pytest.mark.parametrize("address", [ADDRESS, ""], ids=["another", "none"])
+def test_words_beside_the_thumb_are_never_moved(address):
+    """It couldn't be put back where it was, so nothing is written."""
+    data = b"<artist><name>Ada</name>loose words<thumb>https://a/1.jpg</thumb></artist>"
+    with pytest.raises(NfoWriteError):
+        readdressed(data, address)
+
+
+def test_a_file_with_no_artist_in_it_takes_no_address():
+    with pytest.raises(NfoWriteError):
+        readdressed(b"", ADDRESS)
+
+
+def test_several_thumbs_leave_the_fields_as_readable_as_before():
+    """Kodi repeats `<thumb>`, which isn't one of the fields a write decides."""
+    data = f"<artist><name>Ada</name>{THEIRS}{THEIRS}</artist>".encode()
+    assert nfo_writer.values(data, dict.fromkeys(nfo_writer.ELEMENTS))["name"] == "Ada"
+    assert nfo_writer.plan(data, {"name": "Ada"}) == {}
+
+
 def test_writing_replaces_the_file_and_keeps_its_permissions(tmp_path):
     path = tmp_path / "artist.nfo"
     path.write_bytes(KODI.encode())

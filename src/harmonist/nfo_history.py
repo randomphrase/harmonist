@@ -12,6 +12,10 @@ field still holding what was written, and leaves one replaced since alone. One
 a person chose takes the place of what was there (#1400): a copy of that is
 kept in `artwork_store` first, as album artwork's is, and Undo puts it back.
 
+A fanart.tv picture's own address goes into the NFO with it (#1433), for a
+player that reads `<thumb>` rather than the file, and an address already there
+goes when its picture does. The two are one write with one Undo.
+
 `create` makes an NFO where there was none (#1181), recorded as a write whose
 fields were all empty before, with the digest of the file it made. Undoing that
 one removes the file, and only while it is still that file: changed since, it
@@ -19,7 +23,8 @@ holds something Harmonist didn't put there. A file created with no more than a
 name and an ID is filled in later (`unfilled`, #1186), and that write is
 recorded with the digest of the whole file too. So there's one Undo for the
 file at any time, on the newer of the two, and it removes the file: undoing the
-filling in alone would leave a file waiting to be filled in again.
+filling in alone would leave a file waiting to be filled in again. An address
+added to it since is Harmonist's too, and doesn't take that Undo away (`_made`).
 
 A write is recorded under the page key the file has afterwards, its artist ID
 or the hash of its path, with the key it had before beside it, so the History
@@ -34,7 +39,7 @@ import threading
 import weakref
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -49,6 +54,7 @@ from . import (
     nfo_writer,
 )
 from .activity_store import Source, StoredEvent
+from .nfo_writer import Portrait
 from .tag_history import IdRef
 
 log = logging.getLogger(__name__)
@@ -125,8 +131,10 @@ class Written:
     label: str
     changes: dict[str, tuple[str | None, str | None]]
     picture: str | None = None
-    #: Why a picture the write was given couldn't be put there, when its
-    #: fields were written all the same.
+    #: The change of its image's address, by itself where `picture` is None.
+    address: Change | None = None
+    #: Why a picture the write was given, or its address, couldn't be put
+    #: there, when the rest was written all the same.
     picture_error: str | None = None
     #: The files changed, but their durable Undo record could not be completed.
     history_error: str | None = None
@@ -190,6 +198,9 @@ class NewPicture:
 
     data: bytes
     credit: PictureCredit
+    #: The picture's own address, for the NFO to give too (#1433). "" for one
+    #: from Wikimedia Commons, where an address can come to serve another.
+    address: str = ""
 
     @property
     def name(self) -> str:
@@ -261,23 +272,84 @@ class Change:
 
 
 @dataclass(frozen=True)
+class AddressChange:
+    """The change one write made to the address an NFO gives for the artist's
+    image (#1433): the portraits it had and has."""
+
+    before: tuple[Portrait, ...]
+    after: tuple[Portrait, ...]
+    #: The file's digest before and after, where nothing else in it changed.
+    nfo: tuple[str, str] | None = None
+
+    @classmethod
+    def between(cls, before: bytes, after: bytes, *, alone: bool) -> AddressChange | None:
+        """What changed from one content of the file to the other, or None.
+        `alone` says that nothing else did."""
+        was, now = nfo_writer.portraits(before), nfo_writer.portraits(after)
+        if was == now:
+            return None
+        return cls(was, now, (images.digest(before), images.digest(after)) if alone else None)
+
+    @classmethod
+    def of(cls, stored: Mapping[str, Any] | None) -> AddressChange | None:
+        """The change a write's record carries (`activity_store.NfoChanges`)."""
+        if stored is None:
+            return None
+        before, after = (
+            tuple(Portrait(p["after"], p["xml"], p["address"]) for p in stored[side])
+            for side in ("before", "after")
+        )
+        nfo = stored.get("nfo")
+        return cls(before, after, (nfo[0], nfo[1]) if nfo else None)
+
+    def stored(self) -> dict[str, Any]:
+        sides = {"before": self.before, "after": self.after}
+        kept: dict[str, Any] = {side: [asdict(p) for p in held] for side, held in sides.items()}
+        return kept | ({"nfo": list(self.nfo)} if self.nfo else {})
+
+    @property
+    def shown(self) -> Change | None:
+        """As a row beside the fields a write changed. None where the address
+        stayed the same and only its element moved."""
+        before, after = (", ".join(_addresses(held)) or None for held in (self.before, self.after))
+        return Change("thumb", before, after) if before != after else None
+
+    def __str__(self) -> str:
+        """In an audit line."""
+        before, after = (",".join(_addresses(held)) or "-" for held in (self.before, self.after))
+        return f"{before}->{after}"
+
+
+def _addresses(portraits: Iterable[Portrait]) -> list[str]:
+    """What these say, without the blank ones: they name no image."""
+    return list(dict.fromkeys(p.address for p in portraits if p.address))
+
+
+@dataclass(frozen=True)
 class UndoPlan:
     path: Path
     expected: bytes
     #: What each field still holding what the write put there goes back to.
     revert: dict[str, str | None]
-    #: The fields changed since the write, and a picture replaced since, by its
-    #: file's name: each is left alone.
+    #: The fields changed since the write, "thumb" for the image's address, and
+    #: a picture replaced since, by its file's name: each is left alone.
     kept: tuple[str, ...]
     #: The picture the write put there, while it is still that file, to
     #: remove, and its digest, which the removal checks again.
     picture: tuple[Path, str] | None = None
     #: What that picture took the place of (#1400), to put back in its place.
     restore: tuple[KeptPicture, ...] = ()
+    #: The portraits the NFO goes back to (#1433), or None to leave them.
+    portraits: tuple[Portrait, ...] | None = None
     #: The page the write created the file from (#1181), which undoing it goes
     #: back to: the whole file is removed, by `remove`. None for a write into
     #: a file that was already there.
     created_from: str | None = None
+
+    @property
+    def empty(self) -> bool:
+        """Whether there's nothing left to put back."""
+        return not self.revert and self.picture is None and self.portraits is None
 
 
 @dataclass(frozen=True)
@@ -289,6 +361,8 @@ class HistoryWrite:
     changes: tuple[Change, ...]
     undoable: bool
     picture: PictureChange | None = None
+    #: What it did to the image's address in the file (#1433).
+    address: Change | None = None
     #: The write made the file (#1181), or filled in one only just created
     #: (#1186), so its Undo removes it.
     created: bool = False
@@ -320,6 +394,7 @@ def write(
     replacing: Shown | None = None,
     remove_picture: tuple[Path, str] | None = None,
     restore: Sequence[KeptPicture] = (),
+    portraits: Sequence[Portrait] | None = None,
     filling: bool = False,
 ) -> Written | None:
     with serialized(path):
@@ -333,6 +408,7 @@ def write(
             replacing=replacing,
             remove_picture=remove_picture,
             restore=restore,
+            portraits=portraits,
             filling=filling,
         )
 
@@ -348,6 +424,7 @@ def _write(
     replacing: Shown | None,
     remove_picture: tuple[Path, str] | None,
     restore: Sequence[KeptPicture],
+    portraits: Sequence[Portrait] | None,
     filling: bool,
 ) -> Written | None:
     """Write `wanted` into the NFO at `path`, which holds `expected`, and record
@@ -366,6 +443,10 @@ def _write(
     only while it is still that file, and `restore`, what it had taken the
     place of, is put back. Either is recorded with the fields.
 
+    The picture's address goes into the NFO with it (#1433): where the file
+    gives none yet for one filled in, and in place of any for one `replacing`
+    another. `portraits` is what an Undo puts back.
+
     None when nothing would change, and then nothing is written or recorded: a
     write that changed nothing has nothing to undo.
 
@@ -378,56 +459,47 @@ def _write(
     # gathered for the identity in these bytes, not merely for this directory.
     nfo_writer.check_expected(path, expected)
     changes = nfo_writer.plan(expected, wanted)
-    if not changes and picture is None and remove_picture is None:
+    if not changes and picture is None and remove_picture is None and portraits is None:
         return None
     before = page_key(path, expected)
-    after = (
-        nfo_writer.write(path, expected=expected, wanted={f: wanted[f] for f in changes})
-        if changes
-        else expected
-    )
-    placed: dict[str, Any] | None = None
-    error: str | None = None
-    try:
-        if picture is not None and replacing is not None:
-            placed, error = _replace(path.parent, before, picture, replacing)
-        elif picture is not None:
-            placed = _place(path.parent, picture)
-        elif remove_picture is not None and restore:
-            placed, error = _restore(path.parent, before, *remove_picture, restore)
-        elif remove_picture is not None:
-            placed = _remove(path.parent, *remove_picture)
-    except PictureWriteError as exc:
-        if not changes:
-            raise
-        error = str(exc)
-    except OSError as exc:
-        verb = "write" if picture is not None else "remove"
-        name = (
-            picture.name
-            if picture is not None
-            else remove_picture[0].name
-            if remove_picture
-            else ""
-        )
-        log.exception("could not %s %s", verb, path.parent / name)
-        error = f"couldn't {verb} {name}: {exc.strerror or exc}"
-        if not changes:
-            raise PictureWriteError(error) from exc
-    if not changes and placed is None:
+    fields = {field: wanted[field] for field in changes}
+    if picture is not None and replacing is None:
+        data = nfo_writer.write(path, expected=expected, wanted=fields)
+        try:
+            done = _fill(path, data, picture, alone=not changes)
+        except PictureWriteError as exc:
+            if not changes:
+                raise
+            done = _Done(data, error=str(exc))
+    else:
+        swap: _Swap | None = None
+        error: str | None = None
+        try:
+            if picture is not None and replacing is not None:
+                swap, portraits = _choose(path, expected, picture, replacing)
+            elif remove_picture is not None:
+                swap = _give_back(path.parent, *remove_picture, restore)
+                if swap is None:
+                    portraits = None  # The address was to go back with it.
+        except PictureWriteError as exc:
+            if not changes:
+                raise
+            portraits, error = None, str(exc)
+        done = _exchange(path, expected, before, fields, swap, portraits)
+        done = replace(done, error=done.error or error)
+    if not changes and done.placed is None and done.address is None:
         return None
     return _record(
         path,
         root=root,
-        key=page_key(path, after),
+        key=page_key(path, done.nfo),
         key_before=before,
-        name=label(path, after),
+        name=label(path, done.nfo),
         changes=changes,
         credits=credits,
-        placed=placed,
-        error=error,
+        done=done,
         whole="filled" if filling else None,
-        made=images.digest(after) if filling else None,
+        made=images.digest(done.nfo) if filling else None,
     )
 
 
@@ -448,14 +520,12 @@ def create(
     nothing is recorded, the picture included."""
     with serialized(path):
         data = nfo_writer.create(path, wanted)
-        placed: dict[str, Any] | None = None
-        error: str | None = None
+        done = _Done(data)
         if picture is not None:
             try:
-                placed = _place(path.parent, picture)
-            except OSError as exc:
-                log.exception("could not write %s", path.parent / picture.name)
-                error = f"couldn't write {picture.name}: {exc.strerror or exc}"
+                done = _fill(path, data, picture, alone=False)
+            except PictureWriteError as exc:
+                done = _Done(data, error=str(exc))
         return _record(
             path,
             root=root,
@@ -464,10 +534,9 @@ def create(
             name=label(path, data),
             changes=nfo_writer.plan(b"", wanted),
             credits=credits,
-            placed=placed,
-            error=error,
+            done=done,
             whole="created",
-            made=images.digest(data),
+            made=images.digest(done.nfo),
         )
 
 
@@ -517,14 +586,13 @@ def remove(plan: UndoPlan, *, root: Path) -> Written:
             path.unlink()
         except OSError as exc:
             raise nfo_writer.NfoWriteError(f"Could not remove {path}: {exc.strerror}") from exc
-        placed: dict[str, Any] | None = None
-        error: str | None = None
+        done = _Done(b"")
         if plan.picture is not None:
             try:
-                placed = _remove(path.parent, *plan.picture)
-            except OSError as exc:
-                log.exception("could not remove %s", plan.picture[0])
-                error = f"couldn't remove {plan.picture[0].name}: {exc.strerror or exc}"
+                if swap := _give_back(path.parent, *plan.picture, ()):
+                    done = replace(done, placed=_carry_out(path.parent, swap)[0])
+            except PictureWriteError as exc:
+                done = replace(done, error=str(exc))
         return _record(
             path,
             root=root,
@@ -533,8 +601,7 @@ def remove(plan: UndoPlan, *, root: Path) -> Written:
             name=name,
             changes=changes,
             credits=None,
-            placed=placed,
-            error=error,
+            done=done,
             whole="removed",
         )
 
@@ -548,8 +615,7 @@ def _record(
     name: str,
     changes: dict[str, tuple[str | None, str | None]],
     credits: Mapping[str, Credit] | None,
-    placed: dict[str, Any] | None,
-    error: str | None,
+    done: _Done,
     whole: Literal["created", "filled", "removed"] | None = None,
     made: str | None = None,
 ) -> Written:
@@ -558,17 +624,15 @@ def _record(
     fields: created or removed (#1181), or filled in once created (#1186).
     `made` is the digest of a file Harmonist alone has made, by either of the
     first and last."""
-    pictured = (
-        {"picture": placed["file"], "digest": placed["digest"], "added": placed["added"]}
-        if placed
-        else {}
-    )
-    if placed and placed.get("replaced"):
-        pictured["replaced"] = _named((r["file"], r["digest"]) for r in placed["replaced"])
-    done: dict[str, Any] = {whole: True} if whole else {}
-    event = audit.record(
-        WRITE_EVENT, artist_id=key, file=path, fields=",".join(changes), **done, **pictured
-    )
+    placed, address = done.placed, done.address
+    said: dict[str, Any] = {whole: True} if whole else {}
+    if placed:
+        said |= {"picture": placed["file"], "digest": placed["digest"], "added": placed["added"]}
+        if placed.get("replaced"):
+            said["replaced"] = _named((r["file"], r["digest"]) for r in placed["replaced"])
+    if address:
+        said["address"] = address
+    event = audit.record(WRITE_EVENT, artist_id=key, file=path, fields=",".join(changes), **said)
     recorded = False
     if event is not None:
         recorded = activity_store.record_nfo_changes(
@@ -584,15 +648,133 @@ def _record(
             },
             picture=placed,
             created=made,
+            thumb=address.stored() if address else None,
         )
     return Written(
         key,
         name,
         changes,
         picture=placed["file"] if placed else None,
-        picture_error=error,
+        address=address.shown if address else None,
+        picture_error=done.error,
         history_error=None if recorded else "couldn't save Undo history for the changed files",
     )
+
+
+@dataclass(frozen=True)
+class _Done:
+    """What became of the artist's image in one write."""
+
+    #: What the NFO holds after it.
+    nfo: bytes
+    #: The record of the picture put in the folder or taken away.
+    placed: dict[str, Any] | None = None
+    address: AddressChange | None = None
+    error: str | None = None
+
+
+@dataclass(frozen=True)
+class _Swap:
+    """Pictures to write into a folder, by name, the one shown first, and those
+    to take away. A copy of each of those is kept already where any is put."""
+
+    put: tuple[tuple[str, bytes], ...]
+    held: tuple[tuple[Path, bytes], ...]
+    #: The write's record of it, but for what it took the place of.
+    record: dict[str, Any]
+
+
+@contextmanager
+def _failing(verb: str, picture: Path) -> Iterator[None]:
+    """Raise a failure to read or write in the folder as `PictureWriteError`,
+    which says what couldn't be done to which picture."""
+    try:
+        yield
+    except OSError as exc:
+        log.exception("could not %s %s", verb, picture)
+        raise PictureWriteError(f"couldn't {verb} {picture.name}: {exc.strerror or exc}") from exc
+
+
+def _fill(path: Path, data: bytes, picture: NewPicture, *, alone: bool) -> _Done:
+    """Put `picture` beside the NFO at `path`, which holds `data`, if its
+    folder still has none, and then its address in the NFO if that gives none
+    (#1433). Raises `PictureWriteError` when the picture can't be written.
+    `alone` says that this write changed nothing else in the file.
+
+    The address goes last because it's only right once the picture is there,
+    and the picture is worth having without it: one that can't be added is
+    said, and the picture stays."""
+    with _failing("write", path.parent / picture.name):
+        placed = _place(path.parent, picture)
+    if placed is None or not picture.address:
+        return _Done(data, placed)
+    try:
+        if artist_nfo.image_ref(data):
+            return _Done(data, placed)
+        after = nfo_writer.write(
+            path,
+            expected=data,
+            wanted={},
+            portraits=nfo_writer.only_portrait(data, picture.address),
+        )
+    except nfo_writer.NfoWriteError:
+        log.exception("could not add its image's address to %s", path, extra=_LOG_ONLY)
+        return _Done(data, placed, error="couldn't add its image URL")
+    return _Done(after, placed, AddressChange.between(data, after, alone=alone))
+
+
+def _exchange(
+    path: Path,
+    expected: bytes,
+    key: str,
+    fields: Mapping[str, str | None],
+    swap: _Swap | None,
+    portraits: Sequence[Portrait] | None,
+) -> _Done:
+    """Write `fields` and `portraits` into the NFO at `path`, and make `swap`
+    in its folder. The address and the picture stand or fall together (#1433):
+    where the picture can't be written, the address goes back, and
+    `PictureWriteError` is raised unless there were fields to keep.
+
+    The NFO goes first. A write cut short after it leaves the page showing the
+    old picture, so the one chosen can be applied again. After the picture, the
+    page would show the chosen one, with nothing to apply, over the old
+    address."""
+    after = nfo_writer.apply(expected, fields, portraits=portraits)
+    address = (
+        AddressChange.between(expected, after, alone=not fields) if portraits is not None else None
+    )
+    if swap and (address or (swap.put and swap.held)):
+        # Said before either is touched: `_record` says what came of it, and a
+        # write cut short never gets that far.
+        intent: dict[str, Any] = {"folder": path.parent}
+        going = _named((p.name, images.digest(d)) for p, d in swap.held) or None
+        if swap.put:
+            intent["replaces"] = going
+            intent["writes"] = _named((name, images.digest(d)) for name, d in swap.put)
+        else:
+            intent["removes"] = going  # With no copy to look for.
+        if address:
+            intent["address"] = address
+        audit.record(REPLACE_EVENT, artist_id=key, **intent)
+    nfo_writer.write(path, expected=expected, wanted=fields, portraits=portraits)
+    if swap is None:
+        return _Done(after, address=address)
+    try:
+        placed, error = _carry_out(path.parent, swap)
+    except PictureWriteError as exc:
+        without = nfo_writer.apply(expected, fields)
+        if without != after:
+            try:
+                nfo_writer.put_back(path, expected=after, original=without)
+            except nfo_writer.NfoWriteError:
+                # So it's recorded, with an Undo, rather than left unsaid.
+                log.exception("could not put back the image's address in %s", path)
+                return _Done(after, address=address, error=f"{exc}; couldn't put its URL back")
+        if not fields:
+            raise
+        return _Done(without, error=str(exc))
+    return _Done(after, placed, address, error)
 
 
 def _place(folder: Path, picture: NewPicture) -> dict[str, Any] | None:
@@ -606,47 +788,71 @@ def _place(folder: Path, picture: NewPicture) -> dict[str, Any] | None:
     return _placed(picture)
 
 
-def _replace(
-    folder: Path, key: str, picture: NewPicture, shown: Shown
-) -> tuple[dict[str, Any] | None, str | None]:
-    """Put the `picture` someone chose in `folder` in place of whatever is
-    there as `artist.*`, and return its record, and what went wrong if it was
-    only partly done (#1400). None when it's what is there already.
+def _choose(
+    path: Path, data: bytes, picture: NewPicture, shown: Shown
+) -> tuple[_Swap | None, Sequence[Portrait] | None]:
+    """What putting the `picture` someone chose beside the NFO at `path`, which
+    holds `data`, takes (#1400): the change to its folder, and the portraits
+    the NFO should have. None for either that stays as it is. Raises
+    `PictureWriteError` where it can't be done, with nothing written.
 
-    All of those go, so it's the one every player shows. A picture under
-    another name, such as `folder.jpg`, isn't one Harmonist writes, and stays:
-    `artist.*` is shown before it."""
-    held = [(path, path.read_bytes()) for path in artist_nfo.artist_pictures(folder)]
-    shown.check(held)
-    wanted = [(picture.name, images.digest(picture.data))]
-    if [(path.name, images.digest(data)) for path, data in held] == wanted:
-        return None, None
-    if not held:
-        _put([(folder / picture.name, picture.data)])
-        return _placed(picture), None
-    replaced, error = _swap(folder, key, [(picture.name, picture.data)], held)
-    return _placed(picture) | _replaced(replaced), error
+    Every `artist.*` there goes, so it's the one every player shows. A picture
+    under another name, such as `folder.jpg`, isn't one Harmonist writes, and
+    stays: `artist.*` is shown before it.
+
+    Where it's the picture the page shows already, only its address can be
+    missing (#1433), and one that's there stands: it may be someone's choice."""
+    folder = path.parent
+    named = artist_nfo.image_ref(data)
+    if artist_nfo.names_local(named):
+        # The page offers no choice for one, but the file can change under it.
+        raise PictureWriteError(f"the NFO names {named} as the artist's image")
+    with _failing("write", folder / picture.name):
+        held = tuple((p, p.read_bytes()) for p in artist_nfo.artist_pictures(folder))
+        shown.check(held)
+    if images.digest(picture.data) == shown.digest:
+        missing = bool(picture.address) and not named
+        return None, nfo_writer.only_portrait(data, picture.address) if missing else None
+    _keep(held)
+    swap = _Swap(((picture.name, picture.data),), held, _placed(picture))
+    return swap, nfo_writer.only_portrait(data, picture.address)
 
 
-def _restore(
-    folder: Path, key: str, target: Path, digest: str, back: Sequence[KeptPicture]
-) -> tuple[dict[str, Any] | None, str | None]:
-    """Undo a replacement (#1400): put `back` what the picture at `target` took
-    the place of, and return the record as `_replace` does, so this can be
-    undone in turn. None when either has changed since it was planned, as for
-    `_remove`."""
-    data = _still(folder, target, digest)
-    if data is None or _standing_in(folder, target, back) is not None:
-        return None, None
-    put = []
-    for kept in back:
-        copy = artwork_store.path_for(kept.digest)
-        if copy is None:
-            raise PictureWriteError(f"the copy of {kept.file} is no longer kept")
-        put.append((kept.file, copy.read_bytes()))
-    replaced, error = _swap(folder, key, put, [(target, data)])
+def _give_back(
+    folder: Path, target: Path, digest: str, back: Sequence[KeptPicture]
+) -> _Swap | None:
+    """What undoing a picture takes: removing the one at `target`, and putting
+    `back` what it took the place of (#1400), as a swap whose record lets this
+    be undone in turn.
+
+    None when it isn't the file `digest` names any more, or something stands
+    where one would go back: changed since the Undo was planned, it's left
+    alone, as a field is."""
+    with _failing("remove", target):
+        data = _still(folder, target, digest)
+        if data is None or _standing_in(folder, target, back) is not None:
+            return None
+        held = ((target, data),)
+        if not back:
+            return _Swap((), held, {"file": target.name, "digest": digest, "added": False})
+        put = []
+        for kept in back:
+            copy = artwork_store.path_for(kept.digest)
+            if copy is None:
+                raise PictureWriteError(f"the copy of {kept.file} is no longer kept")
+            put.append((kept.file, copy.read_bytes()))
+    _keep(held)
     shown = {"file": back[0].file, "digest": back[0].digest, "added": True}
-    return shown | _replaced(replaced), error
+    return _Swap(tuple(put), held, shown)
+
+
+def _keep(held: Sequence[tuple[Path, bytes]]) -> None:
+    """Keep a copy of each picture that's about to go. With no copy nothing is
+    written, as for album artwork (#470)."""
+    kept = artwork_store.keep_all((data, images.mime_of(data)) for _path, data in held)
+    lost = [path.name for path, data in held if images.digest(data) not in kept]
+    if lost:
+        raise PictureWriteError(f"couldn't keep a copy of {', '.join(lost)}")
 
 
 def _named(pictures: Iterable[tuple[str, str]]) -> str:
@@ -655,41 +861,29 @@ def _named(pictures: Iterable[tuple[str, str]]) -> str:
     return ",".join(f"{name}@{digest}" for name, digest in pictures)
 
 
-def _swap(
-    folder: Path, key: str, put: Sequence[tuple[str, bytes]], held: Sequence[tuple[Path, bytes]]
-) -> tuple[list[KeptPicture], str | None]:
-    """Write `put` into `folder`, by name, and take away `held`. Returns what
-    was taken away, and why any of it couldn't be.
-
-    A copy of each is kept first, and with no copy nothing is written, as for
-    album artwork (#470)."""
-    kept = artwork_store.keep_all((data, images.mime_of(data)) for _path, data in held)
-    lost = [path.name for path, data in held if images.digest(data) not in kept]
-    if lost:
-        raise PictureWriteError(f"couldn't keep a copy of {', '.join(lost)}")
-    # Said before the folder is touched: `_record` says what came of it, and a
-    # write cut short never gets that far.
-    audit.record(
-        REPLACE_EVENT,
-        artist_id=key,
-        folder=folder,
-        replaces=_named((path.name, images.digest(data)) for path, data in held),
-        writes=_named((name, images.digest(data)) for name, data in put),
-    )
-    # The one that is shown goes last, so until then the folder shows what it did.
-    _put([(folder / name, data) for name, data in reversed(put)])
+def _carry_out(folder: Path, swap: _Swap) -> tuple[dict[str, Any], str | None]:
+    """Make `swap` in `folder`, and return its record, and what went wrong if
+    it was only partly done. Raises `PictureWriteError` when none of it was."""
+    if not swap.put:
+        ((target, _data),) = swap.held
+        with _failing("remove", target):
+            target.unlink()
+        return swap.record, None
+    with _failing("write", folder / swap.put[0][0]):
+        # The one that is shown goes last, so until then the folder shows what it did.
+        _put([(folder / name, data) for name, data in reversed(swap.put)])
     replaced: list[KeptPicture] = []
     error: str | None = None
-    for path, data in held:
+    for path, data in swap.held:
         try:
-            if path.name not in dict(put):
+            if path.name not in dict(swap.put):
                 path.unlink()
         except OSError as exc:
             log.exception("could not remove %s", path)
             error = f"couldn't remove {path.name}: {exc.strerror or exc}"
             continue
         replaced.append(KeptPicture(path.name, images.digest(data)))
-    return replaced, error
+    return swap.record | _replaced(replaced), error
 
 
 def _put(files: Sequence[tuple[Path, bytes]]) -> None:
@@ -743,16 +937,6 @@ def _placed(picture: NewPicture) -> dict[str, Any]:
     }
 
 
-def _remove(folder: Path, target: Path, digest: str) -> dict[str, Any] | None:
-    """Remove the picture an Undo planned to, if it is still the file it
-    planned on, read again just before: one replaced or removed since stands,
-    as a field changed since does. None when there is nothing to remove."""
-    if _still(folder, target, digest) is None:
-        return None
-    target.unlink()
-    return {"file": target.name, "digest": digest, "added": False}
-
-
 def _still(folder: Path, target: Path, digest: str) -> bytes | None:
     """The picture at `target` while it is still the file `digest` names."""
     if target.parent != folder or not artist_nfo.names_artist(Path(target.name)):
@@ -781,12 +965,41 @@ def undo_path(
 
 
 def undo_plan(
-    record: activity_store.NfoChanges, *, root: Path, inventory: artist_nfo.Inventory
+    record: activity_store.NfoChanges,
+    *,
+    root: Path,
+    inventory: artist_nfo.Inventory,
+    since: Sequence[activity_store.NfoChanges] = (),
 ) -> UndoPlan:
     """What undoing the write `record` describes would put back, from the file
-    as it is now. Raises `UndoUnavailableError` when the file has gone or can't
-    be read, and `nfo_writer.NfoWriteError` when it can't be written safely."""
-    return _plan(record, root, inventory, Path.read_bytes)
+    as it is now, where `since` is the artist's `later_writes`. Raises
+    `UndoUnavailableError` when the file has gone or can't be read, and
+    `nfo_writer.NfoWriteError` when it can't be written safely."""
+    return _plan(record, root, inventory, Path.read_bytes, since)
+
+
+def later_writes(
+    detail: Mapping[int, activity_store.NfoChanges], event_id: int
+) -> list[activity_store.NfoChanges]:
+    """An artist's writes after the one `event_id` names, oldest first."""
+    return [write for id_, write in sorted(detail.items()) if id_ > event_id]
+
+
+def _made(created: str, since: Sequence[activity_store.NfoChanges]) -> set[str]:
+    """The digests of every content Harmonist alone has given a file it created
+    with the digest `created`: that one, and each a later write went to from
+    one of these by changing the image's address and nothing else (#1433).
+
+    What a person chose or the background pass filled in is Harmonist's own
+    text, so removing the file loses nothing of anyone else's. Someone else's
+    edit breaks the chain, since the next write then starts from a content
+    that isn't here."""
+    known = {created}
+    for write in since:
+        change = AddressChange.of(write.thumb)
+        if change and change.nfo and change.nfo[0] in known:
+            known.add(change.nfo[1])
+    return known
 
 
 def _find(
@@ -863,12 +1076,13 @@ def _plan(
     root: Path,
     inventory: artist_nfo.Inventory,
     read_bytes: Callable[[Path], bytes],
+    since: Sequence[activity_store.NfoChanges],
 ) -> UndoPlan:
     path, data = _find(record, root, inventory, read_bytes)
     revert: dict[str, str | None] = {}
     kept: list[str] = []
     if record.created is not None:
-        if images.digest(data) != record.created:
+        if images.digest(data) not in _made(record.created, since):
             raise UndoUnavailableError(f"{_relative(path, root)} has changed since it was created")
         # The whole file goes, with what its creation wrote as well where this
         # write filled it in (#1186).
@@ -883,8 +1097,8 @@ def _plan(
                 kept.append(field)
     picture = _picture_to_remove(record.picture, path.parent, kept)
     restore = _kept_pictures(record.picture) if picture else ()
-    if picture and (since := _standing_in(path.parent, picture[0], restore)):
-        kept.append(since)
+    if picture and (standing := _standing_in(path.parent, picture[0], restore)):
+        kept.append(standing)
         picture, restore = None, ()
     if restore and not (
         artwork_store.can_keep() and all(artwork_store.path_for(k.digest) for k in restore)
@@ -892,6 +1106,9 @@ def _plan(
         raise UndoUnavailableError(
             f"the copy of {', '.join(k.file for k in restore)} is no longer kept"
         )
+    portraits = None
+    if record.created is None:  # Else it goes with the file.
+        portraits = _portraits_back(record, data, kept, pictured=picture is not None)
     return UndoPlan(
         path,
         data,
@@ -899,8 +1116,37 @@ def _plan(
         tuple(kept),
         picture,
         restore,
+        portraits,
         created_from=record.key_before if record.created is not None else None,
     )
+
+
+def _portraits_back(
+    record: activity_store.NfoChanges, data: bytes, kept: list[str], *, pictured: bool
+) -> tuple[Portrait, ...] | None:
+    """The portraits undoing a write puts back in the NFO holding `data`
+    (#1433), or None to leave them, while it still gives the address the write
+    left. Judged by what they say, as a field is, so another program can have
+    written the file again since. An address changed since is added to `kept`.
+
+    One the write took out comes back only where the folder goes back too,
+    `pictured`. Undoing an Undo doesn't put back a picture nothing kept a copy
+    of, and that one's address would then be over whatever is there now. The
+    page's Image section offers both again."""
+    change = AddressChange.of(record.thumb)
+    if change is None:
+        return None
+    before, after = _addresses(change.before), _addresses(change.after)
+    if not after and not pictured:
+        return None
+    here = nfo_writer.portraits(data)
+    if here == change.before:
+        return None
+    if _addresses(here) == after:
+        return change.before
+    if _addresses(here) != before:
+        kept.append("thumb")
+    return None
 
 
 def _kept_pictures(recorded: Mapping[str, Any] | None) -> tuple[KeptPicture, ...]:
@@ -960,6 +1206,7 @@ def history_writes(
         if record is None:
             continue
         entry = entries.get(event.action_id or "")
+        address = AddressChange.of(record.thumb)
         writes[entry.id if entry else event.id] = HistoryWrite(
             event_id=event.id,
             file=record.file,
@@ -968,7 +1215,8 @@ def history_writes(
                 names=_names(record.changes, entry.artist_label if entry else None),
                 credits=_credits(record),
             ),
-            undoable=_undoable(record, root, inventory, read_bytes),
+            undoable=_undoable(record, root, inventory, read_bytes, later_writes(detail, event.id)),
+            address=address.shown if address else None,
             picture=(
                 PictureChange(
                     str(record.picture["file"]),
@@ -1155,15 +1403,16 @@ def _undoable(
     root: Path,
     inventory: artist_nfo.Inventory,
     read_bytes: Callable[[Path], bytes],
+    since: Sequence[activity_store.NfoChanges],
 ) -> bool:
     """Whether Undo would put anything back. A file that has gone or can't be
     written safely offers none: a button that would only fail is worse than
     no button."""
     try:
-        plan = _plan(record, root, inventory, read_bytes)
+        plan = _plan(record, root, inventory, read_bytes, since)
     except UndoUnavailableError, nfo_writer.NfoWriteError, artist_nfo.NfoError:
         return False
-    return bool(plan.revert or plan.picture)
+    return not plan.empty
 
 
 def _relative(path: Path, root: Path) -> str:

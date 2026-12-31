@@ -303,7 +303,7 @@ async def _fanart(mbid: str, asking: Asking, client: httpx.AsyncClient, deadline
         return _Found(failed="fanart.tv", wait=getattr(exc, "wait", None))
     if thumb is None or data is None:
         return _Found()
-    return _Found(nfo_history.NewPicture(data, fanart_credit(thumb)))
+    return _Found(nfo_history.NewPicture(data, fanart_credit(thumb), thumb.url))
 
 
 def fanart_credit(thumb: fanart_tv.Thumb) -> nfo_history.PictureCredit:

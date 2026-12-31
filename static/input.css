@@ -1655,6 +1655,8 @@ button.library-update-option:focus-visible { background: var(--color-surface); c
   align-items: baseline;
   flex-wrap: wrap;
   gap: 0 .1rem;
+  /* An image's address (#1433) has nowhere of its own to break. */
+  overflow-wrap: anywhere;
 }
 /* The new value in mb-purple, matching the tag comparison: on both surfaces
    purple means "what MusicBrainz says", and here that IS what was written. */

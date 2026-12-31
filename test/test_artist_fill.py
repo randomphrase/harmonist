@@ -241,7 +241,9 @@ def test_fanart_tvs_picture_is_filled_in_and_credited(pictures):
     thumb.return_value = replace(THUMB, copyright="Carol Records")
     _, filled = fill(reading(LINKED))
     assert filled.picture == nfo_history.NewPicture(
-        JPEG, nfo_history.PictureCredit("fanart.tv", THUMB.page, author="Carol Records")
+        JPEG,
+        nfo_history.PictureCredit("fanart.tv", THUMB.page, author="Carol Records"),
+        THUMB.url,
     )
     assert filled.picture.name == "artist.jpg"
     assert filled.picture_failed is None

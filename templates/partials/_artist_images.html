@@ -139,9 +139,11 @@
                 <span class="art-row__who">{{ images.chosen.credit.source }}</span>
                 {{ facts_line(describe_image(images.incoming), false, incoming=true) }}
                 {{ credited(images.chosen.credit) }}
-                {# The file it goes in, where that isn't the one on the left,
+                {# The image on the left again, for its address (#1433). Else the
+                   file it goes in, where that isn't the one on the left,
                    which stays if its name isn't `artist.*`. #}
-                {% if images.written_name %}<span class="art-row__meta-plain">as {{ images.written_name }}</span>{% endif %}
+                {% if images.adds_address %}<span class="art-row__meta-plain">adds image URL</span>
+                {% elif images.written_name %}<span class="art-row__meta-plain">as {{ images.written_name }}</span>{% endif %}
                 {{ controls.drop("Don't use this image",
                                  "Remove: keep the image the artist has now" if now else "Remove: leave the artist without an image",
                                  ['image']) }}
@@ -255,7 +257,7 @@
     <input type="hidden" name="digest" value="{{ images.incoming.digest }}">
     <input type="hidden" name="showing" value="{{ images.showing }}">
     {{ controls.apply_button('Apply image', 'Applying image…', 'Apply the chosen image',
-                             "Write what the After Apply column shows. The NFO isn't touched.") }}
+                             "Write what the After Apply column shows. The image URL in the NFO is updated to match.") }}
 </form>
 {% endif %}
 </div>
