@@ -109,6 +109,29 @@ Ask before appending: what query does this enable, and what does the user see as
 a result? "We might want it later" is not an answer — the migration is append-only,
 so a speculative column is permanent.
 
+### Key it on a durable ID, not a path
+
+A path only says where something is today. Renaming a folder or changing where the
+library is mounted breaks it, and whatever was stored under it is lost, the user's
+decisions included. Key a row on what it is *about*:
+
+| The row is about | Key |
+|---|---|
+| an album | `Album.id`, whose changes are recorded as aliases |
+| a track's metadata | its release track MBID, or its recording's |
+| an artist | the artist's MBID |
+| the audio in one file | `album_files.signature` |
+
+The last isn't an MBID on purpose. Matching an album to another release changes its
+MBIDs but not its audio, and a fingerprint is evidence about whether the MBID is
+right.
+
+**A path is the last resort**, for something with no ID yet, such as an NFO without
+an MBID. Store it relative to the library root, and say in the migration's comment
+why nothing else would do. The fingerprint, audio-gap and lyrics tables were keyed on
+absolute paths, although each row already held a signature that had to match too. That
+stood in the way of renaming a folder at all (#1425).
+
 ## 6. Test the upgrade path, and the way back
 
 A test that opens a fresh database proves nothing about the case that matters.
@@ -150,5 +173,7 @@ it's awkward to change.
 - New column nullable or defaulted; index added alongside.
 - Upgrade-path test present, and the previous release's code has opened the file.
 - The column has a reader.
+- Rows are keyed on a durable ID, or the migration's comment says why only a path
+  would do.
 - Schema changes are functional work — issue and PR (`issue-first` skill), and
   run `review-gate`.

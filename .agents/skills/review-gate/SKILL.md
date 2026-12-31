@@ -54,6 +54,9 @@ disk. There is no state field, no `incomplete` flag, no `needs_review` boolean.
 - **"Elsewhere" includes `activity.db`** — a new column or table there is
   persistence with the same rule, and an append-only migration makes a
   speculative one permanent. See the `schema-migration` skill.
+- **Is anything stored under a file path?** Renaming a folder or remounting the
+  library loses it. Key it on a durable ID; section 5 of the `schema-migration`
+  skill says which (#1425).
 - **The load-bearing rule is not only about fields.** A new *function* with no
   production caller is the same defect wearing different clothes: it reads as
   supported API, it accretes tests that pin behaviour nothing depends on, and
