@@ -172,6 +172,27 @@ def test_album_and_artist_share_one_reversible_dismissal(music):
     warning_form(page(client.get(album)))
 
 
+@pytest.mark.parametrize("identified", [True, False])
+def test_dismissal_survives_a_change_of_library_root(music, identified):
+    if not identified:
+        write_nfo(music, ARTIST, None, ARTIST)
+    client = library(music, FIRST, SECOND, OUTLIER)
+    status = "inaccessible" if identified else "ambiguous"
+    (key,) = artists(client, status)
+    url = f"/artist/{key}"
+    post, evidence = warning_form(page(client.get(url)))
+    assert client.post(post, data={"evidence": evidence, "ignore": "true"}).status_code == 200
+
+    # The very same files and database, with the music mounted elsewhere.
+    root = music.rename(music.with_name("remounted"))
+    cfg = config.Config(paths=config.PathsConfig(music_dir=root, config_dir=root.parent / "config"))
+    reopened = TestClient(create_app(cfg), headers={"HX-Request": "true"})
+    assert not artists(reopened, status)
+    assert warning_form(page(reopened.get(url)), checked=True) == (post, evidence)
+    assert reopened.post(post, data={"evidence": evidence}).status_code == 200
+    assert artists(reopened, status) == [key]
+
+
 @pytest.mark.parametrize("change", ["picture", "album", "conflict"])
 def test_new_evidence_warns_again_and_an_old_page_cannot_dismiss_it(music, change):
     client = library(music, FIRST, SECOND, OUTLIER)

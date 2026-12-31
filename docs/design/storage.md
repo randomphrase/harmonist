@@ -261,8 +261,11 @@ lines at exit. Neither overflow nor shutdown discards Activity or audit rows.
 - **Dismissed Navidrome artwork warnings** belong to an artist and the
   local picture search the owner reviewed. An album can change that search,
   so storing the choice on the album would split one decision across several
-  files. Keeping only the choice and its scope lets new evidence warn again
-  without writing player preferences into the music library.
+  files. The artist ID anchors the choice. Only an unidentified NFO needs
+  its library-relative path as a substitute. The search depends on where the
+  albums and pictures sit within the library, so a changed layout can bring
+  a warning back. Mounting the same files at a different path leaves that
+  layout intact.
 - **The MusicBrainz and Cover Art Archive caches** (see
   [external services](external-services.md)).
 - **Artists as MusicBrainz last answered**, with when, and what the last

@@ -9212,10 +9212,11 @@ def _register_routes(app: FastAPI) -> None:
         # the page's own redraws. A `find` naming no file here opens nothing.
         finding = next(((k, p) for k, p in files if p.mbid is None or k == find), None)
         opened = finding[0] if finding and finding[1].mbid else None
+        root = request.app.state.cfg.paths.music_dir
         artwork_finding = navidrome.findings(
             listed.values(),
             inventory,
-            request.app.state.cfg.paths.music_dir,
+            root,
             only=key,
             ignored=ignored_artwork,
             include_missing=True,
@@ -9322,7 +9323,7 @@ def _register_routes(app: FastAPI) -> None:
                 artist_badges=artists.badges(artist, artwork_finding),
                 artwork_finding=artwork_finding,
                 artwork_artist=artist,
-                artwork_evidence=artwork_finding.evidence(key, inventory)
+                artwork_evidence=artwork_finding.evidence(key, inventory, root)
                 if artwork_finding and ignored_artwork is not None
                 else None,
                 nfo=result,
@@ -10047,6 +10048,7 @@ def _register_routes(app: FastAPI) -> None:
         request.state.skip_rescan = True
         key = artists.page_key(artist_key) or ""
         runner: ScanRunner = request.app.state.scan_runner
+        root = request.app.state.cfg.paths.music_dir
 
         def current() -> bool:
             inventory = _nfo_inventory(request)
@@ -10055,11 +10057,11 @@ def _register_routes(app: FastAPI) -> None:
             finding = navidrome.findings(
                 index,
                 inventory,
-                request.app.state.cfg.paths.music_dir,
+                root,
                 only=key,
                 include_missing=True,
             ).get(key)
-            return finding is not None and finding.evidence(key, inventory) == evidence
+            return finding is not None and finding.evidence(key, inventory, root) == evidence
 
         async with _artist_runtime(request) as work:
             inventory = await runner.nfo_inventory_async(work.io)
@@ -10075,9 +10077,7 @@ def _register_routes(app: FastAPI) -> None:
                 # A missing picture can be dismissed before there's an NFO.
                 # Serialize those preferences on the library root and still
                 # recheck the artist key and evidence under the claim.
-                anchor = min(
-                    (p.path for p in profiles), default=request.app.state.cfg.paths.music_dir
-                )
+                anchor = min((p.path for p in profiles), default=root)
                 if await work.write_async(anchor, save):
                     return _quiet_response()
             except artist_work.Stopping, activity_store.StoreUnavailableError:
@@ -12254,11 +12254,12 @@ def _register_routes(app: FastAPI) -> None:
             else None
         )
         diagnosis = None
+        root = request.app.state.cfg.paths.music_dir
         if sole:
             diagnosis = navidrome.findings(
                 listed.values(),
                 inventory,
-                request.app.state.cfg.paths.music_dir,
+                root,
                 only=sole.key,
                 ignored=ignored_artwork,
             ).get(sole.key)
@@ -12267,7 +12268,7 @@ def _register_routes(app: FastAPI) -> None:
         ctx = _ctx(
             request,
             album=album,
-            folders=_album_folders(album, request.app.state.cfg.paths.music_dir),
+            folders=_album_folders(album, root),
             audio_findings=findings,
             history=history,
             history_unavailable=history_unavailable,
@@ -12311,7 +12312,7 @@ def _register_routes(app: FastAPI) -> None:
             album_artists=_album_artists(listed),
             artwork_finding=diagnosis,
             artwork_artist=sole,
-            artwork_evidence=diagnosis.evidence(sole.key, inventory)
+            artwork_evidence=diagnosis.evidence(sole.key, inventory, root)
             if sole and diagnosis and ignored_artwork is not None
             else None,
             **back_to,

@@ -150,19 +150,25 @@ class Finding:
             return {}
         return {album.id: group.start for album in group.albums}
 
-    def evidence(self, key: str, inventory: Inventory) -> str:
+    def evidence(self, key: str, inventory: Inventory, root: Path) -> str:
         """Scope a dismissal to this search, independent of album sort order,
-        unrelated tags, display names and edits to the explanation."""
+        unrelated tags, display names and where the library is mounted.
+
+        The picture paths below are already library-relative. Use the scan's
+        file stamp since the browser's image_version includes the full path.
+        """
         pictures = inventory.pictures
         inputs = (
             key,
             pictures.lookup.artist_art_priority,
             pictures.lookup.artist_image_folder,
-            sorted((p.path, p.image_version) for p in inventory.by_key.get(key, ())),
+            sorted(p.image_stamp for p in inventory.by_key.get(key, ())),
             self.label == AMBIGUOUS,
             sorted((path, pictures.files.get(path)) for path in self.pictures),
             self.search,
-            sorted((path, sorted(a.folders)) for a, path in self.albums),
+            sorted(
+                (path, sorted(f.relative_to(root) for f in a.folders)) for a, path in self.albums
+            ),
             sorted((path, self.restored[a.id]) for a, path in self.albums if a.id in self.restored),
         )
         return hashlib.sha256(repr(inputs).encode()).hexdigest()
@@ -270,7 +276,7 @@ def findings(
         if only is not None and only != key:
             continue
         if result := _finding(artist, inventory, root, shared, include_missing=include_missing):
-            if ignored and key in ignored and ignored[key] == result.evidence(key, inventory):
+            if ignored and key in ignored and ignored[key] == result.evidence(key, inventory, root):
                 result = replace(result, ignored=True)
             results[key] = result
     return results
