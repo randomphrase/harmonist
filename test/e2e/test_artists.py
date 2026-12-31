@@ -786,7 +786,7 @@ def test_navidrome_warning_can_be_restored_after_reload(
         pw.expect(reason).to_be_visible()
         paths = panel.locator("dl")
         pw.expect(paths).to_be_hidden()
-        panel.get_by_text("Search details", exact=True).press("Enter")
+        panel.get_by_text("Where Navidrome looks", exact=True).press("Enter")
         pw.expect(paths).to_be_visible()
         with page.expect_response(_page_redraw):
             htmx_ready(choice).check()
@@ -990,3 +990,70 @@ def test_folder_warning_review_and_undo(browser_factory, artists_server, artists
     pw.expect(rename).to_be_visible()
     assert old.is_dir()
     page.context.close()
+
+
+def test_move_immediately_from_either_page_and_undo_from_history(
+    browser_factory, artists_server, artists_root, htmx_ready
+):
+    root = artists_root / "harmonist-demo"
+    artist = "ced621a3-23bd-454d-bc71-4ffaf4b834cb"
+    name = "The Travellers"
+    write_nfo(root, name, artist, name)
+    shutil.copy(Path(demo.ASSETS_DIR) / "wyld.png", root / name / "artist.png")
+    make_album(root, f"{name}/Home", "11462613-9411-443c-9b94-f49345749a2d", [name], [artist])
+    album = "dac43c97-884d-4c8f-83bd-26175d145c4a"
+    original = make_album(root, "Various Artists/Away", album, [name], [artist])
+    page = browser_factory("webkit").new_page(viewport={"width": 390, "height": 850})
+    errors = []
+    page.on("response", lambda r: errors.append(r.url) if r.status >= 500 else None)
+    try:
+        page.goto(artists_server + "/artists?artist_q=Travellers")
+        link = page.locator(f'.artist-card[href^="/artist/{artist}?"]')
+        pw.expect(link).to_be_visible(timeout=20000)
+        link.click()
+        tile = page.locator(".lib-tile", has_text="Disrupts artist artwork")
+        pw.expect(tile).to_be_visible(timeout=20000)
+        tile.locator('a[href^="/album/"]').click()
+        finding = page.locator("#navidrome-artwork")
+        action = finding.get_by_role("button", name="Move album")
+        pw.expect(action).to_be_visible()
+        disclosure = finding.get_by_text("Where Navidrome looks", exact=True)
+        disclosure.click()
+        pw.expect(finding.locator("dl")).to_be_visible()
+        assert action.bounding_box()["y"] > finding.locator("dl").bounding_box()["y"]
+        assert not action.get_attribute("hx-confirm")
+        assert original.is_dir()
+        with page.expect_response("**/move-albums") as saved:
+            htmx_ready(action).click()
+        assert saved.value.ok
+        pw.expect(finding).to_have_count(0)
+        pw.expect(page.locator("#album-identity")).to_contain_text("The Travellers/Away")
+        assert not original.exists()
+        undo = page.get_by_role("button", name="Undo album move")
+        history = page.locator('.album-fold[data-fold="history"]')
+        pw.expect(history.locator('button[hx-post$="/move-albums"]')).to_have_count(1)
+        if history.get_attribute("open") is None:
+            history.locator("summary").press("Enter")
+        pw.expect(undo).to_be_visible()
+        with page.expect_response("**/move-albums") as restored:
+            htmx_ready(undo).click()
+        assert restored.value.ok
+        pw.expect(finding).to_be_visible()
+        page.goto(f"{artists_server}/artist/{artist}")
+        pw.expect(finding).to_be_visible()
+        pw.expect(tile).to_have_count(1)
+        assert (original / "01.m4a").exists()
+        with page.expect_response("**/move-albums") as again:
+            htmx_ready(action).click()
+        assert again.value.ok
+        pw.expect(undo).to_be_visible()
+        pw.expect(tile).to_have_count(0)
+        pw.expect(finding).to_have_count(0)
+        with page.expect_response("**/move-albums") as back:
+            htmx_ready(undo).click()
+        assert back.value.ok
+        pw.expect(tile).to_have_count(1)
+        assert original.is_dir()
+        assert not errors
+    finally:
+        page.context.close()

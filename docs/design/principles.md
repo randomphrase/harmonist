@@ -75,9 +75,10 @@ somewhere more authoritative (usually the tags), it isn't stored again. See
 
 Harmonist writes only the tags it owns, and leaves every other tag exactly as it
 found it (see [tagging](tagging.md#the-owned-set)). The owner decides the
-folder layout. Only their explicit confirmation of an artist folder's old and
-new spellings permits that one rename, within its parent, without replacing or
-merging anything. It never deletes audio except in Re-download, which first
+folder layout. They can confirm a spelling correction within an artist folder's
+parent or choose to move whole albums to the folder holding the artist artwork.
+Neither action may merge folders or replace files.
+Harmonist never deletes audio except in Re-download, which first
 zips the album and proves the zip good. Any image it replaces is kept first, and
 if it can't be kept, the image isn't replaced.
 

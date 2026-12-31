@@ -16,9 +16,10 @@ keyed stably anyway (see [principles](principles.md#musicbrainz-is-canonical)).
 **Reorganising the library.** Folder layout is the user's. Two albums in one
 folder or two names differing only in case need a filing decision from the
 owner. Harmonist [tolerates reorganised folders](model.md#an-album-is-its-release-not-its-folder).
-The one exception is a spelling correction the owner confirms for a single
-artist folder (#1420). The albums establish whose folder it is, the owner
-chooses the exact move, and everything stays together under the same parent.
+Two narrow corrections have a known destination. The owner can confirm an
+artist folder's spelling within the same parent (#1420), or move whole album
+folders to the artist artwork (#1430). The artwork and album credits must
+identify a single destination for the group.
 
 **Converting formats.** Files stay in the format they arrived in. Re-download
 fetches a new copy in a new format; it never transcodes the old one.

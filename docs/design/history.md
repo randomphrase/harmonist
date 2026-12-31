@@ -83,6 +83,19 @@ The store is append-only, and nothing prunes it. Text is cheap; the images that
 aren't are kept elsewhere, under a size limit
 ([artwork](artwork.md#a-backup-is-what-permits-a-replacement)).
 
+## Album folder moves
+
+The group that restores artist artwork is one decision (#1430). A partial
+move may leave the search unchanged, so the whole group is reserved,
+moved and undone together. If a later move fails, earlier ones go back
+in reverse order wherever the old names are still free.
+
+The release ID keeps History attached to each album. Only a single folder
+with a unique release ID can move. A common parent of several discs could
+contain unrelated files, and a duplicate copy's address depends on its path.
+Undo needs both relative paths and the identity of the moved directory.
+An album with the same tags at the same address could be a replacement.
+
 ## What a tagging records
 
 Every tagging records each field's value before and after, **per file**. Per

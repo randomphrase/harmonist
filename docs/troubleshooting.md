@@ -822,6 +822,11 @@ Even one album left outside the artist folder can keep the search above
 the file. Check all albums marked **Disrupts artist artwork** together.
 A joint album never supplies an artist folder.
 
+If a move is unavailable, check that each album occupies one folder, the
+destination belongs to the same artist and all folders are on the same
+filesystem. An existing destination blocks the move even when empty.
+If the folders have changed since the page loaded, refresh it to see the current paths.
+
 For **Ambiguous artwork**, check the MusicBrainz IDs in the NFOs and which
 files the paths point to. If Navidrome can reach the file but shows
 something else, check for uploaded or cached artist artwork.

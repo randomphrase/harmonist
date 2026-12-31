@@ -334,6 +334,7 @@
     {% set image_only = write and write.picture and not write.changes %}
     <div class="album-history__head">
         <span class="min-w-0">{{ e.message }}</span>
+        {% include 'partials/_album_move_undo.html' %}
         {% if folder_undo_row == e.id %}
         <button type="button" hx-get="/artist/{{ artist.key }}/rename-folder?event_id={{ folder_rename.undo }}"
                 hx-target="#modal" hx-disabled-elt="this"

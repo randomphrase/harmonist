@@ -40,7 +40,7 @@
         <p class="text-sm">{{ f.reason }}</p>
         {% endfor %}
         <details class="text-xs space-y-2">
-            <summary class="cursor-pointer w-fit text-muted hover:text-ink">Search details</summary>
+            <summary class="cursor-pointer w-fit text-muted hover:text-ink">Where Navidrome looks</summary>
             <dl class="grid gap-x-4 gap-y-1 sm:grid-cols-[auto_1fr]">
                 {% if on_album_page %}
                 <dt class="text-muted">Artist</dt>
@@ -51,7 +51,7 @@
                 <dd class="min-w-0">{{ path }}</dd>
                 {% endfor %}
                 {% if f.search %}
-                <dt class="text-muted">Search starts in</dt>
+                <dt class="text-muted">First checks</dt>
                 <dd class="min-w-0">{{ folder(f.search[0]) }}</dd>
                 {% if f.search | length > 1 %}
                 <dt class="text-muted">Also checks</dt>
@@ -59,10 +59,11 @@
                 {% endif %}
                 {% endif %}
                 {% if f.albums %}
-                <dt class="text-muted">{{ "Album folder" if on_album_page or f.albums|length == 1 else "Album folders" }}</dt>
+                {% set count = f.restored|length if on_album_page else f.albums|length %}
+                <dt class="text-muted">{{ "Album folder" if count == 1 else "Album folders" }}</dt>
                 <dd class="min-w-0">
                     <ul class="space-y-1">
-                        {% for item, path in f.albums if not on_album_page or item.id == album.id %}
+                        {% for item, path in f.albums if not on_album_page or item.id in f.restored %}
                         <li>{{ album_link(item, folder(path)) }}
                             {% if item.folders|length > 1 %}
                             <ul class="ml-4 text-muted">
@@ -79,6 +80,20 @@
                 {% if "image-folder" in cfg.navidrome.artist_art_priority %} · Image folder · {{ cfg.navidrome.artist_image_folder }}{% endif %}
                 <br>Navidrome may show uploaded, cached or external artist artwork instead.</p>
         </details>
+        {% if move_offer.reason %}
+        <div class="text-sm text-warning">{{ move_offer.reason }}</div>
+        {% elif move_offer.move %}
+        {% from 'partials/_reread_icons.html' import reread_spinner %}
+        {% set n = move_offer.move.folders|length %}
+        <div class="flex flex-wrap items-center gap-2">
+            <button type="button" class="btn btn-tinted btn-compact"
+                    hx-post="/artist/{{ artwork_artist.key }}/move-albums"
+                    hx-vals='{"token":"{{ move_offer.move.token }}"}' hx-swap="none"
+                    hx-disabled-elt="this" hx-indicator="#album-moving"
+                    title="Move {{ 'the whole album folder' if n == 1 else 'all ' ~ n ~ ' album folders together' }}. Undo is available in History.">{{ "Move album" if n == 1 else "Move " ~ n ~ " albums" }}</button>
+            <span id="album-moving" class="mb-refreshing w-4 h-4" role="status">{{ reread_spinner() }}<span class="sr-only">Checking folders…</span></span>
+        </div>
+        {% endif %}
     </div>
 </section>
 {% endif %}

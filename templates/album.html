@@ -256,6 +256,7 @@
                        depending on how long the field list below it was. #}
                     <div class="album-history__head">
                     <span class="min-w-0">{{ e.message }}</span>
+                    {% include 'partials/_album_move_undo.html' %}
                     {# The "wrong match" pencil's Undo (#639): on its newest row,
                        while the files still name the release it cleared. Same
                        presentation and refresh as the tag Undo beside it. #}

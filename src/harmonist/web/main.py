@@ -65,6 +65,7 @@ from harmonist import (
     activity,
     activity_store,
     album_files,
+    album_moves,
     album_writes,
     archive,
     artist_choices,
@@ -92,6 +93,7 @@ from harmonist import (
     derived,
     disc_fill,
     fanart_tv,
+    folder_ops,
     formats,
     gardener,
     id_registry,
@@ -4090,16 +4092,23 @@ def _artwork_view(
     already — and whether the archive has answered that it has nothing (#946).
     Every render of the section comes through here, so none of them leaves
     that out."""
-    view = album_artwork_mod.view(
-        album,
-        caa,
-        archive,
-        folder_cover=folder_cover,
-        chosen=chosen,
-        choices=choices,
-        tracks=tracks,
-        reads=reads,
-    )
+    try:
+        view = album_artwork_mod.view(
+            album,
+            caa,
+            archive,
+            folder_cover=folder_cover,
+            chosen=chosen,
+            choices=choices,
+            tracks=tracks,
+            reads=reads,
+        )
+    except FileNotFoundError as exc:
+        # A background artwork check can outlive the folder it started on
+        # when Move album reloads this page. Other missing files are errors.
+        if not exc.filename or Path(exc.filename) not in album.folders:
+            raise
+        raise HTTPException(409, "The album folder changed. Reload the page.") from exc
     mbid = _release_of(album)
     group = caa_listings.group_of(mbid, reads=reads) if mbid else None
     return replace(
@@ -9096,12 +9105,14 @@ def _register_routes(app: FastAPI) -> None:
                 redirect = RedirectResponse(f"/artist/{moved}{suffix}", status_code=307)
                 redirect.headers.add_vary_header("HX-Target")
                 return redirect
+            last_album_move = None
             history_read = None
             last_move = None
             checked = None
             checked_unavailable = False
             try:
                 last_move = await runner.jobs.store.latest_folder_move(key)
+                last_album_move = await runner.jobs.store.latest_album_move(key)
                 history_read = await work.store.history(key)
             except activity_store.StoreUnavailableError:
                 pass  # Logged by the store; the History section reports unavailable.
@@ -9160,6 +9171,7 @@ def _register_routes(app: FastAPI) -> None:
                     artist_key,
                     inventory=inventory,
                     listed=listed,
+                    last_album_move=last_album_move,
                     history_read=history_read,
                     last_move=last_move,
                     folder_ignores=await _folder_ignores(request),
@@ -9197,6 +9209,7 @@ def _register_routes(app: FastAPI) -> None:
         listed: Mapping[str, artists.Artist],
         folder_ignores: dict[str, str] | None,
         last_move: FolderMove | None,
+        last_album_move: album_moves.Recorded | None,
         history_read: tuple[list[activity_store.StoredEvent], dict[int, activity_store.NfoChanges]]
         | None,
         checked: activity_store.CachedArtist | None,
@@ -9236,7 +9249,7 @@ def _register_routes(app: FastAPI) -> None:
                     rename = artist_folders.plan(
                         root, key, folder, inventory, None if mismatch else last_move
                     )
-                except artist_folders.Unavailable as exc:
+                except folder_ops.Unavailable as exc:
                     refused = str(exc)
                 except OSError as exc:
                     refused = f"Couldn’t check the folder. {exc}"
@@ -9379,6 +9392,24 @@ def _register_routes(app: FastAPI) -> None:
                 or artist,
                 artist_badges=artists.badges(
                     artist, artwork_finding, mismatch=bool(mismatch and not muted)
+                ),
+                album_undo=album_moves.undo_button(
+                    root,
+                    key,
+                    artist.albums,
+                    inventory,
+                    history,
+                    last_album_move if _history_kept(request.app) else None,
+                ),
+                move_offer=album_moves.offer(
+                    root,
+                    key,
+                    artist.albums,
+                    inventory,
+                    artwork_finding,
+                    available=history_read is not None
+                    and _history_kept(request.app)
+                    and ignored_artwork is not None,
                 ),
                 artwork_finding=artwork_finding,
                 artwork_artist=artist,
@@ -10108,6 +10139,118 @@ def _register_routes(app: FastAPI) -> None:
                 )
             )
 
+    async def _album_move_plan(
+        request: Request, key: str, event_id: int | None, *, fresh: bool = False
+    ) -> album_moves.Plan:
+        runner: ScanRunner = request.app.state.scan_runner
+        if not _history_kept(request.app):
+            raise folder_ops.Unavailable("A folder move needs History for Undo.")
+        undo = None
+        if event_id is not None:
+            undo = await runner.jobs.store.latest_album_move(key)
+            if not undo or undo.event_id != event_id:
+                raise folder_ops.Unavailable("This album move is no longer available to undo.")
+        ignored = await runner.jobs.store.ignored_navidrome_artwork()
+
+        def check() -> album_moves.Plan:
+            if fresh:
+                albums, inventory = runner.scan_for_move()
+            else:
+                albums, inventory = _albums(request), _nfo_inventory(request)
+            eligible = [a for a in albums if a.state in _TERMINAL_STATES]
+            index = artists.build_index(eligible, inventory)
+            finding = navidrome.findings(
+                index, inventory, runner.music_dir, only=key, ignored=ignored
+            ).get(key)
+            if not undo and finding and finding.ignored:
+                raise folder_ops.Unavailable("The artist artwork warning has been dismissed.")
+            return album_moves.plan(runner.music_dir, key, eligible, inventory, finding, undo)
+
+        io = runner.jobs.write_io if fresh else runner.jobs.io
+        return await io.run(check)
+
+    @app.post("/artist/{artist_key}/move-albums", response_class=HTMLResponse)
+    async def move_albums(
+        request: Request, artist_key: str, token: str = Form(...), event_id: int | None = Form(None)
+    ) -> Response:
+        request.state.skip_rescan = True
+        runner: ScanRunner = request.app.state.scan_runner
+        root, jobs = runner.music_dir, runner.jobs
+        key = artists.mbid(artist_key) or ""
+
+        async def accepted() -> Response:
+            paths = [root / p for f in proposed.folders for p in (f.source, f.target)]
+            reservation = await jobs.writes.reserve_async(paths, jobs.io, interactive=True)
+
+            async def complete() -> Response:
+                move = await _album_move_plan(request, key, event_id, fresh=True)
+                if move.token != token:
+                    raise folder_ops.Unavailable(
+                        "The albums changed. Reload the page and try again."
+                    )
+                error = ""
+                try:
+                    await album_moves.apply(jobs, root, key, move)
+                except (folder_ops.Unavailable, activity_store.StoreUnavailableError) as exc:
+                    error = str(exc)
+                refresh_error = False
+                if runner.is_engaged():
+                    try:
+                        await reservation.publish_tree(
+                            jobs.write_io, partial(runner.refresh_now, notify=True)
+                        )
+                    except OSError:
+                        # Normal reservation publication requests a recovery scan.
+                        refresh_error = True
+                details = error or " · ".join(f"{f.source} → {f.target}" for f in move.folders)
+                if refresh_error:
+                    details += ". Couldn’t refresh the library. Rescan to check the paths."
+                response = await _flash_response_async(
+                    request,
+                    "Move stopped"
+                    if error
+                    else ("Undid album move" if move.undo else "Moved album folders"),
+                    details,
+                    artist=(key, move.artist),
+                    status_code=409 if error else 200,
+                    level=Level.ERROR if error or refresh_error else Level.INFO,
+                )
+                # The artist page morphs on tasks-changed. The album page
+                # expects a write it started to redraw the changed facts.
+                if not error and urlsplit(
+                    request.headers.get("HX-Current-URL", "")
+                ).path.startswith("/album/"):
+                    response.headers["HX-Refresh"] = "true"
+                return response
+
+            return await reservation.run_complete_async(complete, jobs.write_io)
+
+        try:
+            proposed = await _album_move_plan(request, key, event_id)
+            if proposed.token != token:
+                raise folder_ops.Unavailable("The albums changed. Reload the page and try again.")
+            async with _artist_runtime(request) as work:
+                return await work.write_async(proposed.nfo, accepted)
+        except (
+            folder_ops.Unavailable,
+            album_writes.Busy,
+            activity_store.StoreUnavailableError,
+        ) as exc:
+            reason = str(exc)
+        except OSError:
+            reason = "Couldn’t verify the folders. Check the paths and permissions."
+        except artist_work.Stopping:
+            reason = "Harmonist is stopping."
+        return await _flash_response_async(
+            request,
+            "Albums not moved",
+            reason,
+            level=Level.WARNING,
+            status_code=409,
+            tasks_changed=False,
+            record_activity=False,
+        )
+
     @app.post("/artist/{artist_key}/navidrome-warning", response_class=HTMLResponse)
     async def navidrome_warning(
         request: Request, artist_key: str, evidence: str = Form(), ignore: bool = Form(False)
@@ -10461,14 +10604,14 @@ def _register_routes(app: FastAPI) -> None:
     ) -> artist_folders.Plan:
         runner: ScanRunner = request.app.state.scan_runner
         if not _history_kept(request.app):
-            raise artist_folders.Unavailable(
+            raise folder_ops.Unavailable(
                 "History is unavailable. A folder rename needs a record for Undo."
             )
         undo = None
         if event_id is not None:
             undo = await runner.jobs.store.latest_folder_move(key)
             if undo is None or undo.event_id != event_id:
-                raise artist_folders.Unavailable("This rename is no longer available to undo.")
+                raise folder_ops.Unavailable("This rename is no longer available to undo.")
 
         def check() -> artist_folders.Plan:
             if fresh:
@@ -10477,7 +10620,7 @@ def _register_routes(app: FastAPI) -> None:
                 albums, inventory = _albums(request), _nfo_inventory(request)
             folder = artist_folders.owned(albums, inventory, runner.music_dir).get(key)
             if not folder or key not in artists.library_ids(albums, inventory):
-                raise artist_folders.Unavailable(
+                raise folder_ops.Unavailable(
                     "The scan no longer identifies one folder for this artist."
                 )
             return artist_folders.plan(runner.music_dir, key, folder, inventory, undo)
@@ -10494,7 +10637,7 @@ def _register_routes(app: FastAPI) -> None:
         error = ""
         try:
             move = await _folder_plan(request, key, event_id)
-        except (artist_folders.Unavailable, OSError, activity_store.StoreUnavailableError) as exc:
+        except (folder_ops.Unavailable, OSError, activity_store.StoreUnavailableError) as exc:
             error = str(exc)
         return _templates(request).TemplateResponse(
             request,
@@ -10557,14 +10700,14 @@ def _register_routes(app: FastAPI) -> None:
                     if audit_id is None:
                         return await refused("Couldn’t record this rename in History. Try again.")
                 except (
-                    artist_folders.Unavailable,
+                    folder_ops.Unavailable,
                     OSError,
                     activity_store.StoreUnavailableError,
                 ) as exc:
                     return await refused(str(exc))
                 try:
                     await jobs.write_io.run(partial(artist_folders.rename, root, move))
-                except (artist_folders.Unavailable, OSError) as exc:
+                except (folder_ops.Unavailable, OSError) as exc:
                     return await refused(str(exc), attempted=move)
                 record = FolderMove(audit_id, str(move.source), str(move.target), move.identity)
                 details = f"{move.source} → {move.target}"
@@ -10600,7 +10743,7 @@ def _register_routes(app: FastAPI) -> None:
                 return await refused("The folder or its albums changed. Review the rename again.")
             async with _artist_runtime(request) as work:
                 return await work.write_async(proposed.nfo, accepted)
-        except (artist_folders.Unavailable, OSError, activity_store.StoreUnavailableError) as exc:
+        except (folder_ops.Unavailable, OSError, activity_store.StoreUnavailableError) as exc:
             return await refused(str(exc))
         except artist_work.Stopping:
             return await refused("Harmonist is stopping.")
@@ -12414,8 +12557,16 @@ def _register_routes(app: FastAPI) -> None:
             )
             request.app.state.scan_runner.publish_observations(album, observed)
             album = observed
+        last_album_move = None
         try:
             history_read = await jobs.store.album_history(album.id, also=album.shared_history_ids)
+            if (
+                len(album.artist_credits) == 1
+                and (artist_id := album.artist_credits[0].mbid)
+                and any(e.artist_id == artist_id for e in history_read.events)
+                and _history_kept(request.app)
+            ):
+                last_album_move = await jobs.store.latest_album_move(artist_id)
         except activity_store.StoreUnavailableError:
             history_read = None  # the unavailable section must not show a partial read
         caa = (
@@ -12429,6 +12580,7 @@ def _register_routes(app: FastAPI) -> None:
                 request,
                 album,
                 history_read,
+                last_album_move,
                 cached,
                 back_to,
                 edit_assignments,
@@ -12442,6 +12594,7 @@ def _register_routes(app: FastAPI) -> None:
         request: Request,
         album: Album,
         history_read: AlbumHistory | None,
+        last_album_move: album_moves.Recorded | None,
         cached: activity_store.CachedRelease | None,
         back_to: dict[str, Any],
         edit_assignments: bool,
@@ -12561,6 +12714,23 @@ def _register_routes(app: FastAPI) -> None:
                 request.app.state.cfg.paths.music_dir,
             )[1],
             album_artists=_album_artists(listed),
+            album_undo=album_moves.undo_button(
+                root, sole.key, sole.albums, inventory, history, last_album_move, album_id=album.id
+            )
+            if sole
+            else {},
+            move_offer=album_moves.offer(
+                root,
+                sole.key,
+                sole.albums,
+                inventory,
+                diagnosis,
+                available=history_read is not None
+                and _history_kept(request.app)
+                and ignored_artwork is not None,
+            )
+            if sole and diagnosis
+            else None,
             artwork_finding=diagnosis,
             artwork_artist=sole,
             artwork_evidence=diagnosis.evidence(sole.key, inventory, root)

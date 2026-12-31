@@ -270,7 +270,7 @@ def test_the_album_repeats_the_tile_badge_and_names_the_destination_once(music):
         assert paths.find("dt", string="Artist artwork")
         assert OUTLIER in paths.get_text() and "Boards of Canada/artist.jpg" in paths.get_text()
         paths.extract()
-        summary = " ".join(panel.get_text().split())
+        summary = " ".join(panel.find("p", recursive=False).get_text().split())
         if detail is artist:
             assert summary == (
                 "“Music Has the Right to Children” needs to be in the “Boards of Canada” folder "

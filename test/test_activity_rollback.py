@@ -550,3 +550,15 @@ def test_folder_warning_and_undo_survive_older_writers(db):
             assert conn.execute("SELECT * FROM artist_folder_moves").fetchall() == [
                 (1, "before", "after", "1:2")
             ]
+
+
+def test_album_move_history_survives_an_older_writer(db):
+    _at_schema(db, 28)
+    _record_as_released(db, V1_35, "before")
+    activity_store.init(db)
+    moves: Tables = {"album_folder_moves": [(1, "release", "Other/A", "Artist/A", "1:2", None)]}
+    _insert(db, moves)
+    _record_as_released(db, V1_35, "older writer")
+    activity_store.init(db)
+    assert _messages() == ["before", "older writer"]
+    assert _rows(db, moves) == moves

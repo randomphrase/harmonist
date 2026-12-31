@@ -6,12 +6,9 @@ among the ancestors of those albums, never an artist for an unknown album.
 
 from __future__ import annotations
 
-import ctypes
 import hashlib
 import os
 import re
-import stat
-import sys
 import unicodedata
 from collections import defaultdict
 from collections.abc import Sequence
@@ -19,17 +16,13 @@ from dataclasses import dataclass
 from difflib import SequenceMatcher
 from pathlib import Path
 
-from . import artist_nfo, artists, scanner
+from . import artist_nfo, artists, folder_ops, scanner
+from .folder_ops import Unavailable
 from .job_store import FolderMove
 from .models import Album, is_bandcamp_url
 
 _DEVICE = re.compile(r"(?:con|prn|aux|nul|conin\$|conout\$|(?:lpt|com)[1-9¹²³])", re.IGNORECASE)
 _UNSAFE = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f-\x9f]')
-_SYMBOL, _FLAGS = {
-    "darwin": ("renameatx_np", 0x4),  # RENAME_EXCL
-    "linux": ("renameat2", 1),  # RENAME_NOREPLACE
-}.get(sys.platform, ("", 0))
-_RENAME = getattr(ctypes.CDLL(None, use_errno=True), _SYMBOL, None) if _SYMBOL else None
 
 
 def _safe(name: str) -> bool:
@@ -174,21 +167,11 @@ class Plan:
     undo: int | None
 
 
-class Unavailable(ValueError):
-    """The folder or its destination cannot safely take this spelling."""
-
-
-def _identity(info: os.stat_result) -> str:
-    if not stat.S_ISDIR(info.st_mode) or not info.st_ino:
-        raise Unavailable("The artist folder can’t be identified safely.")
-    return f"{info.st_dev}:{info.st_ino}"
-
-
 def _check_names(names: list[str], source: str, target: str) -> None:
-    wanted = unicodedata.normalize("NFC", target).casefold()
+    wanted = folder_ops.name_key(target)
     if source not in names:
         raise Unavailable("The artist folder has changed. Check it again.")
-    if any(n != source and unicodedata.normalize("NFC", n).casefold() == wanted for n in names):
+    if any(n != source and folder_ops.name_key(n) == wanted for n in names):
         raise Unavailable("An entry with the proposed name already exists in this folder.")
 
 
@@ -217,7 +200,7 @@ def plan(
         target = original.name
     elif not folder.mismatch:
         raise Unavailable("The folder already matches the credited name.")
-    if _RENAME is None:
+    if not folder_ops.supported():
         raise Unavailable("This system can’t guarantee a rename without replacement.")
     if not _safe(target):
         raise Unavailable("This spelling isn’t a safe folder name on all systems.")
@@ -231,7 +214,7 @@ def plan(
         raise Unavailable("Part of an album is outside this folder.")
     if current.resolve(strict=True) != root.resolve(strict=True) / source:
         raise Unavailable("The artist folder is reached through a link.")
-    identity = _identity(current.lstat())
+    identity = folder_ops.identity(current.lstat())
     if undo and identity != undo.identity:
         raise Unavailable("The artist folder has been replaced.")
     _check_names(os.listdir(current.parent), source.name, target)
@@ -277,24 +260,9 @@ def rename(root: Path, move: Plan) -> None:
     """Pin the parent, list its real entries, then forbid replacement even
     if another process creates the exact destination after the listing.
     APFS may resolve both spellings to the same directory."""
-    parent = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        for part in move.source.parent.parts:
-            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
-            os.close(parent)
-            parent = child
+    with folder_ops.directory(root, move.source.parent) as parent:
         src, dst = move.source.name, move.target.name
         _check_names(os.listdir(parent), src, dst)
-        if _identity(os.stat(src, dir_fd=parent, follow_symlinks=False)) != move.identity:
+        if folder_ops.identity(os.stat(src, dir_fd=parent, follow_symlinks=False)) != move.identity:
             raise Unavailable("The artist folder has been replaced.")
-        _exclusive(parent, src, dst)
-    finally:
-        os.close(parent)
-
-
-def _exclusive(parent: int, src: str, dst: str) -> None:
-    # Plain POSIX rename would silently remove an empty destination.
-    assert _RENAME is not None  # checked before a plan is offered
-    if _RENAME(parent, os.fsencode(src), parent, os.fsencode(dst), _FLAGS) != 0:
-        error = ctypes.get_errno()
-        raise OSError(error, os.strerror(error), dst)
+        folder_ops.rename(parent, src, parent, dst)

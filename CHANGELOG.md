@@ -9,6 +9,7 @@ versions follow [semantic versioning](https://semver.org).
 ### Added
 
 - **Find and correct artist folder names** that can hide a biography from Navidrome’s NFO plugin, with a preview and Undo (#1420).
+- **Move albums so Navidrome can find artist artwork** from the artist or album page, with Undo in History (#1430).
 - **Find artist artwork Navidrome may miss** and see which albums belong together. The **Disrupts artist artwork** badge follows each affected album from the Library to its page, where you can dismiss the warning (#1424).
 - **Find better timing for embedded lyrics** with optional background LRCLIB checks and review the upgrades in the Inbox (#1414).
 - **Preview lyrics updates on the album page** with proposed timing and copy counts highlighted beside the current values (#1418).

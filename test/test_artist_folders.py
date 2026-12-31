@@ -284,20 +284,20 @@ def test_stale_or_busy_does_not_touch_files_or_aliases(library, race):
 
 
 def test_even_a_destination_created_at_the_last_instant_is_preserved(library, monkeypatch):
-    from harmonist import artist_folders
+    from harmonist import folder_ops
 
     client, root = library
     path, old_id = with_inbox(root)
     data = preview(client)
-    exclusive = artist_folders._exclusive
+    exclusive = folder_ops.rename
     created = []
 
-    def race(parent, src, dst):
+    def race(parent, src, other, dst):
         (root / NAME).mkdir()
         created.append((root / NAME).stat().st_ino)
-        exclusive(parent, src, dst)
+        exclusive(parent, src, other, dst)
 
-    monkeypatch.setattr(artist_folders, "_exclusive", race)
+    monkeypatch.setattr(folder_ops, "rename", race)
     assert client.post(RENAME, data=data).status_code == 409
     assert path.exists()
     assert created == [(root / NAME).stat().st_ino]

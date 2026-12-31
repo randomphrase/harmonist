@@ -24,7 +24,7 @@ from typing import Any
 
 import aiosqlite
 
-from . import activity_store, album_files, async_store, audio_damage, event_store
+from . import activity_store, album_files, album_moves, async_store, audio_damage, event_store
 from .async_shared import Shared
 from .async_shutdown import Shutdown
 from .models import Release
@@ -549,6 +549,50 @@ class JobStore:
             log.exception("job_store ignored_artist_updates() failed", extra=_LOG_ONLY)
             raise activity_store.StoreUnavailableError(
                 "could not read ignored artist updates"
+            ) from exc
+
+    async def latest_album_move(self, key: str) -> album_moves.Recorded | None:
+        """Only completed moves have detail. Undo consumes the whole group."""
+
+        async def read(conn: aiosqlite.Connection) -> album_moves.Recorded | None:
+            async with conn.execute(
+                """SELECT f.event_id, e.action_id, f.album_id, f.old_path, f.new_path, f.identity
+                   FROM album_folder_moves f JOIN events e ON e.id=f.event_id WHERE f.event_id = (
+                       SELECT e.id FROM events e JOIN album_folder_moves m ON m.event_id=e.id
+                       WHERE e.artist_id=? AND m.undo_of IS NULL AND NOT EXISTS (
+                           SELECT 1 FROM album_folder_moves u WHERE u.undo_of=e.id
+                       ) ORDER BY e.id DESC LIMIT 1
+                   ) ORDER BY f.album_id""",
+                (key,),
+            ) as cursor:
+                rows = list(await cursor.fetchall())
+                if not rows:
+                    return None
+                return album_moves.Recorded(rows[0][0], rows[0][1], tuple(row[2:] for row in rows))
+
+        try:
+            return await self._db.run(read, write=False)
+        except sqlite3.Error as exc:
+            log.exception("Could not read album moves", extra=_LOG_ONLY)
+            raise activity_store.StoreUnavailableError("Couldn’t read album moves.") from exc
+
+    async def record_album_move(self, event: int, move: album_moves.Plan) -> None:
+        async def save(conn: aiosqlite.Connection) -> None:
+            await conn.executemany(
+                "INSERT INTO album_folder_moves (event_id, album_id, old_path, new_path, identity, undo_of) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                [
+                    (event, f.album_id, str(f.source), str(f.target), f.identity, move.undo)
+                    for f in move.folders
+                ],
+            )
+
+        try:
+            await self._write_together(save)
+        except sqlite3.Error as exc:
+            log.exception("Could not save album move", extra=_LOG_ONLY)
+            raise activity_store.StoreUnavailableError(
+                "Couldn’t save the move in History."
             ) from exc
 
     async def ignored_navidrome_artwork(self) -> dict[str, str]:

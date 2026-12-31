@@ -683,6 +683,21 @@ _MIGRATIONS: tuple[tuple[str, ...], ...] = (
             identity TEXT NOT NULL
         )""",
     ),
+    # 28 -> 29. One move can cover several albums (#1430).
+    # The paths are the before/after evidence for Undo, relative to the
+    # library, never the keys. Older writers can still append events.
+    (
+        """CREATE TABLE album_folder_moves (
+            event_id INTEGER NOT NULL REFERENCES events(id),
+            album_id TEXT NOT NULL,
+            old_path TEXT NOT NULL,
+            new_path TEXT NOT NULL,
+            identity TEXT NOT NULL,
+            undo_of INTEGER REFERENCES events(id),
+            PRIMARY KEY(event_id, album_id)
+        )""",
+        "CREATE INDEX album_move_undo ON album_folder_moves(undo_of)",
+    ),
 )
 
 SCHEMA_VERSION = len(_MIGRATIONS)  # the version this build expects/creates
@@ -2939,6 +2954,7 @@ def clear() -> None:
             conn.execute("DELETE FROM tag_changes")
             conn.execute("DELETE FROM artist_folder_moves")
             conn.execute("DELETE FROM artist_folder_ignores")
+            conn.execute("DELETE FROM album_folder_moves")
             conn.execute("DELETE FROM nfo_changes")
             conn.execute("DELETE FROM events")
             conn.execute("DELETE FROM album_aliases")

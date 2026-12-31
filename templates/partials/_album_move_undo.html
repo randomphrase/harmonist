@@ -1,0 +1,9 @@
+{% if album_undo and e.id in album_undo %}
+{% set move = album_undo[e.id] %}
+{% set n = move.folders|length %}
+<button type="button" class="tag-changes__undo tag-changes__undo--tags"
+        hx-post="/artist/{{ artwork_artist.key }}/move-albums"
+        hx-vals='{"token":"{{ move.token }}","event_id":{{ move.undo }}}'
+        hx-swap="none" hx-disabled-elt="this"
+        title="Return {{ 'the album folder' if n == 1 else 'all ' ~ n ~ ' album folders' }} to {{ 'its original location' if n == 1 else 'their original locations' }}.">{{ "Undo album move" if n == 1 else "Undo move of " ~ n ~ " albums" }}</button>
+{% endif %}

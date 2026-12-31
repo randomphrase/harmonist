@@ -47,9 +47,10 @@ Harmonist writes:
 
 Harmonist never:
 
-- reorganises your library. A change to an [artist folder's spelling](#artist-folder-names-in-navidrome)
-  needs your confirmation of the exact rename. [Re-download](#bandcamp-sync)
-  zips the old copy before replacing it;
+- changes your folder layout automatically. You can confirm a change to an
+  [artist folder's spelling](#artist-folder-names-in-navidrome) or move albums
+  to the [artist artwork](#artist-artwork-in-navidrome). [Re-download](#bandcamp-sync)
+  zips the old copy before replacing it.
 - converts between formats;
 - writes or clears genres, or overwrites comments;
 - rewrites tags you haven't reviewed. The one thing it does unasked is tag a
@@ -472,6 +473,18 @@ albums under `Warp Records/`. Filing just one under `Boards of Canada/`
 still leaves the search at the library root. Once both are there,
 Navidrome can find the artist artwork. Searches and filters leave the calculation
 unchanged.
+
+**Move album** moves the whole folder immediately, including booklets and
+artwork. If several albums need to move, the button shows how many and
+moves them together. Each folder keeps its name.
+Harmonist needs one clear destination and one whole folder per release.
+It leaves split albums, duplicate copies and shared folders in place, and
+never merges folders or replaces existing files.
+
+Harmonist’s album links and history follow the release. Playlists and links
+in other applications may still use the old paths. Navidrome needs to scan
+the move before a tag change. Undo in the artist’s or album’s History can put the
+folders back while the same albums occupy them and the original paths are free.
 
 **Don’t warn me about this** removes the warning from the Navidrome
 filters and hides the badges on the artist and album tiles. On the
