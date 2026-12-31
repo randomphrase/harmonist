@@ -389,21 +389,35 @@ def test_an_nfo_that_appears_meanwhile_is_left_alone_without_a_word(creating, mo
 # --- Create NFO on their page --------------------------------------------------
 
 
-def waits(library: Library, key: str = CAROL) -> str | None:
-    """Why the page's Create NFO can't be pressed, or None where it can be."""
+def nfo_row(library: Library, key: str = CAROL):
     page = BeautifulSoup(library.client.get(f"/artist/{key}").text, "html.parser")
-    (button,) = page.select("#artist-create-nfo")
-    assert button.has_attr("disabled") != button.has_attr("hx-post")
-    return str(button["title"]) if button.has_attr("disabled") else None
+    return page.select_one("#artist-identity").find("dt", string="NFO").find_next_sibling("dd")
 
 
-def test_create_waits_where_harmonist_is_about_to_do_it(creating):
-    """Pressed, it would only do what's coming (#1411). An artist with no
-    folder to create one in is told that instead."""
-    assert waits(creating) == "Harmonist is about to create this artist's NFO automatically"
-    assert waits(creating, BOB) == "None of this artist's albums is in a folder named “Bob”"
+def assert_queued(library: Library):
+    row = nfo_row(library)
+    status = row.select_one('[role="status"]')
+    assert status and status.get_text(strip=True) == "Queued for creation"
+    assert not row.select("button, #artist-creating-nfo")
+
+
+def assert_manual_create(library: Library):
+    row = nfo_row(library)
+    button = row.select_one("#artist-create-nfo")
+    assert button["hx-post"] == f"/artist/{CAROL}/create-nfo" and not button.has_attr("disabled")
+    assert "Queued for creation" not in row.get_text()
+
+
+def test_only_automatic_creation_shows_as_queued(creating):
+    assert_queued(creating)
+    button = nfo_row(creating, BOB).select_one("#artist-create-nfo")
+    assert button.has_attr("disabled") and not button.has_attr("hx-post")
+    assert button["title"] == "None of this artist's albums is in a folder named “Bob”"
     tick(creating)
     assert creating.nfo().exists()
+    page = BeautifulSoup(creating.client.get(f"/artist/{CAROL}").text, "html.parser")
+    panel = page.select_one("#artist-identity")
+    assert "Carol/artist.nfo" in panel.text and "Queued for creation" not in panel.text
 
 
 @pytest.mark.parametrize(
@@ -434,16 +448,16 @@ def test_create_can_be_pressed_where_harmonist_would_not_do_it(creating, monkeyp
     else:
         broken = AsyncMock(side_effect=activity_store.StoreUnavailableError("could not read"))
         monkeypatch.setattr(store, why, broken)
-    assert waits(creating) is None
+    assert_manual_create(creating)
     tick(creating)
     assert not creating.nfo().exists()
 
 
 def test_turning_an_artist_s_creation_off_gives_create_back(creating):
     creating.leave()
-    assert waits(creating) is None
+    assert_manual_create(creating)
     creating.leave(on=False)
-    assert waits(creating) is not None
+    assert_queued(creating)
 
 
 def test_create_still_waits_while_a_new_one_is_not_listed_yet(creating, monkeypatch):
@@ -452,7 +466,7 @@ def test_create_still_waits_while_a_new_one_is_not_listed_yet(creating, monkeypa
     monkeypatch.setattr(main, "_start_filling_in", Mock(return_value=None))
     before_the_nfos_are_read_again(creating.client, monkeypatch, lambda: tick(creating))
     assert creating.nfo().exists()
-    assert waits(creating) is not None
+    assert_queued(creating)
 
 
 @pytest.mark.parametrize(

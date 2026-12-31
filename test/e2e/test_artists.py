@@ -943,13 +943,21 @@ def test_the_page_s_own_redraw_doesnt_read_the_artist_again(
         page.context.close()
 
 
-def test_folder_warning_review_and_undo(browser_factory, artists_server, artists_root, htmx_ready):
-    root = artists_root / "harmonist-demo"
+@pytest.fixture
+def rename_server(tmp_path):
+    yield from _run_demo_server(
+        tmp_path,
+        config_toml="[library]\nwatch_settle_seconds = 0.25\n[artists]\ncreate_nfos = true\n",
+    )
+
+
+def test_folder_warning_review_and_undo(browser_factory, rename_server, tmp_path, htmx_ready):
+    root = tmp_path / "harmonist-demo"
     key = "bbbbbbbb-bbbb-4bbb-8bbb-681453846149"
     release = "aaaaaaaa-aaaa-4aaa-8aaa-681453846149"
     old = make_album(root, "Angelique Kidjo/Celia", release, ["Angélique Kidjo"], [key])
     page = browser_factory().new_page(viewport={"width": 390, "height": 844})
-    page.goto(artists_server + "/artists?artist_q=Kidjo")
+    page.goto(rename_server + "/artists?artist_q=Kidjo")
     card = page.locator(".artist-card")
     pw.expect(card).to_contain_text("Folder name mismatch", timeout=20000)
     card.click()
@@ -957,6 +965,10 @@ def test_folder_warning_review_and_undo(browser_factory, artists_server, artists
     rename = notice.get_by_role("button", name="Rename folder")
     checkbox = notice.get_by_role("checkbox")
     pw.expect(rename).to_be_visible()
+    panel = page.locator("#artist-identity")
+    create = panel.get_by_role("button", name="Create NFO")
+    queued = panel.get_by_text("Queued for creation", exact=True)
+    pw.expect(create).to_be_disabled()
     label = notice.locator("label")
     pw.expect(label).to_have_css("white-space", "nowrap")
     assert label.evaluate(
@@ -982,12 +994,24 @@ def test_folder_warning_review_and_undo(browser_factory, artists_server, artists
     ):
         htmx_ready(dialog.get_by_role("button", name="Confirm rename")).click()
     pw.expect(dialog).to_have_count(0)
+    # The rename makes the artist eligible. The opt-out must still work
+    # after the artist panel morphs, in both directions.
+    pw.expect(queued).to_be_visible()
+    pw.expect(create).to_have_count(0)
+    leave = panel.get_by_role("checkbox", name="Don't create automatically")
+    htmx_ready(leave).check()
+    pw.expect(create).to_be_enabled()
+    pw.expect(queued).to_have_count(0)
+    htmx_ready(leave).uncheck()
+    pw.expect(queued).to_be_visible()
     undo = page.get_by_role("button", name="Undo folder rename")
     htmx_ready(undo).click()
     assert (root / "Angélique Kidjo" / "Celia").is_dir()
     pw.expect(notice).to_have_count(0)
     htmx_ready(dialog.get_by_role("button", name="Confirm undo")).click()
     pw.expect(rename).to_be_visible()
+    pw.expect(create).to_be_disabled()
+    pw.expect(queued).to_have_count(0)
     assert old.is_dir()
     page.context.close()
 

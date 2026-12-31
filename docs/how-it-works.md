@@ -306,28 +306,28 @@ apply takes the place of any `artist.*` in the folder, while an image under
 another name, such as `folder.jpg`, is left there. A better image belongs on
 [fanart.tv](https://fanart.tv), where every player that uses it can find it.
 
-An artist without an NFO has **Create NFO** on their page, which writes a new
-`artist.nfo` holding what Identify would. It goes in the folder with the
-artist's name, however it's capitalised, above an album that credits them; an
-album's own folder doesn't count, so a self-titled album needs an artist folder
-around it. Creating an NFO leaves folder names alone. With no such folder
-the button is disabled and its tooltip says why. It's disabled too while
-Harmonist is about to create the NFO automatically, which takes ten minutes or
-so (below). The Artists page's **Can create NFO** filter lists the
-artists with one. An empty `artist.nfo` placed by hand in any other folder can
-be identified instead, as above. Undoing a creation removes the file, unless
-something has changed it since.
+**Create NFO** writes a new `artist.nfo` holding what Identify would. It
+goes in the folder with the artist's name, however it's capitalised, above
+an album that credits them. An album's own folder doesn't count, so a
+self-titled album needs an artist folder around it. Creating an NFO leaves
+folder names alone. With no suitable folder the button is disabled and
+its tooltip says why. The **Can create NFO** filter lists artists with a
+suitable folder. An empty `artist.nfo` placed by hand in any other folder
+can be identified instead, as above. Undoing a creation removes the file,
+unless something has changed it since.
 
 [**When an artist has no NFO**](configuration.md#artists), under **Update
 Routing** in Settings, decides what else happens to those same artists.
 **Inbox** lists them there, a page at a time, to tick and create together.
-**Apply** creates them without asking. Either way they start with the name and
-MusicBrainz ID alone, and are filled in from MusicBrainz in the background
-shortly after, whether or not the background check is on. While many are being
-written the status bar counts each one, and an open page catches up every half
-minute and at the end. Their images follow more slowly, two artists every ten
-minutes, because fanart.tv's terms exclude bulk downloads. Most arrive within a
-day, and the Artists page shows **Image queued** until then. With the background
+**Apply** creates them without asking. **Queued for creation** means the
+artist is eligible for the next automatic pass, usually within ten minutes.
+In both cases the NFO starts with just the name and MusicBrainz ID.
+Harmonist fills it in from MusicBrainz shortly after, even when background
+checks are off. During a batch the status bar counts each NFO, and an
+open page catches up every half minute and at the end. Artist images
+follow more slowly, two artists every ten minutes, because fanart.tv's
+terms exclude bulk downloads. Most arrive within a day, and the Artists
+page shows **Image queued** until then. With the background
 check on, an artist neither source has an image for is looked up again each
 week, and so are NFOs that Harmonist didn't create. An image that was undone or
 deleted isn't fetched again except by the ↻.

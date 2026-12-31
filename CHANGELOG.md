@@ -33,8 +33,8 @@ versions follow [semantic versioning](https://semver.org).
   of waiting in the Inbox (#1382).
 - **Undoing an artist update also ignores it** until MusicBrainz changes the
   artist, so it isn't listed or applied again (#1382).
-- **Leave without an NFO**, on an artist's page, now says what it stops: **Don't
-  offer in the Inbox**, or **Don't create automatically** (#1411).
+- Artist pages show **Queued for creation** while an NFO is due and label the
+  opt-out **Don't create automatically** or **Don't offer in the Inbox** (#1411).
 
 ### Fixed
 

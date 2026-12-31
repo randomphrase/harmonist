@@ -74,17 +74,16 @@
                 {% if nfo.profile %}
                 <dt>Path</dt><dd class="break-words"><span title="{{ nfo.profile.path }}">{{ rel_path(nfo.profile.path, cfg.paths.music_dir) }}</span></dd>
                 {% endif %}
-                {# Where the path will be, an artist without an NFO has the button
-                   that creates one (#1181), in the folder named after them. With
-                   no such folder, or where Harmonist is about to create it
-                   without asking (#1411), it's disabled, and its tooltip says why. #}
+                {# Show what will happen here until the NFO has a path (#1411).
+                   Only a missing destination disables manual creation (#1181). #}
                 {% if nfo_place %}
                 <dt>NFO</dt>
                 <dd class="flex flex-wrap items-center gap-x-2">
+                    {% if nfo_coming %}
+                    <span role="status" class="text-muted italic">Queued for creation</span>
+                    {% else %}
                     <button type="button" id="artist-create-nfo"
-                            {% if nfo_coming %}
-                            disabled title="Harmonist is about to create this artist's NFO automatically"
-                            {% elif nfo_place.folder %}
+                            {% if nfo_place.folder %}
                             hx-post="/artist/{{ artist.key }}/create-nfo"
                             hx-swap="none" hx-disabled-elt="this" hx-indicator="#artist-creating-nfo"
                             title="Create {{ rel_path(nfo_place.folder, cfg.paths.music_dir) }}/artist.nfo from MusicBrainz"
@@ -92,12 +91,13 @@
                             disabled title="{{ nfo_place.why_not }}"
                             {% endif %}
                             class="btn btn-tinted btn-compact whitespace-nowrap">Create NFO</button>
-                    {% if nfo_place.folder and not nfo_coming %}
+                    {% if nfo_place.folder %}
                     <span id="artist-creating-nfo" class="mb-refreshing w-4 h-4 items-center justify-center text-muted"
                           role="status" title="Reading this artist from MusicBrainz…">
                         {{ reread_spinner() }}
                         <span class="sr-only">Reading this artist from MusicBrainz…</span>
                     </span>
+                    {% endif %}
                     {% endif %}
                     {# Whether the Inbox offers to create it (#1186), or Harmonist
                        does without asking (#1381): shown where it would, or
