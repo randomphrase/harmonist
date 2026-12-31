@@ -36,9 +36,11 @@
         <span class="font-semibold text-ink">{{ reconcile.library }}</span> to Library.
     </p>
 </div>
-{% elif not albums and scan and scan.state == 'scanning' %}
-{# Cold-start (or re-scan) in progress: the snapshot isn't ready yet. The
-   page polls /scan/status and swaps the real inbox in when it completes. #}
+{% elif not total_albums and scan and scan.state == 'scanning' %}
+{# The first scan is running: there is no snapshot to show yet, and the page
+   polls until it completes. Asks after the library, not `albums`, which is only
+   the Inbox's own album cards: with none of those, every later scan put this
+   above an Inbox full of other cards (#1443). #}
 <div class="p-10 text-center border border-line rounded-lg">
     <p class="text-muted italic">
         Scanning your library…

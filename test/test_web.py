@@ -7181,6 +7181,13 @@ def test_tasks_shows_scanning_placeholder_while_scanning(client, cfg, monkeypatc
     assert "42 directories · 10 albums · 7 artists found" in progress
     assert "Inbox is empty" not in r.text
 
+    # Only until there is a library to show (#1443): a later scan leaves the
+    # Inbox alone, even when none of what it lists is an album's own card.
+    _make_tagged_album(cfg, "DoneOne", mbid="rel-1", tagged_at=datetime.now(UTC), item_id=100)
+    r = client.get("/tasks")
+    assert "Scanning your library" not in r.text
+    assert "every album in your library is fully tagged" in r.text
+
 
 def test_engaged_lifespan_serves_background_scan_snapshot(cfg):
     """With the lifespan running (TestClient as a context manager), the

@@ -50,6 +50,8 @@ versions follow [semantic versioning](https://semver.org).
   listed**, so none is left without its details filled in (#1389).
 - **The Inbox no longer redraws after every file** while many artist NFOs are
   written, but every half minute and at the end (#1389).
+- **The Inbox no longer shows a "Scanning your library…" box** during a sync or
+  later scan, only until your library first loads (#1443).
 
 ## [1.39.0] - 2026-12-27
 
