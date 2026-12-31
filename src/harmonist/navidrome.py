@@ -118,8 +118,10 @@ class Finding:
     pictures: tuple[Path, ...]
     search: tuple[Path, ...]
     albums: tuple[tuple[Album, Path], ...]
-    # For each album whose exclusion restores the picture, the new search start.
+    # Only an album whose exclusion restores the picture earns a badge.
     restored: dict[str, Path] = field(default_factory=dict)
+    # Where Navidrome finds the picture, possibly above the search start.
+    destinations: dict[str, Path] = field(default_factory=dict)
     ignored: bool = False
 
     def evidence(self, key: str, inventory: Inventory) -> str:
@@ -287,7 +289,8 @@ def _finding(artist: Artist, inventory: Inventory, root: Path, shared: set[str])
     if not albums:
         return Finding(
             INACCESSIBLE,
-            "Only collaborations credit this artist. None supplies a search folder.",
+            "Navidrome skips collaborations when looking for artist artwork. "
+            "This artist has no solo albums.",
             intended,
             (),
             (),
@@ -298,28 +301,39 @@ def _finding(artist: Artist, inventory: Inventory, root: Path, shared: set[str])
     # even for a discography of thousands. With no hit, removing an album
     # cannot add an album-folder or image-folder match.
     restored: dict[str, Path] = {}
+    destinations: dict[str, Path] = {}
     if len(roots) > 1 and "artist.*" in priority:
         ordered = sorted(roots, key=lambda pair: pair[1].parts)
-        for omitted, _ in (ordered[0], ordered[-1]):
+        for omitted, source in (ordered[0], ordered[-1]):
             remaining = [(a, path) for a, path in roots if a is not omitted]
             start = _search([path for _, path in remaining])
             if start and start != search:
                 retry = _hit(pictures, artist, [a for a, _ in remaining], start, root, shared)
                 if retry.matches(pictures, profile):
                     restored[omitted.id] = start[0]
+                    # Only artist.* can become a new hit here. All files in
+                    # this hit are in one folder and identify the same picture.
+                    target = retry.paths[0].parent
+                    if not target.is_relative_to(source):
+                        destinations[omitted.id] = target
+    elif len(roots) == 1 and "artist.*" in priority:
+        # A lone album cannot disrupt another album's lookup. Check whether
+        # placing it directly below the picture would let Navidrome find it.
+        album, source = roots[0]
+        target = intended[0].parent
+        if not target.is_relative_to(source):
+            retry = _hit(pictures, artist, albums, (target,), root, shared)
+            if retry.matches(pictures, profile):
+                destinations[album.id] = target
 
-    if restored:
-        reason = (
-            "Including this album moves the start of the search up to the albums’ common folder."
-        )
-    elif "artist.*" not in priority:
-        reason = "The assumed priority skips the artist folder."
+    if "artist.*" not in priority:
+        reason = "Navidrome’s configured search skips the artist folder."
     elif not intended[0].name.startswith("artist."):
         reason = "The picture’s filename does not match artist.*."
     elif len(roots) > 1:
-        reason = "The picture is outside the search. Leaving out any one album still misses it."
+        reason = "Navidrome can’t find the artist artwork with the albums in their current folders."
     elif not search:
         reason = "The album is at the library root. Its parent is outside the library."
     else:
         reason = "The picture is outside the folders Navidrome checks for this album."
-    return Finding(INACCESSIBLE, reason, intended, search, roots, restored)
+    return Finding(INACCESSIBLE, reason, intended, search, roots, restored, destinations)

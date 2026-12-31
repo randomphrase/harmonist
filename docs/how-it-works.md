@@ -439,7 +439,8 @@ For example, two albums under `Boards of Canada/` and a third under
 `Warp Records/` put the start of the search at the library root, above
 `Boards of Canada/artist.jpg`. **Disrupts artist artwork** picks out the
 third album because leaving it out of the calculation brings the picture
-back. With two albums in each folder, no one album gets the badge.
+back. Filing that album under `Boards of Canada/` would let Navidrome find
+the picture. With two albums in each folder, no one album gets the badge.
 Searches and filters leave the calculation unchanged.
 
 **Don’t warn me about this** hides the Navidrome badges and removes the

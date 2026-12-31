@@ -613,11 +613,13 @@ kept in a separate artist information folder, while Navidrome itself finds
 **A missed picture belongs to the artist first** (#1424). A picture
 identified through the NFO can be out of reach of
 [Navidrome’s search](https://github.com/navidrome/navidrome/blob/v0.66.0/core/artwork/resolve.go#L265-L325)
-even when every album is filed consistently. An album is singled out only
-if leaving it out restores the same picture. A folder name cannot establish
-ownership, and a picture already reachable through another lookup needs no
-warning. Counting the whole Library keeps the finding stable when a search
-hides some of the albums.
+even when every album is filed consistently. An album earns a warning only
+if leaving it out restores the same picture. A lone album can still have
+a useful place to go. The suggested folder is where Navidrome would find
+the picture, which may be above the search start or contain a link to the
+file. A folder name alone cannot establish ownership, and a picture already
+reachable through another lookup needs no warning. Counting the whole
+Library keeps the finding stable when a search hides some of the albums.
 
 **Only a person replaces a picture** (#1400), by choosing another on the artist
 page. Every `artist.*` in the folder then makes way for the one chosen, since

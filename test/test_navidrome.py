@@ -60,7 +60,7 @@ def page(response):
 
 def warning_form(detail, *, checked=False):
     panel = detail.select_one("#navidrome-artwork")
-    assert "only to Navidrome" in panel.get_text()
+    assert "Navidrome" in panel.h2.get_text()
     box = panel.select_one('input[type="checkbox"]')
     assert "Don’t warn me about this" in box.parent.get_text()
     assert box.has_attr("checked") == checked
@@ -148,6 +148,57 @@ def test_unavailable_preferences_cannot_look_like_a_success(music, monkeypatch):
     assert artists(client) == [ARTIST_ID]
 
 
+def test_the_album_title_and_picture_folder_are_the_whole_recommendation(music):
+    from mutagen.mp4 import MP4
+
+    # The search without the album starts *below* the folder with artist.jpg.
+    client = library(music, f"{ARTIST}/Studio/First", f"{ARTIST}/Studio/Second", OUTLIER)
+    track = MP4(music / OUTLIER / "01.m4a")
+    track["©alb"] = ["Music Has the Right to Children"]
+    track.save()
+    artist = page(client.get(f"/artist/{ARTIST_ID}"))
+    tile = artist.select_one(DISRUPTIVE_TILE)
+    album = page(client.get(tile.a["href"]))
+    for detail in (artist, album):
+        panel = detail.select_one("#navidrome-artwork .navidrome-evidence")
+        paths = panel.find("details", recursive=False)
+        assert paths and not paths.has_attr("open")
+        assert OUTLIER in paths.get_text() and "Boards of Canada/artist.jpg" in paths.get_text()
+        paths.extract()
+        assert " ".join(panel.get_text().split()) == (
+            "“Music Has the Right to Children” needs to be in the “Boards of Canada” folder "
+            "for Navidrome to find the artist artwork."
+        )
+    assert artist.select_one("#navidrome-artwork a")["href"] == tile.a["href"]
+
+
+def test_suggest_the_folder_with_the_matching_link_even_when_the_nfo_is_elsewhere(music):
+    client = library(music, "Artists/BoC/First", "Artists/BoC/Second", OUTLIER)
+    (music / "Artists/BoC/artist.jpg").symlink_to(music / ARTIST / "artist.jpg")
+    detail = page(client.get(f"/artist/{ARTIST_ID}"))
+    summary = detail.select_one("#navidrome-artwork .navidrome-evidence p")
+    assert "in the “Artists/BoC” folder" in summary.get_text()
+
+
+def test_one_album_can_have_a_folder_suggestion_without_a_disruption_badge(music):
+    client = library(music, "Geogaddi")
+    detail = page(client.get(f"/artist/{ARTIST_ID}"))
+    summary = detail.select_one("#navidrome-artwork .navidrome-evidence p")
+    assert "“Geogaddi”" in summary.get_text() and "“Boards of Canada”" in summary.get_text()
+    assert not detail.select(DISRUPTIVE_TILE)
+    (music / "Geogaddi").rename(music / FIRST)
+    assert artists(client) == []
+
+
+def test_two_possible_folders_are_alternatives(music):
+    client = library(music, FIRST, OUTLIER)
+    (music / "Warp Records/artist.jpg").symlink_to(music / ARTIST / "artist.jpg")
+    detail = page(client.get(f"/artist/{ARTIST_ID}"))
+    options = detail.select("#navidrome-artwork .navidrome-evidence > p")
+    assert len(options) == 2
+    assert all("would find" in option.get_text() for option in options)
+
+
 def test_one_outlier_is_visible_from_either_direction_even_with_a_search(music, monkeypatch):
     network = Mock(side_effect=AssertionError("local evidence only"))
     monkeypatch.setattr(mb_lookup, "fetch_release", network)
@@ -189,6 +240,7 @@ def test_split_with_no_single_cause_lists_roots_without_accusing_any_album(music
     detail = page(client.get(f"/artist/{ARTIST_ID}"))
     evidence = detail.select_one("#navidrome-artwork").get_text()
     assert all(path in evidence for path in paths)
+    assert "needs to be in" not in evidence
     assert not detail.select(DISRUPTIVE_TILE)
     assert client.get("/library?filter=" + FILTER).context["rows"] == []
 
@@ -322,6 +374,7 @@ def test_explicit_thumb_overrides_the_choice_of_intended_picture(music):
     evidence = page(client.get(f"/artist/{ARTIST_ID}")).select_one("#navidrome-artwork").get_text()
     assert "portrait.jpg" in evidence and "artist.*" in evidence
     assert "filename" in evidence.lower()
+    assert "needs to be in" not in evidence
 
 
 def test_a_joint_only_artist_can_still_use_an_image_folder(music):
