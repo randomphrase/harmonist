@@ -34,6 +34,8 @@ versions follow [semantic versioning](https://semver.org).
 
 ### Fixed
 
+- **Downloads go in the artist's existing folder** when Bandcamp spells the name with different case or accents, instead of starting another (#213).
+- **New artist folders with accents in their names** are found by Navidrome's artist NFO plugin (#213).
 - **An artist NFO in a folder that also has a symlink to it** is no longer reported as conflicting with itself after an edit (#1421).
 - **Activity names and links the artist** when MusicBrainz couldn't be read for
   them, instead of showing their ID (#1409).

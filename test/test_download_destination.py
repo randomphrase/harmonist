@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import unicodedata
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -12,17 +13,17 @@ from bandcampsync.bandcamp import BandcampItem
 from bandcampsync.sync import Syncer
 
 from harmonist import activity, library_index, pending_downloads, sidecar
-from harmonist.bandcamp_hook import HarmonistSyncer
+from harmonist.bandcamp_hook import HarmonistSyncer, _artist_folder, _loosely
 from harmonist.models import BandcampInfo, Sidecar
 from harmonist.pending_downloads import PendingPurchase
 
 
-def _purchase(item_id=202, title="Favourite"):
+def _purchase(item_id=202, title="Favourite", band="Artist"):
     return BandcampItem(
         {
             "item_id": item_id,
             "item_type": "album",
-            "band_name": "Artist",
+            "band_name": band,
             "item_title": title,
             "item_url": f"https://artist.bandcamp.com/album/edition-{item_id}",
             "is_preorder": False,
@@ -252,6 +253,141 @@ def test_download_moved_aside_by_its_name_is_recorded_where_it_landed(downloads,
     assert written is not None and written.bandcamp.item_id == 202
     assert [f["path"] for event, f in recorded if event == "download"] == [landed]
     assert not plain.exists()
+
+
+def _artist_folders(syncer):
+    return sorted(p.name for p in syncer.local_media.media_dir.iterdir() if p.is_dir())
+
+
+# Names are written with escapes where the encoding matters: an editor or a
+# formatter can change one form into the other without it showing.
+ZAKE = "zak\u00e8"
+ZAKE_SPLIT = "zake\u0300"
+
+
+@pytest.mark.parametrize(
+    ("band", "existing"),
+    [
+        ("variant", "Variant"),
+        (ZAKE, ZAKE),
+        (ZAKE, ZAKE_SPLIT),
+        (ZAKE, "Zak\u00e8"),
+        ("zake", ZAKE),
+        (ZAKE, "zake"),
+    ],
+    ids=["case", "accent", "split_accent", "case_and_accent", "no_accent", "added_accent"],
+)
+def test_download_joins_the_artists_existing_folder(downloads, band, existing):
+    """Bandcamp doesn't spell an artist the same way on every purchase, and each
+    spelling used to start a folder of its own (#213)."""
+    syncer, network = downloads
+    (syncer.local_media.media_dir / existing / "Earlier").mkdir(parents=True)
+    purchase = _purchase(band=band)
+
+    assert syncer.sync_item(purchase) is True
+    assert syncer.sync_item(purchase) is False
+
+    network.assert_called_once()
+    assert _artist_folders(syncer) == [existing]
+    landed = syncer.local_media.media_dir / existing / "Favourite"
+    assert (landed / "01 Track.m4a").is_file()
+    written = sidecar.read(landed)
+    assert written is not None and written.bandcamp.item_id == 202
+
+
+@pytest.mark.parametrize(
+    ("near", "chosen"),
+    [
+        (["Variant", "variant"], "variant"),
+        (["Variant", "VARIANT"], "variant"),
+        (["Variant"], "Variant"),
+        ([], "variant"),
+    ],
+    ids=["exact_first", "several", "only_one", "none"],
+)
+def test_artist_folder_choice_by_case(near, chosen):
+    """Tried on names alone, as a filesystem that ignores case can't hold these."""
+    assert _artist_folder("variant", near) == chosen
+
+
+def test_artist_folder_choice_prefers_composed_accents():
+    assert _artist_folder(ZAKE_SPLIT, [ZAKE_SPLIT, ZAKE]) == ZAKE
+    assert _artist_folder(ZAKE_SPLIT, [ZAKE_SPLIT, "zake"]) == ZAKE_SPLIT
+
+
+def test_marks_that_make_another_letter_are_not_accents():
+    assert _loosely("\u304b") != _loosely("\u304c")  # か and が
+    assert _loosely("\u304c") == _loosely("\u304b\u3099")  # が, together and split
+
+
+def test_a_file_is_not_an_artists_folder(downloads):
+    syncer, _ = downloads
+    (syncer.local_media.media_dir / "zake").write_text("not a folder")
+
+    assert syncer.sync_item(_purchase(band=ZAKE)) is True
+
+    assert _artist_folders(syncer) == [ZAKE]
+
+
+def test_two_spellings_in_one_sync_share_a_folder(downloads):
+    syncer, _ = downloads
+    first, second = _purchase(101, "First", "Variant"), _purchase(202, "Second", "variant")
+    syncer.bandcamp.purchases = [first, second]
+    syncer.bandcamp.collection_items = [first, second]
+
+    asyncio.run(syncer.sync_items())
+
+    assert _artist_folders(syncer) == ["Variant"]
+    assert syncer.new_items == 2
+
+
+def test_new_artist_folder_is_named_with_composed_accents(downloads):
+    """bandcampsync splits an accent from its letter. Navidrome's artist NFO
+    plugin looks for the name in the tags, which has them together."""
+    syncer, _ = downloads
+
+    assert syncer.sync_item(_purchase(band=ZAKE)) is True
+
+    (folder,) = _artist_folders(syncer)
+    assert folder == unicodedata.normalize("NFC", folder) == ZAKE
+
+
+def test_several_near_matches_leave_the_download_its_own_folder(downloads, monkeypatch):
+    syncer, _ = downloads
+    recorded = []
+    monkeypatch.setattr(
+        "harmonist.bandcamp_hook.audit.record",
+        lambda event, **fields: recorded.append((event, fields)),
+    )
+    for name in ("zake", "zak\u00e9"):
+        (syncer.local_media.media_dir / name).mkdir()
+
+    assert syncer.sync_item(_purchase(band=ZAKE)) is True
+
+    assert _artist_folders(syncer) == sorted(["zake", "zak\u00e9", ZAKE])
+    (collision,) = [fields for event, fields in recorded if event == "case_collision"]
+    assert collision["created"].name == ZAKE
+    assert collision["existing"].name in {"zake", "zak\u00e9"}
+
+
+def test_the_artists_folder_is_settled_before_the_download_starts(downloads):
+    """The folder checked and reserved is the one the files and sidecar go to,
+    even if another that matches appears while they download."""
+    syncer, network = downloads
+    media_dir = syncer.local_media.media_dir
+    (media_dir / "zake").mkdir()
+    download = network.side_effect
+
+    def appears_meanwhile(*args, **kwargs):
+        (media_dir / "zak\u00e9").mkdir()
+        return download(*args, **kwargs)
+
+    network.side_effect = appears_meanwhile
+    assert syncer.sync_item(_purchase(band=ZAKE)) is True
+
+    assert _artist_folders(syncer) == sorted(["zake", "zak\u00e9"])
+    assert (media_dir / "zake" / "Favourite" / "01 Track.m4a").is_file()
+    assert sidecar.read(media_dir / "zake" / "Favourite") is not None
 
 
 def test_undecided_lookalike_stays_reachable_by_later_syncs(downloads, monkeypatch):

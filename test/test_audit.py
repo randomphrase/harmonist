@@ -81,6 +81,9 @@ def test_move_file_is_audited(tmp_path, caplog):
 def test_case_collision_detection(tmp_path):
     from harmonist.bandcamp_hook import _case_collision
 
+    (tmp_path / "zake").mkdir()
+    assert _case_collision(tmp_path / "zak\u00e8") == tmp_path / "zake"  # differs only by accent
+
     (tmp_path / "Variant").mkdir()
     if (tmp_path / "variant").exists():  # case-insensitive FS (e.g. macOS) → no collision
         pytest.skip("filesystem is case-insensitive")

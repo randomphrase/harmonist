@@ -161,6 +161,35 @@ the owner can move an older copy intact or link the purchase to the right copy.
 Keeping the blocked purchase ahead of the collection checkpoint makes that
 decision recoverable on a later sync, including after a restart.
 
+### The artist's folder is a guess
+
+Bandcamp doesn't spell an artist the same way on every purchase, so taking its
+spelling as the folder's name splits one artist over several (#213). That isn't
+only untidy. Navidrome looks for an artist's image in the folder above all of
+their albums, which for a split artist is the whole library.
+
+So a download joins the one folder whose name differs from Bandcamp's by case or
+accents alone. A folder of exactly the name comes first. Where several come
+close, none is picked, and the download gets a folder of its own as before.
+
+This doesn't say who the artist is. Two artists can share a name, or differ only
+in its accents, and they then share a folder. That is acceptable because the
+folder decides nothing else: albums are identified by their release and artists
+by the ID their tags credit. The surer alternatives cost more than they save:
+
+- **Asking MusicBrainz for the artist first** would settle it for a release
+  that is there, but a new purchase often isn't yet, and would still be split.
+- **Moving the album once it's tagged** has the same gap, and moves files.
+- **Requiring an album from the same Bandcamp page in the folder** splits an
+  artist who sells from their own page and a label's.
+
+Folders already split are left alone, since only their owner knows whether they
+are one artist.
+
+A new folder's name has its accents joined to their letters, as tags do.
+bandcampsync splits them, and Navidrome's artist NFO plugin, which finds a folder
+by the artist's name, then finds none.
+
 ## Re-download
 
 Re-download fetches a purchase again, for a better format or for tracks the

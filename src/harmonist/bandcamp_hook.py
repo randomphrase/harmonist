@@ -15,7 +15,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from collections.abc import Callable, Iterator
+import unicodedata
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from functools import partial
@@ -120,24 +121,54 @@ if not getattr(_bcsync.move_file, "__harmonist_audited__", False):
     _bcsync.move_file = _audited_move_file
 
 
+def _loosely(name: str) -> str:
+    """A name without its case or accents. Only the accents of Latin, Greek and
+    Cyrillic letters: in other scripts a mark can make a different letter, as it
+    does between the Japanese か and が."""
+    split = unicodedata.normalize("NFKD", name)
+    return "".join(c for c in split if not "\u0300" <= c <= "\u036f").lower()
+
+
+def _near_folders(artist_dir: Path) -> list[str]:
+    """The folders beside `artist_dir`, itself included, whose names differ from
+    its name by case or accents at most. Only those are looked at, so one that
+    can't be read elsewhere in the library doesn't matter."""
+    wanted = _loosely(artist_dir.name)
+    return [
+        d.name for d in artist_dir.parent.iterdir() if _loosely(d.name) == wanted and d.is_dir()
+    ]
+
+
+def _artist_folder(wanted: str, near: Sequence[str]) -> str:
+    """Which of the `near` folders a download for `wanted` goes in, or the name
+    for a new one (#213).
+
+    A folder of exactly that name comes first, then the only one that differs by
+    case or accents alone. Several such say nothing about which is meant.
+
+    `wanted` is bandcampsync's name for the folder, whose accents are split from
+    their letters. A new folder has them together, as tags do: Navidrome's artist
+    NFO plugin finds a folder by the name in the tags, comparing them as stored.
+    """
+    composed = unicodedata.normalize("NFC", wanted)
+    for exact in (composed, wanted):
+        if exact in near:
+            return exact
+    return near[0] if len(near) == 1 else composed
+
+
 def _case_collision(band_dir: Path) -> Path | None:
-    """If `band_dir` doesn't exist but a sibling differs only by **case**, return
-    that sibling — a download about to create a case-variant of an existing
-    artist folder (e.g. `variant/` next to `Variant/`). Read-only: callers only
-    log it. We don't consolidate (the user tidies folders by hand)."""
+    """If `band_dir` doesn't exist but a sibling differs only by case or accents,
+    return that sibling: a download about to start another folder for a name that
+    already has several (`_artist_folder`). Read-only: callers only log it. We
+    don't consolidate (the user tidies folders by hand)."""
     try:
-        if band_dir.exists():
+        if band_dir.exists() or not band_dir.parent.is_dir():
             return None
-        parent = band_dir.parent
-        if not parent.is_dir():
-            return None
-        lower = band_dir.name.lower()
-        for sib in parent.iterdir():
-            if sib.is_dir() and sib.name != band_dir.name and sib.name.lower() == lower:
-                return sib
+        near = _near_folders(band_dir)
     except OSError:
-        pass
-    return None
+        return None
+    return band_dir.with_name(near[0]) if near else None
 
 
 def _item_id(item: Any) -> int:
@@ -344,9 +375,9 @@ def survey_album_links(music_dir: Path) -> _Survey:
 class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
     """bandcampsync.Syncer subclass with download cap + sidecar capture.
 
-    NOTE: when ``auto_run`` is true (the default), bandcampsync's parent
-    __init__ runs the sync eagerly (calls asyncio.run(self.sync_items())
-    before returning). Our overrides hook into that flow: sync_items()
+    NOTE: when ``auto_run`` is true (the default), __init__ runs the sync
+    eagerly (calls asyncio.run(self.sync_items()) before returning), as
+    bandcampsync's own does. Our overrides hook into that flow: sync_items()
     pre-checks the cap, sync_item() post-writes the sidecar after each
     successful download.
 
@@ -391,8 +422,7 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
         # in-MB release skips NEEDS_MBID. Must never abort the sync.
         self._post_download_callback = post_download_callback
         # Count of albums actually downloaded this run (the sync runner reports
-        # it). Set before super().__init__ because bandcampsync runs the whole
-        # sync eagerly inside __init__.
+        # it). Set first because the whole sync can run inside __init__.
         self.new_items = 0
         # Genuinely-new albums NOT downloaded this run because the per-sync
         # download limit was reached — i.e. how many remain for the next sync.
@@ -423,6 +453,8 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
         self._adopt_index: _AdoptIndex = {}
         self._adopt_consumed: set[Path] = set()
         self._prepared: _PreparedPurchase | None = None
+        # The artist folder settled on for each purchase; see _path_for_purchase.
+        self._artist_folders: dict[tuple[int, str], str] = {}
         options = BandcampSyncOptions(
             cookies=cookies,
             dir_path=Path(dir_path),
@@ -433,7 +465,30 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
             notify_url=notify_url,
         )
         self._write_owner = album_writes.current()
-        super().__init__(options, auto_run=auto_run)
+        super().__init__(options, auto_run=False)
+        # The parent asks its own LocalMedia where each purchase goes. Answer for
+        # this one object, before the first sync, and leave the class alone.
+        self._bandcampsync_path = self.local_media.get_path_for_purchase
+        self.local_media.get_path_for_purchase = self._path_for_purchase
+        if auto_run:
+            asyncio.run(self.sync_items())
+            self.notify()
+
+    def _path_for_purchase(self, item: Any) -> Path:
+        """bandcampsync's folder for a purchase, inside the artist's existing
+        folder where there is one (#213).
+
+        Settled once per purchase. The path is asked for again after the download,
+        and has to be the one that was checked, reserved and written to even if
+        the library's folders have changed since. Not once per name: an earlier
+        purchase in this run can have created the folder.
+        """
+        path = Path(self._bandcampsync_path(item))
+        wanted = path.parent.name
+        key = (_item_id(item), wanted)
+        if key not in self._artist_folders:
+            self._artist_folders[key] = _artist_folder(wanted, _near_folders(path.parent))
+        return path.parent.with_name(self._artist_folders[key]) / path.name
 
     def _save_collection_checkpoint(self) -> None:
         # A link-only sync downloads NOTHING, so it must not advance bandcampsync's
@@ -1266,6 +1321,7 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
         destinations = [local_path]
         if self.local_media.is_path_used_by_other_item(item, local_path):
             separate = SimpleNamespace(
+                item_id=item.item_id,
                 band_name=item.band_name,
                 item_title=item.item_title,
                 folder_suffix=f" [{item.item_id}]",
@@ -1348,6 +1404,8 @@ class HarmonistSyncer(_BCSyncer):  # type: ignore[misc]
                 album_id=album_id,
                 item_id=getattr(item, "item_id", "?"),
                 fmt=encoding or getattr(self, "media_format", "?"),
+                # Bandcamp's spelling, which the folder needn't have (#213).
+                artist=getattr(item, "band_name", "?"),
                 path=local_path,
             )
             try:
