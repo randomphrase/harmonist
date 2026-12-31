@@ -442,6 +442,11 @@ third album because leaving it out of the calculation brings the picture
 back. With two albums in each folder, no one album gets the badge.
 Searches and filters leave the calculation unchanged.
 
+**Don’t warn me about this** hides the Navidrome badges and removes the
+finding from the Artists and Library filters. The artist and the affected
+album share that choice. Either page can restore the warning. A different
+picture, album layout or search priority can bring it back automatically.
+
 The check assumes one library and [Navidrome’s default priority](configuration.md#navidrome).
 With `image-folder` configured, a file named for the MusicBrainz artist ID
 takes precedence over one named for the artist in the tags. A link to the

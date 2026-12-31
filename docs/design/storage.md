@@ -258,6 +258,11 @@ lines at exit. Neither overflow nor shutdown discards Activity or audit rows.
   repairing a damaged frame. Keeping the times separately makes the warning
   available after AcoustID is disabled and keeps it out of unrelated copies
   of the same release. Dismissal follows only the files the owner reviewed.
+- **Dismissed Navidrome artwork warnings** belong to an artist and the
+  local picture search the owner reviewed. An album can change that search,
+  so storing the choice on the album would split one decision across several
+  files. Keeping only the choice and its scope lets new evidence warn again
+  without writing player preferences into the music library.
 - **The MusicBrainz and Cover Art Archive caches** (see
   [external services](external-services.md)).
 - **Artists as MusicBrainz last answered**, with when, and what the last

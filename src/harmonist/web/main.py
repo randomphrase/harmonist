@@ -677,6 +677,16 @@ async def _artist_bookmarks(request: Request) -> dict[str, activity_store.Ignore
     return await _ignored_artist_updates(request.app.state.scan_runner.jobs)
 
 
+async def _navidrome_bookmarks(request: Request) -> dict[str, str] | None:
+    """On a failed read, keep the warnings but don't offer an unchecked box."""
+    jobs: background.Jobs = request.app.state.scan_runner.jobs
+    try:
+        return await jobs.store.ignored_navidrome_artwork()
+    except activity_store.StoreUnavailableError:
+        return None  # Logged by the store. Both detail panels explain the failure.
+
+
+NavidromeBookmarks = Annotated[dict[str, str] | None, Depends(_navidrome_bookmarks)]
 AlbumBookmarks = Annotated[dict[str, activity_store.IgnoredUpdate], Depends(_album_bookmarks)]
 ArtistBookmarks = Annotated[
     dict[str, activity_store.IgnoredArtistUpdate], Depends(_artist_bookmarks)
@@ -4142,16 +4152,24 @@ def _artist_index(
 
 
 def _grid_artists(
-    request: Request, albums: list[Album], inventory: artist_nfo.Inventory
+    request: Request,
+    albums: list[Album],
+    inventory: artist_nfo.Inventory,
+    ignored_artwork: Mapping[str, str] | None,
 ) -> tuple[dict[str, str], set[str] | None]:
     """Use the same unfiltered Library for the tiles' credits and their warnings."""
     listed = _artist_index(request, inventory, albums)
     disruptions = None
     if inventory.identities_complete:
         findings = navidrome.findings(
-            listed.values(), inventory, request.app.state.cfg.paths.music_dir
+            listed.values(),
+            inventory,
+            request.app.state.cfg.paths.music_dir,
+            ignored=ignored_artwork,
         )
-        disruptions = {album_id for f in findings.values() for album_id in f.restored}
+        disruptions = {
+            album_id for f in findings.values() if not f.ignored for album_id in f.restored
+        }
     return _album_artists(listed), disruptions
 
 
@@ -6094,6 +6112,7 @@ def _artists_view(
     q: str | None,
     *,
     listing: ArtistListing,
+    ignored_artwork: Mapping[str, str] | None,
     queued_images: frozenset[str] | None,
     root: Path,
     stored: artists.StoredRelease,
@@ -6116,6 +6135,7 @@ def _artists_view(
         updates=updates,
         update_levels=listing.levels,
         ignored_updates=listing.ignored,
+        ignored_artwork=ignored_artwork,
         queued_images=queued_images,
         new=new,
         view=view,
@@ -8837,6 +8857,7 @@ def _register_routes(app: FastAPI) -> None:
     def index(
         request: Request,
         ignored: AlbumBookmarks,
+        ignored_artwork: NavidromeBookmarks,
         artist_listing: ArtistListingRead,
         nfo_cards: NfosToCreate,
         routing: InboxRouting = Depends(_inbox_routing),
@@ -8876,7 +8897,9 @@ def _register_routes(app: FastAPI) -> None:
                 if exc.status_code != status.HTTP_404_NOT_FOUND:
                     raise
                 deep_link_missing = True
-        names, disruptions = _grid_artists(request, albums, artist_listing.inventory)
+        names, disruptions = _grid_artists(
+            request, albums, artist_listing.inventory, ignored_artwork
+        )
         ctx = _ctx(
             request,
             albums=_inbox_albums(albums, joined=routing.joined),
@@ -8921,6 +8944,7 @@ def _register_routes(app: FastAPI) -> None:
     def artist_list(
         request: Request,
         ignored: AlbumBookmarks,
+        ignored_artwork: NavidromeBookmarks,
         artist_listing: ArtistListingRead,
         nfo_cards: NfosToCreate,
         queued_images: Annotated[frozenset[str] | None, Depends(_queued_images)],
@@ -8941,6 +8965,7 @@ def _register_routes(app: FastAPI) -> None:
             artist_page,
             artist_q,
             listing=artist_listing,
+            ignored_artwork=ignored_artwork,
             queued_images=queued_images,
             root=request.app.state.cfg.paths.music_dir,
             stored=partial(_page_release, request),
@@ -8989,6 +9014,7 @@ def _register_routes(app: FastAPI) -> None:
     async def artist_page(
         request: Request,
         artist_key: str,
+        ignored_artwork: NavidromeBookmarks,
         page: int = 1,
         artist_page: int = 1,
         artist_q: str = "",
@@ -9129,6 +9155,7 @@ def _register_routes(app: FastAPI) -> None:
                     check_failed=failed,
                     ignored=ignored,
                     ignored_artists=ignored_artists,
+                    ignored_artwork=ignored_artwork,
                     nfo_left=nfo_left,
                     nfos_created=nfos_created,
                     standing=standing,
@@ -9150,6 +9177,7 @@ def _register_routes(app: FastAPI) -> None:
         checked_unavailable: bool,
         ignored: Mapping[str, activity_store.IgnoredUpdate],
         ignored_artists: Mapping[str, activity_store.IgnoredArtistUpdate],
+        ignored_artwork: Mapping[str, str] | None,
         page: int,
         artist_page: int,
         artist_q: str,
@@ -9185,14 +9213,20 @@ def _register_routes(app: FastAPI) -> None:
         finding = next(((k, p) for k, p in files if p.mbid is None or k == find), None)
         opened = finding[0] if finding and finding[1].mbid else None
         artwork_finding = navidrome.findings(
-            listed.values(), inventory, request.app.state.cfg.paths.music_dir, only=key
+            listed.values(),
+            inventory,
+            request.app.state.cfg.paths.music_dir,
+            only=key,
+            ignored=ignored_artwork,
         ).get(key)
         grid = _library_page_vars(
             list(artist.albums),
             page,
             _library_limit(request, None),
             ignored=ignored,
-            disruptions=artwork_finding.restored if artwork_finding else (),
+            disruptions=artwork_finding.restored
+            if artwork_finding and not artwork_finding.ignored
+            else (),
         )
         layout = _artists_layout(request, artist_view)
         # The same tiles retain the return context for this artist and album page.
@@ -9286,6 +9320,10 @@ def _register_routes(app: FastAPI) -> None:
                 or artist,
                 artist_badges=artists.badges(artist, artwork_finding),
                 artwork_finding=artwork_finding,
+                artwork_artist=artist,
+                artwork_evidence=artwork_finding.evidence(key, inventory)
+                if artwork_finding and ignored_artwork is not None
+                else None,
                 nfo=result,
                 nfo_files=files,
                 nfo_place=place,
@@ -9999,6 +10037,56 @@ def _register_routes(app: FastAPI) -> None:
                     artist=artist,
                 )
             )
+
+    @app.post("/artist/{artist_key}/navidrome-warning", response_class=HTMLResponse)
+    async def navidrome_warning(
+        request: Request, artist_key: str, evidence: str = Form(), ignore: bool = Form(False)
+    ) -> Response:
+        """Both pages dismiss the artist's current search, never an album in isolation."""
+        request.state.skip_rescan = True
+        key = artists.page_key(artist_key) or ""
+        runner: ScanRunner = request.app.state.scan_runner
+
+        def current() -> bool:
+            inventory = _nfo_inventory(request)
+            albums = [a for a in _albums(request) if a.state in _TERMINAL_STATES]
+            index = artists.build_index(albums, inventory)
+            finding = navidrome.findings(
+                index, inventory, request.app.state.cfg.paths.music_dir, only=key
+            ).get(key)
+            return finding is not None and finding.evidence(key, inventory) == evidence
+
+        async with _artist_runtime(request) as work:
+            inventory = await runner.nfo_inventory_async(work.io)
+            profiles = inventory.by_key.get(key, ())
+
+            async def save() -> bool:
+                if not await work.write_io.run(current):
+                    return False
+                await runner.jobs.store.set_navidrome_ignore(key, evidence, ignore)
+                return True
+
+            try:
+                # With conflicting NFOs, use one consistent lock but check all of them.
+                if bool(profiles) and await work.write_async(min(p.path for p in profiles), save):
+                    return _quiet_response()
+            except artist_work.Stopping, activity_store.StoreUnavailableError:
+                return await _flash_response_async(
+                    request,
+                    "Couldn’t save the Navidrome warning preference. Try again.",
+                    level=Level.ERROR,
+                    status_code=503,
+                    tasks_changed=False,
+                    record_activity=False,
+                )
+        return await _flash_response_async(
+            request,
+            "The artist picture search has changed. Reload the page and try again.",
+            level=Level.WARNING,
+            status_code=409,
+            tasks_changed=False,
+            record_activity=False,
+        )
 
     @app.post("/artist/{artist_key}/ignore-update", response_class=HTMLResponse)
     async def artist_ignore_update(
@@ -11497,6 +11585,7 @@ def _register_routes(app: FastAPI) -> None:
     def library(
         request: Request,
         ignored: AlbumBookmarks,
+        ignored_artwork: NavidromeBookmarks,
         timing: dict[str, lyric_coverage.LyricsPlan] = Depends(_timing_plans),
         albums: list[Album] = Depends(_scanned_albums),
         audio: _LibraryAudio = Depends(_library_audio),
@@ -11531,7 +11620,9 @@ def _register_routes(app: FastAPI) -> None:
         than replacing it, and is remembered exactly as little — for the same
         reason.
         """
-        names, disruptions = _grid_artists(request, albums, _nfo_inventory(request))
+        names, disruptions = _grid_artists(
+            request, albums, _nfo_inventory(request), ignored_artwork
+        )
         vars_ = _library_page_vars(
             albums,
             page,
@@ -11958,6 +12049,7 @@ def _register_routes(app: FastAPI) -> None:
     async def album_page(
         request: Request,
         album_id: AlbumRouteId,
+        ignored_artwork: NavidromeBookmarks,
         from_page: int = 1,
         from_filter: str | None = None,
         from_q: str | None = None,
@@ -12073,7 +12165,15 @@ def _register_routes(app: FastAPI) -> None:
         findings = await _audio_findings(jobs, [album])
         return await jobs.io.run(
             lambda: _render_album_page(
-                request, album, history_read, cached, back_to, edit_assignments, caa, findings
+                request,
+                album,
+                history_read,
+                cached,
+                back_to,
+                edit_assignments,
+                caa,
+                findings,
+                ignored_artwork,
             )
         )
 
@@ -12086,6 +12186,7 @@ def _register_routes(app: FastAPI) -> None:
         edit_assignments: bool,
         caa: activity_store.CachedCoverArt | None,
         findings: dict[str, audio_damage.Finding] | None,
+        ignored_artwork: Mapping[str, str] | None,
     ) -> Response:
         # The tracklist and actions don't depend on the store, so a broken store
         # must not take the whole page down — but the history section has to say
@@ -12145,8 +12246,14 @@ def _register_routes(app: FastAPI) -> None:
         diagnosis = None
         if sole:
             diagnosis = navidrome.findings(
-                listed.values(), inventory, request.app.state.cfg.paths.music_dir, only=sole.key
+                listed.values(),
+                inventory,
+                request.app.state.cfg.paths.music_dir,
+                only=sole.key,
+                ignored=ignored_artwork,
             ).get(sole.key)
+            if diagnosis and album.id not in diagnosis.restored:
+                diagnosis = None
         ctx = _ctx(
             request,
             album=album,
@@ -12192,8 +12299,11 @@ def _register_routes(app: FastAPI) -> None:
                 request.app.state.cfg.paths.music_dir,
             )[1],
             album_artists=_album_artists(listed),
-            artwork_finding=diagnosis if diagnosis and album.id in diagnosis.restored else None,
+            artwork_finding=diagnosis,
             artwork_artist=sole,
+            artwork_evidence=diagnosis.evidence(sole.key, inventory)
+            if sole and diagnosis and ignored_artwork is not None
+            else None,
             **back_to,
         )
         ctx["edit_assignments"] = edit_assignments

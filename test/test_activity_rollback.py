@@ -512,3 +512,18 @@ def test_a_stored_timing_proposal_is_asked_for_again(db):
         "timing_checks": [("1", None, _day(1), None, _day(20))],
         "lyric_checks": [],
     }
+
+
+def test_navidrome_dismissals_coexist_with_older_history_writers(db):
+    _at_schema(db, 26)
+    _insert(db, BY_VERSION)
+    _insert(db, {"artist_ignores": [("artist", "answer", "2026-12-30")]})
+    activity_store.init(db)
+    dismissed: Tables = {"navidrome_ignores": [("artist", "picture")]}
+    _insert(db, dismissed)
+    _record_as_released(db, V1_35, "older writer")
+    activity_store.init(db)
+    assert _messages() == ["older writer"]
+    assert activity_store.ignored_artist_updates()["artist"].answer_version == "answer"
+    assert _rows(db, BY_VERSION) == BY_VERSION
+    assert _rows(db, dismissed) == dismissed

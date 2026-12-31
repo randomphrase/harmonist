@@ -543,6 +543,31 @@ class JobStore:
                 "could not read ignored artist updates"
             ) from exc
 
+    async def ignored_navidrome_artwork(self) -> dict[str, str]:
+        """Artist keys and the exact picture search the owner dismissed."""
+
+        async def read(conn: aiosqlite.Connection) -> dict[str, str]:
+            async with conn.execute("SELECT artist_key, evidence FROM navidrome_ignores") as cursor:
+                return {key: evidence for key, evidence in await cursor.fetchall()}
+
+        try:
+            return await self._db.run(read, write=False)
+        except sqlite3.Error as exc:
+            log.exception("Could not read Navidrome dismissals", extra=_LOG_ONLY)
+            raise activity_store.StoreUnavailableError(
+                "could not read Navidrome dismissals"
+            ) from exc
+
+    async def set_navidrome_ignore(self, key: str, evidence: str, ignore: bool) -> None:
+        await self._bookmark_write(
+            "INSERT INTO navidrome_ignores (artist_key, evidence) VALUES (?, ?) "
+            "ON CONFLICT(artist_key) DO UPDATE SET evidence = excluded.evidence "
+            "WHERE evidence != excluded.evidence"
+            if ignore
+            else "DELETE FROM navidrome_ignores WHERE artist_key = ? AND evidence = ?",
+            (key, evidence),
+        )
+
     async def _bookmark_write(
         self, sql: str, values: tuple[str, ...], *, what: str = "Ignore bookmark"
     ) -> int:

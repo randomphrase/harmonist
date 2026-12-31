@@ -8,7 +8,7 @@ from bs4 import BeautifulSoup
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-from harmonist import config, mb_lookup, scanner
+from harmonist import activity_store, config, mb_lookup, scanner
 from harmonist.web.main import create_app
 from test.helpers import refresh_changed
 from test.test_artist_image_selection import picture
@@ -56,6 +56,96 @@ def artists(client, artwork="inaccessible"):
 def page(response):
     assert response.status_code == 200
     return BeautifulSoup(response.text, "html.parser")
+
+
+def warning_form(detail, *, checked=False):
+    panel = detail.select_one("#navidrome-artwork")
+    assert "only to Navidrome" in panel.get_text()
+    box = panel.select_one('input[type="checkbox"]')
+    assert "Don’t warn me about this" in box.parent.get_text()
+    assert box.has_attr("checked") == checked
+    return box["hx-post"], panel.select_one('input[name="evidence"]')["value"]
+
+
+def test_album_and_artist_share_one_reversible_dismissal(music):
+    client = library(music, FIRST, SECOND, OUTLIER)
+    url = f"/artist/{ARTIST_ID}"
+    detail = page(client.get(url))
+    album = detail.select_one(DISRUPTIVE_TILE).a["href"]
+    post, evidence = warning_form(page(client.get(album)))
+    assert (post, evidence) == warning_form(detail)
+    for _ in range(2):
+        assert client.post(post, data={"evidence": evidence, "ignore": "true"}).status_code == 200
+    assert artists(client) == []
+    assert artists(client, "with") == [ARTIST_ID]
+    for grid in ("/library", "/?tab=library"):
+        assert not page(client.get(grid)).select(DISRUPTIVE_TILE)
+    assert client.get("/library?filter=" + FILTER).context["rows"] == []
+    assert (
+        "Inaccessible artwork"
+        not in page(client.get("/artists")).select_one(".artist-card").get_text()
+    )
+    detail = page(client.get(url))
+    assert not detail.select(DISRUPTIVE_TILE)
+    assert "Inaccessible artwork" not in detail.select_one("#artist-identity").get_text()
+    assert warning_form(detail, checked=True) == warning_form(page(client.get(album)), checked=True)
+    assert client.post(post, data={"evidence": evidence}).status_code == 200
+    assert artists(client) == [ARTIST_ID]
+    assert page(client.get(url)).select_one(DISRUPTIVE_TILE)
+    warning_form(page(client.get(album)))
+
+
+@pytest.mark.parametrize("change", ["picture", "album", "conflict"])
+def test_new_evidence_warns_again_and_an_old_page_cannot_dismiss_it(music, change):
+    client = library(music, FIRST, SECOND, OUTLIER)
+    url = f"/artist/{ARTIST_ID}"
+    post, evidence = warning_form(page(client.get(url)))
+    data = {"evidence": evidence, "ignore": "true"}
+    assert client.post(post, data=data).status_code == 200
+    if change == "picture":
+        (music / ARTIST / "artist.jpg").write_bytes(b"replacement")
+    elif change == "album":
+        (music / OUTLIER).rename(music / "Warp Records/Renamed")
+    else:
+        picture(music, "artist.png")
+    assert artists(client, "ambiguous" if change == "conflict" else "inaccessible") == [ARTIST_ID]
+    _, current = warning_form(page(client.get(url)))
+    assert current != evidence
+    assert client.post(post, data=data).status_code == 409
+    assert client.post(post, data={**data, "evidence": current}).status_code == 200
+    assert client.post(post, data={"evidence": evidence}).status_code == 409
+    warning_form(page(client.get(url)), checked=True)
+
+
+def test_dismissing_an_unidentified_picture_keeps_the_identity_warning(music):
+    write_nfo(music, ARTIST, None, ARTIST)
+    client = library(music, FIRST)
+    (key,) = artists(client, "ambiguous")
+    url = f"/artist/{key}"
+    detail = page(client.get(url))
+    post, evidence = warning_form(detail)
+    before = detail.select_one("#artist-identity").select(".album-warning__badge")
+    assert client.post(post, data={"evidence": evidence, "ignore": "true"}).status_code == 200
+    assert artists(client, "ambiguous") == []
+    after = page(client.get(url)).select_one("#artist-identity").select(".album-warning__badge")
+    assert after and len(after) == len(before) - 1
+
+
+def test_unavailable_preferences_cannot_look_like_a_success(music, monkeypatch):
+    client = library(music, FIRST, SECOND, OUTLIER)
+    store = client.app.state.scan_runner.jobs.store
+    url = f"/artist/{ARTIST_ID}"
+    post, evidence = warning_form(page(client.get(url)))
+
+    async def unavailable(*args, **kwargs):
+        raise activity_store.StoreUnavailableError("offline")
+
+    monkeypatch.setattr(store, "set_navidrome_ignore", unavailable)
+    assert client.post(post, data={"evidence": evidence, "ignore": "true"}).status_code == 503
+    monkeypatch.setattr(store, "ignored_navidrome_artwork", unavailable)
+    panel = page(client.get(url)).select_one("#navidrome-artwork")
+    assert panel.select_one('[role="alert"]') and not panel.select_one("input")
+    assert artists(client) == [ARTIST_ID]
 
 
 def test_one_outlier_is_visible_from_either_direction_even_with_a_search(music, monkeypatch):

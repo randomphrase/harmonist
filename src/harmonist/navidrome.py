@@ -7,11 +7,12 @@ intended picture. Testing a search with or without an album needs no I/O.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 from collections import Counter, defaultdict
-from collections.abc import Collection, Iterable, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 from pathlib import Path
 from stat import S_ISLNK, S_ISREG
@@ -119,6 +120,24 @@ class Finding:
     albums: tuple[tuple[Album, Path], ...]
     # For each album whose exclusion restores the picture, the new search start.
     restored: dict[str, Path] = field(default_factory=dict)
+    ignored: bool = False
+
+    def evidence(self, key: str, inventory: Inventory) -> str:
+        """Scope a dismissal to this search, independent of album sort order,
+        unrelated tags, display names and edits to the explanation."""
+        pictures = inventory.pictures
+        inputs = (
+            key,
+            pictures.lookup.artist_art_priority,
+            pictures.lookup.artist_image_folder,
+            sorted((p.path, p.image_version) for p in inventory.by_key[key]),
+            self.label == AMBIGUOUS,
+            sorted((path, pictures.files.get(path)) for path in self.pictures),
+            self.search,
+            sorted((path, sorted(a.folders)) for a, path in self.albums),
+            sorted((path, self.restored[a.id]) for a, path in self.albums if a.id in self.restored),
+        )
+        return hashlib.sha256(repr(inputs).encode()).hexdigest()
 
 
 def _search(roots: Sequence[Path]) -> tuple[Path, ...]:
@@ -198,6 +217,7 @@ def findings(
     root: Path,
     *,
     only: str | None = None,
+    ignored: Mapping[str, str] | None = None,
 ) -> dict[str, Finding]:
     """Use the whole Library even on a page for one artist or album."""
     if not inventory.identities_complete:
@@ -206,12 +226,16 @@ def findings(
     if "image-folder" in inventory.pictures.lookup.artist_art_priority:
         counts = Counter(name for a in index for name in _names(a))
         shared = {name for name, count in counts.items() if count > 1}
-    return {
-        artist.key: result
-        for artist in index
-        if (only is None or only == artist.key)
-        and (result := _finding(artist, inventory, root, shared))
-    }
+    results = {}
+    for artist in index:
+        key = artist.key
+        if only is not None and only != key:
+            continue
+        if result := _finding(artist, inventory, root, shared):
+            if ignored and key in ignored and ignored[key] == result.evidence(key, inventory):
+                result = replace(result, ignored=True)
+            results[key] = result
+    return results
 
 
 def _finding(artist: Artist, inventory: Inventory, root: Path, shared: set[str]) -> Finding | None:

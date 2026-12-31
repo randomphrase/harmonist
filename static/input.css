@@ -710,6 +710,7 @@ button[data-globals-off]:disabled { cursor: not-allowed; }
 .album-notice:has(.album-notice__choice input:checked) { border-inline-start-color: var(--color-line); }
 .album-notice:has(.album-notice__choice input:checked) h2 { color: var(--color-muted); }
 .album-notice:has(.album-notice__choice input:checked) .audio-evidence { display: none; }
+#navidrome-artwork:has(input:checked) :is(.navidrome-evidence, .album-warning__badge) { display: none; }
 .album-page :is(.album-update__ignore, .album-artwork-inclusion) {
   font-size: var(--text-xs); font-weight: 400; text-transform: none; letter-spacing: normal;
 }

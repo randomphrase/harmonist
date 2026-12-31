@@ -630,7 +630,7 @@ def musicbrainz_name(
 
 def badges(artist: Artist, finding: navidrome.Finding | None = None) -> tuple[str, ...]:
     """Shared warnings for the card and the artist page."""
-    labels = (finding.label,) if finding else ()
+    labels = (finding.label,) if finding and not finding.ignored else ()
     if artist.mbid is None:
         return (NOT_IDENTIFIED, *labels)
     return ("NFO conflict", *labels) if len(artist.nfo_paths) > 1 else labels
@@ -732,6 +732,7 @@ def page_vars(
     updates: str | None = None,
     update_levels: Mapping[str, Significance | None] | None = None,
     ignored_updates: frozenset[str] = frozenset(),
+    ignored_artwork: Mapping[str, str] | None = None,
     queued_images: frozenset[str] | None = None,
     new: bool = False,
     now: datetime | None = None,
@@ -769,7 +770,7 @@ def page_vars(
     diagnoses = {"inaccessible": navidrome.INACCESSIBLE, "ambiguous": navidrome.AMBIGUOUS}
     artwork = artwork if artwork in {"with", "missing", "queued", *diagnoses} else None
     findings = (
-        navidrome.findings(all_artists, inventory, root)
+        navidrome.findings(all_artists, inventory, root, ignored=ignored_artwork)
         if inventory is not None and root is not None
         else {}
     )
@@ -833,6 +834,7 @@ def page_vars(
                 or (
                     art in diagnoses
                     and a.key in findings
+                    and not findings[a.key].ignored
                     and findings[a.key].label == diagnoses[art]
                 )
             )

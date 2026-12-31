@@ -707,6 +707,35 @@ def _page_redraw(response):
     return f"/artist/{ALICE}" in response.url and "check=1" not in response.url and response.ok
 
 
+def test_navidrome_warning_can_be_restored_after_reload(
+    browser_factory, artist_identity_server, htmx_ready
+):
+    page = browser_factory("chromium").new_page()
+    try:
+        page.goto(artist_identity_server + f"/artist/{ALICE}")
+        pw.expect(page.locator("#artist-check")).to_have_count(0)
+        panel = page.locator("#navidrome-artwork")
+        choice = panel.get_by_role("checkbox", name="Don’t warn me about this")
+        reason = panel.get_by_text("This check applies only to Navidrome")
+        badge = page.locator("#artist-identity").get_by_text("Inaccessible artwork", exact=True)
+        pw.expect(badge).to_be_visible()
+        pw.expect(reason).to_be_visible()
+        with page.expect_response(_page_redraw):
+            htmx_ready(choice).check()
+        pw.expect(badge).to_have_count(0)
+        page.reload()
+        pw.expect(choice).to_be_checked()
+        pw.expect(badge).to_have_count(0)
+        pw.expect(reason).to_be_hidden()
+        with page.expect_response(_page_redraw):
+            htmx_ready(choice).uncheck()
+        pw.expect(badge).to_be_visible()
+        pw.expect(choice).not_to_be_checked()
+        pw.expect(reason).to_be_visible()
+    finally:
+        page.close()
+
+
 @pytest.mark.parametrize("engine,width", [("chromium", 1280), ("webkit", 390)])
 def test_artist_identity_panel_and_title(browser_factory, artist_identity_server, engine, width):
     page = browser_factory(engine).new_page(viewport={"width": width, "height": 900})

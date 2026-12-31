@@ -659,6 +659,15 @@ _MIGRATIONS: tuple[tuple[str, ...], ...] = (
         "CREATE INDEX timing_matches ON timing_checks(signature) WHERE matches IS NOT NULL",
         *_MOVE_FROM_PATHS,
     ),
+    # 26 -> 27. One dismissal per artist, shared by all affected albums.
+    # The key is the artist MBID. Only an unidentified NFO has no ID, so
+    # its key is a hash of its library-relative path. Older builds ignore it.
+    (
+        """CREATE TABLE navidrome_ignores (
+            artist_key TEXT PRIMARY KEY,
+            evidence TEXT NOT NULL
+        )""",
+    ),
 )
 
 SCHEMA_VERSION = len(_MIGRATIONS)  # the version this build expects/creates
@@ -2920,6 +2929,7 @@ def clear() -> None:
             conn.execute("DELETE FROM mb_artist_cache")
             conn.execute("DELETE FROM gardener_ignores")
             conn.execute("DELETE FROM artist_ignores")
+            conn.execute("DELETE FROM navidrome_ignores")
             conn.execute("DELETE FROM derived_images")
             conn.execute("DELETE FROM approved_downloads")
             conn.commit()
