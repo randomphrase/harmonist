@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 
 import pytest
+from test.e2e.conftest import wait_written
 
 pytestmark = pytest.mark.skipif(os.environ.get("RUN_E2E") != "1", reason="e2e disabled")
 pw = pytest.importorskip("playwright.sync_api")
@@ -24,10 +25,7 @@ def test_slow_apply_blocks_competing_requests_and_refreshes_album(
     )
     assert prepared.ok
     page.goto(reset_demo_server)
-    page.wait_for_function(
-        """async id => !(await (await fetch('/album/' + id + '/revision')).json()).writing""",
-        arg=aid,
-    )
+    wait_written(page, aid)
     page.goto(f"{reset_demo_server}/album/{aid}")
     page.wait_for_selector("#album-artwork .art-row")
     page.wait_for_function("() => !document.querySelector('.htmx-request, .htmx-settling')")

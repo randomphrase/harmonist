@@ -34,7 +34,10 @@ def test_an_empty_nfo_is_found_identified_and_undone(browser_factory, reset_publ
         "href", f"https://musicbrainz.org/artist/{wyld}"
     )
 
-    candidate.get_by_role("button", name="Identify").click()
+    # The page moves once the NFO and picture are written, which a busy machine
+    # can take longer over than an assertion waits.
+    with page.expect_response(lambda r: r.url.endswith("/identify")):
+        candidate.get_by_role("button", name="Identify").click()
     pw.expect(page).to_have_url(re.compile(rf"/artist/{wyld}"))
     history = page.locator(".album-history")
     pw.expect(history).to_contain_text("Identified")

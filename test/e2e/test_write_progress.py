@@ -100,10 +100,8 @@ def test_undo_returns_before_writing_and_refreshes_history(
     page = browser_factory("chromium").new_page()
     assert page.request.post(f"{base}/retag/{aid}", headers={"HX-Request": "true"}).ok
     page.goto(base)
-    page.wait_for_function(
-        "async id => !(await (await fetch('/album/' + id + '/revision')).json()).writing",
-        arg=aid,
-    )
+    # The Undo is drawn with the write's own entry, which is recorded last.
+    wait_written(page, aid)
     page.goto(f"{base}/album/{aid}")
     if kind == "undo-artwork":
         page.get_by_text("Show details", exact=True).click()
