@@ -87,11 +87,13 @@ def test_sections_open_for_a_finding_and_otherwise_stay_as_left(
     assert _open(page) == left
 
     # The next visit opens the finding again, and has the rest as left. Applying
-    # it loads the page anew, with nothing found and every section as left.
+    # it loads the page anew, with nothing found and every section as left. The
+    # answer refreshes the page in place too, and that can be drawn first.
     page.reload()
     expect(info).to_have_js_property("open", True)
     assert _open(page) == ["artist-info", "artist-history"]
-    page.get_by_role("button", name="Apply updates").click()
+    with page.expect_navigation():
+        page.get_by_role("button", name="Apply updates").click()
     expect(digest).to_have_text(re.compile(r"^\d+ fields$"))
     assert _open(page) == ["artist-history"]
 
@@ -155,7 +157,8 @@ def test_a_sections_controls_share_its_heading_line_without_folding_it(
 
     # A write gives the artist a history. Its control has the line below where
     # there's no room beside the heading.
-    page.get_by_role("button", name="Apply updates").click()
+    with page.expect_navigation():
+        page.get_by_role("button", name="Apply updates").click()
     pw.expect(page.locator(".album-history h2")).to_contain_text(re.compile(r"·\s*[1-9]"))
     _heading(page, "artist-history").click()
     assert level("artist-history", details) == (width == 1280)
