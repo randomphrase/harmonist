@@ -6,53 +6,68 @@ versions follow [semantic versioning](https://semver.org).
 
 ## [Unreleased]
 
+## [1.40.0] - 2027-01-01
+
 ### Added
 
-- **Navidrome's artist NFO plugins show the fanart.tv image** Harmonist puts beside an NFO, from its address in `<thumb>` (#1433).
-- **Find and correct artist folder names** that can hide a biography from Navidrome’s NFO plugin, with a preview and Undo (#1420).
-- **Move albums so Navidrome can find artist artwork** from the artist or album page, with a preview of each folder’s destination and Undo in History (#1430).
-- **Find artist artwork Navidrome may miss** and see which albums belong together. The **Disrupts artist artwork** badge follows each affected album from the Library to its page, where you can dismiss the warning (#1424).
-- **Find better timing for embedded lyrics** with optional background LRCLIB checks. Apply upgrades to selected albums in the Inbox or review individual versions on the album page (#1414, #1442).
-- **Preview lyrics updates on the album page** with proposed timing and copy counts highlighted beside the current values (#1418).
-- **Find AcoustID coverage gaps** in the Library, sort albums by affected files or focus on just one gap. **Possible release mismatch** distinguishes release checks from track checks (#1393).
-- **Create artists' NFOs automatically**, or log artists found without one, with
-  new choices in Settings beside the one to list them in the Inbox (#1381).
-- **Choose separately what happens to artist updates**, including applying them
-  automatically, under **Update Routing** in Settings (#1382).
-- **Click the main image on an artist's or album's page to see it full size**,
-  whole rather than cropped to a square (#1396).
-- **Choose an artist's image** on their page from all those on fanart.tv and
-  Wikimedia Commons, with Undo to put the old one back (#1400).
+- **Find artist artwork Navidrome would miss**, and the albums whose location
+  causes it. If you've changed how Navidrome looks for artist images, set the
+  same under `[navidrome]` (#1424).
+- **Move those albums to where Navidrome finds the artwork**, with a preview and
+  Undo (#1430).
+- **Correct artist folder names that hide a biography from Navidrome's NFO
+  plugin**, with a preview and Undo (#1420).
+- **Choose an artist's image** from all those on fanart.tv and Wikimedia Commons
+  (#1400).
+- **Navidrome can show an artist's fanart.tv image even where it can't find the
+  file**, such as for someone only on joint albums, if you use an artist NFO
+  plugin (#1433).
+- **Create artists' NFOs automatically**, under **Update Routing** in Settings
+  (#1381).
+- **Apply artist updates automatically**, or choose which wait in the Inbox,
+  under **Update Routing** (#1382).
+- **Find better timing for embedded lyrics in the background**, once LRCLIB is
+  turned on under **Services** in Settings (#1414, #1434, #1442).
+- **Preview lyrics updates on the album page**, beside the current values
+  (#1418).
+- **Find gaps in AcoustID's coverage** with new Library filters (#1393).
+- **Click an artist's or album's main image to see it full size** (#1396).
 
 ### Changed
 
-- **The artist page's sections fold** as the album page's do, opening by themselves when there's something to look at (#1438).
-- **Activity and album History** list the tracks and proposed lyric timing changes together for each album checked (#1434).
-- **Settings** groups personal keys and background checks under **Services**, with **Update Routing** directly below (#1416).
-- **Find lyrics** suggests better timing for individual copies when the words match exactly one of them, leaving translations intact (#1406).
-- **AcoustID shows file and release track lengths** and distinguishes extra recording links from other fingerprint matches (#1391).
 - **Artists merged on MusicBrainz have their ID updated automatically**, instead
   of waiting in the Inbox (#1382).
 - **Undoing an artist update also ignores it** until MusicBrainz changes the
-  artist, so it isn't listed or applied again (#1382).
-- Artist pages show **Queued for creation** while an NFO is due and label the
-  opt-out **Don't create automatically** or **Don't offer in the Inbox** (#1411).
+  artist (#1382).
+- **Find lyrics suggests better timing for tracks with several copies**, such as
+  translations (#1406).
+- **The artist page's sections fold**, as the album page's do (#1438).
+- **Settings lists each service's key and background checks together**, under
+  **Services** (#1416).
+- **AcoustID results show the lengths of the file and the release track**
+  (#1391).
+- **Possible mismatch** in the Library is now **Possible release mismatch**
+  (#1393).
+- **Leave without an NFO** is now **Don't offer in the Inbox**, or **Don't create
+  automatically** if Harmonist would create it (#1411).
 
 ### Fixed
 
-- **Downloads go in the artist's existing folder** when Bandcamp spells the name with different case or accents, instead of starting another (#213).
-- **New artist folders with accents in their names** are found by Navidrome's artist NFO plugin (#213).
-- **Renaming an artist or album folder** no longer repeats its AcoustID and lyrics checks, brings back dismissed audio warnings and removed artist images, or loses Undo for the artist's NFO (#1425).
-- **An artist NFO in a folder that also has a symlink to it** is no longer reported as conflicting with itself after an edit (#1421).
-- **Activity names and links the artist** when MusicBrainz couldn't be read for
-  them, instead of showing their ID (#1409).
-- **Pages reload once** if their controls fail to start, then show an error if the retry fails (#1384).
-- **Artist NFOs written at the same moment, or during a library scan, are all
-  listed**, so none is left without its details filled in (#1389).
-- **The Inbox no longer redraws after every file** while many artist NFOs are
-  written, but every half minute and at the end (#1389).
-- **The Inbox no longer shows a "Scanning your library…" box** during a sync or
-  later scan, only until your library first loads (#1443).
+- **Bandcamp downloads go in the artist's existing folder** when its name differs
+  only in case or accents (#213).
+- **New folders for artists with accents in their names are found by Navidrome's
+  artist NFO plugin** (#213).
+- **Renaming an artist or album folder keeps its AcoustID results, dismissed
+  audio warnings and Undo for the artist's NFO** (#1425).
+- **Creating many artist NFOs at once fills in every one**, and no longer redraws
+  the Inbox after each (#1389).
+- **An artist NFO also reached through a symlink no longer conflicts with
+  itself** (#1421).
+- **Activity names and links the artist when MusicBrainz couldn't be read for
+  them** (#1409).
+- **Pages reload once if their controls fail to start** (#1384).
+- **The "Scanning your library…" box no longer returns to the Inbox** once your
+  library has loaded (#1443).
 
 ## [1.39.0] - 2026-12-27
 

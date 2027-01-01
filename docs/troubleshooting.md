@@ -512,9 +512,8 @@ Harmonist only writes embedded text. It leaves any neighbouring file alone.
 A server that indexes tags may need to rescan the track.
 
 If a version has changed on LRCLIB since preview, search again to review the new
-words or timing. If the file has multiple embedded versions or a native ID3
-synced frame, Harmonist can’t tell which one to replace. Those files can be
-edited separately in a tag editor.
+words or timing. Harmonist leaves the lyrics of an MP3 with a native ID3
+synced frame alone. Those can be edited in a tag editor.
 
 ### An album's Origin is wrong
 

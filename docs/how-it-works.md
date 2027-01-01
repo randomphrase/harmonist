@@ -41,6 +41,8 @@ Harmonist writes:
 - **Artwork** embedded in those files and, if that setting is on, a `cover.jpg`
   beside them.
 - **Lyrics** embedded in those files, when you [apply them](#lyrics).
+- **Artist details** in an `artist.nfo`, with a picture beside it, for
+  [identified artists](#artists-and-local-metadata).
 - A small **`.harmonist.json`** file in each album folder (the *sidecar*),
   recording which release the album is matched to and which purchase it came
   from.
@@ -53,8 +55,9 @@ Harmonist never:
   zips the old copy before replacing it.
 - converts between formats;
 - writes or clears genres, or overwrites comments;
-- rewrites tags you haven't reviewed. The one thing it does unasked is tag a
-  new download whose release it found exactly.
+- rewrites tags you haven't reviewed, unless you
+  [turn that on](#keeping-tags-up-to-date). The only tagging it does unasked is
+  of a new download whose release it found exactly.
 
 Every change is recorded and can be undone. See [Undo and history](#undo-and-history).
 
@@ -563,7 +566,7 @@ marked "New".](images/library.png)
 | **Origin** | came from Bandcamp, Qobuz, Amazon, Beatport or CD, or have an Unknown origin, using the same detection or explicit choice as the album page. |
 | **New** | were added to Harmonist within the last seven days, regardless of source, matching the New badge. |
 | **Structural gaps** | have files that don't line up with the release's tracklist. Gaps can be narrowed to **Incomplete** (missing tracks or discs, based on the totals in their tags; albums accepted with **Don't warn me about this** are left out), **Tracks unassigned** (a file not assigned to a track) or **Partially tagged** (a file without the release's MusicBrainz ID). |
-| **Artwork** | have no local artwork, tracks without embedded artwork, or different images across tracks. These are observations; different track images may be intentional. |
+| **Artwork** | have no local artwork, tracks without embedded artwork, different images across tracks, or an image [over the size limit](#artwork). These are observations; different track images may be intentional. **Disrupts artist artwork** finds albums filed where they [keep Navidrome from an artist's picture](#artist-artwork-in-navidrome). |
 | **Audio** | contain a file of the selected codec. **Mixed formats only** finds albums with more than one codec, such as one MP3 among FLACs. **Decoding errors only** finds albums with [saved audio gaps](#audio-integrity), including muted warnings. These filters combine at album level, so the gap can be on a different track. |
 | **Tag updates** | have tag changes waiting for review, including missing metadata and differences from MusicBrainz or the current tagging settings. Updates can be narrowed to **Structure**, **Identity**, **Enrichment**, **Cosmetic** or **Settings**; [keeping tags up to date](#keeping-tags-up-to-date) explains each. |
 | **Artwork updates** | have an **Addition** or **Replacement** waiting for review. An addition fills empty places; a replacement overwrites at least one existing image and may also fill gaps. |
