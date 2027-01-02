@@ -300,7 +300,10 @@ class Client:
             except httpx.HTTPError, TimeoutError, httpx.InvalidURL:
                 raise Unavailable("LRCLIB is unavailable. Try again later.") from None
             finally:
-                self._next = time.monotonic() + 0.75
+                # Demo and test replies stay in process. They still share the
+                # lock and honour Retry-After, but consume no provider budget.
+                if not isinstance(self._transport, httpx.MockTransport):
+                    self._next = time.monotonic() + 0.75
 
     async def search(
         self, jobs: background.Jobs, tracks: list[lyrics.Track], *, answers: Searches | None = None
