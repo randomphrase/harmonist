@@ -11,6 +11,10 @@ versions follow [semantic versioning](https://semver.org).
 - **Review Navidrome folder fixes in the Inbox** and select which artist
   folders to rename and which albums to move (#1437).
 
+### Changed
+
+- Demo lyrics searches and previews no longer pause between simulated requests (#1449).
+
 ### Fixed
 
 - Moving an album or undoing a move during a library scan could briefly

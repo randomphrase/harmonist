@@ -34,7 +34,9 @@ def _path_is(path: str) -> Any:
     return lambda r: urlparse(r if isinstance(r, str) else r.url).path == path
 
 
-def test_the_inbox_list_reloads_when_its_count_moves(browser_factory, demo_server: str) -> None:
+def test_the_inbox_list_reloads_when_its_count_moves(
+    browser_factory, demo_server: str, htmx_complete
+) -> None:
     """While the count holds, the idle Inbox asks for nothing; when it moves, the
     list asks `/tasks` again, once the badge shows the new number.
 
@@ -56,6 +58,7 @@ def test_the_inbox_list_reloads_when_its_count_moves(browser_factory, demo_serve
 
     browser = browser_factory("chromium")
     page = browser.new_page()
+    page.clock.install()
     page.route(_path_is("/status"), status)
     page.goto(demo_server)
 
@@ -64,31 +67,43 @@ def test_the_inbox_list_reloads_when_its_count_moves(browser_factory, demo_serve
     playwright_sync.expect(app_status).to_have_attribute("data-reconcile", "idle")
     playwright_sync.expect(page.locator("#task-list")).not_to_contain_text("Loading…")
     playwright_sync.expect(page.locator("#inbox-count")).to_have_text("40")
+    page.wait_for_function(
+        "() => !document.querySelector(':is(#app-status, #task-list):is(.htmx-request, .htmx-settling)')"
+    )
     idle[:] = latest
+
+    def poll() -> None:
+        # Advance one tick, then let its response update the badge and trigger any redraw.
+        with htmx_complete(page, "app-status"):
+            page.clock.run_for(1500)
 
     tasks: list[str] = []
     page.on("request", lambda r: tasks.append(r.url) if _path_is("/tasks")(r) else None)
     for _ in range(3):
-        with page.expect_response(_path_is("/status")):
-            pass
+        poll()
     assert tasks == []
 
-    with page.expect_request(_path_is("/tasks"), timeout=5_000):
+    with htmx_complete(page, "task-list"):
         pinned["inbox"] = 41
+        poll()
+    assert tasks
     playwright_sync.expect(page.locator("#inbox-count")).to_have_text("41")
 
     tasks.clear()
     pinned["jobs"] = [
         {"label": "Creating artist NFOs", "done": 1, "total": 9, "item": "Carol", "batching": True}
     ]
+    poll()
     playwright_sync.expect(app_status).to_contain_text("Carol")
     for count in (40, 39):
         pinned["inbox"] = count
+        poll()
         playwright_sync.expect(page.locator("#inbox-count")).to_have_text(str(count))
-    with page.expect_response(_path_is("/status")):
-        pass
+    poll()
     assert tasks == []
-    with page.expect_request(_path_is("/tasks"), timeout=5_000):
+    with htmx_complete(page, "task-list"):
         pinned["jobs"] = []
+        poll()
+    assert tasks
 
     page.context.close()

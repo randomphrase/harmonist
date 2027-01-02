@@ -1,16 +1,18 @@
 """Only an explicit search can send eligible album tracks to LRCLIB."""
 
+import asyncio
 import hashlib
 import json
 import shutil
 from dataclasses import replace
+from types import SimpleNamespace
 
 import httpx
 import pytest
 from bs4 import BeautifulSoup
 from mutagen.mp4 import MP4
 
-from harmonist import activity_store, sidecar
+from harmonist import activity_store, lrclib, sidecar
 from harmonist.formats.m4a import ATOM_MB_ALBUM_ID, ATOM_MB_RELEASE_TRACK_ID, ATOM_MB_TRACK_ID
 from harmonist.models import LyricVersion, Sidecar, TrackLyrics
 from test.helpers import finish_writes, finished_message
@@ -161,9 +163,39 @@ def _record(key, *, timed=False):
 
 
 def _provider(browser, respond):
-    from harmonist import lrclib
-
     browser.app.state.lrclib = lrclib.Client("test", transport=httpx.MockTransport(respond))
+
+
+@pytest.mark.parametrize("mocked", [False, True])
+def test_only_network_requests_wait_between_lyrics_reads(monkeypatch, mocked):
+    now = 0.0
+    sent = []
+
+    async def advance(delay):
+        nonlocal now
+        now += delay
+
+    async def respond(request):
+        sent.append(now)
+        await advance(0.25)
+        return httpx.Response(200, json=[])
+
+    # Intercept the default HTTP transport too, below the client's pacing decision.
+    async def intercept(self, request):
+        return await respond(request)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", intercept)
+    monkeypatch.setattr(lrclib, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(asyncio, "sleep", advance)
+
+    async def run():
+        provider = lrclib.Client("test", transport=httpx.MockTransport(respond) if mocked else None)
+        async with provider._client() as connection:
+            await provider._read(connection, "v2/search")
+            await provider._read(connection, "get/1")
+
+    asyncio.run(run())
+    assert sent == [0.0, 0.25 if mocked else 1.0]
 
 
 def _lyrics_events():
