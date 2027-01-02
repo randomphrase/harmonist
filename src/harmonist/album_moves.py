@@ -1,7 +1,8 @@
 """Move whole, uniquely identified album folders for one artwork finding.
 
 The request names the artist and a token for the displayed move, never a path. A fresh walk
-has to produce the same group under reservation. Undo takes its destinations
+has to produce the same move under reservation, whether for a single Inbox
+album or the whole group shown on the artist page. Undo takes its destinations
 only from the completed move, and checks the albums and directories again.
 """
 
@@ -116,6 +117,8 @@ def plan(
     inventory: Inventory,
     finding: navidrome.Finding | None,
     undo: Recorded | None = None,
+    *,
+    album_id: str | None = None,
 ) -> Plan:
     """Only a whole album with an unchanged release ID can move. A common
     ancestor of separate folders is not evidence that it belongs to them."""
@@ -126,7 +129,7 @@ def plan(
     resolved = root.resolve(strict=True)
     markers = inventory.album_dirs
     indexed = {a.id: a for a in albums}
-    evidence = None
+    evidence: object = None
     if undo:
         requests = [
             (aid, Path(after), Path(before), stamp) for aid, before, after, stamp in undo.folders
@@ -147,11 +150,28 @@ def plan(
             raise Unavailable(
                 "The destination may belong to another artist. Check its albums and NFO."
             )
-        evidence = finding.evidence(key, inventory, root)
         requests = [
             (a.id, a.path.relative_to(root), placement.folder / a.path.name, "")
             for a in placement.albums
         ]
+        if album_id is not None:
+            # The whole search must still identify this album and one clear
+            # destination. A sibling moving first changes the search, but
+            # doesn't change this album's reviewed paths, files or artist artwork.
+            selected = [r for r in requests if r[0] == album_id]
+            if len(selected) != 1:
+                raise Unavailable("This album is no longer a suggested move.")
+            name = folder_ops.name_key(selected[0][2].name)
+            if sum(folder_ops.name_key(r[2].name) == name for r in requests) != 1:
+                raise Unavailable("Two albums would have the same destination folder.")
+            requests = selected
+            evidence = (
+                inventory.pictures.lookup,
+                tuple(p.image_stamp for p in inventory.by_key.get(key, ())),
+                tuple((p, inventory.pictures.files.get(p)) for p in finding.pictures),
+            )
+        else:
+            evidence = finding.evidence(key, inventory, root)
 
     folders = []
     targets: set[tuple[Path, str]] = set()

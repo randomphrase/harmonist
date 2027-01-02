@@ -1,0 +1,44 @@
+{# The checkbox and the browser's remembered selection both identify the exact
+   change. Dismissals belong on the linked finding, as with other updates. #}
+{% set place = artist_update_queued(card.value) %}
+{% set artist_url = '/artist/' ~ card.artist.key %}
+{% set plan = card.plan %}
+{% set album = card.album %}
+{% set path = plan.folders[0] if album else plan %}
+<div id="{{ card.kind }}-{{ album.id if album else card.artist.key }}" data-fix="{{ card.kind }}"
+     class="update-card{% if place %} update-card--{{ place }}{% endif %}">
+    <label class="update-card__pick">
+        <input type="checkbox" class="update-pick" name="album" value="{{ card.value }}" data-pick="{{ card.value }}"
+               aria-label="Select {{ album.title if album else card.artist.label }}"{% if place %} checked{% endif %}{% if busy %} disabled{% endif %}>
+    </label>
+    {% if (album.has_cover if album else card.picture) %}
+    <img src="{{ '/cover/' ~ album.id if album else artist_url ~ '/image' }}" loading="lazy"
+         onerror="this.style.visibility='hidden'" alt="" width="88" height="88" class="update-card__cover">
+    {% else %}
+    <div class="update-card__cover" aria-hidden="true"></div>
+    {% endif %}
+    <div class="min-w-0 break-words">
+        <h3 class="text-sm">
+            {% if album %}
+            <a href="/album/{{ album.id }}{% if card.on_album %}#navidrome-artwork{% endif %}" class="app-link font-bold text-ink">{{ album.title }}</a>
+            <a href="{{ artist_url }}#navidrome-artwork" class="app-link ml-1.5 text-xs text-muted">{{ card.artist.label }}</a>
+            {% else %}
+            <a href="{{ artist_url }}#navidrome-nfo" class="app-link font-bold text-ink">{{ card.artist.label }}</a>
+            {% endif %}
+            {% if place %}
+            <span class="update-card__place" role="status">{{ 'Applying…' if place == 'applying' else 'Queued' }}</span>
+            {% endif %}
+        </h3>
+        <p class="mt-1 text-xs text-muted">
+            {% if album %}
+            Move album for artist artwork · {{ card.picture }}
+            {% else %}
+            Rename folder for artist.nfo · {{ plan.albums }} {{ 'album' if plan.albums == 1 else 'albums' }} · {{ plan.tracks }} {{ 'track' if plan.tracks == 1 else 'tracks' }}
+            {% endif %}
+        </p>
+        <p class="mt-1 text-sm"><span class="text-muted">{{ path.source }}</span> → <strong>{{ path.target }}</strong></p>
+        {% if not album and plan.bandcamp %}
+        <p class="mt-1 text-xs text-muted">A later Bandcamp purchase may start a separate folder.</p>
+        {% endif %}
+    </div>
+</div>

@@ -23,6 +23,7 @@ log = logging.getLogger(__name__)
 
 TestMode = Literal["fixture", "cassette", "live"]
 GardenerLevel = Literal["off", "review"]
+FindabilityFix = Literal["artist-folder", "album-move"]
 #: The lowest significance the Inbox takes an update at (#273), or "none" for an
 #: Inbox that takes no updates at all.
 ReviewFrom = Significance | Literal["none"]
@@ -356,6 +357,8 @@ class GardenerConfig(BaseModel):
     artist_review_from: ReviewFrom | None = None
     artist_apply_up_to: ReviewFrom = "none"
     artist_activity_from: ReviewFrom | None = None
+    # Independent local proposals. No level permits unattended folder changes.
+    findability_review: list[FindabilityFix] = Field(default_factory=list)
 
     @property
     def review_artists_from(self) -> ReviewFrom:
@@ -634,6 +637,8 @@ def _apply_env_overrides(data: dict[str, Any]) -> dict[str, Any]:
         gardener["artist_apply_up_to"] = v.strip()
     if v := env.get("HARMONIST_GARDENER_ARTIST_ACTIVITY_FROM"):
         gardener["artist_activity_from"] = v.strip()
+    if v := env.get("HARMONIST_GARDENER_FINDABILITY_REVIEW"):
+        gardener["findability_review"] = [fix.strip() for fix in v.split(",")]
     if v := env.get("HARMONIST_TAGGING_FOLDER_COVER"):
         # Unvalidated, for the reason the gardener level is (above): a typo
         # should stop the container with the permitted values in the message,

@@ -7,7 +7,7 @@ from uuid import UUID
 
 import pytest
 
-from harmonist import activity_store
+from harmonist import activity_store, scanner
 from test.test_artist_image_selection import picture
 from test.test_artist_web import make_album
 from test.test_navidrome import (
@@ -268,6 +268,51 @@ def test_background_artwork_read_concurrent_with_move_reports_a_stale_album(musi
     response = client.get(f"/album/{UUID(int=2)}/artwork")
     assert response.status_code == 409
     assert "folder" in response.text
+
+
+@pytest.mark.parametrize("watcher_first", [True, False])
+def test_scan_finishing_during_move_or_undo_cannot_restore_the_old_path(
+    music, monkeypatch, watcher_first
+):
+    client = library(music, FIRST, OUTLIER)
+    runner = client.app.state.scan_runner
+    runner.refresh_now()
+    monkeypatch.setattr(runner, "is_engaged", lambda: True)
+    read = scanner.scan_dirs
+    source = music / OUTLIER
+    destination = music / ARTIST / source.name
+
+    def apply_with_scan(params, before, after):
+        # The watcher has already walked the old paths. It finishes while
+        # the completed move is preparing its own snapshot (#1437).
+        baseline = runner._baseline()
+        earlier = read(music, album_cache=runner._cache)
+        published: list[bool] = []
+
+        def finish_watcher():
+            runner._publish_scan(earlier, baseline, baseline.inventory, notify=True)
+            published.append(True)
+
+        def overtaken(*args, **kwargs):
+            scanned = read(*args, **kwargs)
+            if watcher_first and not before.exists() and not published:
+                assert runner.jobs.writes.writing([before])
+                finish_watcher()
+            return scanned
+
+        with monkeypatch.context() as m:
+            m.setattr(scanner, "scan_dirs", overtaken)
+            assert client.post(MOVE, data=params).status_code == 200
+        if not watcher_first:
+            finish_watcher()
+        assert published and after.is_dir()
+        assert {a.path for a in runner.albums()} == {music / FIRST, after}
+        assert runner.nfo_inventory().album_dirs == {music / FIRST, after}
+        assert client.get(f"/album/{UUID(int=2)}").status_code == 200
+
+    apply_with_scan(move_data(client), source, destination)
+    undo = page(client.get(ARTIST_PAGE)).select_one(f'.album-history button[hx-post="{MOVE}"]')
+    apply_with_scan(action(undo), destination, source)
 
 
 def test_new_evidence_under_reservation_blocks_the_move(music, monkeypatch):

@@ -287,6 +287,19 @@
             {{ routing_grid('When an artist has no NFO', 'artist_nfo', 'nfo', '%s artist NFOs', nfo_updates,
                             nfo_chip, nfo_waiting, nfo_outcome, nfo_logged,
                             noun='artist', applied='Created automatically', left='Left on the Artists page') }}
+            <fieldset>
+                <legend class="text-xs font-bold text-ink mb-1">Review Navidrome folder fixes in the Inbox</legend>
+                <input type="hidden" name="gardener_findability_routing" value="1">
+                <div class="divide-y divide-line border border-line rounded text-sm">
+                    {% for kind, label in [('artist-folder', 'Artist folder renames for NFOs'), ('album-move', 'Album moves for artist artwork')] %}
+                    <label class="flex items-center gap-2 px-3 py-2 hover:bg-surface cursor-pointer">
+                        <input type="checkbox" name="gardener_findability_review" value="{{ kind }}"
+                               {% if kind in cfg.gardener.findability_review %}checked{% endif %}>
+                        {{ label }}
+                    </label>
+                    {% endfor %}
+                </div>
+            </fieldset>
             <script>
             (function () {
                 // Once per page load: a boosted save re-runs swapped-in scripts.

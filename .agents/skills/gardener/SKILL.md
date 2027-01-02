@@ -104,10 +104,18 @@ Keep manual resolution available when checks or automatic writes are off.
 Reuse the Inbox group, significance badge and
 [`album_card` and `change_list`](../../../templates/partials/_update_card.html).
 Show affected tracks and old → new values with a short list and Show all.
-Keep the check age, refresh and per-version choices on the detail page.
-Only offer bulk actions that make sense across the entire selection.
-Preserve each card's reviewed fingerprint and give each album its own
-outcome and Undo.
+Keep Inbox controls for selection and bulk Apply. Give each affected album
+its own selectable row, even when several contribute to the same finding.
+Link to the finding on the album or artist page. That's where the check age,
+refresh, “Don’t warn me” and other per-item choices belong. A dismissal there
+also clears the corresponding Inbox rows. An Inbox row needs no separate
+dismissal control.
+
+Explain any server-specific behaviour in the group heading. Use “artist
+artwork” and “album artwork” consistently in the UI and user docs.
+Apply only the ticked changes. Bind each selection to its reviewed fingerprint so a refresh
+that changes the proposal clears its tick. Give each album its own outcome
+and Undo.
 
 Use the [shared write claims](../../../src/harmonist/auto_apply.py) so an
 Inbox selection and a scheduled pass cannot write the same item twice.

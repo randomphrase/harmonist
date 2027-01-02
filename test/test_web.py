@@ -6747,6 +6747,7 @@ def test_settings_groups_service_controls_above_update_routing(client):
         "gardener_lyrics_routing",
         "gardener_artist_routing",
         "artist_nfo_routing",
+        "gardener_findability_routing",
     }
     assert section.select_one('a[href="https://fanart.tv/get-an-api-key/"]')
     field = section.select_one('input[name="fanart_tv_personal_key"]')

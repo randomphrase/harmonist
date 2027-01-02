@@ -503,6 +503,24 @@ The album and Inbox review the same set of copies and provider versions.
 An album can gain another match as discovery progresses. A selection
 covers exactly the set shown, so an extra match requires another review.
 
+### Navidrome folder fixes
+
+An artist folder’s spelling can hide a biography while a misplaced album
+hides the same artist’s artwork. Neither finding is more severe than the
+other. Each has its own Inbox choice and shares its dismissal with the
+corresponding warning on the artist page (#1437). A warning can be useful
+even when the spelling is unsafe or the destination uncertain. Only a
+concrete, safe proposal belongs in the Inbox.
+
+An Inbox selection approves each folder separately. Several albums may
+prevent Navidrome from finding artist artwork, but a listener can choose
+which paths to change now. A sibling moving first can change where
+Navidrome starts looking while leaving the selected album’s files,
+destination and artist artwork unchanged. Those still need to agree when the
+write starts. A rename that changes a destination needs fresh review.
+Even a safe change can break paths in another application, so no scan or
+scheduled pass can move folders, including after Undo.
+
 ### Applying a selection
 
 Updates waiting in the Inbox can be selected and applied together. It is the

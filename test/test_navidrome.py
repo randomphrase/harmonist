@@ -285,8 +285,8 @@ def test_suggest_the_folder_with_the_matching_link_even_when_the_nfo_is_elsewher
     assert "in the “Artists/BoC” folder" in summary.get_text()
     paths = detail.select_one("#navidrome-artwork details")
     assert "closest folder they share is “Artists”" in paths.get_text()
-    assert "the artwork in “Artists/BoC”" in paths.get_text()
-    assert "the same picture as “Boards of Canada/artist.jpg”" in paths.get_text()
+    assert "the artist artwork in “Artists/BoC”" in paths.get_text()
+    assert "the same file as “Boards of Canada/artist.jpg”" in paths.get_text()
     assert "Artists/BoC/Third" in paths.get_text()
     assert "the top of your library" not in paths.get_text()
 

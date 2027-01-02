@@ -52,6 +52,10 @@ from collections.abc import Awaitable, Callable, Container, Iterable, Mapping, S
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .findability import Proposal
 
 from . import (
     activity,
@@ -1195,6 +1199,25 @@ async def write_claimed_artists(
     )
     log.info("bulk artist apply: %d artist(s) updated, %d not", result.applied, result.failed)
     return result
+
+
+async def write_folder_fixes(
+    todo: Sequence[Proposal], write: Callable[[Proposal], Awaitable[bool | str | None]]
+) -> ChosenResult:
+    """Only a selection from the Inbox can enter this pass."""
+
+    def summary(applied: int, failed: int) -> str:
+        done = f"{applied} folder change{'s' if applied != 1 else ''} applied"
+        return f"{done}, {failed} skipped. See Activity." if failed else done
+
+    return await _write_artist_queue(
+        todo,
+        write,
+        key=lambda c: c.value,
+        label=lambda c: c.label,
+        title="Applying folder changes",
+        summary=summary,
+    )
 
 
 async def _write_artist_queue[T](

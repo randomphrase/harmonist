@@ -6,6 +6,16 @@ versions follow [semantic versioning](https://semver.org).
 
 ## [Unreleased]
 
+### Added
+
+- **Review Navidrome folder fixes in the Inbox** and select which artist
+  folders to rename and which albums to move (#1437).
+
+### Fixed
+
+- Moving an album or undoing a move during a library scan could briefly
+  show two copies of the album and prevent its page from opening (#1437).
+
 ## [1.40.0] - 2027-01-01
 
 ### Added

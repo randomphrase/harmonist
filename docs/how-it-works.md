@@ -459,9 +459,9 @@ to keep its links to the music.
 ### Artist artwork in Navidrome
 
 Harmonist can show artist artwork beside an identified NFO anywhere in the
-library. **Missing artwork** lists artists for whom Harmonist has no
-picture to show. A missing picture alone triggers no Navidrome warning.
-Navidrome can find a picture without an NFO. Its local search starts from
+library. **Missing artwork** lists artists with no local artist artwork.
+The Navidrome warning only appears when there’s a file to find.
+Navidrome can find artist artwork without an NFO. Its local search starts from
 the albums, so the folder name can differ from the artist’s name and
 `artist.png` works as well as `artist.jpg`.
 
@@ -485,8 +485,8 @@ still leaves the search at the library root. Once both are there,
 Navidrome can find the artist artwork. Searches and filters leave the calculation
 unchanged.
 
-**Move album** moves the whole folder immediately, including booklets and
-artwork. If several albums need to move, the button shows how many and
+On an artist or album page, **Move album** moves the whole folder immediately,
+including booklets and album artwork. If several albums need to move, the button shows how many and
 moves them together. Each folder keeps its name.
 Harmonist needs one clear destination and one whole folder per release.
 It leaves split albums, duplicate copies and shared folders in place, and
@@ -540,6 +540,17 @@ with MusicBrainz and Bandcamp badges and a × button.](images/inbox.png)
 | **Needs Linking** | Matched, but not yet linked to the Bandcamp purchase it came from. | A Bandcamp sync. For an album bought elsewhere, the **×** beside the Bandcamp badge. |
 | **Inconsistent** | Files in one folder disagree about which album they belong to. | Splitting the folder (Picard can help). |
 | **Tagging** | Harmonist is writing tags right now. | Nothing; it clears by itself. |
+| **Navidrome folder fixes** | An [artist folder rename](#artist-folder-names-in-navidrome) would help Navidrome find an NFO, or [moving albums](#artist-artwork-in-navidrome) would help it find artist artwork. | Approving the change or dismissing that warning. |
+
+The two kinds of folder fix are [opt-in](configuration.md#gardener) and
+independent. **Apply** changes only the selected folders, even when
+automatic updates are on. Each album has its own row and Undo. Moving
+one of several albums leaves the others in the Inbox. Navidrome may miss
+the artist artwork until the last one moves. If a selected artist folder rename
+changes an album’s path, the move waits for review with the new path.
+Dismissals on the artist or album page clear the corresponding Inbox
+rows. When there’s no safe change to offer, the warning stays on the
+detail page.
 
 Harmonist only tags an album on its own when the match is exact. Anything less
 certain, such as a release whose track lengths don't quite line up, becomes a
@@ -566,7 +577,7 @@ marked "New".](images/library.png)
 | **Origin** | came from Bandcamp, Qobuz, Amazon, Beatport or CD, or have an Unknown origin, using the same detection or explicit choice as the album page. |
 | **New** | were added to Harmonist within the last seven days, regardless of source, matching the New badge. |
 | **Structural gaps** | have files that don't line up with the release's tracklist. Gaps can be narrowed to **Incomplete** (missing tracks or discs, based on the totals in their tags; albums accepted with **Don't warn me about this** are left out), **Tracks unassigned** (a file not assigned to a track) or **Partially tagged** (a file without the release's MusicBrainz ID). |
-| **Artwork** | have no local artwork, tracks without embedded artwork, different images across tracks, or an image [over the size limit](#artwork). These are observations; different track images may be intentional. **Disrupts artist artwork** finds albums filed where they [keep Navidrome from an artist's picture](#artist-artwork-in-navidrome). |
+| **Artwork** | have no local album artwork, tracks without embedded artwork, different images across tracks, or an image [over the size limit](#artwork). These are observations; different track images may be intentional. **Disrupts artist artwork** finds albums whose location [keeps Navidrome from finding artist artwork](#artist-artwork-in-navidrome). |
 | **Audio** | contain a file of the selected codec. **Mixed formats only** finds albums with more than one codec, such as one MP3 among FLACs. **Decoding errors only** finds albums with [saved audio gaps](#audio-integrity), including muted warnings. These filters combine at album level, so the gap can be on a different track. |
 | **Tag updates** | have tag changes waiting for review, including missing metadata and differences from MusicBrainz or the current tagging settings. Updates can be narrowed to **Structure**, **Identity**, **Enrichment**, **Cosmetic** or **Settings**; [keeping tags up to date](#keeping-tags-up-to-date) explains each. |
 | **Artwork updates** | have an **Addition** or **Replacement** waiting for review. An addition fills empty places; a replacement overwrites at least one existing image and may also fill gaps. |

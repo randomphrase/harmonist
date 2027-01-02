@@ -125,6 +125,7 @@ class _Baseline:
     scanned: list[scanner.ScannedDir]
     inventory: artist_nfo.Inventory
     reset: int
+    moves: int
 
 
 @dataclass(frozen=True)
@@ -164,6 +165,7 @@ class ScanRunner:
         # and swap under the lock. A reset also invalidates walks in progress.
         self._snapshot_lock = threading.Lock()
         self._reset = 0
+        self._moves = 0
         self._completed_once = False
         self._scan_seq = 0  # monotonic; stamped onto status at each completion
         self._status = ScanStatus()
@@ -506,7 +508,7 @@ class ScanRunner:
         entries = scanner.scan_dirs(self._music_dir, album_cache=self._cache.copy(), nfos=discovery)
         return scanner.merge_by_identity(entries), discovery.finish([e.album for e in entries])
 
-    def refresh_now(self, *, notify: bool = False) -> None:
+    def refresh_now(self, *, moved: frozenset[Path] = frozenset()) -> None:
         """Synchronously publish a snapshot from a cache-warm scan,
         WITHOUT flipping status to 'scanning'. A single-album
         mutation that must show immediately pairs this with
@@ -517,15 +519,22 @@ class ScanRunner:
 
         Ordinarily the caller has already told live_counts of any change.
         A folder move also changes paths and sometimes album IDs, so it
-        requests a full index rebuild and notification under its reservation."""
-        baseline = self._baseline()
-        discovery = artist_nfo.Discovery(self._music_dir, lookup=self._lookup)
-        scanned = scanner.scan_dirs(self._music_dir, album_cache=self._cache, nfos=discovery)
-        inventory = discovery.finish([entry.album for entry in scanned])
-        published = self._publish_scan(scanned, baseline, inventory, notify=notify)
-        if published is None:
-            return
-        if notify:
+        supplies both reserved trees for a full index rebuild and notification."""
+        while True:
+            baseline = self._baseline()
+            discovery = artist_nfo.Discovery(self._music_dir, lookup=self._lookup)
+            scanned = scanner.scan_dirs(self._music_dir, album_cache=self._cache, nfos=discovery)
+            inventory = discovery.finish([entry.album for entry in scanned])
+            published = self._publish_scan(
+                scanned, baseline, inventory, notify=bool(moved), moved=moved
+            )
+            if published is not None:
+                break
+            # Only another completed folder move requires a new walk under
+            # this reservation. Ordinary folder updates merge in place.
+            if not moved or self._baseline().reset != baseline.reset:
+                return
+        if moved:
             with self._snapshot_lock:
                 self._status.seq = self._scan_seq
         artist_nfo.report_failures(published.failures)
@@ -831,7 +840,7 @@ class ScanRunner:
 
     def _baseline(self) -> _Baseline:
         with self._snapshot_lock:
-            return _Baseline(self._scanned, self._nfos, self._reset)
+            return _Baseline(self._scanned, self._nfos, self._reset, self._moves)
 
     def _publish_scan(
         self,
@@ -840,6 +849,7 @@ class ScanRunner:
         inventory: artist_nfo.Inventory,
         *,
         notify: bool,
+        moved: frozenset[Path] = frozenset(),
     ) -> _Publication | None:
         """Fold in newer folder and NFO readings, including any that arrived
         during preparation. A reset already requested a replacement walk."""
@@ -847,15 +857,30 @@ class ScanRunner:
             current = self._baseline()
             if current.reset != baseline.reset:
                 return None
+            if current.moves != baseline.moves:
+                # The completed move published a whole new tree. A walk
+                # across the rename can have old album and artist paths,
+                # even if its album entries can be reconciled by identity.
+                if not moved:
+                    self.request_scan()
+                return None
             entries = scanned
             if current.scanned is not baseline.scanned:
                 original = {e.album.path: e for e in baseline.scanned}
                 latest = {e.album.path: e for e in current.scanned}
                 collected = {e.album.path: e for e in scanned}
+
+                # A watcher can finish reading the old paths while this
+                # move publishes the new ones. Only the reserved walk knows
+                # which paths still exist inside the two trees (#1437).
+                def reserved(path: Path) -> bool:
+                    return any(path.is_relative_to(folder) for folder in moved)
+
                 for path in original.keys() - latest.keys():
-                    collected.pop(path, None)
+                    if not reserved(path):
+                        collected.pop(path, None)
                 for path, entry in latest.items():
-                    if entry is not original.get(path):
+                    if entry is not original.get(path) and not reserved(path):
                         collected[path] = entry
                 entries = list(collected.values())
             if current.inventory is not baseline.inventory:
@@ -872,7 +897,9 @@ class ScanRunner:
                     },
                 )
                 baseline = replace(baseline, inventory=current.inventory)
-            published = self._try_publish(current, entries, inventory=inventory, notify=notify)
+            published = self._try_publish(
+                current, entries, inventory=inventory, notify=notify, moved=bool(moved)
+            )
             if published is not None:
                 if notify:
                     scanner.prune_cache(self._cache, {e.album.path for e in entries})
@@ -885,6 +912,7 @@ class ScanRunner:
         *,
         notify: bool,
         inventory: artist_nfo.Inventory | None = None,
+        moved: bool = False,
     ) -> _Publication | None:
         """Prepare on the calling worker. Only a competing directory publication
         or NFO refresh requires the caller to reconcile the collected inputs again.
@@ -931,6 +959,8 @@ class ScanRunner:
                         failures = self._nfo_diagnostics.changes(inventory)
                         self._nfos = inventory
                     self._scanned = scanned
+                    if moved:
+                        self._moves += 1
                     self._albums = results
                     self._positions = positions
                     # Keep retired tables alive until after unlocking. Dropping
@@ -1258,7 +1288,7 @@ class ScanRunner:
 
         published = await io.run(finish_scan)
         if published is None:
-            return  # reset_and_rescan superseded this walk
+            return  # A reset or folder move superseded this walk.
         results, changed = published.albums, published.changed
         await activity.log_async(
             self.jobs.store.events, partial(artist_nfo.report_failures, published.failures)

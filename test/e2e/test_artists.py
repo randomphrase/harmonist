@@ -1016,6 +1016,73 @@ def test_folder_warning_review_and_undo(browser_factory, rename_server, tmp_path
     page.context.close()
 
 
+def test_findability_inbox_refreshes_the_move_after_a_rename(
+    browser_factory, rename_server, tmp_path, htmx_ready
+):
+    root = tmp_path / "harmonist-demo"
+    key = "bbbbbbbb-bbbb-4bbb-8bbb-681453846149"
+    name = "Angélique Kidjo"
+    old = "Angelique Kidjo"
+    write_nfo(root, old, key, name)
+    shutil.copy(Path(demo.ASSETS_DIR) / "wyld.png", root / old / "artist.png")
+    make_album(root, f"{old}/Celia", "aaaaaaaa-aaaa-4aaa-8aaa-681453846149", [name], [key])
+    other = make_album(root, "Label/Other", "aaaaaaaa-aaaa-4aaa-8aaa-681453846150", [name], [key])
+    page = browser_factory("webkit").new_page(viewport={"width": 390, "height": 844})
+    try:
+        page.goto(rename_server + "/settings")
+        options = page.locator('[name="gardener_findability_review"]')
+        pw.expect(options).to_have_count(2)
+        options.last.check()
+        pw.expect(options.first).not_to_be_checked()
+        options.first.check()
+        with page.expect_response(
+            lambda r: r.request.method == "POST" and r.url.endswith("/settings")
+        ):
+            page.get_by_role("button", name="Save settings").click()
+        page.goto(rename_server + "/?tab=inbox")
+        group = page.locator("#group-FINDABILITY")
+        rename = group.locator('[data-fix="artist-folder"]')
+        move = group.locator('[data-fix="album-move"]')
+        pw.expect(move).to_contain_text(f"{old}/Other", timeout=20000)
+        pw.expect(rename).to_be_visible()
+        pw.expect(group.locator("[name=ignore]")).to_have_count(0)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        apply = group.locator(".update-group__apply")
+        pw.expect(apply).to_be_disabled()
+        htmx_ready(group.get_by_label("All shown")).check()
+        pw.expect(apply).to_contain_text("2 changes")
+        htmx_ready(apply).click()
+        pw.expect(rename).to_have_count(0, timeout=20000)
+        pw.expect(move).to_contain_text(f"{name}/Other")
+        pw.expect(move).not_to_contain_text(f"{old}/Other")
+        pw.expect(move.get_by_role("checkbox")).not_to_be_checked()
+        pw.expect(apply).to_be_disabled()
+        assert other.is_dir()
+        htmx_ready(move.get_by_role("checkbox")).check()
+        htmx_ready(apply).click()
+        pw.expect(move).to_have_count(0, timeout=20000)
+        assert (root / name / "Other/01.m4a").is_file()
+        page.goto(f"{rename_server}/artist/{key}")
+        history = page.locator('.album-fold[data-fold="artist-history"]')
+        if history.get_attribute("open") is None:
+            history.locator("summary").press("Enter")
+        htmx_ready(history.get_by_role("button", name="Undo album move")).click()
+        pw.expect(page.locator("#navidrome-artwork")).to_be_visible()
+        page.goto(rename_server + "/?tab=inbox")
+        htmx_ready(move.get_by_role("link", name="Label/Other")).click()
+        warning = page.locator("#navidrome-artwork")
+        pw.expect(warning).to_be_visible()
+        with page.expect_response("**/navidrome-warning") as dismissed:
+            htmx_ready(warning.get_by_role("checkbox")).check()
+        assert dismissed.value.ok
+        page.goto(rename_server + "/?tab=inbox")
+        pw.expect(page.locator("#task-list")).to_contain_text("need attention")
+        pw.expect(group).to_have_count(0)
+        assert other.is_dir()
+    finally:
+        page.context.close()
+
+
 def test_move_immediately_from_either_page_and_undo_from_history(
     browser_factory, artists_server, artists_root, htmx_ready
 ):
@@ -1041,6 +1108,11 @@ def test_move_immediately_from_either_page_and_undo_from_history(
         finding = page.locator("#navidrome-artwork")
         action = finding.get_by_role("button", name="Move album")
         pw.expect(action).to_be_visible()
+        # The demo comparison adds a banner above the finding. Wait for it
+        # before clicking so the summary can't move under the pointer.
+        pw.expect(
+            page.get_by_text("This release is gone from MusicBrainz", exact=True)
+        ).to_be_visible()
         disclosure = finding.get_by_text("Why moving this album helps", exact=True)
         disclosure.click()
         pw.expect(finding.locator("dd")).to_have_text(

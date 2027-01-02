@@ -85,10 +85,18 @@ aren't are kept elsewhere, under a size limit
 
 ## Album folder moves
 
-The group that restores artist artwork is one decision (#1430). A partial
-move may leave the search unchanged, so the whole group is reserved,
-moved and undone together. If a later move fails, earlier ones go back
-in reverse order wherever the old names are still free.
+History follows the scope of approval. The move on an artist or album page
+restores artist artwork in one decision (#1430). A partial move may leave the
+search unchanged, so the whole group is reserved, moved and undone
+together. If a later move fails, earlier ones go back in reverse order
+wherever the old names are still free. In the Inbox each album is a
+separate decision (#1437). Each gets its own History entry and Undo, so
+one stale path can leave the others free to move.
+
+A scan can finish after a move even though it read the old path first.
+Combining the two lists by path would keep the old copy alongside the
+new one. The scan under the move’s reservation has the final say over
+both trees. Changes to unrelated folders still count.
 
 The release ID keeps History attached to each album. Only a single folder
 with a unique release ID can move. A common parent of several discs could

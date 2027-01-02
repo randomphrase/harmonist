@@ -4,10 +4,11 @@
    (base + running tallies), NOT the frozen snapshot — an un-reconciled orphan
    isn't in any count yet; reconcile files it as it goes. Otherwise it's the
    live snapshot count. #}
+{% set fixes = folder_fixes.cards if folder_fixes else [] %}
 {% set reconciling = reconcile and reconcile.state == 'running' %}
 {# The tab badges come from /status `counts` (live_counts) now, not from a marker
    here. This `inbox_n` only feeds the in-page "N need attention" line below. #}
-{% set inbox_n = reconcile.inbox if reconciling else (albums|length + (pending|default([])|length) + (updates|default([])|length) + (artwork_cards|default([])|length) + (lyrics_cards|default([])|length) + (artist_cards|default([])|length) + (artist_update_cards|default([])|length) + (nfo_cards|default([])|length) + (damaged|default([], true)|length)) %}
+{% set inbox_n = reconcile.inbox if reconciling else (fixes|length + albums|length + (pending|default([])|length) + (updates|default([])|length) + (artwork_cards|default([])|length) + (lyrics_cards|default([])|length) + (artist_cards|default([])|length) + (artist_update_cards|default([])|length) + (nfo_cards|default([])|length) + (damaged|default([], true)|length)) %}
 <div class="flex justify-between items-baseline mb-3 text-sm flex-wrap gap-2">
     <p class="text-muted">
         <span class="font-bold text-ink">{{ inbox_n }}</span> need attention
@@ -50,7 +51,7 @@
     </p>
     <p class="text-2xs text-muted mt-1">Large libraries on a network mount can take a few minutes.</p>
 </div>
-{% elif not albums and not pending and not redownloading|default([]) and not updates|default([]) and not artwork_cards|default([]) and not lyrics_cards|default([]) and not request.state.timing_unavailable|default(false) and not artist_cards|default([]) and not artist_update_cards|default([]) and not artist_updates_unavailable|default(false) and not nfo_cards|default([]) and not nfo_cards_unavailable|default(false) and not damaged|default([]) and damaged is not none %}
+{% elif not fixes and not (folder_fixes and folder_fixes.unavailable) and not albums and not pending and not redownloading|default([]) and not updates|default([]) and not artwork_cards|default([]) and not lyrics_cards|default([]) and not request.state.timing_unavailable|default(false) and not artist_cards|default([]) and not artist_update_cards|default([]) and not artist_updates_unavailable|default(false) and not nfo_cards|default([]) and not nfo_cards_unavailable|default(false) and not damaged|default([]) and damaged is not none %}
 <div class="p-10 text-center border border-line rounded-lg">
     <p class="text-muted italic">
         {% if total_albums %}
@@ -149,6 +150,29 @@
     {% endif %}
 {% endfor %}
 </div>
+{% endif %}
+
+{% if not reconciling %}
+{% if folder_fixes and folder_fixes.unavailable %}
+<p role="alert" class="text-xs text-warning">Couldn’t check all Navidrome folder fixes. Check the artist pages and reload the Inbox.</p>
+{% endif %}
+{% if fixes %}
+{% set busy = applying_updates() %}
+{% set page = inbox_pages.of('findability', fixes|length) %}
+<section class="mt-6" id="inbox-folder-fixes">
+    <form id="folder-fixes-group" class="update-group" hx-post="/folder-fixes/apply" hx-swap="none"
+          hx-disabled-elt="find .update-group__apply" hx-disinherit="hx-disabled-elt" data-count-noun="change">
+        {% set line %}Navidrome matches artist NFOs by folder name. It may miss artist artwork until all the albums listed for that artist have moved. Links to old paths may break.{% endset %}
+        {% call inbox_fold('group-FINDABILITY', 'inbox-findability-head', 'Navidrome folder fixes', fixes|length,
+                           line=line, page=page, label='Navidrome folder fixes', action='Apply',
+                           busy=busy, applying=any_queued(artist_update_queued, fixes | map(attribute='value'))) %}
+        <div id="folder-fixes-{{ page.first_row }}-{{ page.size }}" class="update-cards update-cards--pickable mt-3">
+            {% for card in fixes[page.start:page.stop] %}{% include 'partials/task_card_findability.html' %}{% endfor %}
+        </div>
+        {% endcall %}
+    </form>
+</section>
+{% endif %}
 {% endif %}
 
 {% if damaged is none %}
@@ -367,7 +391,7 @@
    downloads, counting purchases, which are drawn while a reconcile runs:
    while any is listed, as one chosen for download can be undone into one to
    tick. #}
-{% if ((updates|default([]) or artwork_cards|default([]) or lyrics_cards|default([]) or artist_update_cards|default([]) or nfo_cards|default([])) and not reconciling) or pending or approved_downloads|default([]) %}
+{% if ((fixes or updates|default([]) or artwork_cards|default([]) or lyrics_cards|default([]) or artist_update_cards|default([]) or nfo_cards|default([])) and not reconciling) or pending or approved_downloads|default([]) %}
 <script>
 (function () {
     // Show all / Show fewer on each update card (#801). Once per page load: the
